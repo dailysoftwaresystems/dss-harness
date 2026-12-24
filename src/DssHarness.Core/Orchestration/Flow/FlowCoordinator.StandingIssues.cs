@@ -137,7 +137,7 @@ public sealed partial class FlowCoordinator
     private long FirstFixedIn(FlowInstance held)
         => FixSourceOf(held) is ({ } source, var joined)
             && !IsWorkaround(source)
-            && Chains.StandingOf(source).DoneAfter(joined?.EndedIn ?? long.MinValue) is { FirstEnded: > 0 and var first }
+            && Chains.StandingOf(source).DoneAfter(LedSince(joined)) is { FirstEnded: > 0 and var first }
                 ? first
                 : long.MaxValue;
 

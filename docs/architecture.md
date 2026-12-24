@@ -5637,7 +5637,7 @@ that one's own join where it joined another in its turn and has no fix of its ow
 is still being triaged it waits for that triage, and goes with its fix should it send one; with a visit of that fix
 whose diagnosis - the first attempt of any of its steps to begin, kept as it begins, never moved by a step tried again,
 and read alike by every session, each step's record keeping where its first attempt began once a later one has
-(`firstAttemptBegan`; a record without it, as an earlier release wrote, reads its latest as its first) - began after the join ended, in the run's own order, or has not begun
+(`firstAttemptBegan`; a record without it, as an earlier release wrote, reads its latest as its first) - began after the join came to lead to that fix, in the run's own order (`LedSince`: as it ended, or, where what it joined joined another in its turn, as the last of those did, for till then nothing told the visit of it), or has not begun
 (`IsWith`), the visit's steps read it in `{source.joined}` (each issue joined with its id, title, description, where
 and proof) and the visit's end settles it: fixed with that issue, a step it stopped run again as the issue it joined
 would be (`RunTheReporterAgain`, which reads the visits that fixed each issue, `FixesOf`, each fix's visits walked once for
@@ -12657,7 +12657,7 @@ work-item place drawn while its item was of another kind, none of it started, is
 failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
 what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it), in a group
-that starts more (`StartsNothingMore`: one that fails takes what the run's end had left of it as its own, `GroupFailed`, whichever came first, and ends without it, save a handler raised after its first failure, by an ending or again once the recovery put it right: that one runs, in whichever session, for what the failure took is written before the member that brought it says its group took it), is
+that starts more (`StartsNothingMore`: one that fails takes what the run's end had left of it as its own, `GroupFailed`, whichever came first, and ends without it, save a handler raised after its first failure, by an ending or again once the recovery put it right: that one runs, in whichever session, for what the failure took is written before the record that says the group failed, the member's that brought it or, failing by itself, its own), is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
 itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
 and one an earlier attempt of which began, or a retry - a new attempt the stop caught before it started, one made after a
@@ -12673,11 +12673,15 @@ its record kept in the run's records as the stop left it until that step is writ
 out - so a crash after any write between the two, or a session that ends before it draws the step again, leaves the
 step as the stop left it, which the next session draws again -
 in one walk linear in the run's steps, each step looked at once and one a failed dependency still blocks looked at
-again only as that dependency is taken back (`FlowCoordinator.RedrawWhatTheStopLeft`), before any failure run again
+again only as that dependency is taken back (`FlowCoordinator.RedrawWhatTheStopLeft`), once each handler the stop left before it
+started is put back, so what depends on one waits for it again, and with it the places its own handlers were left, down the
+chain, for its ending decides them, and before any failure run again
 is admitted at a cap on the run's instances, and again after the groups retried, for what they no longer block - save in an instance a plan
 update is bringing to rest, which draws nothing again, so what the stop left there stays as it is
 (`FlowCoordinator.ScopeDraws`) - and a group stands
-open over such a member, never ended done over it. What the run owed is made before anything runs: a
+open over such a member, never ended done over it. Nor does a group end done, or the run come to its always steps and its end, over a step
+written off for a failed dependency that blocks it no more: it is drawn again there, by the same owner, at the cost of what is
+written off in that group alone (`FlowCoordinator.DrawsAgainWhatNothingBlocks`). What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written: a handler raised for it, a question asked of it or its policy, each write of them taking the mark
 back, so an ending's record that passes every handler by still holds it owed until its policy's write
@@ -19939,7 +19943,8 @@ taken, waits for the machine to take it:
    leg let start before it has run `settleSeconds`' most ([15, 90]; `[0, 0]` waits for none) or ended;
    see *A leg waits for a start, never for a slot* below. Looked at again every `pollSeconds` (30, at least 1); the slot is looked at again too, so a leg whose place
    went while it waited waits its turn again. A leg in line looks again within a second of the slots' record changing
-   (`LegAdmission.LooksEvery`), so a slot given back is not waited a poll for. Seconds are at most 3600 and the wait at most 10080
+   (`LegAdmission.LooksEvery`), so a slot given back is not waited a poll for - told by the record's date, which a change made
+   within the same tick of the file system's clock leaves as it was, so a date counts only once two looks in a row have read it. Seconds are at most 3600 and the wait at most 10080
    minutes, so every wait is one a timer holds.
 3. **Then room for its build**, where its need is known: on the filesystem the build fills, what is
    free less what every other admitted leg there claims must hold it. Claimed as the leg is let

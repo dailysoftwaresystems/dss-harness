@@ -158,14 +158,14 @@ public sealed partial class FlowCoordinator
             && FixSourceOf(naming) is ({ } source, var joined)
             && source.Issue is { } other
             && !SameIssue(other, issue)
-                ? new(issue.Key(), source, joined, joined?.EndedIn ?? long.MinValue)
+                ? new(issue.Key(), source, joined, LedSince(joined))
                 : null;
 
     /// <summary>Where a triage that named another's issue leads.</summary>
     /// <param name="Issue">The issue it holds, by its title at its place.</param>
     /// <param name="Source">The triage that sent the issue whose fix it leads to to fix.</param>
     /// <param name="Joined">The join it goes there by; null where it goes with every visit of that fix.</param>
-    /// <param name="From">Where that join ended in the run's own order, before every other where it goes by none: a visit any triage goes with, one of a lesser place goes with too (<see cref="GoesWith"/>).</param>
+    /// <param name="From">Where that join came to lead there in the run's own order (<see cref="LedSince"/>), before every other where it goes by none: a visit any triage goes with, one of a lesser place goes with too (<see cref="GoesWith"/>).</param>
     private readonly record struct NamedLead((string Title, string Where) Issue, FlowInstance Source, FlowInstance? Joined, long From);
 
     /// <summary>One fix of another's issue that triages of an issue lead to, and what it has done and does for that issue.</summary>
@@ -904,18 +904,18 @@ public sealed partial class FlowCoordinator
         /// <param name="From">The triage it starts at.</param>
         private sealed record ChainOf(FlowInstance From);
 
-        /// <summary>Where the chain of joins from each triage walked ends; null for one that leads to none, or round.</summary>
-        private readonly Dictionary<FlowInstance, FlowInstance?> _joined = new(ReferenceEqualityComparer.Instance);
+        /// <summary>Where the chain of joins from each triage walked ends - null for one that leads to none, or round - and where the last triage it passes ended (<see cref="LedFrom"/>).</summary>
+        private readonly Dictionary<FlowInstance, (FlowInstance? End, long LedIn)> _joined = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>Where the chain of repeats from each triage walked ends; null for one that leads to none, or round.</summary>
-        private readonly Dictionary<FlowInstance, FlowInstance?> _repeated = new(ReferenceEqualityComparer.Instance);
+        /// <summary>The same of the chain of repeats from each triage walked.</summary>
+        private readonly Dictionary<FlowInstance, (FlowInstance? End, long LedIn)> _repeated = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>Where the issue each triage asked of holds stands.</summary>
         private readonly Dictionary<FlowInstance, IssueStanding> _standing = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>Each chain end it keeps: the triage walked, whether the chain is of joins, and where it ends.</summary>
-        public IEnumerable<(FlowInstance Triage, bool Joining, FlowInstance? End)> Ends
-            => _joined.Select(kept => (kept.Key, true, kept.Value)).Concat(_repeated.Select(kept => (kept.Key, false, kept.Value)));
+        /// <summary>Each chain end it keeps: the triage walked, whether the chain is of joins, where it ends and where the last triage it passes ended.</summary>
+        public IEnumerable<(FlowInstance Triage, bool Joining, FlowInstance? End, long LedIn)> Ends
+            => _joined.Select(kept => (kept.Key, true, kept.Value.End, kept.Value.LedIn)).Concat(_repeated.Select(kept => (kept.Key, false, kept.Value.End, kept.Value.LedIn)));
 
         /// <summary>Each standing it keeps, by the triage whose issue it is of.</summary>
         public IEnumerable<KeyValuePair<FlowInstance, IssueStanding>> Standings => _standing;
@@ -952,7 +952,20 @@ public sealed partial class FlowCoordinator
         /// </summary>
         /// <param name="at">The triage the chain starts at.</param>
         /// <param name="joining">Whether the chain is of joins, rather than of repeats.</param>
-        public FlowInstance? EndFrom(FlowInstance at, bool joining)
+        public FlowInstance? EndFrom(FlowInstance at, bool joining) => Walked(at, joining).End;
+
+        /// <summary>
+        /// Where in the run's own order the last to end ended of the triages the chain of joins from <paramref name="at"/> passes
+        /// (<see cref="PassesOn"/>): from there on a name of <paramref name="at"/> leads to the issue the chain ends at, and before it
+        /// to one that was being triaged still. 0 where it passes none. Kept with that end, so it costs a look as it does.
+        /// </summary>
+        /// <param name="at">The triage the chain starts at.</param>
+        public long LedFrom(FlowInstance at) => Walked(at, joining: true).LedIn;
+
+        /// <summary>The chain from <paramref name="at"/>, walked once: where it ends (<see cref="EndFrom"/>), and where the last triage it passes ended (<see cref="LedFrom"/>).</summary>
+        /// <param name="at">The triage the chain starts at.</param>
+        /// <param name="joining">Whether the chain is of joins, rather than of repeats.</param>
+        private (FlowInstance? End, long LedIn) Walked(FlowInstance at, bool joining)
         {
             var ends = joining ? _joined : _repeated;
             var keeps = Keeps;
@@ -968,6 +981,7 @@ public sealed partial class FlowCoordinator
             List<FlowInstance> walked = [];
             var seen = new HashSet<FlowInstance>(ReferenceEqualityComparer.Instance);
             FlowInstance? end = null;
+            var led = 0L;
 
             for (FlowInstance? step = at; step is not null; step = run.NamedBy(step, joining))
             {
@@ -975,13 +989,13 @@ public sealed partial class FlowCoordinator
 
                 if (keeps && ends.TryGetValue(step, out var kept))
                 {
-                    end = kept;
+                    (end, led) = kept;
                     break;
                 }
 
                 if (!seen.Add(step))
                 {
-                    // Round: none of the chain ends.
+                    // Round: none of the chain ends, so nothing asks where it led.
                     end = null;
                     break;
                 }
@@ -995,15 +1009,18 @@ public sealed partial class FlowCoordinator
                 }
             }
 
-            if (keeps)
+            // From the end back: each triage that passes the name on leads there once it ended, and those after it did.
+            foreach (var each in Work.Each(Enumerable.Reverse(walked)))
             {
-                foreach (var each in Work.Each(walked))
+                led = ReferenceEquals(each, end) ? 0 : Math.Max(led, each.EndedIn);
+
+                if (keeps)
                 {
-                    ends[each] = end;
+                    ends[each] = (end, led);
                 }
             }
 
-            return end;
+            return (end, led);
         }
 
         /// <summary>

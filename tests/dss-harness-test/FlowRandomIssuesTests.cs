@@ -348,6 +348,17 @@ public sealed class FlowRandomIssuesTests
 
     // A handler raised again in a group that fails was not counted as raised since that failure, by the engine that takes the run up.
     [InlineData(3501572)]
+
+    // A step that went on for an issue ignored in an earlier run was held to wait for it, for a fix of the same issue, made for another, was done since the step met it.
+    [InlineData(3003867)]
+
+    // A step that waits for a handler the run's end had left unstarted was left out, by the session that took the run up.
+    [InlineData(3502197)]
+    [InlineData(3501773)]
+
+    // The handler of a handler the run's end had left was never decided once the first was put back: its group stood still, or ended done over a step never run.
+    [InlineData(4000006)]
+    [InlineData(4000013)]
     public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>

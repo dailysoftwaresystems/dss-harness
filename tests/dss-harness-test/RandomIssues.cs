@@ -118,10 +118,10 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     /// Whether the run meets its issues in the order that tries a decision longest, every fourth seed: one a person is asked of,
     /// another that is fixed, the first again as a repeat or a join of that other, and again after it; everything else is drawn.
     /// </summary>
-    private bool Steered => _seed % 4 == 3 && !WorkedAroundThenJoined && !OpenedAgain;
+    private bool Steered => _seed % 4 == 3 && !WorkedAroundThenJoined && !InASetOrder;
 
     /// <summary>Whether, of those, the fix of the other fails and is given up while the triage that repeats or joins it still answers: every eighth seed.</summary>
-    private bool GivesUpEarly => (_seed % 8 == 7 && !WorkedAroundThenJoined && !OpenedAgain) || DecidedThenListed;
+    private bool GivesUpEarly => (_seed % 8 == 7 && !WorkedAroundThenJoined && !InASetOrder) || DecidedThenListed;
 
     /// <summary>The first of the seeds whose triages answer more (<see cref="Wide"/>).</summary>
     internal const int FirstWide = 20_000;
@@ -153,13 +153,13 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private bool Full => _seed >= FirstFull;
 
     /// <summary>Whether, of those, a failure of a fix ends the run, which the next session takes up again.</summary>
-    private bool StopsOverAFix => Full && Of("a failed fix stops", 2) == 0;
+    private bool StopsOverAFix => HandlesAHandler || (Full && Of("a failed fix stops", 2) == 0);
 
     /// <summary>Whether, of those, one is given a workaround, and another step then stops on an issue of the same cause.</summary>
-    private bool WorkedAroundThenJoined => Full && !OpenedAgain && Of("a workaround is joined", 5) == 0;
+    private bool WorkedAroundThenJoined => Full && !InASetOrder && Of("a workaround is joined", 5) == 0;
 
     /// <summary>Whether, of those, a person ignored the first of the titles in an earlier run.</summary>
-    private bool IgnoredEarlier => Full && !WorkedAroundThenJoined && !OpenedAgain && Of("ignored earlier", 4) == 0;
+    private bool IgnoredEarlier => Full && !WorkedAroundThenJoined && !InASetOrder && Of("ignored earlier", 4) == 0;
 
     /// <summary>Whether, of those, work items are built too, whose steps meet issues, and an update of their plan may come.</summary>
     private bool Plans => OpenedAgain || (Full && Of("plans", 3) == 0);
@@ -181,7 +181,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private bool PlansInAGroup => OpenedAgain || (Within && Plans && Of("plans in a group", 2) == 0);
 
     /// <summary>Whether, of those that draw all, a step of the recovery's own meets issues too.</summary>
-    private bool LooksAsItMends => Within && !OpenedAgain && Of("looks as it mends", 3) == 0;
+    private bool LooksAsItMends => Within && !InASetOrder && Of("looks as it mends", 3) == 0;
 
     /// <summary>Whether that step works in the agent the recovery made, where it makes one.</summary>
     private bool LooksInItsAgent => LooksAsItMends && MendsInAnAgent && Of("looks in its agent", 2) == 0;
@@ -218,22 +218,37 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     /// Whether, of those of <see cref="HandledInAGroup"/>, the step that makes a plan of an issue meets issues that stop it: the one
     /// it plans, under its own title or another, that of another plan, or one of its own; and a person has plans made more often.
     /// </summary>
-    private bool PlansAreStopped => HandledInAGroup && !OpenedAgain && Of("a plan is stopped", 3) == 0;
+    private bool PlansAreStopped => HandledInAGroup && !InASetOrder && Of("a plan is stopped", 3) == 0;
+
+    /// <summary>The first of the seeds that draw what was found by reading alone (<see cref="HandlesAHandler"/>).</summary>
+    internal const int FirstAimed = 4_000_000;
+
+    /// <summary>
+    /// Whether, of the seeds from <see cref="FirstAimed"/>, a handler has a handler of its own failure, and the run ends, over a failed fix,
+    /// before the first of them began: every second seed, by chance; those before draw as they did.
+    /// </summary>
+    private bool HandlesAHandler => _seed >= FirstAimed && !OpenedAgain && Of("aimed at", 2) == 0;
+
+    /// <summary>Whether the first issues of the run are met, and answered, in a set order.</summary>
+    private bool InASetOrder => OpenedAgain || HandlesAHandler;
 
     /// <summary>How many issues such a run meets in the set order.</summary>
-    private const int SetIssues = 5;
+    private int SetIssues => OpenedAgain ? 5 : 1;
+
+    /// <summary>Whether a fix of the recovery has failed in the kit.</summary>
+    private bool _mendFailed;
 
     /// <summary>
     /// Whether, of those, one a person decides on is met again as what another triage only listed, every fourth seed: one is
     /// asked of them and given up at once, another is listed, and the first is met again as that other.
     /// </summary>
-    private bool DecidedThenListed => Wide && _seed % 4 == 1 && !WorkedAroundThenJoined && !OpenedAgain;
+    private bool DecidedThenListed => Wide && _seed % 4 == 1 && !WorkedAroundThenJoined && !InASetOrder;
 
     /// <summary>
     /// Whether, of those, one is asked about while another triage of it waits for the issue it joined, every fourth seed: that
     /// one ends last of the three, and has nothing fixed.
     /// </summary>
-    private bool AskedBesideAWait => Wide && _seed % 4 == 2 && !WorkedAroundThenJoined && !OpenedAgain;
+    private bool AskedBesideAWait => Wide && _seed % 4 == 2 && !WorkedAroundThenJoined && !InASetOrder;
 
     /// <summary>A number from 0 below <paramref name="below"/>, drawn from the seed and <paramref name="what"/>.</summary>
     private int Of(string what, int below)
@@ -289,9 +304,10 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private string InAGroup()
         => $"  - name: work\n{new[] { string.Empty, "    onFailure: continue\n", "    onFailure: pause\n" }[Of("a failed group", 3)]}    steps:\n"
             + $"      - name: verify\n        type: orient\n"
-            + "      - name: heal\n        type: reason\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n        on: {step: verify, outcome: failure}\n        onFailure: recover\n"
+            + "      - name: heal\n        type: reason\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n        on: {step: verify, outcome: failure}\n" + (HandlesAHandler ? string.Empty : "        onFailure: recover\n")
             + $"      - name: spare\n        type: orient\n        on: {{step: verify, outcome: {(Of("spare follows", 2) == 0 ? "failure" : "success")}}}\n        when: false\n"
-            + "      - name: close\n        type: orient\n        dependsOn: [verify, heal]\n"
+            + (HandlesAHandler ? "      - name: heal2\n        type: orient\n        on: {step: heal, outcome: failure}\n" : string.Empty)
+            + $"      - name: close\n        type: orient\n        dependsOn: [verify, heal{(HandlesAHandler ? ", heal2" : string.Empty)}]\n"
             + $"      - name: beside\n        type: orient\n{new[] { string.Empty, "        onFailure: stop\n", "        onFailure: pause\n" }[Of("a failure beside", 3)]}";
 
     /// <summary><paramref name="planned"/>, its work items' check repaired in their own agent where it fails, for the seeds whose handlers meet issues.</summary>
@@ -647,12 +663,15 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             return;
         }
 
-        var next = _asked.OrderBy(asked => (GivesUpEarly && asked.Run.Spelling == "triage+3") || (AskedBesideAWait && asked.Run.Spelling == "triage") || (OpenedAgain && asked.Run.Step.Name == "replan" && _asked.Any(other => other.Run.Spelling.StartsWith("recover", StringComparison.Ordinal)))).ThenBy(asked => Of($"ends {asked.Run.Spelling} {Number(asked.Run.Attempt)}", 1000)).ThenBy(asked => asked.Run.Spelling, StringComparer.Ordinal).First();
+        var next = _asked.OrderBy(asked => (GivesUpEarly && asked.Run.Spelling == "triage+3") || (AskedBesideAWait && asked.Run.Spelling == "triage") || (HandlesAHandler && asked.Run.Spelling == "work.verify" && (!_mendFailed || Runs("recover.mend")))
+            || (OpenedAgain && asked.Run.Step.Name == "replan" && _asked.Any(other => other.Run.Spelling.StartsWith("recover", StringComparison.Ordinal)))).ThenBy(asked => Of($"ends {asked.Run.Spelling} {Number(asked.Run.Attempt)}", 1000)).ThenBy(asked => asked.Run.Spelling, StringComparer.Ordinal).First();
         _ = _asked.Remove(next);
         var result = next.Result.Value;
         Did($"{next.Run.Spelling} ended {(next.Run.Issue is null || !result.Passed ? result.Passed ? "done" : "red" : Answered(result.Output!))}{string.Concat((result.PreExisting ?? []).Select(issue => $", reporting '{issue.Title}'{(issue.Blocks ? ", which stops it" : string.Empty)}"))}");
         next.Ending.SetResult(result);
     }
+
+    private bool Runs(string step) => _asked.Any(asked => asked.Run.Spelling == step);
 
     /// <inheritdoc/>
     public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
@@ -705,7 +724,13 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
         switch (run.Step.Name)
         {
             case "mend":
-                return !OpenedAgain && Of($"mend {run.Spelling} {Number(run.Attempt)}", GivesUpEarly && run.Spelling.StartsWith("recover.", StringComparison.Ordinal) && !(Full && run.Attempt > 1) ? 1 : Lean ? 2 : 4) == 0 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the remedy stayed red") : ended;
+                if (HandlesAHandler && !_mendFailed)
+                {
+                    _mendFailed = true;
+                    return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the remedy stayed red");
+                }
+
+                return !InASetOrder && Of($"mend {run.Spelling} {Number(run.Attempt)}", GivesUpEarly && run.Spelling.StartsWith("recover.", StringComparison.Ordinal) && !(Full && run.Attempt > 1) ? 1 : Lean ? 2 : 4) == 0 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the remedy stayed red") : ended;
             case "take-in":
                 return ended;
             case "check" or "try" when Handled:
@@ -713,6 +738,10 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
                 return Of($"check {run.Spelling} {Number(run.Attempt)}", 5) > 2
                     || int.TryParse(run.Spelling.Split('+')[^1], CultureInfo.InvariantCulture, out var visit) && visit > 2
                     ? ended : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the check stayed red");
+            case "verify" when HandlesAHandler:
+                return run.Attempt == 1 && !run.Spelling.Contains('+', StringComparison.Ordinal) ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the check stayed red") : ended;
+            case "beside" when HandlesAHandler:
+                return ended;
             case "verify":
                 return Of($"check {run.Spelling} {Number(run.Attempt)}", 4) == 0 ? ended : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the check stayed red");
             case "heal" when run.Attempt == 1 && !run.Spelling.EndsWith("+3", StringComparison.Ordinal) && Of($"heal {run.Spelling}", 3) == 0:
@@ -747,9 +776,10 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     {
         var before = run.Spelling.Contains('+', StringComparison.Ordinal);
 
-        if (OpenedAgain && _reported < SetIssues)
+        if (InASetOrder && _reported < SetIssues)
         {
-            int[] set = (run.Spelling, _reported) switch { ("planning.survey", 0) => [0, 1], ("r0", 2) => [1], ("r1", 3) or ("r2", 4) => [0], _ => [] };
+            int[] set = OpenedAgain ? (run.Spelling, _reported) switch { ("planning.survey", 0) => [0, 1], ("r0", 2) => [1], ("r1", 3) or ("r2", 4) => [0], _ => [] }
+                : run.Spelling == "r0" ? [0] : [];
             _reported += set.Length;
             return [.. set.Select(title => new FlowPreExistingReport(Titles[title], "what it is", "src/Parser.cs", "read the file and saw it", true))];
         }
@@ -798,7 +828,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
         // One whose answer the run refused, or that failed, answers another way as it runs again.
         var me = Full && run.Attempt > 1 ? $"{who} {Number(run.Attempt)}" : who;
 
-        if (Full && !(WorkedAroundThenJoined && who is "triage" or "triage+2") && !(OpenedAgain && _engine!.Instances.Values.Count(step => step.Step.Name == "triage") <= SetIssues) && Of($"{who} fails {Number(run.Attempt)}", 7) == 0)
+        if (Full && !(WorkedAroundThenJoined && who is "triage" or "triage+2") && !(InASetOrder && _engine!.Instances.Values.Count(step => step.Step.Name == "triage") <= SetIssues) && Of($"{who} fails {Number(run.Attempt)}", 7) == 0)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the triage broke");
         }
@@ -838,8 +868,8 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             2 => ["join"],
             _ => courses,
         };
-        var set = OpenedAgain && nth <= SetIssues;
-        courses = !set ? courses : nth switch
+        var set = InASetOrder && nth <= SetIssues;
+        courses = !set ? courses : !OpenedAgain ? ["fix"] : nth switch
         {
             <= 2 => ["list"],
             4 => ["ask"],
@@ -867,7 +897,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             ["files"] = new JsonArray("src/Parser.cs"),
             ["build"] = "",
             ["measureFirst"] = new JsonArray(),
-            ["blocks"] = set ? nth is 3 or 5 : WorkedAroundThenJoined && nth <= 2 ? issue.Blocks : (DecidedThenListed || AskedBesideAWait) && nth <= 3 ? false : issue.Blocks ? Of($"blocks of {me}", 4) != 0 : Of($"blocks of {me}", 8) == 0,
+            ["blocks"] = set ? !OpenedAgain || nth is 3 or 5 : WorkedAroundThenJoined && nth <= 2 ? issue.Blocks : (DecidedThenListed || AskedBesideAWait) && nth <= 3 ? false : issue.Blocks ? Of($"blocks of {me}", 4) != 0 : Of($"blocks of {me}", 8) == 0,
             ["critical"] = !set && Of($"critical of {me}", 10) == 0,
         };
         string? names = null;
@@ -878,7 +908,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
         }
         else if (course is "duplicate" or "join")
         {
-            names = planning is not null && before.Contains(planning) && Of($"{me} names what is planned", 3) != 0 ? planning : AskedBesideAWait && nth == 2 ? before[0] : (Steered || DecidedThenListed) && nth == 3 ? before[1] : before[Of($"names of {me}", before.Count)];
+            names = set ? before[0] : planning is not null && before.Contains(planning) && Of($"{me} names what is planned", 3) != 0 ? planning : AskedBesideAWait && nth == 2 ? before[0] : (Steered || DecidedThenListed) && nth == 3 ? before[1] : before[Of($"names of {me}", before.Count)];
             answer[course == "join" ? "joins" : "duplicates"] = Told(names);
 
             if (Wide && course == "join" && Of($"both of {me}", 5) == 0)
@@ -886,7 +916,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
                 answer["duplicates"] = Told(names);
             }
         }
-        else if (Wide && !(Full && run.Attempt > 3) && before.Count > 0 && course != "unproven" && !(set && nth != 4) && ((DecidedThenListed && nth == 3) || (Of($"is one of {me}", 2) == 0 && !(AskedBesideAWait && nth == 3))))
+        else if (Wide && !(Full && run.Attempt > 3) && before.Count > 0 && course != "unproven" && !(set && !(OpenedAgain && nth == 4)) && ((DecidedThenListed && nth == 3) || (Of($"is one of {me}", 2) == 0 && !(AskedBesideAWait && nth == 3))))
         {
             names = set ? before[0] : DecidedThenListed && nth == 3 ? before[1] : before[Of($"names of {me}", before.Count)];
             answer["duplicates"] = Told(names);

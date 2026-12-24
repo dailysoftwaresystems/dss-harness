@@ -1237,6 +1237,9 @@ internal sealed partial class FlowComing
     {
         // What each triage's name leads to in the end - itself, where it names none.
         var roots = new Dictionary<string, FlowStepRecord>(StringComparer.Ordinal);
+
+        // Where each that joined another's came to lead there: as the last of the joins on the way ended.
+        var led = new Dictionary<string, long>(StringComparer.Ordinal);
         var naming = new Dictionary<FlowScope.Placed, long>(ReferenceEqualityComparer.Instance);
         var beingFixed = 0L;
         var reporters = new HashSet<string>(StringComparer.Ordinal);
@@ -1272,6 +1275,11 @@ internal sealed partial class FlowComing
                 roots[record.Instance] = root;
             }
 
+            if (course == "join" && named is not null)
+            {
+                led[record.Instance] = Math.Max(record.EndedIn ?? 0, _ids.Find(named) is { } through ? led.GetValueOrDefault(through) : 0);
+            }
+
             // Whether what it leads to may still be triaged, or fixed.
             var fixes = _records.FixesOf(root?.Instance ?? record.Instance);
             var triaging = root is not null && _records.MayGoOn(root);
@@ -1302,7 +1310,7 @@ internal sealed partial class FlowComing
                     open = true;
                 }
             }
-            else if (triaging || (course == "join" && (open || !_records.WentWith(record, fixes.Done!))))
+            else if (triaging || (course == "join" && (open || !_records.WentWith(led[record.Instance], fixes.Done!))))
             {
                 // Triaged again on its own, it may be sent to fix; and one a visit at work, or done, did not take with the issue
                 // it joins is given visits of its own.
@@ -1860,10 +1868,12 @@ internal sealed partial class FlowComing
         }
 
         /// <summary>
-        /// Whether the fix of the issue <paramref name="join"/> joined, <paramref name="visit"/>, took its own with it: the first
-        /// step of that visit began after the join ended, so its diagnosis read both.
+        /// Whether <paramref name="visit"/>, of the fix of an issue another joined, took that one's with it: the first
+        /// step of that visit began after the join led to it, so its diagnosis read both.
         /// </summary>
-        public bool WentWith(FlowStepRecord join, FlowStepRecord visit)
+        /// <param name="led">Where in the run's own order the join came to lead to that fix: where the last of the joins on the way ended.</param>
+        /// <param name="visit">The visit, done.</param>
+        public bool WentWith(long led, FlowStepRecord visit)
         {
             if (_diagnosed is null)
             {
@@ -1889,7 +1899,7 @@ internal sealed partial class FlowComing
                 }
             }
 
-            return !_diagnosed.TryGetValue(visit.Instance, out var first) || first > (join.EndedIn ?? 0);
+            return !_diagnosed.TryGetValue(visit.Instance, out var first) || first > led;
         }
 
         /// <summary>The place whose members the group instance <paramref name="group"/> holds; null for a loop's own visit, whose iterations or items hold them, and where the definition holds none.</summary>

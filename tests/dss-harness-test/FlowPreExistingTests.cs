@@ -142,6 +142,9 @@ public sealed class FlowPreExistingTests
                 act();
             });
 
+        /// <summary>Told on the loop's own thread, once a write is made and every wait on it told: the instance it is of, by its whole spelling, and the state that went to; null where nothing is.</summary>
+        public Action<string?, string?>? AsWritten { get; set; }
+
         /// <summary>The last snapshot written; null before the first.</summary>
         public FlowSnapshot? Last
         {
@@ -181,6 +184,7 @@ public sealed class FlowPreExistingTests
         {
             base.Write(kind, snapshot, instance, from, to, attempt, detail);
 
+            var of = AsWritten is null ? null : snapshot.Said(instance);
             snapshot = snapshot.Said();
 
             if (waitsFor(snapshot))
@@ -198,6 +202,8 @@ public sealed class FlowPreExistingTests
                     _ = _later.Remove(met);
                 }
             }
+
+            AsWritten?.Invoke(of, to);
         }
     }
 
@@ -2109,7 +2115,6 @@ public sealed class FlowPreExistingTests
         for (var write = 0; ; write++)
         {
             OverSessions flow = null!;
-            var paused = false;
             var runner = new FakeRunner()
                 .On("look", (Func<FlowStepRun, FlowStepResult>)(run => run.Spelling == "look" ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "still red") : FlowStepResult.Ended(passed: true, HarnessExit.Success)))
                 .On("first", (Func<FlowStepRun, FlowStepResult>)(run => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Spelling == "first" ? [Issue("a hole in the parser", blocks: true)] : null)))
@@ -2131,18 +2136,23 @@ public sealed class FlowPreExistingTests
                         _ = await flow.AfterAsync(over, "triage+2", FlowInstanceState.Done, urgent);
                     }
 
-                    if (write == 0 && !paused)
-                    {
-                        paused = true;
-                        flow.Engine.RequestPause("interrupt");
-                    }
-
                     return Course("list", run.Issue!.Title);
                 });
             using var made = flow = new OverSessions(definition, runner);
             flow.CutAt(write);
+
+            if (write == 0)
+            {
+                flow.PausesOverTheAnswerOf("triage", once: "triage+2");
+            }
+
             var ended = await flow.SessionAsync();
             var cut = flow.Cut;
+
+            if (write == 0)
+            {
+                Assert.Equal((FlowRunStatus.Paused, FlowInstanceState.Done), (ended, flow.Engine.Instances["triage"].State));
+            }
 
             if (cut || write == 0)
             {
@@ -2194,7 +2204,6 @@ public sealed class FlowPreExistingTests
         for (var write = 0; ; write++)
         {
             OverSessions flow = null!;
-            var paused = false;
             string? met = null;
             var runner = new FakeRunner()
                 .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray("one") }))
@@ -2214,16 +2223,16 @@ public sealed class FlowPreExistingTests
                         _ = await flow.AfterAsync(over, "triage+2", FlowInstanceState.Done, urgent);
                     }
 
-                    if (write == 0 && !paused)
-                    {
-                        paused = true;
-                        flow.Engine.RequestPause("interrupt");
-                    }
-
                     return Course("list", run.Issue!.Title);
                 });
             using var made = flow = new OverSessions(definition, runner);
             flow.CutAt(write);
+
+            if (write == 0)
+            {
+                flow.PausesOverTheAnswerOf("triage", once: "triage+2");
+            }
+
             var ended = await flow.SessionAsync();
             var cut = flow.Cut;
 
@@ -2231,7 +2240,7 @@ public sealed class FlowPreExistingTests
 
             if (write == 0)
             {
-                Assert.Equal(FlowRunStatus.Paused, ended);
+                Assert.Equal((FlowRunStatus.Paused, FlowInstanceState.Done), (ended, flow.Engine.Instances["triage"].State));
                 Assert.Equal([], flow.Engine.Instances.Values.Where(instance => instance.Step.IsGroup && instance.State == FlowInstanceState.Done).Select(instance => instance.Spelling));
                 Assert.DoesNotContain("next", runner.Started.Select(started => started.Instance));
             }
@@ -6873,14 +6882,18 @@ public sealed class FlowPreExistingTests
 
     /// <summary>
     /// A process that ends at any write of a group's failure leaves nothing the failure took to run: a handler raised before the group
-    /// failed, which still waited for room, never starts once the records say the member that failed the group did. Red where the member's
-    /// record says its group took the failure before the records say what that took: the session that takes the run up reads the handler as
-    /// raised since, and runs it.
+    /// failed, which still waited for room, never starts once the records say what failed the group did. Red where the record that says the group
+    /// failed - the member's, or the group's own where it fails by itself - is written before the records say what that took: the session
+    /// that takes the run up reads the handler as raised since, and runs it.
     /// </summary>
-    [Fact]
-    public async Task AProcessThatEndsAtAnyWrite_LeavesNothingAGroupsFailureTookToRun()
+    /// <param name="byItself">Whether the group fails by itself, its until read where a step of its iteration ended and unreadable, rather than by a member.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AProcessThatEndsAtAnyWrite_LeavesNothingAGroupsFailureTookToRun(bool byItself)
     {
-        var definition = Parse("""
+        var inside = byItself ? "work#1" : "work";
+        var definition = Parse($$"""
             name: flow
             maxReasoningAgents: 1
             steps:
@@ -6889,7 +6902,7 @@ public sealed class FlowPreExistingTests
                 prompt: work.md
                 outputs: work.json
               - name: work
-                onFailure: continue
+                onFailure: continue{{(byItself ? "\n    repeat:\n      until: beside.absent\n      decideAfter: beside\n      maxIterations: 2" : string.Empty)}}
                 steps:
                   - name: beside
                     type: orient
@@ -6908,11 +6921,11 @@ public sealed class FlowPreExistingTests
             OverSessions flow = null!;
             var runner = new FakeRunner()
                 .On("verify", broken)
-                .OnAsync("long", (_, over) => flow.AfterAsync(over, "work.beside", FlowInstanceState.Failed, FlowStepResult.Ended(passed: true, HarnessExit.Success)))
+                .OnAsync("long", (_, over) => flow.AfterAsync(over, $"{inside}.beside", byItself ? FlowInstanceState.Done : FlowInstanceState.Failed, FlowStepResult.Ended(passed: true, HarnessExit.Success)))
                 .OnAsync("beside", async (_, over) =>
                 {
-                    await flow.Watched.Until(snapshot => snapshot.Steps.Any(step => step.Instance == "work.heal")).WaitAsync(over);
-                    return broken;
+                    await flow.Watched.Until(snapshot => snapshot.Steps.Any(step => step.Instance == $"{inside}.heal")).WaitAsync(over);
+                    return byItself ? FlowStepResult.Ended(passed: true, HarnessExit.Success) : broken;
                 });
             using var made = flow = new OverSessions(definition, runner);
             flow.CutAt(write);
@@ -6923,7 +6936,7 @@ public sealed class FlowPreExistingTests
             if (cut)
             {
                 flow.LetGo();
-                failed = flow.Flow.Steps.Any(step => step.Instance == "work.beside" && step.State == nameof(FlowInstanceState.Failed));
+                failed = flow.Flow.Steps.Any(step => step.Instance == $"{inside}.beside" && step.State == (byItself ? nameof(FlowInstanceState.Done) : nameof(FlowInstanceState.Failed)));
                 flow.Resume();
                 ended = await flow.SessionAsync();
             }
@@ -6933,7 +6946,7 @@ public sealed class FlowPreExistingTests
 
             if (failed)
             {
-                Assert.True(flow.Engine.Instances["work.heal"] is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.GroupFailed }, $"cut at write {write}: the handler is {flow.Engine.Instances["work.heal"].State}");
+                Assert.True(flow.Engine.Instances[$"{inside}.heal"] is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.GroupFailed }, $"cut at write {write}: the handler is {flow.Engine.Instances[$"{inside}.heal"].State}");
             }
 
             if (!cut)
@@ -11176,6 +11189,150 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
+    /// A join leads to a fix only once what it joined does: the parser's joins the scanner's, which is triaged still as the lexer's fix
+    /// begins its diagnosis, told of neither, and joins that fix while it diagnoses. The lexer's visit mends neither, so
+    /// each has a visit that was told of it before the step it stopped runs again. Red where a join is read from where it ended
+    /// itself (FlowCoordinator.LedSince): the parser's is told as fixed with the lexer's, and its step runs again on what nobody fixed.
+    /// </summary>
+    /// <param name="joins">How many joins stand one on the other before the scanner's.</param>
+    /// <param name="resumed">Whether another engine takes the run up as the lexer's visit ends.</param>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task AJoinOfAnIssueStillTriagedAsAFixBegins_IsNotFixedByIt(int joins, bool resumed)
+    {
+        OverSessions? flow = null;
+        var ended = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var last = $"triage+{joins + 2}";
+        var runner = new FakeRunner()
+            .OnAsync("think1", (run, _) => Task.FromResult(run.Visit > 1 ? ended : StoppedBy("a hole in the lexer")))
+            .OnAsync("think2", (run, over) => MeetsAsync(run, over, "triage", "a hole in the scanner"))
+            .OnAsync("think3", (run, over) => MeetsAsync(run, over, "triage+2", "a hole in the parser"))
+            .OnAsync("think4", (run, over) => MeetsAsync(run, over, "triage+3", "a hole in the printer"))
+            .OnAsync("triage", async (run, over) => run.Spelling switch
+            {
+                "triage" => await flow!.AfterAsync(over, last, FlowInstanceState.Done, Course("fix", run.Issue!.Title)),
+                "triage+2" => await flow!.AfterAsync(over, "recover.diagnose", FlowInstanceState.Running, Joins(run.Issue!.Title, "triage")),
+                "triage+3" => Joins(run.Issue!.Title, "triage+2"),
+                _ => Joins(run.Issue!.Title, "triage+3"),
+            })
+            .OnAsync("diagnose", async (run, over) => run.Spelling == "recover.diagnose" ? await flow!.AfterAsync(over, "triage+2", FlowInstanceState.Done, ended) : ended)
+            .On("mend", run =>
+            {
+                if (resumed && run.Spelling == "recover.mend")
+                {
+                    flow!.Engine.RequestPause("interrupt");
+                }
+
+                return ended;
+            });
+        using var sessions = flow = new OverSessions(Parse(MendingReporters(joins + 2)), runner);
+        var status = await flow.SessionAsync();
+
+        if (resumed)
+        {
+            Assert.Equal(FlowRunStatus.Paused, status);
+            Assert.Equal(["triage"], flow.VisitsRaisedBy());
+            flow.Resume();
+            status = await flow.SessionAsync();
+        }
+
+        Assert.Equal(FlowRunStatus.Done, status);
+        Assert.Equal(["triage", "triage+3", "triage+2"], flow.VisitsRaisedBy());
+        var steps = flow.Engine.Instances;
+        Assert.True(steps["think2+2"].AttemptBegan > steps["recover+3"].EndedIn);
+        Assert.All(Enumerable.Range(3, joins), at => Assert.True(steps[$"think{at}+2"].AttemptBegan > steps["recover+2"].EndedIn));
+
+        async Task<FlowStepResult> MeetsAsync(FlowStepRun run, CancellationToken over, string triaged, string title)
+        {
+            if (run.Visit > 1)
+            {
+                return ended;
+            }
+
+            // Taken after the one it names, which may have ended since.
+            await flow!.Watched.Until(snapshot => snapshot.Steps.Any(step => step.Instance == triaged && step.State is FlowInstanceState.Running or FlowInstanceState.Done)).WaitAsync(over);
+            return StoppedBy(title);
+        }
+    }
+
+    /// <summary>
+    /// The same course, its process ending at each write from the end of the parser's join to the end of the visit of its own: whatever
+    /// the records say by then, the run that takes it up reads the parser's as fixed by no visit but that one, and the step it
+    /// stopped runs again after it, once. Red where a join is read from where it ended itself (FlowCoordinator.LedSince).
+    /// </summary>
+    [Fact]
+    public async Task AJoinOfAnIssueStillTriagedAsAFixBegins_IsNotFixedByIt_WhereverACrashCutsTheRunsWrites()
+    {
+        for (var cut = 1; ; cut++)
+        {
+            OverSessions? flow = null;
+            var (left, over) = (cut, false);
+            var ended = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            var runner = new FakeRunner()
+                .OnAsync("think1", (run, _) => Task.FromResult(run.Visit > 1 ? ended : StoppedBy("a hole in the lexer")))
+                .OnAsync("think2", (run, token) => MeetsAsync(run, token, "triage", "a hole in the scanner"))
+                .OnAsync("think3", (run, token) => MeetsAsync(run, token, "triage+2", "a hole in the parser"))
+                .OnAsync("triage", async (run, token) =>
+                {
+                    switch (run.Spelling)
+                    {
+                        case "triage":
+                            return await flow!.AfterAsync(token, "triage+3", FlowInstanceState.Done, Course("fix", run.Issue!.Title));
+                        case "triage+2":
+                            return await flow!.AfterAsync(token, "recover.diagnose", FlowInstanceState.Running, Joins(run.Issue!.Title, "triage"));
+                        default:
+                            if (left > 0)
+                            {
+                                flow!.CutAt(left);
+                                left = 0;
+                            }
+
+                            return Joins(run.Issue!.Title, "triage+2");
+                    }
+                })
+                .OnAsync("diagnose", async (run, token) => run.Spelling == "recover.diagnose" ? await flow!.AfterAsync(token, "triage+2", FlowInstanceState.Done, ended) : ended);
+
+            using (flow = new OverSessions(Parse(MendingReporters(3)), runner))
+            {
+                var status = await flow.SessionAsync();
+                var wasCut = flow.Cut;
+
+                if (wasCut)
+                {
+                    flow.Resume();
+                    over = flow.Engine.Instances.Values.Any(visit => visit.Place.IsRecovery && visit.RaisedBy?.Spelling == "triage+3" && visit.State == FlowInstanceState.Done);
+                    status = await flow.SessionAsync();
+                }
+
+                var steps = flow.Engine.Instances;
+                var stands = $"cut at write {cut}: {status}, visits for [{string.Join(", ", flow.VisitsRaisedBy())}], {string.Join(", ", steps.Values.Select(step => $"{step.Spelling} {step.State}"))}";
+                Assert.True(status == FlowRunStatus.Done && flow.VisitsRaisedBy().SequenceEqual(["triage", "triage+3", "triage+2"]), stands);
+                Assert.True(steps["think3+2"].AttemptBegan > steps["recover+2"].EndedIn && !steps.ContainsKey("think3+3"), stands);
+
+                if (!wasCut || over)
+                {
+                    // Every write to the end of the visit it was given was cut at, in turn.
+                    break;
+                }
+            }
+
+            async Task<FlowStepResult> MeetsAsync(FlowStepRun run, CancellationToken token, string triaged, string title)
+            {
+                if (run.Visit > 1)
+                {
+                    return ended;
+                }
+
+                await flow!.Watched.Until(snapshot => snapshot.Steps.Any(step => step.Instance == triaged && step.State is FlowInstanceState.Running or FlowInstanceState.Done)).WaitAsync(token);
+                return StoppedBy(title);
+            }
+        }
+    }
+
+    /// <summary>
     /// The fixes that wait for one issue are taken in the order their triages ended, whenever each came to wait: a join
     /// whose fix comes to wait only once the fix it joined is done, behind a later triage's that waited before it, is taken
     /// before that one - in the session both wait in, and in one that takes the run up from its records alike.
@@ -12393,6 +12550,25 @@ public sealed class FlowPreExistingTests
         /// <param name="write">Which write of a step from here on, the first one 1; 0 for none.</param>
         /// <param name="questionsToo">Whether each write of the run's questions is counted, and may be the one, as well.</param>
         public void CutAt(int write, bool questionsToo = false) => (_writes, _cutAt, _questionsToo) = (0, write, questionsToo);
+
+        /// <summary>
+        /// Asks for a pause while <paramref name="step"/>'s runner has answered and the engine has not read the answer, so the step ends
+        /// as it answered, under the pause: a reason step at work still as a pause is taken is asked for its handoff in its place, and
+        /// runs again at the resume. Asked on the loop's own thread, as it writes <paramref name="once"/> done, for its pass goes on
+        /// to take the pause before it reads anything more. What the step answers waits for no more than that write.
+        /// </summary>
+        /// <param name="step">The step, at work as that is written.</param>
+        /// <param name="once">The step that ends done before.</param>
+        public void PausesOverTheAnswerOf(string step, string once)
+            => Watched.AsWritten = (instance, to) =>
+            {
+                if (instance == once && to == nameof(FlowInstanceState.Done))
+                {
+                    Watched.AsWritten = null;
+                    Engine.Instances[step].Runner!.Wait(TestContext.Current.CancellationToken);
+                    Engine.RequestPause("interrupt");
+                }
+            };
 
         /// <summary>The run's directory: what its records are kept in.</summary>
         public OrchestratorLayout Layout => _layout;

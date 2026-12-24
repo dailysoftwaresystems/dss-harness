@@ -10289,6 +10289,558 @@ public sealed class FlowResumeTests
     }
 
     /// <summary>
+    /// A step that depends on a check and on its handler runs once the handler has put the check right, though the run ended, over a failure
+    /// elsewhere, while the handler - raised again once the recovery had put it right - still waited for room: the session that goes on puts the
+    /// handler back and has the step wait for it again. Red where what the stop left is weighed before the handler is put back: the step stands
+    /// written off for a failure that is handled since, and its group ends done without it, which nothing says.
+    /// </summary>
+    /// <param name="resumed">Whether another engine takes the run up from its records.</param>
+    /// <param name="stopsAgain">Whether the next session ends over the same failure too, once the handler ended.</param>
+    /// <param name="cut">
+    /// Whether the process that takes the run up first ends as its records say the handler put back and the step written off still, as those of a
+    /// release that weighed the step before the handler was put back say it while the group is open: the session after draws the step.
+    /// </param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task AStepThatWaitsForAHandlerTheRunsEndLeft_RunsOnceThatHasPutTheCheckRight(bool resumed, bool stopsAgain, bool cut)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            maxReasoningAgents: 1
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: work
+                steps:
+                  - name: verify
+                    type: orient
+                  - name: heal
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                    on: {step: verify, outcome: failure}
+                    onFailure: recover
+                  - name: close
+                    type: orient
+                    dependsOn: [verify, heal]
+                  - name: closed
+                    type: orient
+                    dependsOn: [close]
+              - name: healed
+                type: orient
+              - name: long
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [healed]
+              - name: fails
+                onFailure: stop
+                steps:
+                  - name: broke
+                    type: orient
+            """);
+        var broken = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke");
+        var passed = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        Watched watched = null!;
+        FlowCoordinator engine = null!;
+        var runner = new Runner();
+        _ = runner
+            .On("verify", _ => broken)
+            .On("heal", run => run.Visit == 1 ? broken : passed)
+            .OnAsync("healed", async (_, over) =>
+            {
+                await Seen("work.heal", FlowInstanceState.Failed).WaitAsync(over);
+                return passed;
+            })
+            .OnAsync("mend", async (_, over) =>
+            {
+                await Seen("long", FlowInstanceState.Running).WaitAsync(over);
+                return passed;
+            })
+            .OnAsync("long", async (_, over) =>
+            {
+                await Seen("fails.broke", FlowInstanceState.Failed).WaitAsync(over);
+                return passed;
+            })
+            .OnAsync("broke", async (run, over) =>
+            {
+                if (run.Attempt == 1)
+                {
+                    await Seen("work.heal+2", FlowInstanceState.NotStarted).WaitAsync(over);
+                    return broken;
+                }
+
+                if (run.Attempt == 2 && stopsAgain)
+                {
+                    await Seen("work.heal+2", FlowInstanceState.Running).WaitAsync(over);
+                    return broken;
+                }
+
+                return passed;
+            });
+        watched = new Watched(runner.Starts, records);
+
+        using (records)
+        {
+            engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched);
+            Assert.Equal(FlowRunStatus.Failed, (await engine.EndsAsync(Token)).Status);
+            Assert.DoesNotContain("work.heal+2", runner.Started);
+
+            // The group that ended the run did as the pass went on, so the stop made the handler NotRun before it drew the step that depends on it.
+            Assert.Equal(
+                (FlowNotRunCause.RunEnded, FlowNotRunCause.DependencyFailed),
+                (engine.Instances["work.heal+2"].NotRunCause, engine.Instances["work.close"].NotRunCause));
+
+            if (!resumed)
+            {
+                await GoneOnAsync();
+            }
+        }
+
+        if (cut)
+        {
+            var (_, _, taken) = Records("r1", temp.Path, definition);
+
+            using (taken)
+            {
+                var ends = new CrashingRecords(taken, _ => false, picksStep: (instance, to) => instance == "work.heal+2" && to == nameof(FlowInstanceState.NotStarted));
+                watched = new Watched(runner.Starts, ends);
+                _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: watched).EndsAsync(Token);
+                Assert.True(ends.Ended, "the process ended where the test put its end");
+            }
+
+            var left = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.ToDictionary(step => step.Instance, StringComparer.Ordinal);
+            Assert.Equal((nameof(FlowInstanceState.NotStarted), nameof(FlowNotRunCause.DependencyFailed)), (left["work.heal+2"].State, left["work.close"].NotRunCause));
+        }
+
+        if (resumed)
+        {
+            for (var sessions = stopsAgain ? 2 : 1; sessions > 0; sessions--)
+            {
+                var (_, _, taken) = Records("r1", temp.Path, definition);
+
+                using (taken)
+                {
+                    watched = new Watched(runner.Starts, taken);
+                    engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: watched);
+                    Assert.Equal(sessions == 2 ? FlowRunStatus.Failed : FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+                }
+            }
+        }
+
+        Assert.Equal(
+            (FlowInstanceState.Done, FlowInstanceState.Done, FlowInstanceState.Done, FlowInstanceState.Done),
+            (engine.Instances["work"].State, engine.Instances["work.heal+2"].State, engine.Instances["work.close"].State, engine.Instances["work.closed"].State));
+
+        async Task GoneOnAsync()
+        {
+            if (stopsAgain)
+            {
+                Assert.Equal(FlowRunStatus.Failed, (await engine.EndsAsync(Token)).Status);
+            }
+
+            Assert.Equal(FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+        }
+
+        RunWait<bool> Seen(string step, FlowInstanceState state) => watched.SeenAsync(snapshot => snapshot.Steps.Any(one => one.Instance == step && one.State == state));
+    }
+
+    /// <summary>
+    /// A handler the run's end left before it started, put back by the session that goes on, decides its own handlers as any ending does: done, it
+    /// passes them by; failed, the next one mends it; and a step that depends on the last of them runs. Red where what the stop left those
+    /// handlers stands as the handler is put back: nothing draws them again, so their group never ends, or ends done without that step.
+    /// </summary>
+    /// <param name="resumed">Whether another engine takes the run up from its records.</param>
+    /// <param name="mends">Which of the chain of handlers puts it right, from 1: each before it fails.</param>
+    /// <param name="cut">Whether the process that takes the run up first ends as its records say the handler put back, and those of it as the stop left them still.</param>
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 1, false)]
+    [InlineData(true, 1, true)]
+    [InlineData(false, 2, false)]
+    [InlineData(true, 2, false)]
+    [InlineData(true, 2, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(true, 3, false)]
+    public async Task AHandlerTheRunsEndLeft_DecidesItsOwnHandlersOnceItIsPutBack(bool resumed, int mends, bool cut)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            maxReasoningAgents: 1
+            steps:
+              - name: work
+                steps:
+                  - name: verify
+                    type: orient
+                  - name: heal
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                    on: {step: verify, outcome: failure}
+                  - name: heal2
+                    type: orient
+                    on: {step: heal, outcome: failure}
+                  - name: heal3
+                    type: orient
+                    on: {step: heal2, outcome: failure}
+                  - name: close
+                    type: orient
+                    dependsOn: [heal3]
+              - name: long
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: fails
+                onFailure: stop
+                steps:
+                  - name: broke
+                    type: orient
+            """);
+        var broken = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke");
+        var passed = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        Watched watched = null!;
+        FlowCoordinator engine = null!;
+        var runner = new Runner();
+        _ = runner
+            .OnAsync("verify", async (_, over) =>
+            {
+                await Seen("long", FlowInstanceState.Running).WaitAsync(over);
+                return broken;
+            })
+            .On("heal", _ => mends == 1 ? passed : broken)
+            .On("heal2", _ => mends == 2 ? passed : broken)
+            .On("heal3", _ => passed)
+            .OnAsync("long", async (_, over) =>
+            {
+                await Seen("fails.broke", FlowInstanceState.Failed).WaitAsync(over);
+                return passed;
+            })
+            .OnAsync("broke", async (run, over) =>
+            {
+                if (run.Attempt == 1)
+                {
+                    await Seen("work.heal", FlowInstanceState.NotStarted).WaitAsync(over);
+                    return broken;
+                }
+
+                return passed;
+            });
+        watched = new Watched(runner.Starts, records);
+
+        using (records)
+        {
+            engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched);
+            Assert.Equal(FlowRunStatus.Failed, (await engine.EndsAsync(Token)).Status);
+            Assert.DoesNotContain("work.heal", runner.Started);
+            Assert.Equal(
+                (FlowNotRunCause.RunEnded, FlowNotRunCause.RunEnded, FlowNotRunCause.RunEnded, FlowNotRunCause.DependencyFailed),
+                (engine.Instances["work.heal"].NotRunCause, engine.Instances["work.heal2"].NotRunCause, engine.Instances["work.heal3"].NotRunCause, engine.Instances["work.close"].NotRunCause));
+
+            if (!resumed)
+            {
+                Assert.Equal(FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+            }
+        }
+
+        if (cut)
+        {
+            var (_, _, taken) = Records("r1", temp.Path, definition);
+
+            using (taken)
+            {
+                var ends = new CrashingRecords(taken, _ => false, picksStep: (instance, to) => instance == "work.heal" && to == nameof(FlowInstanceState.NotStarted));
+                watched = new Watched(runner.Starts, ends);
+                _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: watched).EndsAsync(Token);
+                Assert.True(ends.Ended, "the process ended where the test put its end");
+            }
+
+            var left = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.ToDictionary(step => step.Instance, StringComparer.Ordinal);
+            Assert.Equal((nameof(FlowInstanceState.NotStarted), nameof(FlowNotRunCause.RunEnded)), (left["work.heal"].State, left["work.heal2"].NotRunCause));
+        }
+
+        if (resumed)
+        {
+            var (_, _, taken) = Records("r1", temp.Path, definition);
+
+            using (taken)
+            {
+                watched = new Watched(runner.Starts, taken);
+                engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: watched);
+                Assert.Equal(FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+            }
+        }
+
+        Assert.Equal(
+            (FlowInstanceState.Done, FlowInstanceState.Done, Ends(1), Ends(2), Ends(3)),
+            (engine.Instances["work"].State, engine.Instances["work.close"].State, engine.Instances["work.heal"].State, engine.Instances["work.heal2"].State, engine.Instances["work.heal3"].State));
+
+        FlowInstanceState Ends(int handler) => handler == mends ? FlowInstanceState.Done : handler < mends ? FlowInstanceState.Failed : FlowInstanceState.Skipped;
+
+        RunWait<bool> Seen(string step, FlowInstanceState state) => watched.SeenAsync(snapshot => snapshot.Steps.Any(one => one.Instance == step && one.State == state));
+    }
+
+    /// <summary>
+    /// Records that say a handler passed by, and hold its place as the run's end left it - as a release up to 0.7.2 leaves them once it has put
+    /// back and run the handler before it - hold their group open for no session after: the one that takes them up draws the handler passed by, and
+    /// what depends on it runs. Red where that place is left standing: nothing draws the handler, and the run never ends done.
+    /// </summary>
+    [Fact]
+    public async Task AHandlerPassedByInAPlaceTheRunsEndLeft_IsDrawnPassedByAtTheTakeUp()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: work
+                steps:
+                  - name: verify
+                    type: orient
+                  - name: heal
+                    type: orient
+                    on: {step: verify, outcome: failure}
+                  - name: heal2
+                    type: orient
+                    on: {step: heal, outcome: failure}
+                  - name: heal3
+                    type: orient
+                    on: {step: heal2, outcome: failure}
+                  - name: close
+                    type: orient
+                    dependsOn: [heal3]
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new Runner();
+        _ = runner.On("verify", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke"));
+
+        using (records)
+        {
+            var ends = new CrashingRecords(records, _ => false, picksStep: (instance, to) => instance == "work.close" && to == nameof(FlowInstanceState.Running));
+            _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: ends).EndsAsync(Token);
+            Assert.True(ends.Ended, "the process ended where the test put its end");
+        }
+
+        var store = harness.OrchestrationStore;
+        var flow = store.ReadFlow(layout)!;
+        var ids = store.ReadSpeltFlow(layout)!.Steps.Select(step => step.Instance).Zip(flow.Steps).ToDictionary(step => step.First, step => step.Second, StringComparer.Ordinal);
+        Assert.Equal((nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Skipped)), (ids["work.heal"].State, ids["work.heal2"].State));
+        Assert.Equal(["passed"], ids["work.heal"].Handlers!.Select(handler => handler.State));
+        var left = new[] { ids["work.heal2"].Instance, ids["work.heal3"].Instance };
+        FlowStepRecord LeftByTheStop(FlowStepRecord step) => !left.Contains(step.Instance) ? step
+            : step with { State = nameof(FlowInstanceState.NotRun), SkippedBecause = null, NotRunCause = nameof(FlowNotRunCause.RunEnded), NotRunBecause = "the run ended before it" };
+
+        foreach (var (file, own) in OwnRecords(harness, layout).ToList())
+        {
+            store.WriteStepRecord(file, LeftByTheStop(own));
+        }
+
+        store.WriteFlow(layout, flow with { Steps = [.. flow.Steps.Select(LeftByTheStop)] });
+        var (_, _, taken) = Records("r1", temp.Path, definition);
+
+        using (taken)
+        {
+            var engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: taken);
+            Assert.Equal((FlowNotRunCause.RunEnded, FlowNotRunCause.RunEnded), (engine.Instances["work.heal2"].NotRunCause, engine.Instances["work.heal3"].NotRunCause));
+            Assert.Equal(FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+            Assert.Equal(
+                (FlowInstanceState.Skipped, FlowInstanceState.Skipped, FlowInstanceState.Done),
+                (engine.Instances["work.heal2"].State, engine.Instances["work.heal3"].State, engine.Instances["work.close"].State));
+        }
+    }
+
+    /// <summary>
+    /// No group ends done, nor does the run, over a step written off for a dependency that blocks it no more, whatever left it so: it is drawn
+    /// again as its group would end - or as the run would, before the always steps - with each written off behind it. The step is written off here
+    /// by hand, for what put its dependency right takes it back itself wherever the engine is known to; red where the end asks nothing.
+    /// </summary>
+    /// <param name="around">What the steps are in: how its declaration goes on, a line each; empty for the run itself.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("name: work")]
+    [InlineData("name: work\nrepeat: {until: 'first.ok ?? false', maxIterations: 1}")]
+    [InlineData("name: work\nforEach: 'list.items'\ndependsOn: [list]")]
+    public async Task AStepWrittenOffForWhatBlocksItNoMore_IsDrawnAgainBeforeWhatItIsInEnds(string around)
+    {
+        const string Steps = """
+            - name: first
+              type: orient
+            - name: close
+              type: reason
+              prompt: work.md
+              outputs: work.json
+              dependsOn: [first]
+            - name: closed
+              type: orient
+              dependsOn: [close]
+            """;
+        const string Beside = """
+            - name: list
+              type: orient
+            - name: long
+              type: reason
+              prompt: work.md
+              outputs: work.json
+            - name: beside
+              type: orient
+            - name: last
+              type: orient
+              always: true
+            """;
+        static string Under(string text, int by) => string.Join('\n', text.Split('\n').Select(line => new string(' ', by) + line));
+        var inside = around.Length == 0 ? Under(Steps, 2) : $"  - {Under(around, 4).TrimStart()}\n    steps:\n{Under(Steps, 6)}";
+        var definition = Parse($"name: flow\nmaxReasoningAgents: 1\nsteps:\n{inside}\n{Under(Beside, 2)}\n");
+        using var temp = new TempDirectory();
+        var passed = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var (_, _, records) = Records("r1", temp.Path, definition);
+        Watched watched = null!;
+        FlowCoordinator engine = null!;
+        FlowInstance? writtenOff = null;
+        var runner = new Runner();
+        _ = runner
+            .On("list", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray(new JsonObject { ["name"] = "one" }) }))
+            .On("close", _ => passed)
+            .On("closed", _ => passed)
+            .On("last", _ => passed)
+            .OnAsync("first", async (_, over) =>
+            {
+                await watched.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "long" && step.State == FlowInstanceState.Running)).WaitAsync(over);
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = true });
+            })
+            .OnAsync("beside", async (_, over) =>
+            {
+                // Its end begins the pass the step is written off at.
+                await watched.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance.EndsWith("close", StringComparison.Ordinal) && step.State == FlowInstanceState.NotStarted)).WaitAsync(over);
+                return passed;
+            })
+            .OnAsync("long", async (_, over) =>
+            {
+                // It holds the one place of an agent until both stand written off, the second by the schedule, over the first.
+                await watched.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance.EndsWith("closed", StringComparison.Ordinal) && step.State == FlowInstanceState.NotRun)).WaitAsync(over);
+                return passed;
+            });
+        watched = new Watched(runner.Starts, records);
+
+        using (records)
+        {
+            engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched, scheduled: (turn, _) =>
+            {
+                if (turn.Kind is FlowTurnKind.Pass && writtenOff is null && engine.Instances.Values.FirstOrDefault(step => step is { Step.Name: "close", State: FlowInstanceState.NotStarted }) is { } waits)
+                {
+                    writtenOff = waits;
+                    (waits.State, waits.NotRunCause, waits.NotRunBecause) = (FlowInstanceState.NotRun, FlowNotRunCause.DependencyFailed, "a step it depends on failed");
+                }
+            });
+            Assert.Equal(FlowRunStatus.Done, (await engine.EndsAsync(Token)).Status);
+        }
+
+        Assert.NotNull(writtenOff);
+        Assert.All(engine.Instances.Values, step => Assert.Equal((step.Spelling, FlowInstanceState.Done), (step.Spelling, step.State)));
+        Assert.Equal(["close", "closed", "last"], runner.Started.Select(step => step.Split('.')[^1]).SkipWhile(step => step != "close"));
+    }
+
+    /// <summary>
+    /// The same where what the run's end left is a second attempt of the handler: a process that ended while the handler ran, and as a failure
+    /// elsewhere was still to be decided, leaves the next session to end the run over that before the handler runs again. The one after
+    /// has the step wait for it, and runs it. Red as where the handler was raised again.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatWaitsForAHandlersSecondAttemptTheRunsEndLeft_RunsOnceThatHasPutTheCheckRight()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: work
+                steps:
+                  - name: verify
+                    type: orient
+                  - name: heal
+                    type: orient
+                    on: {step: verify, outcome: failure}
+                  - name: close
+                    type: orient
+                    dependsOn: [verify, heal]
+              - name: fails
+                onFailure: stop
+                steps:
+                  - name: broke
+                    type: orient
+            """);
+        var broken = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke");
+        var passed = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        Watched watched = null!;
+        var runner = new Runner();
+        _ = runner
+            .On("verify", _ => broken)
+            .OnAsync("heal", async (run, over) =>
+            {
+                if (run.Attempt == 1)
+                {
+                    await Seen("fails.broke", FlowInstanceState.Failed).WaitAsync(over);
+                }
+
+                return passed;
+            })
+            .OnAsync("broke", async (run, over) =>
+            {
+                if (run.Attempt == 1)
+                {
+                    await Seen("work.heal", FlowInstanceState.Running).WaitAsync(over);
+                    return broken;
+                }
+
+                return passed;
+            });
+        var cut = new CrashingRecords(records, _ => false, picksStep: (instance, to) => instance == "fails.broke" && to == nameof(FlowInstanceState.Failed));
+        watched = new Watched(runner.Starts, cut);
+
+        using (records)
+        {
+            _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched).EndsAsync(Token);
+            Assert.True(cut.Ended, "the process ended where the test put its end");
+        }
+
+        FlowCoordinator engine = null!;
+
+        foreach (var ends in new[] { FlowRunStatus.Failed, FlowRunStatus.Done })
+        {
+            var (_, _, taken) = Records("r1", temp.Path, definition);
+
+            using (taken)
+            {
+                engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: taken);
+                Assert.Equal(ends, (await engine.EndsAsync(Token)).Status);
+                Assert.Equal(ends == FlowRunStatus.Failed ? 1 : 2, runner.Started.Count(started => started == "work.heal"));
+
+                if (ends == FlowRunStatus.Failed)
+                {
+                    Assert.Equal(
+                        (FlowNotRunCause.RunEnded, FlowNotRunCause.DependencyFailed),
+                        (engine.Instances["work.heal"].NotRunCause, engine.Instances["work.close"].NotRunCause));
+                }
+            }
+        }
+
+        Assert.Equal(
+            (FlowInstanceState.Done, FlowInstanceState.Done, FlowInstanceState.Done),
+            (engine.Instances["work"].State, engine.Instances["work.heal"].State, engine.Instances["work.close"].State));
+
+        RunWait<bool> Seen(string step, FlowInstanceState state) => watched.SeenAsync(snapshot => snapshot.Steps.Any(one => one.Instance == step && one.State == state));
+    }
+
+    /// <summary>
     /// A person's <c>fail</c> at one member's handler bound and another member's failure, both taken by their group, the
     /// other member declared first so its failure decides the group's code: the group ends with the question that ended the
     /// one still - whether the answer came before the other's failure or after it, and where a crash came before the group

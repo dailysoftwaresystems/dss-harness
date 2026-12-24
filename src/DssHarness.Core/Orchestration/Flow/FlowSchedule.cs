@@ -426,6 +426,7 @@ public sealed partial class FlowCoordinator
             }
 
             Work(at, name);
+            KeepWrittenOff(at, name);
 
             if (scope.LoopOf is { Step.Repeat.DecideAfter: not null } deciding)
             {
@@ -738,6 +739,27 @@ public sealed partial class FlowCoordinator
             if (at.AtWork.Count == 0)
             {
                 GroupsOverIn(scope);
+            }
+        }
+
+        /// <summary>
+        /// The steps <paramref name="scope"/> holds NotRun for a failed dependency (<see cref="FlowNotRunCause.DependencyFailed"/>), as declared: kept as each
+        /// turns, so what an end asks of them (<see cref="DrawsAgainWhatNothingBlocks"/>) costs what is written off there, never every step of the scope.
+        /// </summary>
+        /// <param name="scope">A scope of the run.</param>
+        public IEnumerable<FlowInstance> WrittenOff(Scope scope)
+            => scope.Number is { } number && _scopes[number] is { WrittenOff.Count: > 0 } at
+                ? Core.Work.Each(at.WrittenOff).Select(step => scope.Members[at.Wiring.Steps[step].Name])
+                : [];
+
+        /// <summary>Reads anew whether the scope holds <paramref name="name"/> written off for a failed dependency (<see cref="WrittenOff"/>): no handler's place-holder, which goes with its source.</summary>
+        private static void KeepWrittenOff(Standing at, string name)
+        {
+            if (at.Wiring.At.TryGetValue(name, out var step))
+            {
+                _ = at.Scope.Members.GetValueOrDefault(name) is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.DependencyFailed, Step.On: null }
+                    ? at.WrittenOff.Add(step)
+                    : at.WrittenOff.Remove(step);
             }
         }
 
@@ -1057,6 +1079,9 @@ public sealed partial class FlowCoordinator
 
             /// <summary>Each step the schedule draws (<see cref="Wiring.Scheduled"/>) that this visit of the scope has not drawn, by where it stands as declared.</summary>
             public SortedSet<int> Undrawn { get; } = [];
+
+            /// <summary>Each step the scope holds written off for a failed dependency (<see cref="FlowSchedule.WrittenOff"/>), by where it stands as declared.</summary>
+            public SortedSet<int> WrittenOff { get; } = [];
 
             /// <summary>How many of <see cref="Undrawn"/> run after the group's ending (<see cref="RunsAfterItsGroup"/>): what a scope whose group's visit ended may still draw.</summary>
             public int UndrawnAfterTheGroup { get; set; }

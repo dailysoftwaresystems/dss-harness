@@ -2886,6 +2886,12 @@ public sealed class FlowStatusTests
             "left      at least 0 step instances, at most 0 step instances (nothing more can come)",
             MostOf(definition, [think, sent, joins, .. Fix(nameof(FlowInstanceState.Done), began: 6)]));
 
+        // One that joined that one before the fix began, which itself joined the fix only once it had: neither was read by it, so
+        // two visits of its own for each.
+        Assert.Equal(
+            "left      at least 0 step instances, at most 8 step instances (the engine's bounds)",
+            MostOf(definition, [think, sent, joins with { EndedIn = 8 }, Triage("triage+3", nameof(FlowInstanceState.Done), """{"course":"join","joins":"triage+2"}"""), .. Fix(nameof(FlowInstanceState.Done), began: 6)]));
+
         // A repeat of one whose triage failed is triaged on its own, 1, and may be sent to fix, 4.
         Assert.Equal(
             "left      at least 0 step instances, at most 5 step instances (the engine's bounds)",

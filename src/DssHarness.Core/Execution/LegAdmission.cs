@@ -588,6 +588,10 @@ public sealed class LegAdmission(
         // The machine's record as the last look began to read it (MachineDispatchQueue.ChangedAt).
         var lookedOf = default(DateTime);
 
+        // Whether the look before the last began on the same date: one changed since that look would carry another. A date read
+        // once may still be given to a change made after it, within the tick of the file system's clock it was given in.
+        var dateStands = false;
+
         // Whether it has waited for a slot, which under a process slot is all it ever waits for.
         var waited = false;
 
@@ -636,7 +640,9 @@ public sealed class LegAdmission(
             {
                 // Looked at every time round, the memory's wait included: a leg whose place went - its record removed
                 // by hand - is back in line, and waits its turn again rather than starting on a slot it no longer holds.
+                var datedBefore = lookedOf;
                 lookedOf = _slots.ChangedAt(request.Class);
+                dateStands = lookedOf == datedBefore;
                 var standing = _slots.Look(place);
                 var lookedAt = _clock.GetTimestamp();
 
@@ -1260,7 +1266,8 @@ public sealed class LegAdmission(
         Task PauseAsync() => _wait(ToNextLook(own: false), cancellationToken);
 
         // As PauseAsync, in line for a slot: cut short once the machine's record changes, so a slot given back is taken then
-        // and never only as the poll ends. What changed while the last look was made is seen as a change too.
+        // and never only as the poll ends. What changed while the last look was made is seen as a change too, and so is what
+        // changed after it under the date it began on: it looks again at the first piece until two looks have read one date.
         async Task PauseInLineAsync(bool own)
         {
             var left = ToNextLook(own);
@@ -1272,7 +1279,7 @@ public sealed class LegAdmission(
                 await _wait(piece, cancellationToken).ConfigureAwait(false);
                 left -= piece;
             }
-            while (left > TimeSpan.Zero && _slots.ChangedAt(request.Class) == lookedOf);
+            while (left > TimeSpan.Zero && dateStands && _slots.ChangedAt(request.Class) == lookedOf);
         }
 
         // What is left of the time the leg may wait: all of it but what it spent behind its own command's legs alone.

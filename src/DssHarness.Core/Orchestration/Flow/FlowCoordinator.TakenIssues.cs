@@ -290,7 +290,7 @@ public sealed partial class FlowCoordinator
                 }
 
                 // A key is 1 at the least: 0 says no done visit was met after.
-                return latest > 0 && (joined is null || GoesWith(latest, joined.EndedIn));
+                return latest > 0 && GoesWith(latest, run.LedSince(joined));
             }
         }
     }

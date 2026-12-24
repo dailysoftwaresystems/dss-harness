@@ -3708,7 +3708,9 @@ public sealed partial class FlowCoordinator
 
                 // Nothing runs, so every agent that holds a seat is idle: one gives it up where what is to go on first waits for it.
                 // And fixes that wait for one another, round, are let go by nothing: the step that closes the circle fails.
-                if (LetASeatGo() || CutTheCircles() || TryEnterAlwaysPhase())
+                // Nor is the run at its end while a step of its own top stands written off for what blocks it no more: it is drawn again,
+                // before the always steps, as a group's are before the group ends.
+                if (LetASeatGo() || CutTheCircles() || DrawsAgainWhatNothingBlocks(_top) || TryEnterAlwaysPhase())
                 {
                     continue;
                 }
@@ -4381,10 +4383,7 @@ public sealed partial class FlowCoordinator
         // visit the redirect draws decides those handlers by its own ending, as the session that left it does. A record an
         // earlier release wrote says them passed there, as that release's giving up did, and is read as left all the same
         // (LeftByARedirectAround): it draws none into the scope the redirect left.
-        foreach (var source in Core.Work.Each(_kept.PassingBy).Where(instance => FlowInstance.StandsAsAnEnding(instance.State)
-                && instance.Handlers.Any(held => held.State == "passed")
-                && !EndedForAnUpdateAround(instance)
-                && !LeftByARedirectAround(instance)).ToList())
+        foreach (var source in Core.Work.Each(_kept.PassingBy).Where(DrawsWhatItPassedBy).ToList())
         {
             DrawWhatItPassedBy(source, $"not raised: the ending of '{source.Step.Name}' passed it by");
         }
@@ -11491,7 +11490,9 @@ public sealed partial class FlowCoordinator
     /// - it runs again, or was itself drawn afresh. Each is drawn again by the schedule, as it would have been had the
     /// run not ended, under the same id: what it waits on, its <c>when</c>, its group. One its group's failure or a
     /// failure that still stands blocks stays NotRun, and so does a handler's place-holder whose source is not drawn
-    /// again; one whose source is, goes with it, for the source's ending decides it, as does one whose source, ended, owes it its raise. A handler's visit a raise made, which
+    /// again; one whose source is, goes with it, for the source's ending decides it - and so does one whose source goes on, put back here
+    /// a handler itself among them (<see cref="LeftByTheStop"/>), and one whose source, ended, owes it its raise or says it passed by, each with its own
+    /// handlers down the chain. A handler's visit a raise made, which
     /// the stop left NotRun before it started, is put back in its place where the ending it was raised for still waits on
     /// it (<see cref="EndingHandledBy"/>) - the schedule never draws a handler, so the redraw does not reach it, and the
     /// ending names that visit (<see cref="EndingOf"/>): not started again, under the same id, raised by the same ending,
@@ -11506,35 +11507,91 @@ public sealed partial class FlowCoordinator
     /// </summary>
     private void RedrawWhatTheStopLeft()
     {
-        // One walk, linear in what the end of a run and failed dependencies left NotRun (FlowRunKept.LeftAtRest; Core.Work
-        // counts it), never in every instance the run made: each step the stop left is looked at once and taken back
-        // where the session draws it again now; one a failed dependency still blocks waits on that dependency, by its scope
-        // and the name it is held under there, and is looked at again once that one is taken back - never by a scan of the
-        // run a round, however long a chain of steps a failed dependency left NotRun runs. Who handles a step's ending is
-        // read once a scope, and what is taken back leaves the run's instances in one pass at the walk's end.
-        var blocked = new Dictionary<(Scope Scope, string Name), List<FlowInstance>>();
-        var ready = new Queue<FlowInstance>();
-        var gone = new HashSet<FlowInstance>();
+        // What was raised and never started is put back first: a step that depends on a handler among them waits for it again, and is
+        // weighed so below - weighed before, it would stand blocked by a handler that runs in this very session, and nothing takes it up later.
+        var sentBack = Core.Work.Each(_redirects).Select(redirect => redirect.SentBack).OfType<FlowInstance>().ToHashSet();
 
-        foreach (var instance in Core.Work.Each(_kept.LeftAtRest.ToList()))
+        foreach (var raised in Core.Work.Each(_kept.LeftAtRest).Where(instance => instance is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.RunEnded }
+                && (instance.OwedToTheNextSession
+                    || (instance.RaisedBy is { } by && (instance.Step.On is not null ? EndingHandledBy(instance) is not null : instance.Step.RaisedBySendBack && sentBack.Contains(by))))).ToList())
         {
-            Consider(instance);
+            UndoTheEnding(raised, anew: false);
+            raised.State = FlowInstanceState.NotStarted;
+            Record(FlowChangeKind.Step, raised, from: FlowInstanceState.NotRun, to: FlowInstanceState.NotStarted, attempt: raised.Attempt, detail: raised.Step.Raised is not null
+                ? "put back as it was raised: the run ended before it started"
+                : raised.Step.RaisedBySendBack
+                ? $"put back for '{raised.RaisedBy!.Spelling}', which runs again once it has ended: the run ended before it started"
+                : $"put back for the ending of '{raised.RaisedBy!.Spelling}', which waits on it: the run ended before it started");
         }
+
+        var ready = new Queue<FlowInstance>();
 
         foreach (var source in Core.Work.Each(_kept.Owing.ToList()))
         {
             // The place-holders of the handlers a step owes again, its group put in progress where it stood (OweItsEndingAgain):
             // its ending raises each or passes it by, and finds none in its place.
-            if (source is { DeclaredScope: { } scope })
+            TakeBackOf(source, OwedBy(source));
+        }
+
+        foreach (var source in Core.Work.Each(_kept.PassingBy).Where(DrawsWhatItPassedBy).ToList())
+        {
+            // Those of the handlers a step's record says it passed by, which a session before left as the run's end had them: they are drawn
+            // passed by once this start has made what the run owes, and until then hold their group open for ever.
+            TakeBackOf(source, source.Handlers.Where(held => held.State == "passed").Select(held => held.Handler));
+        }
+
+        _ = TakeBackWhatNothingBlocks([.. _kept.LeftAtRest], ready);
+
+        void TakeBackOf(FlowInstance source, IEnumerable<string> handlers)
+        {
+            if (source.DeclaredScope is not { } scope)
             {
-                foreach (var name in OwedBy(source))
+                return;
+            }
+
+            foreach (var name in handlers)
+            {
+                if (scope.Members.GetValueOrDefault(name) is { } left && IsPlaceHolder(left))
                 {
-                    if (scope.Members.GetValueOrDefault(name) is { State: FlowInstanceState.NotRun, RaisedBy: null, RaisedByRecord: null } left)
-                    {
-                        ready.Enqueue(left);
-                    }
+                    ready.Enqueue(left);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Has what the end of a group, or of the run, would leave written off for nothing drawn again: each step of <paramref name="scopes"/> NotRun for a failed
+    /// dependency (<see cref="FlowNotRunCause.DependencyFailed"/>) that blocks it no more. Whatever put that dependency right is to have taken the step
+    /// back itself (<see cref="RedrawWhatTheStopLeft"/>); asked here all the same, by the same owner, before a group ends done
+    /// (<see cref="EndGroup"/>, <see cref="Iterate"/>) and before the run comes to its end, so that no place that does not leaves work undone that nothing
+    /// says. It reads what is written off in those scopes alone (<see cref="FlowSchedule.WrittenOff"/>). Whether any was drawn again: the group stands open
+    /// over it, and the run goes on.
+    /// </summary>
+    /// <param name="scopes">The scopes whose work is over.</param>
+    private bool DrawsAgainWhatNothingBlocks(params IEnumerable<Scope> scopes)
+        => scopes.SelectMany(_schedule.WrittenOff).ToList() is { Count: > 0 } left && TakeBackWhatNothingBlocks(left, new());
+
+    /// <summary>
+    /// Takes back each step of <paramref name="left"/> that nothing blocks any more, and each of <paramref name="ready"/>, with what the first
+    /// of them free among <paramref name="left"/>, for the schedule to draw again (<see cref="Redraw"/>): the one owner of taking such steps up again, for what a stop left
+    /// (<see cref="RedrawWhatTheStopLeft"/>) and for what an end would leave (<see cref="DrawsAgainWhatNothingBlocks"/>). Whether any was.
+    /// </summary>
+    /// <param name="left">Steps left NotRun, each looked at (<see cref="LeftByTheStop"/>).</param>
+    /// <param name="ready">Steps to take back whatever blocks them.</param>
+    private bool TakeBackWhatNothingBlocks(IReadOnlyList<FlowInstance> left, Queue<FlowInstance> ready)
+    {
+        // One walk, linear in what the end of a run and failed dependencies left NotRun (FlowRunKept.LeftAtRest; Core.Work
+        // counts it), never in every instance the run made: each step it is handed is looked at once and taken back
+        // where the session draws it again now; one a failed dependency still blocks waits on that dependency, by its scope
+        // and the name it is held under there, and is looked at again once that one is taken back - never by a scan of the
+        // run a round, however long a chain of steps a failed dependency left NotRun runs. Who handles a step's ending is
+        // read once a scope, and what is taken back leaves the run's instances in one pass at the walk's end.
+        var blocked = new Dictionary<(Scope Scope, string Name), List<FlowInstance>>();
+        var gone = new HashSet<FlowInstance>();
+
+        foreach (var instance in Core.Work.Each(left))
+        {
+            Consider(instance);
         }
 
         while (ready.TryDequeue(out var next))
@@ -11615,20 +11672,7 @@ public sealed partial class FlowCoordinator
             }
         }
 
-        var sentBack = Core.Work.Each(_redirects).Select(redirect => redirect.SentBack).OfType<FlowInstance>().ToHashSet();
-
-        foreach (var raised in Core.Work.Each(_kept.LeftAtRest).Where(instance => instance is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.RunEnded }
-                && (instance.OwedToTheNextSession
-                    || (instance.RaisedBy is { } by && (instance.Step.On is not null ? EndingHandledBy(instance) is not null : instance.Step.RaisedBySendBack && sentBack.Contains(by))))).ToList())
-        {
-            UndoTheEnding(raised, anew: false);
-            raised.State = FlowInstanceState.NotStarted;
-            Record(FlowChangeKind.Step, raised, from: FlowInstanceState.NotRun, to: FlowInstanceState.NotStarted, attempt: raised.Attempt, detail: raised.Step.Raised is not null
-                ? "put back as it was raised: the run ended before it started"
-                : raised.Step.RaisedBySendBack
-                ? $"put back for '{raised.RaisedBy!.Spelling}', which runs again once it has ended: the run ended before it started"
-                : $"put back for the ending of '{raised.RaisedBy!.Spelling}', which waits on it: the run ended before it started");
-        }
+        return gone.Count > 0;
 
         // A step the stop left is taken back where nothing blocks it, and waits on the one dependency that still does.
         void Consider(FlowInstance instance)
@@ -11689,8 +11733,8 @@ public sealed partial class FlowCoordinator
         IEnumerable<FlowInstance> FollowersOf(FlowInstance source)
             => [.. handlers[source.HeldAs]
                 .Select(declaration => scope.Members.GetValueOrDefault(declaration.Name))
-                .Where(follower => follower is { State: FlowInstanceState.NotRun, RaisedBy: null, RaisedByRecord: null })
-                .Select(follower => follower!)];
+                .OfType<FlowInstance>()
+                .Where(IsPlaceHolder)];
 
         var takenBack = Core.Walks.Walk.Visit(DrawnWith(notRun), instance => instance.Id, FollowersOf).ToList();
 
@@ -11729,8 +11773,8 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// The scope of <paramref name="instance"/> where it is a step a failure's <c>stop</c> left NotRun that the session
     /// going on considers afresh (<see cref="RedrawWhatTheStopLeft"/>); null for every other step: its scope still holds it
-    /// under its name, in a scope that draws (<see cref="ScopeDraws"/>) - a handler's place-holder goes with its source,
-    /// never alone, and a raised step is put back as it was, for the schedule draws none - whose group starts more (<see cref="StartsNothingMore"/>) - and the run ended before it, or a failed dependency blocked it. Where a failed dependency blocks it
+    /// under its name, in a scope that draws (<see cref="ScopeDraws"/>) - a handler's place-holder goes with its source, and by itself only
+    /// where that source goes on, its ending still to decide it, whatever took its group's failure; a raised step is put back as it was, for the schedule draws none - whose group starts more (<see cref="StartsNothingMore"/>) - and the run ended before it, or a failed dependency blocked it. Where a failed dependency blocks it
     /// still, <paramref name="blocking"/> names that dependency by the name its scope holds it under, and it is drawn again
     /// only once that one no longer blocks it; null where it is drawn again now. A step of a work-item place is held under
     /// the name the place holds it by, and waits on what the add step waits on (<see cref="WiredBy"/>).
@@ -11740,6 +11784,17 @@ public sealed partial class FlowCoordinator
     private Scope? LeftByTheStop(FlowInstance instance, out string? blocking)
     {
         blocking = null;
+
+        if (IsPlaceHolder(instance))
+        {
+            return instance is { DeclaredScope: { } declared, Step.On: { } on }
+                && ScopeDraws(declared)
+                && NameHeldBy(instance) is not null
+                && declared.Members.GetValueOrDefault(on.Step) is { } source
+                && !FlowInstance.HasEnded(source.State)
+                    ? declared
+                    : null;
+        }
 
         if (instance is not { State: FlowInstanceState.NotRun, DeclaredScope: { } scope, Step: { On: null, Raised: null } }
             || !ScopeDraws(scope)
@@ -11761,6 +11816,14 @@ public sealed partial class FlowCoordinator
 
         return scope;
     }
+
+    /// <summary>
+    /// Whether <paramref name="instance"/> is the place-holder a source that never ran left a handler (<see cref="HandlersFollow"/>):
+    /// NotRun, and raised by nothing. The one test of it.
+    /// </summary>
+    /// <param name="instance">A step of the run.</param>
+    private static bool IsPlaceHolder(FlowInstance instance)
+        => instance is { State: FlowInstanceState.NotRun, Step.On: not null, RaisedBy: null, RaisedByRecord: null };
 
     /// <summary>
     /// The instances the drawing that drew <paramref name="instance"/> made: for a step of a work-item place, every step
@@ -13894,6 +13957,11 @@ public sealed partial class FlowCoordinator
                 return false;
             }
 
+            if (DrawsAgainWhatNothingBlocks(body))
+            {
+                return true;
+            }
+
             Gather(instance);
             End(instance, FlowInstanceState.Done, null, null);
             return true;
@@ -13951,6 +14019,11 @@ public sealed partial class FlowCoordinator
             GoOnPast(instance);
             decision = DecisionOf(instance, last);
             changed = true;
+        }
+
+        if (DrawsAgainWhatNothingBlocks(last))
+        {
+            return true;
         }
 
         var decided = decision is not null;
@@ -15124,6 +15197,12 @@ public sealed partial class FlowCoordinator
             // which opens none (FlowInstance.OpensItemsIn), never ends here by itself.
             if (instance.Children.Count > 0 && instance.Children.All(ScopeEnded))
             {
+                if (DrawsAgainWhatNothingBlocks(instance.Children))
+                {
+                    changed = Turned(FlowTurnKind.GroupTurned, instance);
+                    return changed;
+                }
+
                 var ending = instance.Children.Where(child => child.GroupInstance is { State: FlowInstanceState.Running }).ToList();
 
                 // A used workflow's outputs are read onto each item before anything of the group ends: one that
@@ -15168,6 +15247,12 @@ public sealed partial class FlowCoordinator
 
         if ((instance.OwnScope ?? IterationScopeOf(instance)) is { } block && ScopeEnded(block))
         {
+            if (DrawsAgainWhatNothingBlocks(block))
+            {
+                changed = Turned(FlowTurnKind.GroupTurned, instance);
+                return changed;
+            }
+
             Gather(instance);
 
             if (UseOutputs(instance, block) is { } unread)
@@ -17669,7 +17754,7 @@ public sealed partial class FlowCoordinator
         {
             if (FixSourceOf(triage) is ({ } source, var joined))
             {
-                var from = joined is null ? long.MinValue : joined.EndedIn;
+                var from = LedSince(joined);
                 least[source] = least.TryGetValue(source, out var had) ? Math.Min(had, from) : from;
             }
         }
@@ -18013,7 +18098,7 @@ public sealed partial class FlowCoordinator
         }
 
         var (fate, root) = entry.State == JoinedState ? JoiningOf(triage) : (Joining.Own, null);
-        var (source, from) = root is null ? (triage, long.MinValue) : (root, triage.EndedIn);
+        var (source, from) = root is null ? (triage, LedSince(null)) : (root, LedSince(triage));
 
         if (fate == Joining.FixedWith || state == "fixed")
         {
@@ -18137,7 +18222,9 @@ public sealed partial class FlowCoordinator
             return (Joining.Waits, root);
         }
 
-        if (GoesWith(standing.DoneLatest, joined.EndedIn))
+        var since = LedSince(joined);
+
+        if (GoesWith(standing.DoneLatest, since))
         {
             return (Joining.FixedWith, root);
         }
@@ -18147,7 +18234,7 @@ public sealed partial class FlowCoordinator
             return (Joining.Due, root);
         }
 
-        return (GoesWith(standing.AtWorkEarliest, joined.EndedIn) ? Joining.With : Joining.After, root);
+        return (GoesWith(standing.AtWorkEarliest, since) ? Joining.With : Joining.After, root);
     }
 
     /// <summary>Where a triage's issue stands, as a join to it reads it (<see cref="FateOf"/>).</summary>
@@ -18402,12 +18489,23 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Whether <paramref name="joined"/> goes with <paramref name="visit"/>, a visit of the fix it joined: the visit's
-    /// diagnosis - the first attempt of any step of it to begin, whatever a step tried again or a resume read since - began after the join ended, in the run's own order, or has
+    /// diagnosis - the first attempt of any step of it to begin, whatever a step tried again or a resume read since - began after the join came to lead to that fix
+    /// (<see cref="LedSince"/>), in the run's own order, or has
     /// not begun; a join that came while it was diagnosing waits for it to end (<see cref="Joining.After"/>). One look at
     /// the visit's marks (<see cref="VisitMarks.Began"/>, <see cref="MarksRead"/>), never a walk of its steps.
     /// </summary>
     private bool IsWith(FlowInstance joined, FlowInstance visit)
-        => GoesWith(WithKey(visit), joined.EndedIn);
+        => GoesWith(WithKey(visit), LedSince(joined));
+
+    /// <summary>
+    /// Where in the run's own order <paramref name="joined"/> came to lead to the fix it goes with: where it ended, or, where what it
+    /// joined joined another in its turn, where the last of those ended (<see cref="NamedChains.LedFrom"/>) - till then the
+    /// issue it joined was being triaged, and a visit of that fix that had begun was told nothing of it. Before every visit
+    /// for null, no join gone by. The one owner of what every reader of a join's visits asks (<see cref="GoesWith"/>), of the records alone.
+    /// </summary>
+    /// <param name="joined">A triage that ended done joining another's issue; null for none.</param>
+    private long LedSince(FlowInstance? joined)
+        => joined is null ? long.MinValue : JoinedTo(joined) is { } named ? Math.Max(joined.EndedIn, Chains.LedFrom(named)) : joined.EndedIn;
 
     /// <summary>
     /// What a join is read against of <paramref name="visit"/>, a visit of a fix (<see cref="IsWith"/>): where its diagnosis
@@ -18419,7 +18517,7 @@ public sealed partial class FlowCoordinator
         => (MarksRead(visit)?.Began ?? 0) is var began && began == 0 ? long.MaxValue : began;
 
     /// <summary>
-    /// Whether a join that ended at <paramref name="from"/> (<see cref="FlowInstance.EndedIn"/>, the run's own order) goes
+    /// Whether a join that came to lead to a fix at <paramref name="from"/> (<see cref="LedSince"/>, the run's own order) goes
     /// with a visit whose key is <paramref name="key"/> (<see cref="WithKey"/>): the visit's diagnosis began after the join
     /// ended, or has not begun; <see cref="long.MinValue"/> for no join gone by, which goes with every visit. The one rule of
     /// it, which <see cref="IsWith"/> reads of a visit, a join of the greatest or least key of a fix's visits, what the fix of
@@ -18452,7 +18550,7 @@ public sealed partial class FlowCoordinator
     /// <param name="source">The triage that sent its issue to fix.</param>
     /// <param name="key">The key of a visit of that fix (<see cref="WithKey"/>).</param>
     private List<FlowInstance> JoinedWithKey(FlowInstance source, long key)
-        => [.. NamingAmong(NamedAround([source])).Where(joined => StandsJoined(joined) && ReferenceEquals(RootOf(joined), source) && GoesWith(key, joined.EndedIn))];
+        => [.. NamingAmong(NamedAround([source])).Where(joined => StandsJoined(joined) && ReferenceEquals(RootOf(joined), source) && GoesWith(key, LedSince(joined)))];
 
     /// <summary>
     /// Every visit of the recovery that fixes the issue <paramref name="triage"/> holds: those it raised; for one joined
@@ -19498,10 +19596,8 @@ public sealed partial class FlowCoordinator
                     // A member that wrote no onFailure hands its failure to its group: nothing more of the group starts,
                     // its members in flight run to their end, and the group ends failed with that member's code - the
                     // first in declaration order where several did so. The member's record says its group took it,
-                    // which a resume reads to fail the group again where it is still open - and it is written last: once it
-                    // says so, the records say all the failure took, and a process that ended before has it decided again.
-                    FailGroup(taking, instance.Exit ?? HarnessExit.InternalError, instance.Error, instance.Place, instance.EndedByQuestion);
-                    SetFailure(instance, FlowFailure.TakenByGroup);
+                    // which a resume reads to fail the group again where it is still open.
+                    FailGroup(taking, instance.Exit ?? HarnessExit.InternalError, instance.Error, instance.Place, instance.EndedByQuestion, says: () => SetFailure(instance, FlowFailure.TakenByGroup));
                     taking.TookTheFailureOf(instance);
                     MaybeSettle(instance);
                     return;
@@ -20196,6 +20292,17 @@ public sealed partial class FlowCoordinator
     /// </summary>
     private int VisitsGranted(Scope scope, WorkflowStep handler)
         => LoopScopeOf(scope, handler).ExtraVisits.GetValueOrDefault(PlaceOf(scope, handler));
+
+    /// <summary>
+    /// Whether a session's start draws what <paramref name="source"/>'s record says it passed by (<see cref="DrawWhatItPassedBy"/>): it stands as an
+    /// ending that passed a handler by, in no instance a plan update ended, and no redirect left it.
+    /// </summary>
+    /// <param name="source">A step of the run.</param>
+    private static bool DrawsWhatItPassedBy(FlowInstance source)
+        => FlowInstance.StandsAsAnEnding(source.State)
+            && source.Handlers.Any(held => held.State == "passed")
+            && !EndedForAnUpdateAround(source)
+            && !LeftByARedirectAround(source);
 
     /// <summary>
     /// Draws each handler <paramref name="source"/>'s record holds passed by (<see cref="DrawPassedBy"/>), in declaration order,
@@ -21341,11 +21448,16 @@ public sealed partial class FlowCoordinator
     /// </param>
     /// <param name="readBack">
     /// Whether a session that takes the run up reads the failure back, rather than the group failing now: what it took says so in its own
-    /// records, written before the member's says its group took the failure (<see cref="HandleFailure"/>). So a handler that stands raised in
+    /// records, written before the one that says the group failed (<paramref name="says"/>). So a handler that stands raised in
     /// a group that failed before, read back or not, was raised since, by an ending of what was in flight or again once the recovery put it
     /// right, and runs in it all the same.
     /// </param>
-    private void FailGroup(FlowInstance group, int exit, string? error, FlowScope.Placed failed, string? endedByQuestion = null, bool readBack = false)
+    /// <param name="says">
+    /// Writes the record that says the group failed, where that is the member's, whose group took its failure; null where it is the group's own,
+    /// which failed by itself, or is read back. It is written last, whichever it is: once it says so, the records say all the failure took, and
+    /// a process that ended before has the failure decided again.
+    /// </param>
+    private void FailGroup(FlowInstance group, int exit, string? error, FlowScope.Placed failed, string? endedByQuestion = null, bool readBack = false, Action? says = null)
     {
         // The first member in declaration order that failed so decides the code, even where a later one's ending was
         // read first. A person's fail that ended any member the group took is kept apart from that code: the group ends
@@ -21358,20 +21470,11 @@ public sealed partial class FlowCoordinator
                 group.Failing = earlier with { EndedByQuestion = endedByQuestion };
             }
 
+            says?.Invoke();
             return;
         }
 
         var failedBefore = readBack || group.Failing is not null;
-        group.Failing = (exit, error, failed, endedByQuestion ?? group.Failing?.EndedByQuestion);
-
-        if (failed.Index == group.Place.Index)
-        {
-            // A group that failed by itself - no member's record holds that failure - says so in its own record, written
-            // with the change (FlowStepRecord.Failing): the resume takes a step's own record for the truth, so one written
-            // before the failure would leave the group to end done over what the failure left never run.
-            WriteStepRecordOf(group);
-        }
-
         var because = $"'{failed.Path}' failed and its group took the failure";
 
         // Nothing more of the group starts - save its always steps, which run however the run went, in the always
@@ -21397,11 +21500,26 @@ public sealed partial class FlowCoordinator
             WriteStepRecordOf(member);
         }
 
+        // Set only now, for its record says it where the group failed by itself, and each write above writes what turned of any step.
+        group.Failing = (exit, error, failed, endedByQuestion ?? group.Failing?.EndedByQuestion);
+
         // Nor does one an issue stopped run again in it: what the group's failure leads to does not wait for that issue's fix.
         // What its ending would raise, or send the run back to, stands on half its work, and is left (LetItsEndingGo).
         foreach (var stopped in ScopesUnder(group).SelectMany(scope => scope.Members.Values).Where(member => member.WaitsForIssues is not null).ToList())
         {
             _ = WaitForItsIssues(stopped);
+        }
+
+        if (says is not null)
+        {
+            says();
+        }
+        else if (failed.Index == group.Place.Index)
+        {
+            // A group that failed by itself - no member's record holds that failure - says so in its own record
+            // (FlowStepRecord.Failing): a resume takes a step's own record for the truth, so without it the group would end
+            // done over what the failure left never run.
+            WriteStepRecordOf(group);
         }
 
         // Raised once the group had failed: it runs in it all the same, whichever session it is left to.

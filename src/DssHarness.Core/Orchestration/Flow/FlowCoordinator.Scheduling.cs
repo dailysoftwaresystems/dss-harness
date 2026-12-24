@@ -24,7 +24,7 @@ internal enum FlowTurnKind
     /// </summary>
     CheckSentAgain,
 
-    /// <summary>An open group had its turn: it ended, its outputs failed it, or, a loop, it went on, asked at its bound or ended the iteration it stands after.</summary>
+    /// <summary>An open group had its turn: it ended, its outputs failed it, a step of it was taken back to be drawn again, or, a loop, it went on, asked at its bound or ended the iteration it stands after.</summary>
     GroupTurned,
 
     /// <summary>A redirect the run owed was made.</summary>
@@ -39,7 +39,10 @@ internal enum FlowTurnKind
     /// <summary>Every step nothing holds any more was given the place of the pass that freed it.</summary>
     Freed,
 
-    /// <summary>A step a stop left was taken back as a session began, to be drawn again: one turn for each the session took back.</summary>
+    /// <summary>
+    /// A step a stop left was taken back as a session began, to be drawn again, or one its group or the run would have ended over, written off
+    /// for what blocks it no more: one turn for each taken back.
+    /// </summary>
     TookBack,
 
     /// <summary>Admission said of each step that waits whether it starts, and on what it waits where it does not.</summary>
@@ -203,9 +206,14 @@ public sealed partial class FlowCoordinator
             run._namedChains = null;
             var read = run.Chains;
 
-            foreach (var (triage, joining, end) in kept.Ends.ToList())
+            foreach (var (triage, joining, end, led) in kept.Ends.ToList())
             {
                 beside.Add(($"the chain of {(joining ? "joins" : "repeats")} from {triage.Spelling}", end?.Spelling ?? "none", read.EndFrom(triage, joining)?.Spelling ?? "none"));
+
+                if (joining && end is not null)
+                {
+                    beside.Add(($"where the joins from {triage.Spelling} came to lead there", led.ToString(System.Globalization.CultureInfo.InvariantCulture), read.LedFrom(triage).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                }
             }
 
             foreach (var (triage, standing) in kept.Standings.ToList())

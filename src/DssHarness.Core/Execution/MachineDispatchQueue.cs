@@ -1094,8 +1094,8 @@ public sealed class MachineDispatchQueue(
     /// <summary>
     /// What tells one state of <paramref name="class"/>'s record from the next, read without its lock: a unit that waits in
     /// line looks again as it changes - a slot given back, a unit asking - never only once its poll has passed. A record
-    /// that cannot be dated tells none apart, and is looked at once the poll has; so is one changed again within the tick of
-    /// its file system's clock it was dated in as it was looked at.
+    /// that cannot be dated tells none apart, and is looked at once the poll has. One changed again within the tick of its file
+    /// system's clock it was dated in carries the same date, so a date tells only once two looks, a piece of the wait apart, have read it.
     /// </summary>
     /// <param name="class">The class.</param>
     internal DateTime ChangedAt(DispatchClassName @class)
