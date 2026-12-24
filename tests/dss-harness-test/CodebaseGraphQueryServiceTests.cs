@@ -560,19 +560,32 @@ public sealed class CodebaseGraphQueryServiceTests
         using var begun = new ManualResetEventSlim();
         using var held = new ManualResetEventSlim();
         using var looked = new ManualResetEventSlim();
+        using var halved = new ManualResetEventSlim();
+        using var read = new ManualResetEventSlim();
         var (writers, writing) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
         var (readers, reading) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
 
-        // The writer is inside the section until the verb has looked at the view it left off its base; it writes it then, and leaves.
+        // The writer is inside the section until the verb has opened the view it left off its base; it writes it then, as the product writes
+        // every record, and leaves. The verb reads what it opened while half of the whole view is written: it meets none of that.
         writing.Before = (_, arguments) =>
         {
             if (arguments?.FirstOrDefault() as string == tree.Run.GraphManifestFile && !held.IsSet)
             {
                 held.Set();
                 Assert.True(looked.Wait(TestBound.Hang));
-                File.WriteAllText(record, whole);
+                tree.Harness.FileSystem.WriteAtomic(record, InTwo, CancellationToken.None);
             }
         };
+
+        void InTwo(Stream stream)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(whole);
+            stream.Write(bytes, 0, bytes.Length / 2);
+            stream.Flush();
+            halved.Set();
+            Assert.True(read.Wait(TestBound.Hang));
+            stream.Write(bytes, bytes.Length / 2, bytes.Length - (bytes.Length / 2));
+        }
 
         // The verb has begun, and comes to the manifest: it goes on once the writer is in the section.
         reading.Before = (_, arguments) =>
@@ -582,22 +595,41 @@ public sealed class CodebaseGraphQueryServiceTests
                 begun.Set();
                 Assert.True(held.Wait(TestBound.Hang));
             }
+
+            // Whatever it asks next, it has read the view it had open.
+            if (halved.IsSet)
+            {
+                read.Set();
+            }
         };
         reading.After = (method, arguments) =>
         {
             if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
             {
                 looked.Set();
+                Assert.True(halved.Wait(TestBound.Hang));
             }
         };
 
         var service = Service(tree.WithFiles(readers));
-        var answer = Task.Run(() => service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: false, Token), Token);
+        var answer = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    return await service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: false, Token);
+                }
+                finally
+                {
+                    read.Set();
+                }
+            },
+            Token);
         Assert.True(begun.Wait(TestBound.Hang, Token));
         _ = await Task.Run(() => new OrchestrationStore(writers, tree.Harness.Output).ReadGraphViewOnItsBase(tree.Run, "ann", Token), Token);
         var answered = await answer;
 
-        Assert.Equal(HarnessExit.Success, answered.ExitCode);
+        Assert.True(answered.ExitCode == HarnessExit.Success, $"{answered.ExitCode}: {answered.Message}");
         Assert.Contains("type public static class Extra | src/Extra.cs:3-5", Assert.Single(answered.Data), StringComparison.Ordinal);
         Assert.Equal((lines, whole), (tree.SyncLines().Count, File.ReadAllText(record)));
     }
