@@ -544,27 +544,45 @@ public sealed partial class FlowCoordinator
         }
     }
 
-    /// <summary>For each issue owed the next round that an item of a <c>forEach</c> names in its <c>settles</c>: the item given it last.</summary>
-    private readonly Dictionary<string, Scope> _settling = new(StringComparer.Ordinal);
+    /// <summary>For each issue owed the next round that an item of a <c>forEach</c> names in its <c>settles</c>: the items that do.</summary>
+    private readonly Dictionary<string, HashSet<Scope>> _settling = new(StringComparer.Ordinal);
 
     /// <summary>The issue each item in <see cref="_settling"/> names.</summary>
     private readonly Dictionary<Scope, string> _settledIn = [];
 
-    /// <summary>Keeps which issue <paramref name="item"/> settles as it is made, and as its work item changes: read of the item once each time, never by a walk of the items.</summary>
+    /// <summary>Keeps which issue <paramref name="item"/> settles as it is made, as its work item changes, and as the run takes it back (<paramref name="gone"/>): read of the item once each time, never by a walk of the items.</summary>
     /// <param name="item">A scope of the run.</param>
-    private void SettlesTurned(Scope item)
+    /// <param name="gone">Whether the run took its group instance back.</param>
+    private void SettlesTurned(Scope item, bool gone = false)
     {
-        if (_settledIn.Remove(item, out var before) && ReferenceEquals(_settling.GetValueOrDefault(before), item))
+        if (_settledIn.Remove(item, out var before) && _settling[before] is var had && had.Remove(item) && had.Count == 0)
         {
             _ = _settling.Remove(before);
         }
 
-        if (item.Index is not null && !item.Item.IsMissing && TextOf((item.Item.ToNode() as JsonObject)?["settles"]) is { Length: > 0 } settles)
+        if (!gone && item.Index is not null && !item.Item.IsMissing && TextOf((item.Item.ToNode() as JsonObject)?["settles"]) is { Length: > 0 } settles)
         {
-            _settling[settles] = item;
+            if (!_settling.TryGetValue(settles, out var items))
+            {
+                _settling[settles] = items = [];
+            }
+
+            _ = items.Add(item);
             _settledIn[item] = settles;
         }
     }
+
+    /// <summary>
+    /// The item whose work says where the fix of <paramref name="issue"/>, owed the next round, is: of those that name it in their
+    /// <c>settles</c> - a round's check has each owed issue settled by one item at least, and may let several name one -, one whose work
+    /// was committed (<see cref="FlowRunKept.LandedIn"/>), the last the run made where several were. Null where none was. Each item names
+    /// one issue, so to say every issue of the run costs no more than the items.
+    /// </summary>
+    /// <param name="issue">The issue's id.</param>
+    private Scope? SettlingNow(string issue)
+        => _settling.TryGetValue(issue, out var items)
+            ? Work.Each(items).Where(item => _kept.LandedIn(item, committed: true) is not null).MaxBy(item => item.GroupInstance?.MadeAt)
+            : null;
 
     /// <summary>
     /// The one owner of which items the holds of a fix are kept against (<see cref="ItemHolds"/>): <paramref name="item"/>, an
@@ -582,9 +600,9 @@ public sealed partial class FlowCoordinator
     /// <param name="gone">Whether the run took its group instance back.</param>
     private void ItemTurned(Scope item, bool changed = false, bool gone = false)
     {
-        if (changed)
+        if (changed || gone)
         {
-            SettlesTurned(item);
+            SettlesTurned(item, gone);
         }
 
         if (!ReferenceEquals(item.ItemAround, item))

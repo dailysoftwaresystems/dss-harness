@@ -1389,14 +1389,15 @@ dssharness test --affected v1.2 --legs a,b
 
 The checkout, committed or not, is compared with the commit where its history left the one you name, and the changes are
 asked of the checkout's own graph (above), with no workflow and no run. Each leg then builds and runs, of the tests its
-own runner lists, those the changes reach by references the compiler bound: here, in WSL and on ssh hosts alike. A test
+own runner lists, those the changes reach by references known to be of one declaration - in C# as the compiler bound
+them, in any other language as its code's own names and imports lead to it: here, in WSL and on ssh hosts alike. A test
 of ctest's may be a program of its own, with a `main` and no framework: it runs where that `main` comes to what changed,
 as CMake says which files each program is compiled from and links - its `main` may be a library's - and ctest which
-program each test starts. Of several definitions of one function a program runs the one its linker takes, and it runs what
-a shared library it links does as it loads. A test of ctest's whose command names a changed file by its path runs too. A leg
-whose changes reach no test is skipped and does not fail the command; one nothing can choose on - its runner is one no
-shard way serves, as cargo's and go's, or could not list its tests - runs whole, its line saying why. `--exclude`, `--label` and `--shards`
-work beside it; `--filter`, `--prove-shards` and `--use-staged` are refused.
+program each test starts. Of several definitions of one function a program runs the one its linker takes, and it runs
+what a shared library it links does as it loads. A test of ctest's whose command names a changed file by its path runs
+too. A leg whose changes reach no test is skipped and does not fail the command; one nothing can choose on - its runner
+is one no shard way serves, as cargo's and go's, or could not list its tests - runs whole, its line saying why.
+`--exclude`, `--label` and `--shards` work beside it; `--filter`, `--prove-shards` and `--use-staged` are refused.
 
 Each leg's line says how many units were chosen of how many it listed and how many tests they hold, or that it ran whole
 and why. The run's directory holds all of it: `affected-ask.json` each test reached, by what path, and each change that
@@ -1588,7 +1589,7 @@ built too, and closes what that one left, where it was filed. An answer that com
 refused, saying why, which the question keeps (`withdrawn`). The run holds a step only where the step's own report said it could not go on. Nothing goes on past such a step till its
 issue is settled: what depends on it waits, what its success raises is not raised, and its work item, its group and its loop's round stay open. Once the
 issue is fixed it runs again by itself, in its own agent and conversation, told what became of the issue; settled without a fix, it is over as it
-ended. A handler (a step that says `on`) runs again for the ending it answers, its `then` waiting for that, and the two count once against its `maxVisits`. A step whose issue a person ignored or had planned was told to go on: it does not run again where that issue is fixed later all the same, under another title. However an issue is met
+ended. A handler (a step that says `on`) runs again for the ending it answers, its `then` waiting for that, and the two count once against its `maxVisits`. A step whose issue a person ignored or had planned was told to go on, at once and never waiting for the plan: it does not run again where that issue is fixed later all the same, under another title. However an issue is met
 again - by the id it is told by, by a repeat of it, or by the same title at the same place - it follows what stands for it in
 the run: nobody is asked twice, and what a person decided stands before a new fix, save of what is in a step's way or critical. One a triage only listed was asked of nobody, so a later
 triage that finds it worth asking about, or in a step's way, has it asked, or fixed, once, and the listed one follows that. An open question counts before a fix that is not
@@ -1596,7 +1597,10 @@ urgent: where one is asked of an issue, a repeat a triage would have fixed waits
 whose fix was done before the step met it again is triaged anew, and so is one in a step's way whose issue the first triage could
 not prove. A triage that says its issue repeats another names it, or is refused. Where two steps stop on one issue at once, or an
 issue decided on is found to be another that is being fixed and stops a step, the second fix follows the first, told what that
-one built (`source.builtBefore`), to check it and add what is left, never to build it again. A commit, a push and a pull request that come after the step
+one built (`source.builtBefore`), to check it and add what is left, never to build it again. An issue reported after the step that says
+`takesIssues` started, by a step that runs again or a handler beside it, is not in what it took; the run's records tell that one all the
+same, its triage's own what became of it and `pre-existing-issues.jsonl` what of it is still open, and a step whose issues are to be in
+it is named in its `dependsOn`. A commit, a push and a pull request that come after the step
 that says `takesIssues` wait as it does, for an issue met since. The fix a person said yes to is the one the recovery builds;
 where the evidence shows it cannot work, they are asked again. What the registry would refuse of an issue is told to the triage before anybody is asked. A workflow
 file whose triage never answers `ask` goes on as it did. Where a workflow has such a step, every other reasoning step names it, so no issue is lost. The
@@ -1943,7 +1947,9 @@ Where the workflow has a step that says `raised: plan`, `plan` is an answer of e
 put right or decided: a failure, a loop, a mending step or the recovery at its bound, what a fold met, an agent's own
 question and a `pause` step. It has a fix plan made of the solution recommended, or of the one the text gives, with no code
 changed, and the question stays open: it names the plan's file, as the run's status, its report and their `--json` do, and
-you decide by it with any of its other answers: `fix` alone then carries out what was planned, its agents given the plan. Asked for while the advisor still looks, the plan waits for what it
+you decide by it with any of its other answers: `fix` alone then carries out what was planned, its agents given the plan. An
+older issue that stops the step that makes it stops the plan too: once that is fixed the step runs again, and you are given the
+plan of that run, never the half made before. Asked for while the advisor still looks, the plan waits for what it
 recommends. A question of a limit, of the checks or of what a build makes takes none, nor does one of type `yesNo`.
 `answers` that say `plan` in a workflow with no such step are refused (12), and so is such a step whose schema does not
 require `title` and `plan` as text: the plan is made of them.

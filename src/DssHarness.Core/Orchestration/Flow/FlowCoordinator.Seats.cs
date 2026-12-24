@@ -559,11 +559,13 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Pauses each agent kept to be judged that stands still (<see cref="WhyItRests"/>), so its seat is free for this very walk;
-    /// says anew what a paused one waits for. One a step runs in, or is ready to, stands still no more than any at work.
+    /// says anew what a paused one waits for. One a step runs in, or is ready to, stands still no more than any at work. None while
+    /// something that turned of the issues is still to be settled (<see cref="SettlesFirst"/>): a step may be told stopped till then alone, as every one
+    /// an issue ever stopped is as the run is taken up, and an agent paused for that would lose its seat to another.
     /// </summary>
     private void JudgeTheSeats()
     {
-        if (_restTurned.Count == 0)
+        if (_restTurned.Count == 0 || SettlesFirst)
         {
             return;
         }
@@ -604,16 +606,17 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// Gives each pool's free seats to the steps that are to have one before new work: those of a fix a stopped step waits for
     /// first, then those of the agents paused longest; a step what holds its class holds is passed by. It looks at the first in
-    /// line for each seat it gives and once more, never at those that wait on. Whether any was given.
+    /// line for each seat it gives and once more, never at those that wait on. The step each was given for.
     /// </summary>
-    private bool GiveSeats()
+    private List<FlowInstance> GiveSeats()
     {
+        var given = new List<FlowInstance>();
+
         if (_seatLine.Count == 0)
         {
-            return false;
+            return given;
         }
 
-        var given = false;
         PartTheLines();
 
         foreach (var pool in _seatLines.Keys.ToList())
@@ -622,7 +625,7 @@ public sealed partial class FlowCoordinator
             {
                 // It is asked again what holds it, as is every other that waited for the seat it is given (Seated).
                 LeaveTheLine(step);
-                given = true;
+                given.Add(step);
 
                 if (step.Step.Type == "create-agent")
                 {
@@ -645,6 +648,25 @@ public sealed partial class FlowCoordinator
         }
 
         return given;
+    }
+
+    /// <summary>
+    /// Draws each step a seat just given (<see cref="GiveSeats"/>) left nothing holding, in one place of their own in the run's order
+    /// (<see cref="Draw"/>): never in that of the pass under way, whatever the walk that gave them is made for, so what the pass frees,
+    /// and what the next one does, stands before or after them as it came. Costs the steps the seats freed.
+    /// </summary>
+    /// <param name="given">The step each seat was given for.</param>
+    private void DrawWhatTheSeatsFreed(List<FlowInstance> given)
+    {
+        var pass = _drawing;
+        _drawing = null;
+
+        foreach (var step in Work.Each(given.SelectMany(step => step.Step.Type != "create-agent" && WorksInOf(step) is { } agent && _readyIn.TryGetValue(agent, out var ready) ? ready : [step]).Where(_undrawn.Contains).ToList()))
+        {
+            Draw(step);
+        }
+
+        _drawing = pass;
     }
 
     /// <summary>

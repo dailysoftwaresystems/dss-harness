@@ -80,22 +80,32 @@ public sealed class SideBySideTests
 
     /// <summary>
     /// Where a thread beside the caller's cannot be started, what refused it is thrown once those started have ended the item
-    /// each has under way, with no item begun after; where an item failed by then, that is what is thrown.
+    /// each has under way, with no item begun after; where an item failed by then, that is what is thrown. Until the start
+    /// itself has thrown, those started go on: here they always begin another item first.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task AThreadThatCannotBeStarted_LeavesNoneOfTheOthersRunning(bool itemFails)
     {
+        const int Items = 100000;
         var (begun, ended, starts) = (0, 0, 0);
         using var under = new CountdownEvent(3);
         using var refused = new ManualResetEventSlim();
+        using var another = new ManualResetEventSlim();
         var each = Task.Run(() => SideBySide.Each<int, int>(
-            [.. Enumerable.Range(0, 100000)],
+            [.. Enumerable.Range(0, Items)],
             item =>
             {
-                Interlocked.Increment(ref begun);
-                under.Signal();
+                if (Interlocked.Increment(ref begun) <= under.InitialCount)
+                {
+                    under.Signal();
+                }
+                else
+                {
+                    another.Set();
+                }
+
                 refused.Wait(TestContext.Current.CancellationToken);
                 Thread.SpinWait(20000);
                 Interlocked.Increment(ref ended);
@@ -111,6 +121,12 @@ public sealed class SideBySideTests
 
                 under.Wait(TestContext.Current.CancellationToken);
                 refused.Set();
+
+                if (!itemFails)
+                {
+                    another.Wait(TestContext.Current.CancellationToken);
+                }
+
                 throw new OutOfMemoryException("no thread more");
             },
             TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
@@ -120,7 +136,7 @@ public sealed class SideBySideTests
 
         Assert.Equal(itemFails ? "0" : "no thread more", thrown?.Message);
         Assert.Equal(begunThen, endedThen);
-        Assert.InRange(begunThen, 3, 100);
+        Assert.InRange(begunThen, itemFails ? 3 : 4, Items - 1);
     }
 
     /// <summary>A stop is heard before the next item: the work under way ends, and the stop is what is thrown.</summary>

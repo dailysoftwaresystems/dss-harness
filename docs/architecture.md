@@ -5267,7 +5267,9 @@ step that triage will not run again, for only a triage's own reporter runs again
 one met again after its fix - by an attempt begun after the fix ended, in the run's own order of
 instances drawn, attempts begun and instances ended that each step record keeps (`drawnIn`, `attemptBegan`, `endedIn`, and on a
 triage `reportedIn`, the reporting attempt's; `MetAfter`) - is raised anew, its visits of
-the recovery counted against `maxVisits` by the issue, whichever triage sent it (`RecoveryOf`), and a
+the recovery counted against `maxVisits` by the issue, whichever triage sent it (`RecoveryOf`): the fix that did not hold
+and every visit made since for a triage that met it so, whatever each was counted for as it was made (`SpentOn`), save those that built a
+workaround its solution took the place of; and a
 configured answer to that bound counted there too, so a fix that never holds ends in `recoveryBound`;
 steps the one issue stopped side by side, each reporting it before its fix, each raise a triage of their own, told
 the first, which answers it a duplicate: what becomes of the issue it repeats settles it - its visits are that issue's
@@ -5334,11 +5336,15 @@ read once and again only where its file stands otherwise, and of an id the one r
 answer `duplicate` of one ignored there, and of no other (`EarlierRefusal`). A run whose list could not be read is named in
 the answer of every lookup, whatever its text (`EarlierLines`): what it holds could not be told, and is never read as none.
 
-A question answered `plan` raises the step that says `raised: plan` (`FlowCoordinator.Plans.cs`), once for the question
+A question answered `plan` raises the step that says `raised: plan` (`FlowCoordinator.Plans.cs`), several owed at once in the order they
+were answered, which their records say (`PlanAnsweredIn`), once for the question
 (`FlowStepRecord.PlansFor`), its `source` the step that asked, `source.direction` the solution and `source.problem` the
 question's words. Its answer - a title, its days, the plan - is written to the run's own plans (`IFlowRecords.FixPlan`,
 `OrchestratorLayout.FixPlanFile`) before the question's record names the file (`FlowQuestionEntry.Plan`), so a file named is
-one that is there; a plan owed when a session ends is raised by the next. The validator refuses such a step whose schema does
+one that is there; a plan owed when a session ends is raised by the next. A step an older issue stops has not finished: its
+plan is given by the visit nothing stops (`PlanIsOver`), the next raised for the same question once the issue is fixed
+(`RaiseThePlanOf`), for the schedule never draws a raised step and no redirect resets one (`IsRaisedAgain`, which a handler and
+this step are, and nothing else raised need be). The validator refuses such a step whose schema does
 not require what the engine makes the plan of, as text (`WorkflowStep.PlanMembers`), and `answers` that say `plan` where no
 step makes one. Every kind that asks how something is put right or decided offers it
 (`FlowQuestions.TakesAPlan`), where the workflow has such a step, save of the step that makes plans itself; the advisor is
@@ -5497,7 +5503,9 @@ the handler (`Means`). The
 two are one visit of the `maxVisits` it is allowed (`FlowInstance.WentOnAnew`). One let go because its group failed is over
 with nothing made of its half-done work (`LetItsEndingGo`): no handler of it is raised, and the ending it answers is not settled
 by it, so its `then` goes nowhere; the session that takes that group up where it stood owes both again (`OweItsEndingAgain`).
-Never so waits a step of the scope a plan update is being planned in, till that plan stands, for its fix would wait for it; nor
+No step waits for an issue a person has a plan made of, from their answer on (`KeepsItsStep`), for no plan puts anything right and the
+step that makes it, or a step of a fix that one waits for, may have met that very issue; what takes the run's issues waits for the plan
+(`MayStillFix`). Never so waits a step of the scope a plan update is being planned in, till that plan stands, for its fix would wait for it; nor
 one of a visit of the recovery that is over. A visit of the recovery at work waits as any group does: it stays open while an
 issue stops a step in it, that issue's fix made beside it, and the step then goes on in its agent - so nothing of
 the stopped work is folded in, committed or pushed before, and the visit's issue is not told as fixed. An issue one step of it met
@@ -5653,8 +5661,9 @@ the duplicate (`NamedEndedBefore`). A visit fixes every issue that goes with it 
 to it and gone with it, and each duplicate of one of those (`FixesOf`): a fix sent for one of
 them waits for it as for its own (`FixWaitsFor`), a report of one met after it ended counts against the issue's own
 bound (`MetAfterItsFix`, which asks the visit that ended first of those kept by the issue, `FlowRunKept.FixedIssue`, and
-of the fixes of another's issue its triages lead to the one first done for it, `NamedFixesOf`, never every triage that holds the issue; a
-resume reads the key a source's visits are counted under once for the source, and a visit's end reads only what it puts right, `SentFor`), and its end runs again every step one of them stops (`RunTheReportersAgain`). What a name
+of the fixes of another's issue its triages lead to the one first done for it, `NamedFixesOf`, never every triage that holds the issue; what
+each triage spent is told as it is spent, and by a resume of each visit its records hold, and where an issue is found to be fixed earlier
+than it was thought only the triages reported between the two are counted anew, `RecoveryCounts`; a visit's end reads only what it puts right, `SentFor`), and its end runs again every step one of them stops (`RunTheReportersAgain`). What a name
 reads is asked again only where what it reads turned: the run keeps each triage that names another under the one it
 names, each step's stopping issues with it, and each report's triages of one issue in the order made, so the triage a
 triage of its own again follows is one look (`FlowRunKept.NamersOf`, `FlowRunKept.Stopping`, `FlowRunKept.OfReport`), each triage that
@@ -5663,7 +5672,10 @@ turns - or whose fix's visit does - is kept as turned (`ChainsTurned`), and `Set
 what became of each (`PreExistingCounts`, read by every record of the run) ask only what names what turned or what was
 given (`NamedAround`), as what is kept of where each chain of names ends and where each fix stands lets go only that
 (`NamedChains`), so a triage that turns beside a fix never has the fix's visits read again - never every triage that names another, every issue a step reported, nor every issue the run
-took. Each visit is admitted against the run's own limits,
+took. `SettleNamedIssues` settles what turns by its settling too, till nothing does (`SettleWhatTurned`, one round of it), before a fix that
+waited is given its visit: one that waits to build a workaround is made for the solution where an urgent repeat is owed that, in a session that
+goes on as in one that takes the run up; and a fix asked for while something that turned is still to be settled waits for that too, whatever asks
+for it, a person's `retry` of a failed visit among them (`FixOf`, `SettlesFirst`). Each visit is admitted against the run's own limits,
 as every step is. The tally keeps a joined issue in the place it was taken, its state read where the fix it joined
 stands (`StateOf`): `joined to <id>` while that issue is triaged, `being fixed with <id>`, `fixed with <id>`, `being
 fixed after <id>` while it waits for a visit it did not go with, then `being fixed` and `fixed` with a visit of its own,
@@ -8032,7 +8044,8 @@ file refused, by the record's own rules: `FlowNextIssue.Problem`) into `next-rou
 of its changes as the run's issues are, and read again from the triage's own answer by a resume that finds the file without it), which
 `run.nextRound` reads as the issues no work item of the run has settled. A `forEach` item settles one by naming its id
 in `settles`, once it ends done with a commit of its own made - a `commit` step within it done with `committed` true;
-an item a person skipped, done with nothing landed, settles nothing - and the file names the item
+an item a person skipped, done with nothing landed, settles nothing, and of several that settle one issue the one whose work is
+committed says where its fix is (`SettlingNow`) - and the file names the item
 (`FlowNextIssue.SettledBy`, `FlowCoordinator.SettleTheIssueOf`, called as the item ends and again for every ended item
 a resume finds), whatever the run takes plan updates by. The check that opens a round - a `validate-plan` the `forEach`
 declared beside it expands from (`FlowUpdateGates.OpeningCheckOf`), where that group runs in rounds: declared in an
@@ -10022,7 +10035,8 @@ frees - each asked again only as what held it turned (`FlowHolds`) - ready at th
 of the run's own order, the step record's `drawnIn`, so a
 group's member, made a round of the pass after its group, never ranks after a step the same pass freed beside it - a write
 of the pass draws a step nothing holds as it is made, and one the pass held after stands undrawn again as the pass ends,
-its measure as it was, for the pass that frees it draws it; what
+its measure as it was, for the pass that frees it draws it; a step an admission walk frees, its agent given a seat, is drawn
+by that walk in a place of its own (`FlowCoordinator.DrawWhatTheSeatsFreed`); what
 held it
 before, the steps it depends on or the run's own holds, is theirs and never its wait; a group, which runs nothing of
 its own, holds none), how long it waited and on what (`waited[]`, by the words a record's `waitsOn` holds - the
@@ -12642,7 +12656,8 @@ that has ended runs once in that visit, its failure that ended the run decided a
 work-item place drawn while its item was of another kind, none of it started, is drawn again for its kind before any
 failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
-what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
+what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it), in a group
+that starts more (`StartsNothingMore`: one that fails takes what the run's end had left of it as its own, `GroupFailed`, whichever came first, and ends without it, save a handler raised after its first failure, by an ending or again once the recovery put it right: that one runs, in whichever session, for what the failure took is written before the member that brought it says its group took it), is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
 itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
 and one an earlier attempt of which began, or a retry - a new attempt the stop caught before it started, one made after a
@@ -18204,7 +18219,10 @@ of 491 tests on a real repository, five constructors changed. TypeScript's types
 (`CodebaseAffectedPlaces.Erased`), nor does an import of types alone (`ExtractImport.TypeOnly`) load a file; what the code keeps
 its reader says a `uses` of too - the type a decorator's class, parameter, field or method is written with, whatever
 `emitDecoratorMetadata` says, for that is another file's to say, and what a Vue component's `defineProps`, `defineEmits` or
-`defineModel` is given. A compiler's plug-in that makes a value of a type argument is met by nothing.
+`defineModel` is given, where a member's change is one of the type too (`ICodeGraphExtractor.CompilesTypes`). An `import {
+Kind }` used for its type alone still loads its file, as the settings that say TypeScript leaves it out are another file's. A
+compiler's plug-in that makes a value of a type argument is met by nothing. Nor is a runner that checks types as it runs a
+test (ts-jest, by its default): a changed type may fail there a test that only names it, which is not chosen.
 Nor is a test that reads one static field met by what another's initializer runs, though the runtime runs both: with
 `static int Size = Build.Of(); static int Other = 1;` a `Build.Of` that throws fails a test that reads `Other` alone, which is not
 chosen. Which type parameters of a generic are made its file shows (`ExtractSurfaceKinds.Makes`), and where one that

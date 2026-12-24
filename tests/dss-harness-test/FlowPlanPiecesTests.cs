@@ -1119,8 +1119,8 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>A coordinator over the run's records, as every test of this class makes one: on a clock whose every wait passes at once, where the test gives none.</summary>
-    private static FlowCoordinator CoordinatorOf(WorkflowDefinition definition, IFlowStepRunner runner, IFlowRecords records, HarnessFactory harness, OrchestratorLayout layout, FlowResumeState? resume = null, TimeProvider? clock = null)
-        => TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock ?? new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, resume: resume, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+    private static FlowCoordinator CoordinatorOf(WorkflowDefinition definition, IFlowStepRunner runner, IFlowRecords records, HarnessFactory harness, OrchestratorLayout layout, FlowResumeState? resume = null, TimeProvider? clock = null, Func<Func<Task<FlowAdvice>>, Task<FlowAdvice>>? startAsking = null)
+        => TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock ?? new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, resume: resume, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout), startAsking: startAsking);
 
     /// <summary>The run as its records stand on disk, for a coordinator that takes it up.</summary>
     private static FlowResumeState ResumeOf(HarnessFactory harness, OrchestratorLayout layout, WorkflowDefinition definition)
@@ -9813,7 +9813,9 @@ public sealed class FlowPlanPiecesTests
 
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            // Each asking of the advisor ends on the loop's own turn: one that ended after the loop had waited again would cost it one
+            // pass more, to take the advice alone, in one run and not in another.
+            var coordinator = CoordinatorOf(definition, runner, records, harness, layout, startAsking: asking => asking());
             var steps = await DssHarness.Core.Work.CountedAsync(async () =>
             {
                 _ = await coordinator.EndsAsync(Token);

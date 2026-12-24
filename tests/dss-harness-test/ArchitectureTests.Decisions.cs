@@ -21,7 +21,7 @@ public sealed partial class ArchitectureTests
         "ApplyPolicy", "ApplyRedirect", "Carry", "CarryTheStop", "CarryWhatWasHeld", "Decide", "DecideRedirect", "DecideRedirectOf", "DecideTheThen",
         "DrainPendingFixes", "EndAtTheDecision", "EndGroup", "EndGroups", "EndLoop", "FixOf", "FixUnlessItStands", "GiveAFixOfItsOwn", "GiveUpWhatNothingPlans", "GiveWhatItsNameIsOwed", "GoOnFromTheRecovery",
         "InstantiateEachScope", "Iterate", "RaiseFor", "RaiseOwedIssues", "RaisePlanner", "RunTheReporterAgain", "SettleEnding", "SettleNamedIssues",
-        "SettleUpdates", "TakeRecovery", "TakeRecoveryOf", "TakeTheFixThatWaited",
+        "SettleUpdates", "SettleWhatTurned", "TakeRecovery", "TakeRecoveryOf", "TakeTheFixThatWaited",
     ];
 
     /// <summary>Why each method that calls one of <see cref="Decisions"/> without asking the gate need not.</summary>
@@ -44,7 +44,7 @@ public sealed partial class ArchitectureTests
         ["GoOnPast"] = ALoopsTurn,
         ["DecideTheThen"] = "SettleUpdates asks the gate before each update's turn",
         ["GiveAFixOfItsOwn"] = "GiveWhatItsNameIsOwed alone calls it",
-        ["GiveWhatItsNameIsOwed"] = "SettleNamedIssues and GoOnWhereTheRunStood ask the gate before each",
+        ["GiveWhatItsNameIsOwed"] = "SettleWhatTurned alone calls it, and asks the gate before each",
         ["GoOnFromTheRecovery"] = "End asks the gate, and a session's start has met no failed write: what it writes is held",
         ["RunTheReporterAgain"] = "RunTheReportersAgain asks the gate before each",
         ["TakeTheFixThatWaited"] = "DrainPendingFixes asks the gate before each",

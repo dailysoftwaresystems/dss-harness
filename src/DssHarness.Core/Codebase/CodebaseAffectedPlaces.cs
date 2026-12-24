@@ -64,6 +64,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// </summary>
     public const string Making = "making";
 
+    /// <summary>
+    /// An interface or an alias as a compiler that makes code of it reads it (<see cref="CodebaseAffectedIndex.CompilesTypes"/>): what a change of
+    /// a member of it leads to besides what names that member.
+    /// </summary>
+    public const string Compiled = "compiled";
+
     /// <summary>A type or a file with everything it declares.</summary>
     public const string Whole = "whole";
 
@@ -187,6 +193,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Calling = [(GraphSide.In, CodeEdgeKinds.Calls)];
 
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Readers = GraphRelations.Edges(GraphRelations.Readers);
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Compiling = [(GraphSide.In, CodeEdgeKinds.Uses), (GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Inherits)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Importing = [(GraphSide.In, CodeEdgeKinds.Imports)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Taking = [(GraphSide.In, CodeEdgeKinds.Includes)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Takes = [(GraphSide.Out, CodeEdgeKinds.Includes)];
@@ -236,7 +243,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
         string[] places = queries.KindOfNode(id) switch
         {
-            CodeNodeKinds.Type => [Type, Constructed, Making, Whole, Runs],
+            CodeNodeKinds.Type => [Type, Constructed, Making, Compiled, Whole, Runs],
             CodeNodeKinds.Member when IsInitialized(id) => [Declaration, Own],
             CodeNodeKinds.Member or CodeNodeKinds.Section => [Declaration],
             CodeNodeKinds.Generated => queries.GeneratedType(id) is not null ? [Declaration, Constructed, Making, Runs] : [Declaration],
@@ -352,6 +359,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             Type => OfType(of),
             Constructed => OfConstructed(of),
             Making => OfMaking(of),
+            Compiled => OfCompiled(of),
             Whole => OfWhole(of),
             Loaded => OfLoaded(of),
             Content => OfContent(of),
@@ -417,6 +425,11 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         else if ((change.Part == GraphAffecting.Own && IsInitialized(change.Id) ? Key(Own, change.Id) : DoesIn(change.Path, change.Id)) is { } changed)
         {
             yield return Step(changed, Holds);
+
+            foreach (var type in queries.PartsOf(change.Id).Select(part => TypeOf(part.Node)).OfType<string>().Distinct(StringComparer.Ordinal).Where(type => _index.ErasesTypes(type) && IsTypeAlone(type)))
+            {
+                yield return Step(Key(Compiled, type), Holds);
+            }
         }
 
         if (!change.Rebound)
@@ -831,7 +844,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// </summary>
     private bool Erased(GraphStep step)
         => step is { Side: GraphSide.In, Kind: CodeEdgeKinds.References or CodeEdgeKinds.Implements } && _index.ErasesTypes(step.To)
-            && !queries.PartsOf(step.To).Any(part => part.Node.SubKind is "type" or "interface");
+            && !IsTypeAlone(step.To);
+
+    /// <summary>Whether the node <paramref name="id"/> names is an interface or an alias in each part of it: none is a class's, whose name stands as the code runs.</summary>
+    private bool IsTypeAlone(string id) => queries.PartsOf(id) is { Count: > 0 } parts && parts.All(part => part.Node.SubKind is "type" or "interface");
+
+    /// <summary>What a compiler that reads the type <paramref name="id"/> makes code of (<see cref="Compiled"/>): the code that gives it one, by its own name or that of an alias of it or an interface built on it.</summary>
+    private IEnumerable<GraphStep> OfCompiled(string id)
+        => Follow(id, Compiling, step => IsTypeAlone(step.To) ? Key(Compiled, step.To) : step.Kind == CodeEdgeKinds.Uses && _index.CompilesTypes(step.To) ? Does(step.To) : null);
 
     /// <summary>The projects the type <paramref name="id"/> is run with, and the tests it runs.</summary>
     private IEnumerable<GraphStep> OfRunning(string id)

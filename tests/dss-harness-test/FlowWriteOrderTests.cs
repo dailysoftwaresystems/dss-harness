@@ -478,7 +478,8 @@ public sealed class FlowWriteOrderTests
                         _ = runner.On($"side{side}", Red);
                     }
 
-                    var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+                    // Each asking of the advisor ends on the loop's own turn, so no pass is made for its advice alone at one size and not at another.
+                    var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, startAsking: asking => asking());
                     Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
                     Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var problem), problem);
 

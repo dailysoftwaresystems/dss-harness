@@ -1210,7 +1210,7 @@ public sealed class FlowItemsTests
 
             // Answered retry, and the last step in flight ends: the group's next visit was drawn as the run ended - read
             // once the session is over, for it is drawn in the pass after the answer - and never ran in this session.
-            Assert.True(first.TryAnswer(asked.Id, "retry", out var problem), problem ?? "taken");
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await first.Weighed(first.OfferAnswerAsync(asked.Id, "retry")));
             slow.Done();
             Assert.Equal(FlowRunStatus.Failed, (await counting.Ended(session)).Status);
             var placeholder = first.Instances["items+2"];

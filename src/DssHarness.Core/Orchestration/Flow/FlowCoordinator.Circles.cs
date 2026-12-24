@@ -74,7 +74,19 @@ public sealed partial class FlowCoordinator
     /// <param name="Step">The step.</param>
     /// <param name="Triage">The triage of the issue that stops it.</param>
     /// <param name="On">The visit it waits for.</param>
-    private readonly record struct VisitWait(FlowInstance In, FlowInstance Step, FlowInstance Triage, FlowInstance On);
+    /// <param name="IsItsFix">Whether that visit fixes the issue itself; false where the issue's own fix, not made yet, is to wait for that visit's end.</param>
+    private readonly record struct VisitWait(FlowInstance In, FlowInstance Step, FlowInstance Triage, FlowInstance On, bool IsItsFix)
+    {
+        /// <summary>What it waits for, as the person asked of the circle is told: the visit is called the issue's fix only where it is.</summary>
+        public string Said()
+            => (IsItsFix, ReferenceEquals(On, In)) switch
+            {
+                (true, true) => $"whose fix, '{On.Spelling}', it is a step of itself",
+                (true, false) => $"whose fix, '{On.Spelling}', waits in its turn for '{In.Spelling}', which it is a step of",
+                (false, true) => $"whose fix waits for '{On.Spelling}' to end, which it is a step of itself",
+                (false, false) => $"whose fix waits for '{On.Spelling}' to end, which waits in its turn for '{In.Spelling}', which it is a step of",
+            };
+    }
 
     /// <summary>
     /// Where nothing runs at all: fails, in each circle of visits that wait for one another's end, the one step whose wait closes
@@ -114,7 +126,7 @@ public sealed partial class FlowCoordinator
 
             // Each issue whose wait is cut is named, for the person asked of this failure lets go of every one of them.
             var waits = Work.Each(closing).DistinctBy(wait => wait.Triage).ToList();
-            var why = $"it is stopped {string.Join(", and ", waits.Select(wait => $"by the issue '{TitleOf(wait.Triage)}', whose fix, '{wait.On.Spelling}', {(ReferenceEquals(wait.On, wait.In) ? "it is a step of itself" : $"waits in its turn for '{wait.In.Spelling}', which it is a step of")}"))}: {(waits.Count == 1 ? "neither" : "none of them")} would ever end";
+            var why = $"it is stopped {string.Join(", and ", waits.Select(wait => $"by the issue '{TitleOf(wait.Triage)}', {wait.Said()}"))}: {(waits.Count == 1 ? "neither" : "none of them")} would ever end";
             var issues = waits.Select(wait => wait.Triage).ToList();
 
             // Said before the step fails, so the one write that says it failed says which waits it is told to go on without: a
@@ -192,8 +204,8 @@ public sealed partial class FlowCoordinator
     {
         var waits = new Dictionary<FlowInstance, List<VisitWait>>(ReferenceEqualityComparer.Instance);
         JudgeWhatTurned();
-        var ending = new Dictionary<FlowInstance, List<FlowInstance>>(ReferenceEqualityComparer.Instance);
-        var queued = new Dictionary<FlowInstance, FlowInstance?>(ReferenceEqualityComparer.Instance);
+        var ending = new Dictionary<FlowInstance, List<FixWait>>(ReferenceEqualityComparer.Instance);
+        var queued = new Dictionary<FlowInstance, FixWait?>(ReferenceEqualityComparer.Instance);
 
         foreach (var (step, unsettled) in Work.Each(_unsettled).Where(stopped => stopped.Key.WaitsForIssues is not null && RecoveryAround(stopped.Key) is not null).OrderBy(stopped => stopped.Key.MadeAt))
         {
@@ -211,6 +223,8 @@ public sealed partial class FlowCoordinator
 
                 foreach (var on in Work.Each(visits))
                 {
+                    var isItsFix = on.Shared is { } shared && (shared == source.Issue?.Key() || shared == triage.Issue?.Key());
+
                     for (var visit = RecoveryAround(step); visit is not null; visit = RecoveryAround(visit))
                     {
                         if (!waits.TryGetValue(visit, out var of))
@@ -218,7 +232,7 @@ public sealed partial class FlowCoordinator
                             waits[visit] = of = [];
                         }
 
-                        of.Add(new(visit, step, triage, on));
+                        of.Add(new(visit, step, triage, on.Visit, isItsFix));
                     }
                 }
             }
@@ -227,12 +241,12 @@ public sealed partial class FlowCoordinator
         return waits;
     }
 
-    /// <summary>The visits of the recovery that must end before the issue <paramref name="source"/>, a triage, sent to be fixed is: each at work on it, and the one its fix waits for before it has a visit.</summary>
+    /// <summary>The visits of the recovery that must end before the issue <paramref name="source"/>, a triage, sent to be fixed is: each at work on it, and the one its fix waits for before it has a visit, with the issue both would fix.</summary>
     /// <param name="source">The triage.</param>
     /// <param name="queued">What each queue of fixes that wait waits for, by the one asked for all of it, as this walk has asked it: asked once, however many wait there.</param>
-    private List<FlowInstance> VisitsToEndFor(FlowInstance source, Dictionary<FlowInstance, FlowInstance?> queued)
+    private List<FixWait> VisitsToEndFor(FlowInstance source, Dictionary<FlowInstance, FixWait?> queued)
     {
-        List<FlowInstance> visits = [.. _kept.FixingFor(source).Where(visit => visit.Left)];
+        List<FixWait> visits = [.. _kept.FixingFor(source).Where(visit => visit.Left).Select(visit => new FixWait(visit, source.Issue?.Key()))];
 
         if (_pendingFixes.Holds(source))
         {
@@ -240,12 +254,12 @@ public sealed partial class FlowCoordinator
 
             if (!queued.TryGetValue(asked, out var on))
             {
-                queued[asked] = on = FixWaitsFor(asked)?.Visit;
+                queued[asked] = on = FixWaitsFor(asked);
             }
 
-            if (on is not null)
+            if (on is { } wait)
             {
-                visits.Add(on);
+                visits.Add(wait);
             }
         }
 

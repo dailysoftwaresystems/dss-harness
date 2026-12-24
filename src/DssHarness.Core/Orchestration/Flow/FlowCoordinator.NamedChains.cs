@@ -71,7 +71,7 @@ public sealed partial class FlowCoordinator
     private (int Listed, int Fixed, int Duplicate, int Unproven) _issuesCounted;
 
     /// <summary>
-    /// For each step issues it reported stop: those of them that may yet be fixed (<see cref="MayStillFix"/>), as each was
+    /// For each step issues it reported stop: those of them that keep it still (<see cref="KeepsItsStep"/>), as each was
     /// last judged - judged again only where what it reads turned (<see cref="UnsettledOf"/>).
     /// </summary>
     private readonly Dictionary<FlowInstance, FlowMadeOrder.Stored> _unsettled = new(ReferenceEqualityComparer.Instance);
@@ -553,7 +553,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Those of the triages <paramref name="reporter"/> raised whose issues stop it (<see cref="FlowRunKept.Stopping"/>) that
-    /// may yet be fixed (<see cref="MayStillFix"/>): each judged again only where it reads what turned since the last
+    /// keep it still (<see cref="KeepsItsStep"/>): each judged again only where it reads what turned since the last
     /// judging (<see cref="NamedAround"/>), every other as it was last judged - so asking costs what turned and what names
     /// it, never every issue the step reported.
     /// </summary>
@@ -660,7 +660,7 @@ public sealed partial class FlowCoordinator
         return turned;
     }
 
-    /// <summary>Judges again whether each issue that stops a step may yet be fixed where what that reads turned (<see cref="UnsettledOf"/>), and keeps that its step is to be looked at.</summary>
+    /// <summary>Judges again whether each issue that stops a step keeps it still (<see cref="KeepsItsStep"/>) where what that reads turned (<see cref="UnsettledOf"/>), and keeps that its step is to be looked at.</summary>
     private void JudgeWhatTurned()
     {
         if (_stopsTurned.Count == 0)
@@ -686,7 +686,7 @@ public sealed partial class FlowCoordinator
                 _ = _stoppedTurned.Add(raiser);
             }
 
-            if (stops && MayStillFix(triage))
+            if (stops && KeepsItsStep(triage))
             {
                 if (!_unsettled.TryGetValue(raiser, out var unsettled))
                 {

@@ -170,6 +170,40 @@ public sealed class FlowGoesOnTests
     }
 
     /// <summary>
+    /// An answer is never taken beside a session of its run, whose loop alone changes it: it is refused as a defect of the caller, changes
+    /// nothing, and the same answer is taken once it is handed to the session. Red where it changes the run under the loop.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerGivenBesideASession_IsADefectOfItsCaller_AndTakenWhereItIsHandedOver()
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: write
+                type: commit
+                message: what was done
+                onFailure: stop
+            """);
+        var steps = new Steps(silences: 0) { Clock = TimeProvider.System };
+        var coordinator = TestAdvice.Coordinator(definition, steps, new RunnerFacts());
+
+        var session = coordinator.RunAsync(Token);
+        await steps.Writes.Task.WaitAsync(Bound, Token);
+        var refused = Assert.Throws<InvalidOperationException>(() => coordinator.TryAnswer("q1", "more", out _));
+        Assert.Equal("'q1' was answered beside a session of its run, whose loop alone changes it: hand the answer to the session (OfferAnswerAsync)", refused.Message);
+        Assert.Equal("q1", Assert.Single(coordinator.OpenQuestions).Id);
+
+        Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAnswerAsync("q1", "more")));
+        Assert.Empty(coordinator.OpenQuestions);
+        steps.Written.SetResult();
+        _ = await session.WaitAsync(Bound, Token);
+    }
+
+    /// <summary>
     /// A run that a failure's <c>stop</c> ends while the answered step waits for its claim, not started since, leaves its
     /// attempt to go on too: the launch that asked was before the answer, and is none since it. Red where what that launch
     /// said is read as this one's.
@@ -194,7 +228,7 @@ public sealed class FlowGoesOnTests
 
         var session = coordinator.RunAsync(Token);
         await steps.Writes.Task.WaitAsync(Bound, Token);
-        Assert.True(coordinator.TryAnswer("q1", "more", out var problem), problem);
+        Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAnswerAsync("q1", "more")));
         steps.Written.SetResult();
         Assert.Equal(FlowRunStatus.Failed, (await session.WaitAsync(Bound, Token)).Status);
 

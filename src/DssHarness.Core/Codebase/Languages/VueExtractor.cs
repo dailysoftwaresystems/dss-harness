@@ -100,6 +100,9 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public bool ErasesTypes => true;
 
     /// <inheritdoc/>
+    public bool CompilesTypes => true;
+
+    /// <inheritdoc/>
     public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);

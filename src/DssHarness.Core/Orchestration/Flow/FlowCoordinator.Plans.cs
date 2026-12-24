@@ -10,7 +10,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </content>
 public sealed partial class FlowCoordinator
 {
-    /// <summary>The questions answered <see cref="FlowQuestions.Plan"/> whose plan has no step yet, each once, in the order answered.</summary>
+    /// <summary>The questions answered <see cref="FlowQuestions.Plan"/> whose plan has no step yet, each once.</summary>
     private readonly List<FlowQuestion> _plansOwed = [];
 
     /// <summary>Those whose recommendation the advisor still seeks, by the question's id: each is of what that says, so its step is owed once it is said.</summary>
@@ -75,6 +75,10 @@ public sealed partial class FlowCoordinator
     private static bool AsksForAPlan(FlowQuestion asked)
         => asked.Given.Any(given => given.Answer == FlowQuestions.Plan && given.ReplacedAt is null);
 
+    /// <summary>Where the plan <paramref name="asked"/> was answered with stands among every answer the run recorded (<see cref="FlowAnswerEntry.Order"/>).</summary>
+    private static int PlanAnsweredIn(FlowQuestion asked)
+        => asked.Given.FirstOrDefault(given => given.Answer == FlowQuestions.Plan && given.ReplacedAt is null)?.Order ?? 0;
+
     /// <summary>
     /// Raises the step of each plan owed and gives the person each one made: what follows of plans in a pass. Whether anything
     /// changed.
@@ -85,28 +89,11 @@ public sealed partial class FlowCoordinator
 
         if (!GivesNothingNow)
         {
-            foreach (var asked in _plansOwed)
+            // In the order they were answered, which their records say, however each came to be owed.
+            foreach (var asked in _plansOwed.OrderBy(PlanAnsweredIn).ToList())
             {
-                var place = PlaceOf(_top, Planner!);
-                var about = _instances.GetValueOrDefault(asked.Instance);
-
-                void Made(FlowInstance plan)
-                {
-                    plan.RaisedBy = about;
-                    plan.PlansFor = asked.Id;
-                    plan.Direction = SolutionOf(asked, about);
-                }
-
-                var made = PassedByOpening(place) is { } passed
-                    ? Refuse(_top, Planner!, passed, made: Made, what: $"the fix plan '{asked.Id}' was answered with")
-                    : Create(_top, Planner!, FlowInstanceState.NotStarted, made: Made);
-                HoldPlan(made);
+                RaiseThePlanOf(asked);
                 changed = true;
-
-                if (made.State == FlowInstanceState.Failed)
-                {
-                    HandleFailure(made);
-                }
             }
 
             _plansOwed.Clear();
@@ -123,13 +110,47 @@ public sealed partial class FlowCoordinator
         return changed;
     }
 
-    /// <summary>Whether <paramref name="plan"/>, a step that makes one, is over: nothing of it is still to come.</summary>
-    private static bool PlanIsOver(FlowInstance plan)
-        => plan.State is FlowInstanceState.Done or FlowInstanceState.Skipped || (plan.State == FlowInstanceState.Failed && plan.FailureSettled);
+    /// <summary>
+    /// Raises the step that makes the plan <paramref name="asked"/> was answered with: the first, or the next where an issue that
+    /// stopped the one before was fixed (<see cref="IsRaisedAgain"/>). One past a cap on the run's instances is refused as it is made.
+    /// </summary>
+    /// <param name="asked">The question.</param>
+    private void RaiseThePlanOf(FlowQuestion asked)
+    {
+        var about = _instances.GetValueOrDefault(asked.Instance);
+        var made = PassedByOpening(PlaceOf(_top, Planner!)) is { } passed
+            ? Refuse(_top, Planner!, passed, made: Made, what: $"the fix plan '{asked.Id}' was answered with")
+            : Create(_top, Planner!, FlowInstanceState.NotStarted, made: Made);
 
-    /// <summary>Holds <paramref name="plan"/>, a step that makes a question's plan, under its question.</summary>
+        if (made.State == FlowInstanceState.Failed)
+        {
+            HandleFailure(made);
+        }
+
+        void Made(FlowInstance plan)
+        {
+            plan.RaisedBy = about;
+            plan.PlansFor = asked.Id;
+            plan.Direction = SolutionOf(asked, about);
+
+            // As it is made: what it goes on from is asked before it is recorded.
+            HoldPlan(plan);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="plan"/>, a step that makes one, is over: nothing of it is still to come. One an issue it reported stops
+    /// is not, though it ended done, nor one that is run again, or was, for the fix of one: what it made is half a plan, and the
+    /// person is given the one of the visit nothing stopped.
+    /// </summary>
+    private bool PlanIsOver(FlowInstance plan)
+        => !plan.StoppedByAnIssue && !_redirects.SendsBack(plan) && !RaisedAnew(plan)
+            && (plan.State is FlowInstanceState.Done or FlowInstanceState.Skipped || (plan.State == FlowInstanceState.Failed && plan.FailureSettled));
+
+    /// <summary>Holds <paramref name="plan"/>, a step that makes a question's plan, under its question, in the place of the one before it.</summary>
     private void HoldPlan(FlowInstance plan)
     {
+        plan.PlannedBefore = _plans.GetValueOrDefault(plan.PlansFor!);
         _plans[plan.PlansFor!] = plan;
         _ = _plansOpen.Add(plan);
         _ = _plansTurned.Add(plan);

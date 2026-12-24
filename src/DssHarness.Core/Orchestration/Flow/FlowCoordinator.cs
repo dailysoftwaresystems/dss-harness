@@ -671,6 +671,9 @@ public sealed class FlowInstance(string id, FlowScope.Placed place, FlowInstance
     /// <summary>The question whose plan the step makes, by its id, where one raised it (<see cref="WorkflowStep.RaisedByPlan"/>); null for every other step.</summary>
     internal string? PlansFor { get; set => Set(ref field, value); }
 
+    /// <summary>The visit that made the plan of the same question before this one, sent back for an issue that stopped it; null for none. Read of the run's visits (<see cref="FlowCoordinator.HoldPlan"/>).</summary>
+    internal FlowInstance? PlannedBefore { get; set; }
+
     /// <summary>
     /// Whether this triage was raised for the report of <paramref name="reporter"/>'s attempt that runs now, or ran last
     /// (<see cref="AttemptBegan"/>): its <see cref="ReportedIn"/> is where that attempt began. A report claims only its own: a triage an earlier attempt's report raised answers
@@ -2015,7 +2018,6 @@ public sealed partial class FlowCoordinator
     private int _sessions;
     private DateTimeOffset? _endedAt;
     private readonly Dictionary<string, PendingEnding> _pendingEndings = new(StringComparer.Ordinal);
-    private readonly Dictionary<RecoveryCount, int> _recoveryVisits = [];
 
     /// <summary>
     /// The answers whose change the step's record does not hold yet - one a resume found written, or one given in a change a
@@ -3365,8 +3367,7 @@ public sealed partial class FlowCoordinator
         _stopApplied = false;
         _pause = null;
         _endedAt = null;
-        _drawing = null;
-        _drawnInThePass.Clear();
+        GiveUpThePlace();
 
         // A session's start takes back the stop, the pause and the phase: what they kept is looked at again, never the whole run.
         _schedule.SessionBegan(alwaysTurned);
@@ -4049,10 +4050,14 @@ public sealed partial class FlowCoordinator
     /// with one, however it ends once it went on - in order, done, failed, paused or stopped; by its token; at a place it
     /// could not see past; or by any other failure but a defect (<see cref="RecordTheSessionsEnd"/>): only a start refused, a
     /// hold that could not be written and a defect leave it to the records' close. So a power loss loses at most the last pass's
-    /// lines, and an end of the engine's process none, for each line is the system's as it is written.
+    /// lines, and an end of the engine's process none, for each line is the system's as it is written. The place it drew in goes
+    /// with it (<see cref="GiveUpThePlace"/>): what a record of its admission drew, after <see cref="DrawFreed"/>, stands before what the
+    /// next pass frees.
     /// </summary>
     private void EndThePass()
     {
+        GiveUpThePlace();
+
         if (_records is { } records)
         {
             Write(records.Flush);
@@ -5887,6 +5892,8 @@ public sealed partial class FlowCoordinator
     /// held to (<see cref="FlowAnswerRules.Problem"/>, <see cref="FlowAnswerRules.Unrecommended"/>): an option that takes a
     /// text needs one and an option that takes none refuses one, whatever the question's kind; a question still owing
     /// its recommendation that no advisor seeks now is not answered; and <c>abort</c> is always taken as a first answer.
+    /// Between two sessions only, for it changes the run where it is called: one a session drives is changed by its loop alone,
+    /// which an answer is handed to (<see cref="OfferAnswerAsync"/>).
     /// </summary>
     /// <param name="question">The question's id.</param>
     /// <param name="answer">The answer, spelled as the question's options spell it.</param>
@@ -5894,8 +5901,19 @@ public sealed partial class FlowCoordinator
     /// <param name="problem">Why the answer was not taken, where it was not.</param>
     /// <param name="through">How a person gave it: <c>answer-orchestrator</c> or <c>front-end</c>; null where not said.</param>
     /// <returns>Whether the answer was taken.</returns>
+    /// <exception cref="InvalidOperationException">A session of this engine is driven (<see cref="RunAsync"/>).</exception>
     public bool TryAnswer(string question, string answer, string? text, out string? problem, string? through = null)
-        => TryAnswer(question, answer, text, out problem, through, inbox: null);
+    {
+        lock (_shown)
+        {
+            if (_driven)
+            {
+                throw new InvalidOperationException($"'{question}' was answered beside a session of its run, whose loop alone changes it: hand the answer to the session ({nameof(OfferAnswerAsync)})");
+            }
+        }
+
+        return TryAnswer(question, answer, text, out problem, through, inbox: null);
+    }
 
     /// <summary>Answers a question the run asked, as a person's answer, recorded with the inbox entry it was handed over under where one was.</summary>
     private bool TryAnswer(string question, string answer, string? text, out string? problem, string? through, string? inbox)
@@ -9393,9 +9411,15 @@ public sealed partial class FlowCoordinator
             }
         }
 
-        _drawnInThePass.Clear();
-        _drawing = null;
+        GiveUpThePlace();
         _ = Turned(FlowTurnKind.Freed);
+    }
+
+    /// <summary>Has the next step drawn take a place of its own in the run's order (<see cref="_drawing"/>), and what was drawn so far stand as drawn.</summary>
+    private void GiveUpThePlace()
+    {
+        _drawing = null;
+        _drawnInThePass.Clear();
     }
 
     /// <summary>
@@ -11198,6 +11222,13 @@ public sealed partial class FlowCoordinator
     }
 
     /// <summary>
+    /// Whether the group <paramref name="scope"/> is a scope of took the failure of one of its members, or failed by itself, and only
+    /// waits for what is in flight (<see cref="FailGroup"/>): none of its steps is drawn any more, its always steps aside.
+    /// </summary>
+    private static bool StartsNothingMore(Scope scope)
+        => scope.OwnGroupInstance is { Failing: not null } || scope.GroupInstance is { Failing: not null } || scope.LoopOf is { Failing: not null };
+
+    /// <summary>
     /// Whether <paramref name="instance"/> is a step, at any depth, of an instance of the work-item group a plan update is
     /// bringing to rest or has brought to rest: nothing of such an instance is given a new attempt.
     /// </summary>
@@ -11699,7 +11730,7 @@ public sealed partial class FlowCoordinator
     /// The scope of <paramref name="instance"/> where it is a step a failure's <c>stop</c> left NotRun that the session
     /// going on considers afresh (<see cref="RedrawWhatTheStopLeft"/>); null for every other step: its scope still holds it
     /// under its name, in a scope that draws (<see cref="ScopeDraws"/>) - a handler's place-holder goes with its source,
-    /// never alone, and a raised step is put back as it was, for the schedule draws none - and the run ended before it, or a failed dependency blocked it. Where a failed dependency blocks it
+    /// never alone, and a raised step is put back as it was, for the schedule draws none - whose group starts more (<see cref="StartsNothingMore"/>) - and the run ended before it, or a failed dependency blocked it. Where a failed dependency blocks it
     /// still, <paramref name="blocking"/> names that dependency by the name its scope holds it under, and it is drawn again
     /// only once that one no longer blocks it; null where it is drawn again now. A step of a work-item place is held under
     /// the name the place holds it by, and waits on what the add step waits on (<see cref="WiredBy"/>).
@@ -11712,6 +11743,7 @@ public sealed partial class FlowCoordinator
 
         if (instance is not { State: FlowInstanceState.NotRun, DeclaredScope: { } scope, Step: { On: null, Raised: null } }
             || !ScopeDraws(scope)
+            || StartsNothingMore(scope)
             || NameHeldBy(instance) is null)
         {
             return null;
@@ -16994,57 +17026,20 @@ public sealed partial class FlowCoordinator
         => triage.MayHoldIssue && !(triage.State == FlowInstanceState.Done && OwesATriageOfItsOwn(triage, out _));
 
     /// <summary>
-    /// Whether <paramref name="reporter"/> met <paramref name="issue"/> after a fix of it was done: a visit of the recovery
-    /// that fixed the same issue - its title at the same place: a visit that fixes the issue a triage of it holds, sent to
-    /// fix, joined to the fix another made or repeating it (<see cref="FixesOf"/>) - ended done before the reporter met it
-    /// (<see cref="MetAfter"/>). Those a triage of the issue raised are kept by the issue, by where each ended
-    /// (<see cref="FlowRunKept.FixedIssue"/>): where the one that ended first was not done before the report, none was. So are
+    /// Whether <paramref name="issue"/> was met after a fix of it was done, by an attempt that began at <paramref name="began"/>: a visit
+    /// of the recovery that fixed the same issue - its title at the same place: a visit that fixes the issue a triage of it holds, sent to
+    /// fix, joined to the fix another made or repeating it (<see cref="FixesOf"/>) - ended done before that (<see cref="IssueFirstFixedIn"/>).
+    /// Those a triage of the issue raised are kept by the issue, by where each ended (<see cref="FlowRunKept.FixedIssue"/>), and so are
     /// the fixes of another's a triage of the issue joined or repeats, by where each was first done for it
-    /// (<see cref="NamedFixesOf"/>) - never asked of every triage that holds the issue, of every such fix, nor by every issue
-    /// each visit fixed (<see cref="FixesOf"/>); one whose records, or the report's, were written before the order was
-    /// kept is asked by its visits (<see cref="TakenIssues.FixesMetFor"/>). Such a
-    /// report is the fix not holding, and its triage's visits of the recovery are counted against the issue's own bound
-    /// (<see cref="RecoveryOf"/>); one from a visit that started before any fix was done saw the tree no fix had yet mended,
-    /// and its triage is counted on its own.
+    /// (<see cref="NamedFixesOf"/>), so the first of each is a look - never asked of every triage that holds the issue, of every such fix,
+    /// nor by every issue each visit fixed. Such a report is the fix not holding, and its triage's visits of the recovery are counted
+    /// against the issue's own bound (<see cref="RecoveryOf"/>); one from a visit that started before any fix was done saw the tree no
+    /// fix had yet mended, and its triage is counted on its own - till a later triage finds the issue to be one that was fixed before:
+    /// it was met after its fix all along then, and all its visits are counted so (<see cref="SpentOn"/>).
     /// </summary>
-    /// <param name="reporter">The step that reported it.</param>
-    /// <param name="issue">The issue, as it reported it.</param>
-    /// <param name="began">Where the attempt that reported it began in the run's own order (<see cref="MetAfter"/>).</param>
-    private bool MetAfterItsFix(FlowInstance reporter, FlowPreExistingReport issue, long began)
-    {
-        foreach (var visit in _kept.FixedIssue(issue).Oldest)
-        {
-            if (MetAfter(visit, reporter, began))
-            {
-                return true;
-            }
-
-            // Every one after it ended later yet: only one a record written before the order was kept says no end of is passed.
-            if (visit.EndedIn > 0 && began > 0)
-            {
-                break;
-            }
-        }
-
-        var named = NamedFixesOf(issue.Key());
-        Func<FlowInstance, bool>? met = null;
-
-        foreach (var naming in named.FirstDone.Oldest)
-        {
-            if (began > 0 && _namedFixes.FirstDoneOf(naming) is > 0 and var ended)
-            {
-                // Every one after it was first done later yet.
-                return began > ended;
-            }
-
-            if ((met ??= IssuesTaken.FixesMetFor(reporter, began))(naming))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    /// <param name="issue">The issue, as a step reported it.</param>
+    /// <param name="began">Where the attempt that reported it began in the run's own order (<see cref="FlowInstance.ReportedIn"/>).</param>
+    private bool MetAfterItsFix(FlowPreExistingReport issue, long began) => IssueFirstFixedIn(issue) is { } first && began > first;
 
     /// <summary>
     /// Whether <paramref name="reporter"/>'s attempt that met the issue began after <paramref name="recovery"/>, a visit
@@ -17282,7 +17277,8 @@ public sealed partial class FlowCoordinator
     /// (<see cref="RunTheReporterAgain"/>). Only a fix that would meet a visit at work waits, for that visit's end, the
     /// run's records saying so (<see cref="FixWaitsFor"/>) - and one that comes while another waits whose visit would fix an
     /// issue its own would, either way round (<see cref="MendsBesideAFixThatWaits"/>), or while nothing is given to the
-    /// recovery - the run pauses or stops, starts, or no session drives it -
+    /// recovery - the run pauses or stops, starts, or no session drives it - or while something that turned of the issues is still to be
+    /// settled (<see cref="SettlesFirst"/>), which may have it made for something else: a workaround's next visit for its solution -
     /// which is filed among those that wait for the drain to choose (<see cref="DrainPendingFixes"/>): the fixes of one issue,
     /// and those whose visits would fix it beside their own, are taken in the order their triages ended, whatever asked for
     /// each. The one door an issue's visits are made by: its first, one more a
@@ -17308,19 +17304,21 @@ public sealed partial class FlowCoordinator
         if (IssueSentToFix(instance) is { } issue)
         {
             var wait = FixWaitsFor(instance);
+            var given = _inSession && !_starting && !GivesNothingNow;
 
-            if (wait is not null
-                || !_inSession || _starting || GivesNothingNow
-                || MendsBesideAFixThatWaits(instance, issue))
+            if (wait is not null || !given || SettlesFirst || MendsBesideAFixThatWaits(instance, issue))
             {
                 _pendingFixes.Add(instance, wait, answered);
-                Record(FlowChangeKind.Step, instance, detail: wait switch
+
+                if (wait is null && given)
                 {
-                    null => $"the issue '{TitleOf(instance)}' waits to be given to the recovery, in the order the triages of what it fixes ended",
-                    { OfItsReporter: true } reported => $"the issue '{TitleOf(instance)}' waits for '{reported.Visit.Spelling}' to end, a step of which reported it: the recovery never calls itself",
-                    { Named: { } named } fixing => $"the issue '{TitleOf(instance)}' waits for '{fixing.Visit.Spelling}' to end, which fixes '{TitleOf(named)}' already, as its own visit would too",
-                    { } fixing => $"the issue '{TitleOf(instance)}' waits for '{fixing.Visit.Spelling}' to end, which fixes it already for another step it stopped",
-                });
+                    // Given to the recovery in this same pass, once what turned is settled, or told then what it waits for.
+                    _waitsUnsaid.Add(instance);
+                }
+                else
+                {
+                    SayWhatItWaitsFor(instance, wait);
+                }
 
                 if (CourseOf(instance) == JoinCourse && instance.Output![FixedAlone] is null)
                 {
@@ -17334,6 +17332,21 @@ public sealed partial class FlowCoordinator
 
         TakeRecoveryOf(leave, answered);
     }
+
+    /// <summary>The fixes filed since the recovery was last given any (<see cref="DrainPendingFixes"/>), whose records do not say yet what each waits for, in the order filed.</summary>
+    private readonly List<FlowInstance> _waitsUnsaid = [];
+
+    /// <summary>Has the run's record say what the fix <paramref name="triage"/> sent waits for.</summary>
+    /// <param name="triage">A triage whose fix waits.</param>
+    /// <param name="wait">The visit it waits for; null where it waits its turn alone.</param>
+    private void SayWhatItWaitsFor(FlowInstance triage, FixWait? wait)
+        => Record(FlowChangeKind.Step, triage, detail: wait switch
+        {
+            null => $"the issue '{TitleOf(triage)}' waits to be given to the recovery, in the order the triages of what it fixes ended",
+            { OfItsReporter: true } reported => $"the issue '{TitleOf(triage)}' waits for '{reported.Visit.Spelling}' to end, a step of which reported it: the recovery never calls itself",
+            { Named: { } named } fixing => $"the issue '{TitleOf(triage)}' waits for '{fixing.Visit.Spelling}' to end, which fixes '{TitleOf(named)}' already, as its own visit would too",
+            { } fixing => $"the issue '{TitleOf(triage)}' waits for '{fixing.Visit.Spelling}' to end, which fixes it already for another step it stopped",
+        });
 
     /// <summary>
     /// The visit of the recovery at work that the fix <paramref name="triage"/> sent waits for before the recovery takes
@@ -17459,7 +17472,17 @@ public sealed partial class FlowCoordinator
     /// issue owed a triage of its own that is not raised yet (<see cref="OwesATriageOfItsOwn"/>); or it repeated another's,
     /// whose triage and fix settle it (<see cref="RepeatSettledBy"/>), and that one may yet be fixed.
     /// </summary>
-    private bool MayStillFix(FlowInstance triage)
+    private bool MayStillFix(FlowInstance triage) => IsStillToSettle(triage, plansToo: true);
+
+    /// <summary>
+    /// Whether <paramref name="triage"/>'s issue keeps the step it stops from going on (<see cref="MayStillFix"/>): not one a
+    /// person has a plan made of, though that is still to come, for no plan puts anything right. The step that makes the plan, or one its
+    /// work waits for, may have met that very issue: each would wait for the other for ever.
+    /// </summary>
+    private bool KeepsItsStep(FlowInstance triage) => IsStillToSettle(triage, plansToo: false);
+
+    /// <summary>The one reading of <see cref="MayStillFix"/> and <see cref="KeepsItsStep"/>, which <paramref name="plansToo"/> tells apart: whether an issue whose plan is still to come counts.</summary>
+    private bool IsStillToSettle(FlowInstance triage, bool plansToo)
     {
         // What became of a failure not decided yet - a pause under way, or the run ended by it, which a session goes on with - is not known,
         // nor what one the run's end caught before it started will answer.
@@ -17477,7 +17500,7 @@ public sealed partial class FlowCoordinator
         {
             case FlowQuestions.Plan:
                 // The run's end waits for its plan as for a fix.
-                return triage.Output![FlowQuestions.Plan] is null;
+                return plansToo && triage.Output![FlowQuestions.Plan] is null;
             case "fix":
                 var visits = RecoveriesOf(triage).ToList();
                 return _pendingFixes.Holds(triage) || visits.Count == 0 || visits.Any(MayStillGoOn);
@@ -17493,7 +17516,7 @@ public sealed partial class FlowCoordinator
             case "duplicate":
                 return OwesATriageOfItsOwn(triage, out _)
                     ? !TriagedAgain(triage)
-                    : ToFixFor(triage) is not null || (RepeatSettledBy(triage) is { } repeated && MayStillFix(repeated));
+                    : ToFixFor(triage) is not null || (RepeatSettledBy(triage) is { } repeated && IsStillToSettle(repeated, plansToo));
             default:
                 return false;
         }
@@ -17569,8 +17592,8 @@ public sealed partial class FlowCoordinator
     /// again as, where it still may; null where it may not: a redirect left it, or it planned an update, which is over with its
     /// plan; a plan update brings or brought the work item it is in to rest; an issue stopped it and a group around it failed; a circle of fixes failed it, whose failure alone decides
     /// what becomes of it (<see cref="FailedForACircle"/>); or what it stands in is over -
-    /// a visit of the recovery, a work item, a round; and, for a handler, the ending it answers waits for it no more, or raised
-    /// it again already. The one owner of that, for a step the schedule draws and for a handler alike: asked before a rerun is
+    /// a visit of the recovery, a work item, a round; and, for one that is raised again (<see cref="IsRaisedAgain"/>), what raised it
+    /// waits for it no more, or raised it again already. The one owner of that, for a step the schedule draws and for one it never does alike: asked before a rerun is
     /// decided (<see cref="FixedSince"/>, <see cref="RerunOwed"/>), and once more as it is made (<see cref="ApplyRedirect"/>).
     /// </summary>
     /// <param name="step">A step that ended.</param>
@@ -17581,9 +17604,9 @@ public sealed partial class FlowCoordinator
             return null;
         }
 
-        if (IsRaisedHandler(step))
+        if (IsRaisedAgain(step))
         {
-            return !RaisedAnew(step) && EndingHandledBy(step) is not null ? (scope, step.Step) : null;
+            return !RaisedAnew(step) && StillWaitedFor(step) ? (scope, step.Step) : null;
         }
 
         return ResolveStep(scope, step.HeldAs) is { } declaration ? (scope, declaration) : null;
@@ -17736,7 +17759,7 @@ public sealed partial class FlowCoordinator
                 continue;
             }
 
-            if (step is not { State: FlowInstanceState.Done, LeftBy: null, StoppedByAnIssue: false } || _redirects.SendsBack(step) || (IsRaisedHandler(step) && RaisedAnew(step)) || EndedForAnUpdateAround(step) || FailingAround(step) || StandsOnAQuestion(step))
+            if (step is not { State: FlowInstanceState.Done, LeftBy: null, StoppedByAnIssue: false } || _redirects.SendsBack(step) || (IsRaisedAgain(step) && RaisedAnew(step)) || EndedForAnUpdateAround(step) || FailingAround(step) || StandsOnAQuestion(step))
             {
                 // One that stands on a question is its answer's, which raises what it owes. The read-only agent of one that is over all the same is let go.
                 DeleteTheReadOnlyAgentsOver();
@@ -17749,6 +17772,12 @@ public sealed partial class FlowCoordinator
             }
 
             MaybeSettle(step);
+
+            if (step.PlansFor is not null)
+            {
+                // The plan it made waited with it, and is given now.
+                _ = _plansTurned.Add(step);
+            }
 
             if (step.DeclaredScope is { LoopOf: { Step.Repeat.DecideAfter: { } deciding } loop } && step.Step.Name == deciding)
             {
@@ -17975,7 +18004,7 @@ public sealed partial class FlowCoordinator
             // An item settles its issue only where its work was committed (SettleTheIssueOf), so a fold alone fixes none.
             return _nextRound.Of(next)?.SettledBy is { } by
                 ? Landed(state, _instances.GetValueOrDefault(by)?.ScopeOf, whole: true, committed: true, closing: string.Empty)
-                : Landed(state, _settling.GetValueOrDefault(next), whole: false, committed: true, ", closed when its work item ends", FlowNextIssue.SettledState);
+                : Landed(state, SettlingNow(next), whole: false, committed: true, ", closed when its work item ends", FlowNextIssue.SettledState);
         }
 
         if (entry.Triage is not { } triage)
@@ -18580,6 +18609,30 @@ public sealed partial class FlowCoordinator
     private bool GiveWhatItsNameIsOwed(FlowInstance named) => FixTheIssueNamedBy(named) || GiveAFixOfItsOwn(named);
 
     /// <summary>
+    /// Settles what became of the issues that turned (<see cref="SettleWhatTurned"/>), and what turns by that in its place, till nothing
+    /// does: so no fix that waits is given a visit (<see cref="DrainPendingFixes"/>) that what is still to be settled would have made for
+    /// something else - a workaround built whose solution an urgent repeat is owed -, in a session that goes on as in one that takes the
+    /// run up. Each round but the last changed what an issue is held by, and asks only what turned by it.
+    /// </summary>
+    /// <returns>Whether it raised or gave anything.</returns>
+    private bool SettleNamedIssues()
+    {
+        var changed = false;
+
+        while (SettleWhatTurned())
+        {
+            changed = true;
+
+            if (EndsHere || !SettlesFirst)
+            {
+                break;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
     /// Settles each issue named after another's that the run went on without, once nothing is started for a pause or a
     /// stop: one whose named issue ended without what the name needs - a joined fix without a fix, a repeated issue's
     /// triage without a decision (<see cref="OwesATriageOfItsOwn"/>) - is triaged again on its own, the triage of the same
@@ -18591,7 +18644,7 @@ public sealed partial class FlowCoordinator
     /// turned and what names it, never every triage that names another.
     /// </summary>
     /// <returns>Whether it raised anything.</returns>
-    private bool SettleNamedIssues()
+    private bool SettleWhatTurned()
     {
         if (GivesNothingNow)
         {
@@ -19445,10 +19498,11 @@ public sealed partial class FlowCoordinator
                     // A member that wrote no onFailure hands its failure to its group: nothing more of the group starts,
                     // its members in flight run to their end, and the group ends failed with that member's code - the
                     // first in declaration order where several did so. The member's record says its group took it,
-                    // which a resume reads to fail the group again where it is still open.
+                    // which a resume reads to fail the group again where it is still open - and it is written last: once it
+                    // says so, the records say all the failure took, and a process that ended before has it decided again.
+                    FailGroup(taking, instance.Exit ?? HarnessExit.InternalError, instance.Error, instance.Place, instance.EndedByQuestion);
                     SetFailure(instance, FlowFailure.TakenByGroup);
                     taking.TookTheFailureOf(instance);
-                    FailGroup(taking, instance.Exit ?? HarnessExit.InternalError, instance.Error, instance.Place, instance.EndedByQuestion);
                     MaybeSettle(instance);
                     return;
                 }
@@ -20544,6 +20598,12 @@ public sealed partial class FlowCoordinator
     /// <summary>What a pending redirect keeps from starting: for each scope it touches, the member names it will reset - or the whole scope, a group with all that is in it.</summary>
     private void FrozenOf(PendingRedirect redirect)
     {
+        if (redirect.SentBack is { PlansFor: not null })
+        {
+            // The step that makes another question's plan is no part of it, and begins whenever it may.
+            return;
+        }
+
         foreach (var (scope, declaration) in redirect.Set)
         {
             if (declaration.IsGroup && scope.Members.GetValueOrDefault(declaration.Name) is { } group)
@@ -20581,10 +20641,10 @@ public sealed partial class FlowCoordinator
         // names the step it sends back, in its own record too, so its turn finds whether an earlier one left that step.
         var redirect = new PendingRedirect(handler, targetDeclaration.Name) { SentBack = sentBack };
 
-        if (sentBack is not null && IsRaisedHandler(sentBack))
+        if (sentBack is not null && IsRaisedAgain(sentBack))
         {
-            // No redirect resets a handler, nor what follows it, which waits for the ending it answers: it alone is held, and
-            // raised again as the redirect is made.
+            // No redirect resets a step the schedule never draws, nor what follows a handler, which waits for the ending it answers:
+            // it alone is held, and raised again as the redirect is made.
             redirect.Set.Add((targetScope, targetDeclaration));
         }
         else
@@ -20659,7 +20719,7 @@ public sealed partial class FlowCoordinator
     {
         var agents = new List<string>();
 
-        if (redirect.SentBack is { } sentBack && IsRaisedHandler(sentBack))
+        if (redirect.SentBack is { } sentBack && IsRaisedAgain(sentBack))
         {
             // Nothing is reset: what the visit put right made stands, and the next is a visit of its own.
             return agents;
@@ -20690,6 +20750,12 @@ public sealed partial class FlowCoordinator
     /// </summary>
     private static bool RedirectQuiet(PendingRedirect redirect)
     {
+        if (redirect.SentBack is { PlansFor: not null })
+        {
+            // It resets nothing, and a plan at work under its step's name is another question's.
+            return true;
+        }
+
         foreach (var entry in redirect.Set)
         {
             if (entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name) is not { } instance)
@@ -20734,9 +20800,22 @@ public sealed partial class FlowCoordinator
         {
             _ = _redirects.Remove(redirect);
             Record(FlowChangeKind.Step, redirect.Handler, detail: $"'{past.Spelling}' is not run again, though what was in its way is put right: {(past.RaisedByUpdate is not null ? "the plan update it planned is over, and its plan stands as it made it"
-                : IsRaisedHandler(past) && RaisedAnew(past) ? "it was raised again already"
-                : IsRaisedHandler(past) && EndingHandledBy(past) is null ? "the ending it answers waits for it no more"
+                : IsRaisedAgain(past) && RaisedAnew(past) ? "it was raised again already"
+                : IsRaisedAgain(past) && !StillWaitedFor(past) ? past.PlansFor is not null ? "the plan it makes is given" : "the ending it answers waits for it no more"
                 : "what it stands in is over, or failed, and stands as it was left")}");
+            return;
+        }
+
+        if (redirect.SentBack is { PlansFor: { } question } plan)
+        {
+            if (plan.State == FlowInstanceState.Done)
+            {
+                _ = GiveUpTheEnding(plan, withdrawn: true);
+            }
+
+            RaiseThePlanOf(QuestionOf(question)!);
+            _ = _redirects.Remove(redirect);
+            Record(FlowChangeKind.Step, redirect.Handler, detail: $"'{plan.Spelling}' is raised again for the plan '{question}' was answered with");
             return;
         }
 
@@ -20913,7 +20992,7 @@ public sealed partial class FlowCoordinator
             return (source, null, new(scope, Failed: source.Place));
         }
 
-        return (rerun, issue, source.RaisedBy is { } reporter && MetAfterItsFix(reporter, issue, source.ReportedIn)
+        return (rerun, issue, source.RaisedBy is not null && MetAfterItsFix(issue, source.ReportedIn)
             ? new(scope, Issue: issue.Key())
             : new(scope, Triage: source.Id));
     }
@@ -21005,7 +21084,7 @@ public sealed partial class FlowCoordinator
         var source = leave.Of;
         var (recover, place, declaring) = RecoveryAt(source.DeclaredScope ?? _top);
         var scope = source.DeclaredScope ?? _top;
-        var (_, issue, key) = RecoveryOf(source);
+        var issue = SentFor(source).Issue;
 
         var before = _kept.RaisedBy(source).Newest.FirstOrDefault(IsRecovery);
 
@@ -21020,7 +21099,7 @@ public sealed partial class FlowCoordinator
         }
 
         // An issue met again after its fix has had that fix: its own count starts from the visit that did not hold.
-        var visits = _recoveryVisits.TryGetValue(key, out var taken) ? taken + 1 : key.Issue is not null ? 2 : 1;
+        var visits = SpentOn(source).Visits + 1;
 
         if (answered is null && visits > recover.VisitsAllowed)
         {
@@ -21035,7 +21114,7 @@ public sealed partial class FlowCoordinator
             return;
         }
 
-        _recoveryVisits[key] = visits;
+        SpendOn(source, new(Visits: 1, Answers: 0));
         source.FailureSettled = false;
 
         // The visit's first record is written before the source's: until it is, the source's own record says what asked for
@@ -21260,7 +21339,13 @@ public sealed partial class FlowCoordinator
     /// <c>fail</c> stands where the group's failure ends the run, as it stands where the member's own does - kept apart from
     /// the code, so it stands whichever member decides that, and in whatever order the members' failures come.
     /// </param>
-    private void FailGroup(FlowInstance group, int exit, string? error, FlowScope.Placed failed, string? endedByQuestion = null)
+    /// <param name="readBack">
+    /// Whether a session that takes the run up reads the failure back, rather than the group failing now: what it took says so in its own
+    /// records, written before the member's says its group took the failure (<see cref="HandleFailure"/>). So a handler that stands raised in
+    /// a group that failed before, read back or not, was raised since, by an ending of what was in flight or again once the recovery put it
+    /// right, and runs in it all the same.
+    /// </param>
+    private void FailGroup(FlowInstance group, int exit, string? error, FlowScope.Placed failed, string? endedByQuestion = null, bool readBack = false)
     {
         // The first member in declaration order that failed so decides the code, even where a later one's ending was
         // read first. A person's fail that ended any member the group took is kept apart from that code: the group ends
@@ -21270,12 +21355,13 @@ public sealed partial class FlowCoordinator
         {
             if (earlier.EndedByQuestion is null && endedByQuestion is not null)
             {
-                group.Failing = (earlier.Exit, earlier.Error, earlier.Member, endedByQuestion);
+                group.Failing = earlier with { EndedByQuestion = endedByQuestion };
             }
 
             return;
         }
 
+        var failedBefore = readBack || group.Failing is not null;
         group.Failing = (exit, error, failed, endedByQuestion ?? group.Failing?.EndedByQuestion);
 
         if (failed.Index == group.Place.Index)
@@ -21296,9 +21382,19 @@ public sealed partial class FlowCoordinator
             _ = NotRunTheUndrawn(scope, declaration => IsAlways(declaration, scope), FlowNotRunCause.GroupFailed, because);
         }
 
-        foreach (var member in ScopesOf(group).SelectMany(scope => scope.Members.Values).Where(member => member.State is FlowInstanceState.NotStarted && !member.IsAlways).ToList())
+        foreach (var member in ScopesOf(group).SelectMany(scope => scope.Members.Values).Where(member => member.State is FlowInstanceState.NotStarted && !member.IsAlways && !RaisedSince(member)).ToList())
         {
             NotRun(member, FlowNotRunCause.GroupFailed, because);
+        }
+
+        // What the run's end had left of it for the next session is no session's to do now: the group's failure is why it never runs,
+        // whichever of the two came first, so the group ends without it. Where that failure itself ends the run, the session that takes
+        // the group up where it stood has it done after all (TakeUpWhereItStood).
+        foreach (var member in ScopesOf(group).SelectMany(scope => scope.Members.Values).Where(member => member is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.RunEnded, IsAlways: false } && !RaisedSince(member)).ToList())
+        {
+            member.NotRunCause = FlowNotRunCause.GroupFailed;
+            member.NotRunBecause = because;
+            WriteStepRecordOf(member);
         }
 
         // Nor does one an issue stopped run again in it: what the group's failure leads to does not wait for that issue's fix.
@@ -21307,6 +21403,9 @@ public sealed partial class FlowCoordinator
         {
             _ = WaitForItsIssues(stopped);
         }
+
+        // Raised once the group had failed: it runs in it all the same, whichever session it is left to.
+        bool RaisedSince(FlowInstance member) => failedBefore && member.RaisedBy is { } source && member.RaisedByAttempt == source.Attempt;
     }
 
     /// <summary>Applies one failure policy to the instance that ended failed.</summary>
@@ -22591,13 +22690,12 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// What the answers a workflow gives beforehand are counted for (<see cref="CountedAt"/>): a kind of question, and what its
-    /// bound is counted for.
+    /// bound is counted for. A recovery's bound is counted with its visits (<see cref="SpentOn"/>).
     /// </summary>
     /// <param name="Kind">The question's kind.</param>
-    /// <param name="At">The instance it is counted at, the scope a handler's loop goes round in for a handler's bound; null for the run's own, and for a recovery's.</param>
+    /// <param name="At">The instance it is counted at, the scope a handler's loop goes round in for a handler's bound; null for the run's own.</param>
     /// <param name="Handler">The handler a handler's bound is of; null for every other kind.</param>
-    /// <param name="Recovery">What a recovery's visits are counted for; null for every other kind.</param>
-    private readonly record struct AnswerCount(string Kind, string? At, FlowScope.Placed? Handler = null, RecoveryCount? Recovery = null);
+    private readonly record struct AnswerCount(string Kind, string? At, FlowScope.Placed? Handler = null);
 
     /// <summary>
     /// Where a configured answer to a question of <paramref name="kind"/> on <paramref name="instance"/> is counted: where
@@ -22618,7 +22716,6 @@ public sealed partial class FlowCoordinator
         => (kind, instance) switch
         {
             ("runBudget", _) => new(kind, null),
-            ("recoveryBound", not null) => new(kind, null, Recovery: RecoveryOf(instance).Key),
             ("visitBound", { DeclaredScope: { } scope }) when HandlerNamed(scope, subject) is { } handler => new(kind, LoopScopeOf(scope, handler).Id, PlaceOf(scope, handler)),
             _ => new(kind, id),
         };
@@ -22638,8 +22735,7 @@ public sealed partial class FlowCoordinator
             return null;
         }
 
-        var key = CountedAt(kind, instance?.Id, instance, subject);
-        var given = _answerSpent.GetValueOrDefault(key);
+        var given = AnswersGiven(kind, instance?.Id, instance, subject);
         var (answer, counted) = configured.Entry.After(given);
 
         if (answer is not { } atOnce || !(options.Contains(atOnce, StringComparer.Ordinal) || atOnce == "abort"))
@@ -22649,10 +22745,27 @@ public sealed partial class FlowCoordinator
 
         if (counted)
         {
-            _answerSpent[key] = given + 1;
+            CountTheAnswer(kind, instance?.Id, instance, subject);
         }
 
         return (atOnce, configured.Where);
+    }
+
+    /// <summary>How many times a configuration gave a counted answer to a question of <paramref name="kind"/>, where that is counted (<see cref="CountedAt"/>, and with its visits for a recovery's bound, <see cref="SpentOn"/>).</summary>
+    private int AnswersGiven(string kind, string? id, FlowInstance? instance, string? subject)
+        => kind == "recoveryBound" && instance is not null ? SpentOn(instance).Answers : _answerSpent.GetValueOrDefault(CountedAt(kind, id, instance, subject));
+
+    /// <summary>Counts one such answer, where <see cref="AnswersGiven"/> reads it: as the engine gives it, and for each the records hold as a session takes the run up.</summary>
+    private void CountTheAnswer(string kind, string? id, FlowInstance? instance, string? subject)
+    {
+        if (kind == "recoveryBound" && instance is not null)
+        {
+            SpendOn(instance, new(Visits: 0, Answers: 1));
+            return;
+        }
+
+        var key = CountedAt(kind, id, instance, subject);
+        _answerSpent[key] = _answerSpent.GetValueOrDefault(key) + 1;
     }
 
     /// <summary>
@@ -22909,7 +23022,7 @@ public sealed partial class FlowCoordinator
         => visit.RaisedBy is { } again
             && SentFor(again) is { Issue: null, Rerun: { } rerun }
             && !RerunDecided(visit, rerun)
-            && (IsRaisedHandler(rerun) || NameHeldBy(rerun) is not null)
+            && (IsRaisedAgain(rerun) || NameHeldBy(rerun) is not null)
                 ? RunsAgainAs(rerun)
                 : null;
 
@@ -22935,8 +23048,22 @@ public sealed partial class FlowCoordinator
     {
         // Nothing is ever sent back into a work item a plan update is bringing or brought to rest, whatever the visit's record
         // says it decided: such an item dropped what it owed, and its work is done again in the item visited in its place.
-        return visit.Reruns!.Contains(rerun.Id, StringComparer.Ordinal) || EndedForAnUpdateAround(rerun) || (IsRaisedHandler(rerun) && RaisedAnew(rerun));
+        return visit.Reruns!.Contains(rerun.Id, StringComparer.Ordinal) || EndedForAnUpdateAround(rerun) || (IsRaisedAgain(rerun) && RaisedAnew(rerun));
     }
+
+    /// <summary>
+    /// Whether <paramref name="step"/>, where what stopped it was put right, is run again by being raised once more, for no redirect has
+    /// the schedule draw it: a visit of a handler (<see cref="IsRaisedHandler"/>), or a step that makes the plan a question was
+    /// answered with (<see cref="RaiseThePlanOf"/>). The one owner of it. Of what else is raised, and never drawn, nothing is: a
+    /// triage and the step that plans an update of the plan are reasoning steps, which no recovery takes a failure of, and the first
+    /// sends no issue it meets to be triaged, while the second is over with its plan; and a take-in is a step of the recovery's own.
+    /// </summary>
+    /// <param name="step">A step that ended.</param>
+    private static bool IsRaisedAgain(FlowInstance step) => step.PlansFor is not null || IsRaisedHandler(step);
+
+    /// <summary>Whether what raised <paramref name="step"/>, one that is raised again (<see cref="IsRaisedAgain"/>), waits for it still: the ending a handler answers, or the question whose plan is not given yet.</summary>
+    private bool StillWaitedFor(FlowInstance step)
+        => step.PlansFor is { } question ? QuestionOf(question) is { Plan: null } : EndingHandledBy(step) is not null;
 
     /// <summary>
     /// Whether <paramref name="step"/> is a visit of a handler an ending raised: run again, where an issue or a failure of it was put
@@ -22944,10 +23071,12 @@ public sealed partial class FlowCoordinator
     /// </summary>
     private static bool IsRaisedHandler(FlowInstance step) => step is { Step.On: not null, RaisedBy: not null, DeclaredScope: not null };
 
-    /// <summary>Whether <paramref name="handler"/>, a visit of a handler (<see cref="IsRaisedHandler"/>), was made again since for the ending it answers.</summary>
-    private bool RaisedAnew(FlowInstance handler)
-        => !RaisedForTheEnding(handler, handler.DeclaredScope!, handler.RaisedByAttempt, handler.RaisedBy!)
-            || (_kept.VisitsIn(handler.DeclaredScope!, handler.HeldAs).MadeAfter(handler).FirstOrDefault() is { } next && OfOneEnding(handler, next));
+    /// <summary>Whether <paramref name="step"/>, one that is raised again (<see cref="IsRaisedAgain"/>), was since: a handler for the ending it answers, a step that makes a plan for its question.</summary>
+    private bool RaisedAnew(FlowInstance step)
+        => step.PlansFor is { } question
+            ? _plans.TryGetValue(question, out var newest) && !ReferenceEquals(newest, step)
+            : !RaisedForTheEnding(step, step.DeclaredScope!, step.RaisedByAttempt, step.RaisedBy!)
+                || (_kept.VisitsIn(step.DeclaredScope!, step.HeldAs).MadeAfter(step).FirstOrDefault() is { } next && OfOneEnding(step, next));
 
     /// <summary>
     /// Whether <paramref name="handler"/> and <paramref name="other"/>, visits of one handler in one scope, were raised for one
@@ -22973,6 +23102,25 @@ public sealed partial class FlowCoordinator
     /// </summary>
     /// <returns>Whether it gave the recovery any.</returns>
     private bool DrainPendingFixes()
+    {
+        var taken = TakeTheFixesFreed();
+
+        // One filed in this pass that waits still says for what, now that those before it are given.
+        foreach (var filed in _waitsUnsaid)
+        {
+            if (!EndsHere && _pendingFixes.Holds(filed))
+            {
+                SayWhatItWaitsFor(filed, FixWaitsFor(filed));
+            }
+        }
+
+        _waitsUnsaid.Clear();
+        return taken;
+    }
+
+    /// <summary>Gives the recovery each fix that waited and that a turn freed (<see cref="DrainPendingFixes"/>).</summary>
+    /// <returns>Whether it gave any.</returns>
+    private bool TakeTheFixesFreed()
     {
         // A step a triage's end stopped may wait for a fix that waits (KeepWhichFixAVisitWaitsFor).
         JudgeWhatTurned();
@@ -27498,7 +27646,7 @@ public sealed partial class FlowCoordinator
     /// the redirect resets (<see cref="ResetBy"/>) is visited again, with what it holds, and, where
     /// <paramref name="handler"/> is a visit of the recovery that sends <paramref name="sentBack"/> back, each take-in it owes
     /// that step is raised (<see cref="TakeInsOwed"/>) - all asked for together where the redirect is decided, before anything
-    /// is reset; a handler sent back resets nothing, and the raise of it asks for itself (<see cref="RaiseAgain"/>). Null where every cap leaves room.
+    /// is reset; one that is raised again (<see cref="IsRaisedAgain"/>) resets nothing, and the raise of it asks for itself. Null where every cap leaves room.
     /// </summary>
     /// <param name="handler">The instance that decides the redirect.</param>
     /// <param name="scope">The scope that declares the step the run goes to.</param>
@@ -27507,7 +27655,7 @@ public sealed partial class FlowCoordinator
     private FlowInstanceCaps.Passed? PassedByGoingBack(FlowInstance handler, Scope scope, WorkflowStep declaration, FlowInstance? sentBack = null)
         => _counted.Passes(
         [
-            .. sentBack is not null && IsRaisedHandler(sentBack) ? [] : ResetBy(scope, declaration).Select(reset => new FlowInstanceCaps.Asked(PlaceOf(scope, reset), Whole: true)),
+            .. sentBack is not null && IsRaisedAgain(sentBack) ? [] : ResetBy(scope, declaration).Select(reset => new FlowInstanceCaps.Asked(PlaceOf(scope, reset), Whole: true)),
             .. sentBack is null ? [] : TakeInsOwed(handler, sentBack).Select(takeIn => new FlowInstanceCaps.Asked(PlaceOf(handler.OwnScope!, takeIn), Whole: true)),
         ]);
 
@@ -28761,9 +28909,10 @@ public sealed partial class FlowCoordinator
         return from;
     }
 
-    /// <summary>The visit the run made just before <paramref name="visit"/> of the same step in the same scope - a handler's, for the same ending; null for none.</summary>
+    /// <summary>The visit the run made just before <paramref name="visit"/> of the same step in the same scope - a handler's, for the same ending; a plan's step's, for the same question; null for none.</summary>
     private FlowInstance? VisitBefore(FlowInstance visit)
-        => visit.DeclaredScope is { } scope && _kept.VisitsIn(scope, visit.HeldAs).JustBefore(visit) is { } last
+        => visit.PlansFor is not null ? visit.PlannedBefore
+            : visit.DeclaredScope is { } scope && _kept.VisitsIn(scope, visit.HeldAs).JustBefore(visit) is { } last
             && ReferenceEquals(last.Place, visit.Place)
             && (!IsRaisedHandler(visit) || OfOneEnding(visit, last))
                 ? last
@@ -28772,11 +28921,11 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// Whether the recovery sent <paramref name="visit"/> back to run again, asked once a visit was, or is to be, made after it: once
     /// the issues that stopped it were settled, or its failure was put right (<see cref="FlowInstance.Reruns"/>). A handler is
-    /// raised again for one ending by nothing else.
+    /// raised again for one ending, and a step that makes a plan for one question, by nothing else.
     /// </summary>
     /// <param name="visit">A visit that began.</param>
     private bool WasSentBack(FlowInstance visit)
-        => IsRaisedHandler(visit)
+        => IsRaisedAgain(visit)
             || (visit.LeftBy is { } by && _instances.GetValueOrDefault(by) is { IsRecoveryVisit: true, Reruns: { } reruns } && reruns.Contains(visit.Id, StringComparer.Ordinal));
 
     /// <summary>
@@ -29046,22 +29195,11 @@ public sealed partial class FlowCoordinator
                 throw new InvalidOperationException($"'{threadless.Spelling}' is a visit of the recovery whose record keeps no thread: a state no take-up read, which refuses it (FlowResume.Load).");
             }
 
-            // The key each source's visits are counted under, read once for the source, whose visits share it: whether its
-            // issue was met after a fix of it is asked of what is kept of the issue's fixes (MetAfterItsFix), and only of
-            // records written before the run's own order was kept by the done visits of the fixes it names.
-            var keys = new Dictionary<FlowInstance, RecoveryCount>(ReferenceEqualityComparer.Instance);
-
+            // Each visit made is counted for what asked for it, as it was when it was made, save one that built a workaround whose
+            // solution was asked for since.
             foreach (var visit in _created.Where(created => created.IsRecoveryVisit && !IsOfTheWorkaround(created.RaisedBy!, created)))
             {
-                // Each visit counted under the key it was taken under, read from the records alone - what each visit fixed,
-                // the issues joined to it among it (Joins) - so a visit of an issue met again after its fix is counted
-                // against that issue's bound here as it was before the resume.
-                if (!keys.TryGetValue(visit.RaisedBy!, out var key))
-                {
-                    keys[visit.RaisedBy!] = key = RecoveryOf(visit.RaisedBy!).Key;
-                }
-
-                _recoveryVisits[key] = Math.Max(_recoveryVisits.GetValueOrDefault(key), visit.Visit);
+                SpendOn(visit.RaisedBy!, new(Visits: 1, Answers: 0));
             }
 
             // The agents the run holds open, as its records say: each agent a create-agent step made, held by its newest
@@ -29093,7 +29231,7 @@ public sealed partial class FlowCoordinator
                 // A group still open that failed by itself - a round past a cap, a value of its own that could not be read
                 // - fails again as its own record says, whatever ended the session that failed it: no member's record
                 // holds that failure, and what it left undrawn stays never run, so the group never ends done over it.
-                FailGroup(group, failing.Exit, failing.Error, group.Place);
+                FailGroup(group, failing.Exit, failing.Error, group.Place, readBack: true);
             }
 
             foreach (var (group, failing) in failedByThemselves.Where(failed => failed.Group.State is FlowInstanceState.Failed))
@@ -29123,7 +29261,7 @@ public sealed partial class FlowCoordinator
 
                 if (taker.State is FlowInstanceState.Running or FlowInstanceState.Stopped)
                 {
-                    FailGroup(taker, member.Exit ?? HarnessExit.InternalError, member.Error, member.Place, member.EndedByQuestion);
+                    FailGroup(taker, member.Exit ?? HarnessExit.InternalError, member.Error, member.Place, member.EndedByQuestion, readBack: true);
                 }
             }
 
@@ -29977,8 +30115,7 @@ public sealed partial class FlowCoordinator
             {
                 if (given.By == "configuration" && WorkflowValidator.GoesOn.Contains(given.Answer, StringComparer.Ordinal))
                 {
-                    var counted = CountedAt(asked.Kind, asked.Instance, about, asked.Handler);
-                    _answerSpent[counted] = _answerSpent.GetValueOrDefault(counted) + 1;
+                    CountTheAnswer(asked.Kind, asked.Instance, about, asked.Handler);
                 }
 
                 if (!FlowGrants.Grants(asked.Kind, changed: given.Update is not null, replaced: given.ReplacedAt is not null))

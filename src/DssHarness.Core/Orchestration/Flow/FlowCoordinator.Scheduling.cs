@@ -180,7 +180,7 @@ public sealed partial class FlowCoordinator
         /// kept is let go, and each of its answers is made again - they must say the same, or something it read turned and
         /// nothing told it (<see cref="ChainsTurned"/>). What is read again is kept in its place: it says the same. And,
         /// for each step whose issues stop it, which of those may yet be fixed as the run judged them where what each reads
-        /// turned (<see cref="UnsettledOf"/>), beside each asked again (<see cref="MayStillFix"/>), what the fixes of other
+        /// turned (<see cref="UnsettledOf"/>), beside each asked again (<see cref="KeepsItsStep"/>), what the fixes of other
         /// issues do for each issue as kept (<see cref="NamedFixesOf"/>) beside their visits read again, what stands for each
         /// triage's issue as kept (<see cref="IssuesStanding"/>) beside it read anew (<see cref="StandsAs"/>), and the run's counts of
         /// its issues as kept (<see cref="PreExistingCounts"/>) beside every issue counted again: a turn that reaches none of
@@ -219,7 +219,7 @@ public sealed partial class FlowCoordinator
             {
                 var left = new FlowMadeOrder.Stored();
 
-                foreach (var triage in run._kept.Stopping(reporter).Where(run.MayStillFix))
+                foreach (var triage in run._kept.Stopping(reporter).Where(run.KeepsItsStep))
                 {
                     left.Put(triage);
                 }
@@ -238,8 +238,8 @@ public sealed partial class FlowCoordinator
                     var judged = run._unsettled.GetValueOrDefault(reporter);
                     said.Add((
                         $"the issues that stop {reporter.Spelling} and may yet be fixed",
-                        string.Join(", ", run._kept.Stopping(reporter).Where(triage => turning.Contains(triage) ? run.MayStillFix(triage) : judged?.Holds(triage) == true).Select(triage => triage.Spelling)),
-                        string.Join(", ", run._kept.Stopping(reporter).Where(run.MayStillFix).Select(triage => triage.Spelling))));
+                        string.Join(", ", run._kept.Stopping(reporter).Where(triage => turning.Contains(triage) ? run.KeepsItsStep(triage) : judged?.Holds(triage) == true).Select(triage => triage.Spelling)),
+                        string.Join(", ", run._kept.Stopping(reporter).Where(run.KeepsItsStep).Select(triage => triage.Spelling))));
 
                     // One an issue of which turned is looked at again before anything follows (RunTheReportersAgain).
                     if (!run._stoppedTurned.Contains(reporter) && !run._kept.Stopping(reporter).Any(turning.Contains))
@@ -277,6 +277,15 @@ public sealed partial class FlowCoordinator
                             $"at work [{Spelt(fixes.Select(fix => fix.AtWork).OfType<FlowInstance>().OrderBy(visit => visit.MadeAt))}], first done [{string.Join(", ", fixes.Where(fix => fix.Done.Count > 0).Select(fix => (fix.Naming, First: fix.Done.Min(visit => visit.EndedIn))).OrderBy(fix => fix.First).ThenBy(fix => fix.Naming.MadeAt).Select(fix => $"{fix.Naming.Spelling} {fix.First.ToString(System.Globalization.CultureInfo.InvariantCulture)}"))}], last done [{Spelt(fixes.Where(fix => fix.Done.Count > 0).Select(fix => fix.Done.MaxBy(visit => visit.MadeAt)!).OrderBy(visit => visit.MadeAt))}], waiting {read[issue].Count(fix => run._pendingFixes.Holds(fix.Lead.Source)).ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
                     }
                 }
+
+                // Judged as the run would answer now, those that turned judged anew, and nothing kept of it.
+                var undecided = new HashSet<FlowInstance>(run.NamedAround(run._undecidedTurned), ReferenceEqualityComparer.Instance);
+                var triages = run._kept.Triages.ToList();
+                said.Add((
+                    "the issues undecided or being fixed",
+                    string.Join(", ", triages.Where(triage => undecided.Contains(triage) ? run.MayStillFix(triage) : run._undecided.Contains(triage))
+                        .Concat(run._undecided.Where(kept => !undecided.Contains(kept)).Except(triages).OrderBy(kept => kept.MadeAt)).Select(kept => kept.Spelling)),
+                    string.Join(", ", triages.Where(run.MayStillFix).Select(triage => triage.Spelling))));
 
                 said.AddRange(StandingBeside());
                 var whole = run._tally.Select(run.CountedOf).ToList();
@@ -335,7 +344,7 @@ public sealed partial class FlowCoordinator
             return
             [
                 .. run._kept.Triages.Select(triage => triage.RaisedBy).OfType<FlowInstance>().Distinct<FlowInstance>(ReferenceEqualityComparer.Instance)
-                    .Where(reporter => !turning.Contains(reporter) && !run._kept.Stopping(reporter).Any(run.MayStillFix) && run.FixedSince(reporter) is not null)
+                    .Where(reporter => !turning.Contains(reporter) && !run._kept.Stopping(reporter).Any(run.KeepsItsStep) && run.FixedSince(reporter) is not null)
                     .Select(reporter => reporter.Spelling),
             ];
         }

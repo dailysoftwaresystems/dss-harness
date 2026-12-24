@@ -307,6 +307,47 @@ public sealed class FlowRandomIssuesTests
 
     // What depends on a step that ended done began beside a handler of its success an issue stopped: the search took it for gone past.
     [InlineData(3002247)]
+
+    // A workaround that waited for its visit was built, though its solution was owed since as another urgent issue proved to be of it: one fix too many, by the engine that went on alone.
+    [InlineData(3002722)]
+
+    // A group failed as the run was ending: what the end had left of it was taken back by the session after, into a group that starts nothing more, and never ended.
+    [InlineData(3500018)]
+    [InlineData(3500172)]
+
+    // A join too late for the visit it named waits for a fix of its own: the search took it for gone with a visit of what it named.
+    [InlineData(2003332)]
+    [InlineData(3003032)]
+
+    // A question beside a fix stands till the run is taken up, where a failure ends the session.
+    [InlineData(2003560)]
+
+    // The random issues' driver ended a step the engine had just asked for its handoff.
+    [InlineData(2003480)]
+    [InlineData(2503580)]
+
+    // Visits that wait for one another, and a first question a stopped run cannot take yet.
+    [InlineData(2503659)]
+    [InlineData(2503862)]
+
+    // What takes the run's issues was held a pass too long by a failed step the recovery had.
+    [InlineData(3500165)]
+    [InlineData(3500290)]
+
+    // A handler over with its ending holds its group open no more, though its issue is fixed for another since.
+    [InlineData(3500769)]
+
+    // A handler raised by an ending that came after its group had failed was taken for one the group left, by the engine that takes the run up.
+    [InlineData(3500113)]
+
+    // A failed step the recovery had, or one whose own failure waits for an answer, was read as an issue not decided: admission held what takes the run's issues.
+    [InlineData(3500597)]
+
+    // A step freed as its agent takes a seat has its own place in the run's order.
+    [InlineData(2003389)]
+
+    // A handler raised again in a group that fails was not counted as raised since that failure, by the engine that takes the run up.
+    [InlineData(3501572)]
     public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>

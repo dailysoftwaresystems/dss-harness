@@ -224,6 +224,12 @@ public interface ICodeGraphExtractor
     /// </summary>
     bool ErasesTypes => false;
 
+    /// <summary>
+    /// Whether its compiler makes code that runs of what an interface or an alias its code is given declares, as Vue's does of a component's
+    /// props: its reader says a <c>uses</c> of each such type, and a change of a member of one is a change of what is made.
+    /// </summary>
+    bool CompilesTypes => false;
+
     /// <summary>Whether a file of it is documentation: what a person reads, with no code of its own.</summary>
     bool Documents => false;
 

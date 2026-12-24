@@ -371,11 +371,13 @@ internal sealed class CodebaseAffectedIndex
     /// (<see cref="ICodeGraphExtractor.ErasesTypes"/>), in every file that declares it.
     /// </summary>
     /// <param name="id">A node's id, or a file's.</param>
-    public bool ErasesTypes(string id)
-    {
-        var paths = CodeGraphIds.PathOf(id) is { } file ? [file] : _queries.PartsOf(id).Select(part => part.Path).ToList();
-        return paths.Count > 0 && paths.All(path => _erases.GetOrAdd(path, of => ReadersOf(of) is { Count: > 0 } readers && readers.All(reader => reader.ErasesTypes)));
-    }
+    public bool ErasesTypes(string id) => FilesDeclaring(id) is { Count: > 0 } paths && paths.All(path => _erases.GetOrAdd(path, of => ReadersOf(of) is { Count: > 0 } readers && readers.All(reader => reader.ErasesTypes)));
+
+    /// <summary>Whether the node <paramref name="id"/> names, or the file, is of a language whose compiler makes code of the types it is given (<see cref="ICodeGraphExtractor.CompilesTypes"/>), in any file that declares it.</summary>
+    /// <param name="id">A node's id, or a file's.</param>
+    public bool CompilesTypes(string id) => FilesDeclaring(id).Any(path => ReadersOf(path).Any(reader => reader.CompilesTypes));
+
+    private List<string> FilesDeclaring(string id) => CodeGraphIds.PathOf(id) is { } file ? [file] : [.. _queries.PartsOf(id).Select(part => part.Path)];
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _erases = new(StringComparer.Ordinal);
 

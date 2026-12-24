@@ -783,7 +783,8 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
                 continue;
             }
 
-            var quiet = redirect.Set
+            // A step that makes a plan is raised again beside whatever is at work: another plan under its name is another question's.
+            var quiet = redirect.SentBack is { PlansFor: not null } || redirect.Set
                 .Select(entry => entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name))
                 .OfType<FlowInstance>()
                 .SelectMany(instance => instance.Step.IsGroup ? ScopesOf(instance).SelectMany(StepsWithin) : [instance])

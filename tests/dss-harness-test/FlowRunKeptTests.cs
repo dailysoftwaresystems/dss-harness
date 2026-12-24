@@ -556,6 +556,8 @@ public sealed class FlowRunKeptTests
         // them: what a record says of it is its measure's, which tells - the answer that lets the attempt go on sets it there
         // (FlowStepAttempt.GoesOn) and the ending of the run takes it from there, each in the change that is written - and a
         // crash between the two loses nothing, for the resume reads the launch of the step's own stream, never of this.
+        // The visit that made a question's plan before another is worked out alike as each is made and as a resume reads them back:
+        // the last before it whose record names that question (FlowInstance.PlansFor).
         string[] unsaid =
         [
             nameof(FlowInstance.MadeAt),
@@ -574,6 +576,7 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.PastTimeLimit),
             nameof(FlowInstance.HasASeat),
             nameof(FlowInstance.GoesOnFrom),
+            nameof(FlowInstance.PlannedBefore),
             nameof(FlowInstance.PausedAt),
             nameof(FlowInstance.Legs),
             nameof(FlowInstance.RedLegs),

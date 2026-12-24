@@ -334,9 +334,10 @@ public sealed partial class FlowCoordinator
         AskTheHeld(holds);
         JudgeTheSeats();
 
-        if (GiveSeats())
+        if (GiveSeats() is { Count: > 0 } given)
         {
             AskTheHeld(holds, walk: false);
+            DrawWhatTheSeatsFreed(given);
         }
 
         // The quiescence barrier: an alone step found waiting for quiet stays the barrier until it starts, and while it

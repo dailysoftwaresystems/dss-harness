@@ -189,6 +189,19 @@ public sealed class TypeScriptAffectedTests
             AffectedTree.Named(tree.Affected(Shape, "typescript:src/shape.ts.Shape.constructor").Tests));
     }
 
+    /// <summary>A class an interface of its name adds to from another file is a class: what it erases of another runs nothing, as any class's.</summary>
+    [Fact]
+    public void AClassMergedWithAnInterface_ErasesItsTypesAsAnyClassDoes()
+    {
+        const string Kept = "tests/kept.test.ts";
+        var tree = AffectedTree.Of(
+            (Kept, "class Shape {\n  sides: number;\n  constructor() { this.sides = 4; }\n}\nclass Box<T> { held?: T; }\nclass Kept extends Box<Shape> {}\ntest('makes', () => { new Shape(); });\ntest('keeps', () => { new Kept(); });\n"),
+            ("src/more.ts", "interface Kept { label?: string }\n"));
+
+        Assert.Equal(2, tree.Queries.PartsOf("typescript:Kept").Count);
+        Assert.Equal(["typescript:tests/kept.test.ts.'makes'"], AffectedTree.Named(tree.Affected(Kept, "typescript:Shape.constructor").Tests));
+    }
+
     /// <summary>
     /// A file imported for its types alone (<c>import type</c>, <c>export type</c>) is not loaded: a change of what loading it does
     /// runs the tests of a file that imports it, and none of one that only takes its types. A <c>type</c> on a name leaves the import.
@@ -214,7 +227,7 @@ public sealed class TypeScriptAffectedTests
         Assert.Equal(loads ? ["typescript:tests/use.test.ts.'uses'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Start, null).Tests));
     }
 
-    /// <summary>What a Vue component's compiler makes props of is no type erased: a change of the interface, or of one it is built on, reaches the test that mounts the component.</summary>
+    /// <summary>What a Vue component's compiler makes props of is no type erased: a change of the interface, of one it is built on, or of one prop of either, reaches the test that mounts the component.</summary>
     [Theory]
     [InlineData("defineProps<Props>()", true)]
     [InlineData("withDefaults(defineProps<Partial<Props>>(), {})", true)]
@@ -228,7 +241,7 @@ public sealed class TypeScriptAffectedTests
             ("src/Card.vue", $"<script setup lang=\"ts\">\nimport type {{ Props }} from './props';\nconst held = {code};\n</script>\n<template><p>card</p></template>\n"),
             ("tests/card.test.ts", "import { test } from 'vitest';\nimport { mount } from '@vue/test-utils';\nimport Card from '../src/Card.vue';\ntest('mounts', () => { mount(Card); });\n"));
 
-        foreach (var changed in (string[])["Props", "Base"])
+        foreach (var changed in (string[])["Props", "Base", "Props.title", "Base.size"])
         {
             Assert.Equal(runs ? ["typescript:tests/card.test.ts.'mounts'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Props, $"typescript:src/props.ts.{changed}").Tests));
         }

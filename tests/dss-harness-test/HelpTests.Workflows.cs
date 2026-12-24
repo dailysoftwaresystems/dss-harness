@@ -28,6 +28,25 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// The workflows topic and the README say what a step that takes the run's issues did not take: what is reported after it started,
+    /// which the run's records tell. Red where either leaves it to be thought that the step holds every issue of the run.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopicAndTheReadme_SayWhatIsNotInWhatAStepThatTakesTheIssuesTook()
+    {
+        Assert.Contains(
+            "An issue reported after it started, by a step that runs again or a handler beside it, is not in what it took; the run's records tell that one all the same, its triage's own "
+                + "what became of it and pre-existing-issues.jsonl what of it is still open, and a step whose issues are to be in it is named in its dependsOn.",
+            Prose.Words(HelpText.Of("workflows").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "An issue reported after the step that says `takesIssues` started, by a step that runs again or a handler beside it, is not in what it took; the run's records tell that "
+                + "one all the same, its triage's own what became of it and `pre-existing-issues.jsonl` what of it is still open, and a step whose issues are to be in it is named in its `dependsOn`.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The workflows topic says how a test step's filter is read as units by who wrote them - a person's list given as
     /// written, joined by the invocation's filterJoin, an expression's names found in each leg's listing - skipped where it
     /// reads none, switched by filterWhen and kept under its affected key for run.affectedTests, and what union joins; the

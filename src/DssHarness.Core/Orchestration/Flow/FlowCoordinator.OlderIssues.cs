@@ -47,7 +47,8 @@ public sealed partial class FlowCoordinator
             var turned = NamedAround(_undecidedTurned);
             _undecidedTurned.Clear();
 
-            foreach (var triage in Work.Each(turned))
+            // What a visit of the recovery was given turns with it (ChainsTurned), and that may be a failed step, which is no issue.
+            foreach (var triage in Work.Each(turned).Where(IsTriage))
             {
                 _ = ReferenceEquals(_instances.GetValueOrDefault(triage.Id), triage) && MayStillFix(triage) ? _undecided.Add(triage) : _undecided.Remove(triage);
             }
@@ -246,7 +247,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Keeps the plan made of the issue <paramref name="triage"/> holds: the issue is listed with it, saying who asked for it,
-    /// the run's end waits for it no more, and a step it stopped runs again where another issue that stopped that step was fixed. Nothing where a repeat that stopped a step had the issue fixed meanwhile, or it is kept already. Whether it was kept now.
+    /// and what takes the run's issues waits for it no more. Nothing where a repeat that stopped a step had the issue fixed meanwhile, or it is kept already. Whether it was kept now.
     /// </summary>
     /// <param name="triage">The triage, answered <c>plan</c>.</param>
     /// <param name="plan">The plan's file; null where none was made.</param>
@@ -387,7 +388,7 @@ public sealed partial class FlowCoordinator
         if (worked && visits.Count > 0 && !given)
         {
             // Its solution was never tried: its visits are counted from here.
-            _ = _recoveryVisits.Remove(RecoveryOf(taken).Key);
+            LeaveOutTheWorkaroundOf(taken);
         }
 
         taken.Output = With(
@@ -403,6 +404,9 @@ public sealed partial class FlowCoordinator
             (Best, own ?? string.Empty),
             ("solution", solution),
             ("days", days?.DeepClone()));
+
+        // Told as it is said, not as its fix is given: the records written between the two are written of an issue that is to be fixed.
+        ChainsTurned(taken);
 
         if (_keptAs.GetValueOrDefault(taken) is { } keptAs && _issues.Of(keptAs) is { Decided: not null } listed)
         {

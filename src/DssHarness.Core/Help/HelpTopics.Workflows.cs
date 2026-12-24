@@ -380,9 +380,12 @@ public static partial class HelpTopics
         builder.AppendLine("withdrawn. The question holds nothing but a create-agent step that says takesIssues, which waits");
         builder.AppendLine("until every issue is decided and its fix has ended or its plan is made, and files, as the work of");
         builder.AppendLine("the agent it makes, what each workaround built leaves open, where the repository keeps an anchor");
-        builder.AppendLine("registry its files cite. A run nobody watches stops paused on it; answers, on the triage step or the");
-        builder.AppendLine("workflow, gives one beforehand. Each commit, push and pull request after the step that says");
-        builder.AppendLine("takesIssues waits as it does, for an issue met since. The recovery reads the triage's");
+        builder.AppendLine("registry its files cite. An issue reported after it started, by a step that runs again or a handler");
+        builder.AppendLine("beside it, is not in what it took; the run's records tell that one all the same, its triage's own");
+        builder.AppendLine("what became of it and pre-existing-issues.jsonl what of it is still open, and a step whose issues are");
+        builder.AppendLine("to be in it is named in its dependsOn. A run nobody watches stops paused on the question; answers, on");
+        builder.AppendLine("the triage step or the workflow, gives one beforehand. Each commit, push and pull request after the");
+        builder.AppendLine("step that says takesIssues waits as it does, for an issue met since. The recovery reads the triage's");
         builder.AppendLine("source.solution and source.size, source.approved (whether that solution was said yes to) and");
         builder.AppendLine("source.leaves (what a workaround chosen leaves unsolved) and source.filedAs (the id what one built");
         builder.AppendLine("before left was filed under), and source.builtBefore: what the fix it waited for, of the same");
@@ -990,7 +993,9 @@ public static partial class HelpTopics
             + "that asks how something is put right or decided - a failure, a bound of a loop, a mending step or the recovery, what "
             + "a fold met, an agent's own question, a pause step: a fix plan is made of the solution recommended, or of the one "
             + "the text gives, no code changed, and the question stays open, names the plan's file, and is decided by any of its "
-            + "other answers, fix alone carrying out what was planned, its agents given the plan. Asked for while the advisor still looks, the plan waits for what it recommends. A question of a "
+            + "other answers, fix alone carrying out what was planned, its agents given the plan. An older issue that stops the "
+            + "step that makes it stops the plan too: once fixed the step runs again, and the plan of that run is given, never "
+            + "the half made before. Asked for while the advisor still looks, the plan waits for what it recommends. A question of a "
             + "limit, of the checks or of what a build makes takes none, nor does a yesNo one. answers that say plan in a "
             + "workflow with no such step are refused, and so is such a step whose schema does not require "
             + $"{ReportText.Listed(WorkflowStep.PlanMembers, "and")} as text, which the plan is made of. "
