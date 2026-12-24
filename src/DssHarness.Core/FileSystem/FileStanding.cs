@@ -1,3 +1,5 @@
+using DssHarness.Core.Results;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -61,7 +63,23 @@ public sealed record FileStanding(long Length, DateTime? Written, DateTime? Crea
             return length is { } said ? new FileStanding(said, info.LastWriteTimeUtc, info.CreationTimeUtc) { Link = true } : null;
         }
 
-        return info.Exists ? new FileStanding(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc) : null;
+        if (info.Exists)
+        {
+            return new FileStanding(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc);
+        }
+
+        // The runtime says of one it could not look up that it does not exist, and raises what kept it from looking only as
+        // its times are asked: 1601 for nothing, and for a directory its own.
+        try
+        {
+            _ = info.LastWriteTimeUtc;
+        }
+        catch (Exception met) when (KnownCauses.TheAskersPath(met))
+        {
+            // No file is at such a path, for any process alike.
+        }
+
+        return null;
     }
 
     /// <summary>

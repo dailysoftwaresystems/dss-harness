@@ -109,6 +109,50 @@ public sealed class AgentWorkGoneOnTests : IDisposable
     }
 
     /// <summary>
+    /// The answer of an earlier step's call, cited by its number, is whole in the newest step's file alone: where that may not be looked
+    /// at, nothing is kept under its id - never the few words the log of calls says it came to, which would be read as the whole of it.
+    /// Red where those words are kept (AgentContinuation.KeepAnswers).
+    /// </summary>
+    [Fact]
+    public async Task ACitedCallWhoseAnswerMayNotBeLookedAt_IsNotKeptAsTheWordsItCameTo()
+    {
+        var (implement, rework, audit, log) = (Step("implement"), Step("rework"), Step("audit"), Log("rework"));
+        await StreamAsync(implement, "implement", At(0), ("b1", AgentLegCalls.BuildToolName, """{"legs":["gate"]}""", Build, true));
+        var work = new AgentContinuationWork("implement", [Read("implement", implement)], [], [], CutOff: false);
+        _ = await Builder.RenderOnAsync(work, AgentWorkSince.None, "Act on it.", log, OrchestratorLayout.HandedDirectory(rework), rework, Reads, Token);
+
+        File.WriteAllText(Path.Combine(rework, OrchestratorLayout.StepNotesFileName), "The build stands (call 1).");
+        await StreamAsync(rework, "rework", At(1));
+        var id = log.IdOf("1");
+        var closed = new Closed(Disk, AgentCallRecords.ResultFile(rework, id));
+        Assert.True(File.Exists(closed.Path));
+        _ = await new AgentContinuation(closed, _harness.Output, TimeProvider.System)
+            .RenderOnAsync(work with { Steps = [.. work.Steps, Read("rework", rework)] }, AgentWorkSince.None, "Audit it.", Log("audit"), OrchestratorLayout.HandedDirectory(audit), audit, Reads, Token);
+
+        Assert.True(closed.Looked);
+        Assert.Null(await KeptResults.Of(Disk, audit).ReadAsync(id, 1, Token));
+    }
+
+    /// <summary>A file system on which one file may not be looked at.</summary>
+    private sealed class Closed(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        public string Path { get; } = path;
+
+        /// <summary>Whether it was looked at.</summary>
+        public bool Looked { get; private set; }
+
+        public override PathKind KindOf(string other) => other == Path ? Denied<PathKind>() : base.KindOf(other);
+
+        public override FileStanding? StandingOf(string other) => other == Path ? Denied<FileStanding?>() : base.StandingOf(other);
+
+        private T Denied<T>()
+        {
+            Looked = true;
+            throw new UnauthorizedAccessException("it is closed to this user");
+        }
+    }
+
+    /// <summary>
     /// Of a work of several steps the newest is said whole and each before it by where its notes and its answer are. Red where
     /// an older step's are said again, or cannot be read.
     /// </summary>

@@ -3172,7 +3172,7 @@ public sealed class CodebaseGraphService(
         /// - listed again as a sync by its path lists it; one whose blob moved read again, one that is a link now kept as one,
         /// one gone taken out - but one a link lies along, kept as a link - and one that could not be read read again, taken
         /// where it reads now and changing nothing where
-        /// it still does not; the tree linked again and written where any changed - its head as its last sync recorded it, and
+        /// it still does not; one this process may not look at kept as unreadable, with why, as a sync's own read keeps it; the tree linked again and written where any changed - its head as its last sync recorded it, and
         /// dirty where a file moved or went; its line naming each file it looked at (<see cref="CodeGraphSyncLine.Checked"/>) -
         /// the sync's where any changed, one of its own otherwise; then each extract the files name read, before any sync can
         /// take it out - answered, its read holding them; or, where any is not there or does not read, each such answered
@@ -3189,11 +3189,23 @@ public sealed class CodebaseGraphService(
                 .ToList();
             var moved = new Dictionary<string, Listed?>(StringComparer.Ordinal);
             var toList = new List<(string Path, FileStanding Standing)>();
+            var unlooked = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var path in named)
             {
                 var entry = current.Entries[path];
-                var standing = _service._fileSystem.StandingOf(Absolute(path));
+                FileStanding? standing;
+
+                try
+                {
+                    standing = _service._fileSystem.StandingOf(Absolute(path));
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    // Neither gone nor as it was: read below, which says of it what a sync's own read says, and ends no question over it.
+                    unlooked.Add(path);
+                    continue;
+                }
 
                 // A file not there is gone, but where a link lies along it - its directory replaced by one leading where no
                 // such file is - which makes it a link, as a listing lists it: git is asked of neither.
@@ -3227,7 +3239,7 @@ public sealed class CodebaseGraphService(
             // which is no hash of what it holds where git would clean it otherwise - the one git gives its working file where
             // it changed, a link where one lies along it, and none where it went.
             var (listed, _, _) = await ListAsync([.. toList.Select(file => file.Path)], withHead: false).ConfigureAwait(false);
-            var unread = new List<(string Path, string Blob)>();
+            var unread = unlooked.Select(path => (Path: path, Blob: current.Entries[path].Blob!)).ToList();
 
             foreach (var (path, standing) in toList)
             {
@@ -3252,9 +3264,10 @@ public sealed class CodebaseGraphService(
             }
 
             // A file the tree could not read, its blob as it was, is read again: the tree takes what reads now, and one that
-            // still does not changes nothing of the tree - the check's own line names it, counted unread.
+            // still does not changes nothing of the tree - the check's own line names it, counted unread. One the tree read
+            // before and this process may not look at now is taken as unreadable: what was read of it is not known to be the file.
             var reread = (await ReadAsync(unread).ConfigureAwait(false))
-                .Where(file => file.Entry.State != CodeFileStates.Unreadable)
+                .Where(file => file.Entry.State != CodeFileStates.Unreadable || (unlooked.Contains(file.Path) && current.Entries[file.Path].State != CodeFileStates.Unreadable))
                 .ToDictionary(file => file.Path, file => file.Entry, StringComparer.Ordinal);
             var tree = current;
 

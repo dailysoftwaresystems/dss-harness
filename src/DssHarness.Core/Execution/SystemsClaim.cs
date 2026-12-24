@@ -150,6 +150,17 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
     }
 
     /// <summary>
+    /// A try that found the claim <paramref name="claim"/> let go as it was read: made again at once, so one another has taken since
+    /// is read and waited on as its holder's - or, where its name is kept by what is no claim, after a wait as for any holder, for asked
+    /// again at once it would be asked without a rest: on Windows a file being deleted keeps its name, which takes no other, until the
+    /// last handle to it is closed, whoever's that is; and a link that leads to no file keeps its own until it is removed.
+    /// </summary>
+    private RetryTry<Claimed> LetGo(string claim)
+        => FileHolds.BeingDeleted(claim) ? FileHolds.Held<Claimed>($"its claim '{claim}' is being deleted, and keeps its name until every program that has it open closes it")
+            : _fileSystem.KindAtNameOrUnlooked(claim) == PathKind.Link ? FileHolds.Held<Claimed>($"a link stands at its claim '{claim}' and leads to no file")
+            : FileHolds.Held<Claimed>($"its claim '{claim}' was let go as it was read", TimeSpan.Zero);
+
+    /// <summary>
     /// One try at the claim <paramref name="claim"/> of <paramref name="path"/>: made, naming this process; or, where the one
     /// that stands holds nothing - its holder, of this system, has ended, is this very process, or holds it no longer - removed,
     /// said once to <paramref name="told"/> as a removal (<see cref="Removal"/>), and made again at once; held otherwise. The
@@ -188,7 +199,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
 
             if (holder is null)
             {
-                return FileHolds.Held<Claimed>($"its claim '{claim}' was let go as it was read", TimeSpan.Zero);
+                return LetGo(claim);
             }
 
             if (!_identity.IsHere(holder))
@@ -225,7 +236,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
                         return FileHolds.Held<Claimed>($"{_identity.Name(holder)} holds its claim '{claim}'");
 
                     case UnheldEnd.NotIt:
-                        return FileHolds.Held<Claimed>($"its claim '{claim}' was let go as it was read", TimeSpan.Zero);
+                        return LetGo(claim);
 
                     default:
                         untold = asked.Why!;

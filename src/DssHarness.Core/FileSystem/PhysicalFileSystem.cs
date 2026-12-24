@@ -246,6 +246,16 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         {
             return PathKind.None;
         }
+        catch (UnauthorizedAccessException denied)
+        {
+            // Below a directory being deleted Windows denies the look itself; elsewhere nothing is there.
+            if (FileHolds.DeniedAsItWent(denied, path))
+            {
+                return PathKind.None;
+            }
+
+            throw;
+        }
 
         // A reparse point that is no link - a file a cloud or deduplication service keeps - is what it looks like.
         return (attributes & FileAttributes.ReparsePoint) != 0 && !(linkKind && HeldDirectory.SystemNative.LinksKeepAKind) && IsLink(path) ? PathKind.Link
@@ -983,7 +993,23 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         throw new DirectoryNotFoundException($"'{path}' is no directory to be asked when it was last written.");
     }
 
-    public FileStanding? StandingOf(string path) => FileStanding.Of(path);
+    public FileStanding? StandingOf(string path)
+    {
+        try
+        {
+            return FileStanding.Of(path);
+        }
+        catch (UnauthorizedAccessException denied)
+        {
+            // As a look at what is there answers it (KindOf).
+            if (FileHolds.DeniedAsItWent(denied, path))
+            {
+                return null;
+            }
+
+            throw;
+        }
+    }
 
     public DateTime CreationTimeUtc(string path)
     {
@@ -1048,9 +1074,34 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             return new FileStream(UnixFiles.OpenRegular(path), FileAccess.Read, 4096);
         }
 
-        // Sequential, and sharing read access: a tree sync walks every file in a repository while
-        // other tools legitimately hold some of them open for reading.
-        return new FileStream(
+        try
+        {
+            return OpenedToRead(path);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Windows denies every open of a file being deleted that moment, or in a directory that is, in the words of a right this
+            // user lacks; elsewhere such a file is not there. So the name is asked once what became of it: one that is gone is not
+            // found, one that opens now - a file put there since - is opened, once, and what still refuses is raised as the system
+            // said it.
+            switch (WindowsHolds.AfterADenial(Path.GetFullPath(path)))
+            {
+                case DeniedName.Gone:
+                    throw Win32Files.Failed(WindowsHolds.FileNotFound, path, CancellationToken.None);
+                case DeniedName.Opens:
+                    return OpenedToRead(path);
+                default:
+                    throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The file at <paramref name="path"/> opened to read on Windows: sequential, and sharing read access, since a tree sync walks
+    /// every file in a repository while other tools legitimately hold some of them open for reading.
+    /// </summary>
+    private static FileStream OpenedToRead(string path)
+        => new(
             path,
             new FileStreamOptions
             {
@@ -1059,7 +1110,6 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 Share = FileShare.ReadWrite | FileShare.Delete,
                 Options = FileOptions.SequentialScan | FileOptions.Asynchronous,
             });
-    }
 
     public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
         => HeldDirectory.Hold(Native, anchor, directory, make, asked);
@@ -1344,7 +1394,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
         catch (Exception met) when (KnownCauses.FileFailure(met))
         {
-            if (met is not (FileNotFoundException or DirectoryNotFoundException))
+            // One being deleted is there for nobody any more, as a read of it says (OpenRead).
+            if (met is not (FileNotFoundException or DirectoryNotFoundException) && !FileHolds.DeniedAsItWent(met, path))
             {
                 instead = FileHolds.HeldWhy(met) is null ? new UnheldRemoval(UnheldEnd.Untold, ReportText.Sentence(met.Message)) : new UnheldRemoval(UnheldEnd.Held);
             }

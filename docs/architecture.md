@@ -281,9 +281,14 @@ transports, `IncludeSearch` - with no default in Core, so every test passes a do
 `IsolatedFiles` is given none of its own: while an isolation is held, every path it reads - each step's way and the
 hidden places alike - is judged by the one the isolation was held with (`HeldIsolation.Windows`), so the two never differ.
 
-A file is read through one stream (`IFileSystem.OpenRead`) and written whole by one of two atomic writes, each writing
-a temporary file beside the target and renaming it over the target: `IFileSystem.WriteAtomic`, handed a stream and
-its caller's stop, for
+A file is read through one stream (`IFileSystem.OpenRead`), one that is being deleted, or is in a directory that is,
+not found on every system. Windows denies its open in the words of a right denied, so the name is asked once what
+became of it (`WindowsHolds.AfterADenial`), and one that stands is never said to be gone; one being deleted that a
+link leads to stays denied there, for the link stands. The look at what is at a path, the append to a log that must be
+there and the removal of a claim nothing holds ask the same (`FileHolds.DeniedAsItWent`); an open that makes a file
+where none is stays denied, for Windows makes none while the one before it goes. A file is written whole by one of two
+atomic writes, each writing a temporary file beside the target and renaming it over the target:
+`IFileSystem.WriteAtomic`, handed a stream and its caller's stop, for
 what is made as it is written - a record, a text - and `WriteAllBytesAtomicAsync` for bytes already in hand, which a
 tree sync, a fold's copy and a mutation write, waiting between its attempts without holding a thread. Its bytes are on
 the disk when the system puts them there - a power loss soon after may leave the file in its place without them - unless

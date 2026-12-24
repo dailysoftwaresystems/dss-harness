@@ -294,6 +294,14 @@ directory every build writes to and git ignores.
   it is once no run read it for a week.
 - **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for 45 minutes at most, its
   build among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+- **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
+  contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
+  against none of 975 on `macos-15-intel` (see
+  [actions/runner-images#13882](https://github.com/actions/runner-images/issues/13882)). GitHub removes `macos-15-intel` on
+  29 November 2027, after days of that month on which its jobs fail
+  ([#15456](https://github.com/actions/runner-images/issues/15456)), so this runner is changed before that November.
+- **A runner is changed with its times.** Its label in `RUNNERS` names its file in `.github/test-times`, so a new label takes
+  the file of the runner it replaces, renamed; without one its first deal is by counts.
 - **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
   given 44 shards at most between them, which leaves the organisation's other repositories theirs.

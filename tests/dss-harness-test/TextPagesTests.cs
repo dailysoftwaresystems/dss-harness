@@ -838,4 +838,42 @@ public sealed class TextPagesTests
                 span[at] = (char)('a' + ((from + at) % 26));
             }
         });
+
+    /// <summary>
+    /// A result whose file may not be looked at - denied, and its folder with it - is said not to read, naming the file, as one whose
+    /// read is denied is: never that none is kept, nor in the look's own words. Red where the look is taken for none, or its denial
+    /// raised as it came (KeptResults.Stands).
+    /// </summary>
+    [Fact]
+    public async Task AKeptResultThatMayNotBeLookedAt_IsSaidNotToRead_NeverToBeNone()
+    {
+        using var temp = new TempDirectory();
+        var results = KeptResults.Of(new Unlooked(Disk, AgentCallRecords.ResultFile(temp.Path, "call_1")), temp.Path);
+
+        var refused = await Assert.ThrowsAsync<InvalidDataException>(() => results.ReadAsync("call_1", 1, TestContext.Current.CancellationToken));
+
+        Assert.Equal(new TextUnread(AgentCallRecords.ResultFile(temp.Path, "call_1"), Line: null, "does not read: the system denied reading it"), TextUnread.Of(refused));
+    }
+
+    /// <summary>
+    /// An answer of an earlier conversation's call whose whole file may not be looked at now is kept as its stream holds it, as one
+    /// whose file is gone is, and ends nothing. Red where that look's denial is raised (KeptResults.KeepAnswer).
+    /// </summary>
+    [Fact]
+    public async Task AnEarlierAnswerWhoseFileMayNotBeLookedAt_IsKeptAsItsStreamHoldsIt()
+    {
+        using var temp = new TempDirectory();
+        var whole = temp.WriteFile("whole.txt", "the whole of it\n");
+        var results = KeptResults.Of(new Unlooked(Disk, whole), temp.Path);
+
+        results.KeepAnswer("call_1", "its first page", whole);
+
+        Assert.Equal("its first page", await File.ReadAllTextAsync(AgentCallRecords.ResultFile(temp.Path, "call_1"), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>A file system on which <paramref name="closed"/> may not be looked at.</summary>
+    private sealed class Unlooked(IFileSystem inner, string closed) : PassThroughFileSystem(inner)
+    {
+        public override FileStanding? StandingOf(string path) => path == closed ? throw new UnauthorizedAccessException("it is closed to this user") : base.StandingOf(path);
+    }
 }

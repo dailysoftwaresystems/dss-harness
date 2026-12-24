@@ -245,6 +245,30 @@ internal static class WindowsHolds
     /// <param name="path">The file, fully qualified.</param>
     public static bool ReadMissing(string path) => Denies(path, ReadData);
 
+    /// <summary>
+    /// What a name answers now whose open Windows has just denied (ERROR_ACCESS_DENIED), asked once: that it is gone, or its file,
+    /// or a directory on its way, being deleted - which refuses every open in the words of a right denied, and is there for nobody
+    /// any more -, that it is still denied, or that it opens. Asked of the name itself, a link as the link, so one that stands is
+    /// never said to be gone, whatever it leads to: a file, or a directory, being deleted that a link leads to is denied still.
+    /// </summary>
+    /// <param name="path">The file, fully qualified.</param>
+    public static DeniedName AfterADenial(string path) => WindowsHeld.Asked(path, ReadData) switch
+    {
+        FileNotFound or PathNotFound or WindowsHeld.DeletePending => DeniedName.Gone,
+        0 => DeniedName.Opens,
+        _ => DeniedName.Refused,
+    };
+
+    /// <summary>Whether the file at <paramref name="path"/> is being deleted, and keeps its name until its last handle is closed.</summary>
+    /// <param name="path">The file, fully qualified.</param>
+    public static bool BeingDeleted(string path) => WindowsHeld.Asked(path, ReadData) == WindowsHeld.DeletePending;
+
+    /// <summary>ERROR_FILE_NOT_FOUND.</summary>
+    internal const int FileNotFound = 2;
+
+    /// <summary>ERROR_PATH_NOT_FOUND.</summary>
+    private const int PathNotFound = 3;
+
     /// <summary>Whether <paramref name="access"/> of <paramref name="path"/> is denied this user: a file being deleted, which refuses every open in the same words, denies nothing of a right (<see cref="WindowsHeld.DeletePending"/>).</summary>
     private static bool Denies(string path, uint access) => WindowsHeld.Asked(path, access) == AccessDenied;
 
@@ -261,4 +285,17 @@ internal static class WindowsHolds
 
         return handle.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
     }
+}
+
+/// <summary>What a name answers whose open Windows has just denied (<see cref="WindowsHolds.AfterADenial"/>).</summary>
+internal enum DeniedName
+{
+    /// <summary>Its open is refused still: a right this user lacks, or another program's hold.</summary>
+    Refused,
+
+    /// <summary>Nothing is there, or its file, or a directory on its way, is being deleted.</summary>
+    Gone,
+
+    /// <summary>It opens: another file was put there since, or it is one its open refuses for what it is, as a directory's.</summary>
+    Opens,
 }

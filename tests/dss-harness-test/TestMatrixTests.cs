@@ -46,6 +46,35 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// The suite is dealt to these six runners, each system on x86_64 and on arm64, and the repository holds a file of times
+    /// for each and for no other: a runner whose label has no file is dealt by counts, and a heavy shard of it runs past its
+    /// limit. macOS on Intel is macOS 15, for GitHub loses the machines of its macOS 26 image on Intel in the middle of a job.
+    /// </summary>
+    [Fact]
+    public void TheSuite_IsDealtToEverySystemOnBothProcessors_EachRunnerWithItsTimes()
+    {
+        var runners = WorkflowFiles.StepNamed("test.yml", "Deal")
+            .SkipWhile(line => line != "RUNNERS: |")
+            .Skip(1)
+            .TakeWhile(line => line != "run: |")
+            .ToList();
+
+        Assert.Equal(
+            [
+                "ubuntu-latest: Linux x86_64",
+                "ubuntu-24.04-arm: Linux arm64",
+                "windows-latest: Windows x86_64",
+                "windows-11-vs2026-arm: Windows arm64",
+                "macos-15-intel: macOS x86_64",
+                "macos-latest: macOS arm64",
+            ],
+            runners.Select(line => $"{line.Split(' ')[0]}: {line.Split("# ")[1]}"));
+        Assert.Equal(
+            runners.Select(line => $"{line.Split(' ')[0]}.txt").Order(StringComparer.Ordinal),
+            Directory.GetFiles(Path.Combine(Prose.RepositoryRoot(), ".github", "test-times")).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// The times a deal weighs are read once a run, by the deal alone, and kept once, by the job after every shard -
     /// whether the shards passed or not - under the key the next run's deal restores by: no shard reads or writes them,
     /// so no shard of a run is dealt from a file another shard of it wrote.

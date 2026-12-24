@@ -84,6 +84,24 @@ public static class FileHolds
     }
 
     /// <summary>
+    /// Whether <paramref name="refusal"/>, met by a look at the file at <paramref name="path"/> or an open of it, is Windows' denial
+    /// of one that is gone: a file, or a directory on its way, being deleted that moment, which Windows denies in the words of a
+    /// right this user lacks and every other system says is not there. The name is asked once
+    /// (<see cref="WindowsHolds.AfterADenial"/>), so what stands is never said to be gone; never so elsewhere.
+    /// </summary>
+    /// <param name="refusal">What the look or the open raised.</param>
+    /// <param name="path">The file.</param>
+    public static bool DeniedAsItWent(Exception refusal, string path)
+        => OperatingSystem.IsWindows() && refusal is UnauthorizedAccessException && WindowsHolds.AfterADenial(Path.GetFullPath(path)) == DeniedName.Gone;
+
+    /// <summary>
+    /// Whether the name <paramref name="path"/> is kept by a file being deleted, which takes no other there until the last handle to it
+    /// is closed: Windows alone keeps one so, and it is asked once. A file that stands is never said to be.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    public static bool BeingDeleted(string path) => OperatingSystem.IsWindows() && WindowsHolds.BeingDeleted(Path.GetFullPath(path));
+
+    /// <summary>
     /// Whether <paramref name="failure"/> is a write there was no room for - the disk full, or this user's share of it: what
     /// the write raised, or what says that failure in words of its own, read through the failure it carries. A denial, a
     /// read-only file system, any other failure is no want of room. What frees room asks it of a write it can go on without.

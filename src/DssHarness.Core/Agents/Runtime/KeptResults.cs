@@ -319,12 +319,11 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
     /// whole in, with the blocks kept beside it.
     /// </summary>
     /// <param name="id">The call's id.</param>
-    /// <param name="text">Its answer, as the stream holds it.</param>
+    /// <param name="text">Its answer, as the stream holds it; null where only <paramref name="whole"/> holds it, and nothing is kept where that is gone or may not be looked at.</param>
     /// <param name="whole">The file its answer is whole in; null where the text is all of it.</param>
-    public void KeepAnswer(string id, string text, string? whole)
+    public void KeepAnswer(string id, string? text, string? whole)
     {
         ArgumentNullException.ThrowIfNull(id);
-        ArgumentNullException.ThrowIfNull(text);
 
         var file = AgentCallRecords.ResultFile(_stepDirectory, id);
 
@@ -333,15 +332,21 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
             return;
         }
 
-        _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-
-        // A file gone since leaves what the stream holds: the page its conversation was given.
-        if (whole is null || _fileSystem.StandingOf(whole) is null)
+        // A file gone since, or one that may not be looked at now, leaves what the stream holds: the page its conversation was given.
+        if (whole is null || !MayBeLookedAt(whole))
         {
+            if (text is null)
+            {
+                return;
+            }
+
             var bytes = Encoding.UTF8.GetBytes(text);
+            _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
             _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), CancellationToken.None);
             return;
         }
+
+        _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
 
         // Its blocks first: a file that stands is whole, and is never written again.
         if (_fileSystem.StandingOf(TextBlocks.FileOf(whole)) is not null)
@@ -355,6 +360,18 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
         {
             using var read = _fileSystem.OpenRead(from);
             _fileSystem.WriteAtomic(to, read.CopyTo, CancellationToken.None);
+        }
+
+        bool MayBeLookedAt(string path)
+        {
+            try
+            {
+                return _fileSystem.StandingOf(path) is not null;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return false;
+            }
         }
     }
 
@@ -441,7 +458,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
             return null;
         }
 
-        if (_fileSystem.StandingOf(file) is null && !KeptFromTheStream(id, file))
+        if (!Stands(file) && !KeptFromTheStream(id, file))
         {
             // A handed file's id keeps its path, so the file was there when it was handed and is gone since.
             return id.StartsWith(HandedPrefix, StringComparison.Ordinal) ? throw TextUnread.Gone(file).Refusal() : null;
@@ -453,6 +470,19 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
 
             return await TextPages.PageAsync(_fileSystem.OpenRead, kept, page, numbered: false, note, Paging.AskAgain, cancellationToken).ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the result's <paramref name="file"/> is there; one that may not be looked at is raised as a file that does not read, as its read would be (<see cref="ReadOfAsync"/>), never said to be kept by nobody.</summary>
+    private bool Stands(string file)
+    {
+        try
+        {
+            return _fileSystem.StandingOf(file) is not null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw TextUnread.Of(ex, file).Refusal(ex);
+        }
     }
 
     /// <summary>
@@ -502,7 +532,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
             stopped = _fileSystem.IsFileOrUnlooked(read) ? StoppedAt(stream, read) : Swept(stream, read);
         }
 
-        return _fileSystem.StandingOf(file) is not null || (stopped is null ? false : throw stopped.Refusal());
+        return Stands(file) || (stopped is null ? false : throw stopped.Refusal());
     }
 
     /// <summary>

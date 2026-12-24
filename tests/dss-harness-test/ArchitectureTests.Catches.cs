@@ -1806,6 +1806,9 @@ public sealed partial class ArchitectureTests
     /// <summary>A denial is told apart from the other failures, whose catch beside it asks the one rule or says the same of them.</summary>
     private const string ADenialApart = "a denial, answered otherwise than any other failure of the tool's own native call, which raises no cancellation";
 
+    /// <summary>What became of a name is asked where Windows denied it, which it raises as that type alone; what stands is raised as it came.</summary>
+    private const string AsksWhatWent = "asks what became of a name Windows denied, which it raises as that type alone: one gone, or being deleted, is not there, and what stands is raised as it came (FileHolds.DeniedAsItWent)";
+
     /// <summary>
     /// The places that take a failed file call by one of its types alone, by <c>{file relative to src}|{Type}.{Member}#{n}</c>
     /// - the n-th such place of its member - with why that is right there.
@@ -1822,6 +1825,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Build\MSBuildWitness.cs|MSBuildWitness.MadersIn#1"] = "raised by the parse of a text already read, which says what of it does not read; the reading before it asks the one rule",
         [@"DssHarness.Core\Execution\LibcInotifyCalls.cs|LibcInotifyCalls.AddWatch#1"] = "gives a failure its catch took by the one rule the system's number for its kind, every other kind its own",
         [@"DssHarness.Core\FileSystem\AppendFile.cs|PhysicalAppendFile.Open#1"] = AHoldAlone,
+        [@"DssHarness.Core\FileSystem\AppendFile.cs|PhysicalAppendFile.Open#2"] = AsksWhatWent,
         [@"DssHarness.Core\FileSystem\FileHolds.cs|FileHolds.NoRoom#1"] = "asks whether a failure is a write there was no room for, which only the system's refusal of the write says, by its own code, read through what carries it; a denial is never a want of room (FileHolds.NoRoom)",
         [@"DssHarness.Core\FileSystem\FileHolds.cs|FileHolds.HeldWhy#1"] = "asks whether another open holds the file a read failed on, which only the system's refusal of the open says, by its own code; every other failure, and none, waits on no holder (FileHolds.HeldElsewhere)",
         [@"DssHarness.Core\FileSystem\HeldDirectory.cs|HeldDirectory.NoEntryNamed#1"] = "asks whether the system refused the name by the error it raised, which it raises as that type alone (IHeldNative.RefusesName); a denial or an abort is no name refused",
@@ -1837,6 +1841,10 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\FileSystem\HeldLinkWalk.cs|Walking.Up#2"] = "raised by the tool's own opening of the directory above, a native call that raises no cancellation; a denial is the catch before it",
         [@"DssHarness.Core\FileSystem\HeldLinkWalk.cs|Walking.Root#1"] = ADenialApart,
         [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.DeleteFile#1"] = "Windows' denial of the removal of a read-only file, which is made writable and removed again; no other failure is one",
+        [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.OpenRead#1"] = "asks what became of a name whose open Windows denied, which it raises as that type alone; what still refuses is raised as it came (WindowsHolds.AfterADenial)",
+        [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.KindOf#1"] = AsksWhatWent,
+        [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.StandingOf#1"] = AsksWhatWent,
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|FileHolds.DeniedAsItWent#1"] = AsksWhatWent,
         [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.ReplaceWithAsync#1"] = "what the one reading of Windows' own move's abort answered: a refusal, or the caller's stop, raised (PhysicalFileSystem.Aborted)",
         [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.Renaming#1"] = "marks the rename's own denial, which Windows raises as that type alone, for the wait to read this user's rights for, and raises it as it came (PhysicalFileSystem.Renaming)",
         [@"DssHarness.Core\FileSystem\HeldDirectory.cs|HeldDirectory.AsItWas#1"] = "asks whether another program's hold kept the file from being read again, which Windows raises as that type alone; any other failure is raised as it came (FileHolds.HeldElsewhere)",

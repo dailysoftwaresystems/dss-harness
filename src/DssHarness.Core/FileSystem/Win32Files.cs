@@ -74,6 +74,15 @@ internal static class Win32Files
     internal static SafeFileHandle Open(string path, uint access, uint flags)
         => CreateFileW(Extended(path), access, ShareAll, IntPtr.Zero, OpenExisting, flags | OpenReparsePoint, IntPtr.Zero);
 
+    /// <summary>
+    /// Opens the directory <paramref name="path"/> leads to, sharing everything and asking for no right of it, so an entry of it can be
+    /// opened by its name relative to it: a link followed, as every open below one follows it. The handle is invalid where it could not
+    /// be opened, with the reason in <see cref="Marshal.GetLastPInvokeError"/>.
+    /// </summary>
+    /// <param name="path">A fully qualified path.</param>
+    internal static SafeFileHandle OpenDirectory(string path)
+        => CreateFileW(Extended(path), 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+
     /// <summary>What is kept on the link that <paramref name="handle"/> holds, as itself: the error Windows gave, or 0 where it was read.</summary>
     /// <param name="handle">A handle of the link.</param>
     /// <param name="data">Where it is put, at least <see cref="ReparsePointSize"/> bytes long.</param>

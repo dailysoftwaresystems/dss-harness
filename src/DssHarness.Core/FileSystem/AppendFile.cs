@@ -141,7 +141,7 @@ internal sealed class PhysicalAppendFile : IAppendFile
         // nothing is made; a path this process may not look at raises that, never "not there".
         if (existing)
         {
-            _ = File.GetAttributes(path);
+            _ = Asked(() => File.GetAttributes(path));
         }
 
         var claimPath = path + ClaimSuffix;
@@ -150,7 +150,7 @@ internal sealed class PhysicalAppendFile : IAppendFile
 
         try
         {
-            claim = open(claimPath, new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None });
+            claim = Asked(() => open(claimPath, new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None }));
         }
         catch (IOException ex) when (HeldElsewhere(ex))
         {
@@ -171,7 +171,7 @@ internal sealed class PhysicalAppendFile : IAppendFile
                 BufferSize = 0,
             };
 
-            return new PhysicalAppendFile(claim, open(path, options));
+            return new PhysicalAppendFile(claim, Asked(() => open(path, options)));
         }
         catch (Exception met)
         {
@@ -190,6 +190,26 @@ internal sealed class PhysicalAppendFile : IAppendFile
             }
 
             throw;
+        }
+
+        // A file that must be there and is being deleted, or in a directory that is, is not there, as a read of it says
+        // (IFileSystem.OpenRead): Windows denies each step of its opening, so what became of the file is asked. One that is made
+        // where it is not there is denied still, for Windows makes none while the one before it goes.
+        T Asked<T>(Func<T> step)
+        {
+            try
+            {
+                return step();
+            }
+            catch (UnauthorizedAccessException denied)
+            {
+                if (existing && FileHolds.DeniedAsItWent(denied, path))
+                {
+                    throw new FileNotFoundException($"'{path}' is not there: it was deleted as it was opened.", path, denied);
+                }
+
+                throw;
+            }
         }
     }
 

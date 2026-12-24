@@ -2979,6 +2979,31 @@ public sealed class CodebaseGraphRecordsTests
     }
 
     /// <summary>
+    /// A path two processes' syncs changed otherwise, whose file may not be looked at as the later writes, is the other's still - this
+    /// sync, which found it gone, takes it out only where nothing is there. Red where a look that fails ends the write, or is taken for
+    /// a file that is gone (CodeGraphManifest.Over).
+    /// </summary>
+    [Fact]
+    public void APathBothSyncsChanged_WhoseFileMayNotBeLookedAt_StaysTheOthers()
+    {
+        var extractors = new[] { new CodeGraphExtractorVersion("toy", 1) };
+        var followed = Of(new string('a', 40));
+        var onDisk = Of(new string('b', 40));
+        var gone = Holding(new(StringComparer.Ordinal));
+
+        var unlooked = gone.Over(onDisk, followed, ["a.bin"], _ => throw new UnauthorizedAccessException("it is closed to this user"), null);
+        var looked = gone.Over(onDisk, followed, ["a.bin"], _ => null, null);
+
+        Assert.Equal((onDisk.Files["a.bin"], 0), (unlooked.Manifest.Files["a.bin"], unlooked.Changed.Count));
+        Assert.Equal((0, 1), (looked.Manifest.Files.Count, looked.Changed.Count));
+
+        CodeGraphManifest Of(string blob) => Holding(new(StringComparer.Ordinal) { ["a.bin"] = new(blob, CodeFileStates.Binary, 3) });
+
+        CodeGraphManifest Holding(Dictionary<string, CodeGraphFileEntry> files)
+            => new(CodeGraphManifest.CurrentSchema, "1.0.0", extractors, "/tree", null, false, DateTimeOffset.UnixEpoch, files, CodeGraphManifest.DigestOf(extractors, files)) { Journal = JournalLines.MadeName() };
+    }
+
+    /// <summary>
     /// A manifest is refused for another schema, no tool or tree, an implementation unnamed or named twice, a path that is
     /// none, a bad entry, a file read by an implementation it names no version of or naming another extract than that
     /// version makes of its blob, and a digest that is not its own.

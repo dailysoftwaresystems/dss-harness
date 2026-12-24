@@ -91,17 +91,22 @@ public sealed partial class ArmTestRunnerTests
     /// A report that is there and cannot be read is read again: one another program holds as the run ends,
     /// <see cref="ArmTestRunner.ReadRetry"/> apart for as long as the hold lasts, and read as it is once let go; one refused
     /// otherwise - a right this user lacks - once more, and said, where that read meets the same refusal on the file as it
-    /// stands, as written and unread, with why, never as no report, which would be a finding about the binary.
+    /// stands, as written and unread, with why, never as no report, which would be a finding about the binary - and so where
+    /// this user may not look at it either, its directory closed to them too. Red where that look ends the arm (ArmTestRunner.Standing).
     /// </summary>
+    /// <param name="heldFor">How many reads of it are refused.</param>
+    /// <param name="denied">Whether they are refused for a right this user lacks, else for another process's hold.</param>
+    /// <param name="unlooked">Whether a look at how it stands is refused too.</param>
     [Theory]
-    [InlineData(2, false)]
-    [InlineData(2, true)]
-    [InlineData(int.MaxValue, true)]
-    public async Task AReportThatCannotBeReadFromItsFile_IsReadAgain_AndSaidAsUnread_NeverAsNoReport(int heldFor, bool denied)
+    [InlineData(2, false, false)]
+    [InlineData(2, true, false)]
+    [InlineData(int.MaxValue, true, false)]
+    [InlineData(int.MaxValue, true, true)]
+    public async Task AReportThatCannotBeReadFromItsFile_IsReadAgain_AndSaidAsUnread_NeverAsNoReport(int heldFor, bool denied, bool unlooked)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        var held = new HeldReport(harness.FileSystem, heldFor, denied);
+        var held = new HeldReport(harness.FileSystem, heldFor, denied, unlooked);
         var clock = new JumpingClock();
 
         var result = await RunAsync(Child("write-file", temp.Combine("arms", "charge-bound"), "{report}", Report), fileSystem: held, clock: clock);
@@ -521,7 +526,7 @@ public sealed partial class ArmTestRunnerTests
     /// The real file system, save that a run's report cannot be read the first <paramref name="heldFor"/> times it is
     /// tried, as one another process holds cannot - or, where <paramref name="denied"/>, as one this user may not read.
     /// </summary>
-    private sealed class HeldReport(IFileSystem inner, int heldFor, bool denied) : PassThroughFileSystem(inner)
+    private sealed class HeldReport(IFileSystem inner, int heldFor, bool denied, bool unlooked = false) : PassThroughFileSystem(inner)
     {
         private const string Held = "'report.xml' is held by another process";
 
@@ -529,6 +534,9 @@ public sealed partial class ArmTestRunnerTests
 
         /// <summary>How many times the report was read, or tried.</summary>
         public int Reads => _reads;
+
+        public override FileStanding? StandingOf(string path)
+            => unlooked && Path.GetFileName(path) == ArmTestRunner.ReportFileName ? throw new UnauthorizedAccessException(Held) : base.StandingOf(path);
 
         public override Stream OpenRead(string path)
         {

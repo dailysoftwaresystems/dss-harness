@@ -257,7 +257,7 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
                     }
                     catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
-                        var standing = _fileSystem.StandingOf(path);
+                        var standing = Standing(path);
 
                         return new RetryTry<RunReport>.Failed(
                             ex.Message.TrimEnd('.'),
@@ -276,5 +276,18 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
             RetryEndKind.Cancelled => throw new OperationCanceledException($"The wait for the report '{path}' to be read was stopped, {ended.Failure ?? "another program holding it"}.", FileHolds.StopOf(cancellationToken)),
             _ => RunReport.NotRead(ended.Failure!),
         };
+    }
+
+    /// <summary>How the report at <paramref name="path"/>, whose read failed, stands; null where nothing is there or this may not look, as a file it may not read in a directory it may not either: the read's failure alone then tells one refusal from the next.</summary>
+    private FileStanding? Standing(string path)
+    {
+        try
+        {
+            return _fileSystem.StandingOf(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
     }
 }

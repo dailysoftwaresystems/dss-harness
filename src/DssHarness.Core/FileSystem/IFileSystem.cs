@@ -476,7 +476,8 @@ public interface IFileSystem
     /// <summary>
     /// Opens a file for reading its bytes: the one way a file is read, a whole one included (<see cref="WholeFiles"/>).
     /// Streamed rather than read whole, because a tree sync hashes every file in a repository and holding one in memory
-    /// per file bounds nothing, and a record read straight from it is never held as a text besides.
+    /// per file bounds nothing, and a record read straight from it is never held as a text besides. A file being deleted,
+    /// or in a directory that is, is not found, on every system; on Windows one that a link leads to is denied for as long as it is.
     /// </summary>
     /// <param name="path">The file to open.</param>
     Stream OpenRead(string path);

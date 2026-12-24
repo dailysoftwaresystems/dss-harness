@@ -628,7 +628,9 @@ internal sealed class WindowsHeld : IHeldNative
         if (status != 0)
         {
             handle.Dispose();
-            throw Failed(RtlNtStatusToDosError(status), path);
+
+            // One being deleted is there for nobody any more, as the whole file system's read has it (WindowsHolds.AfterADenial).
+            throw Failed(status == StatusDeletePending ? FileNotFound : RtlNtStatusToDosError(status), path);
         }
 
         var (attributes, tag) = Tag(handle, path);
@@ -1094,21 +1096,30 @@ internal sealed class WindowsHeld : IHeldNative
     /// Opens the entry at <paramref name="path"/> for <paramref name="access"/> alone, sharing everything, and closes it: the
     /// error Windows answered, or zero. The access is checked as a rename's is, never as a backup's: a directory is opened by
     /// Win32 only for backup, which grants a user who may restore files - an administrator's session - what that user is
-    /// denied otherwise, so it is held so for nothing, and opened again from there.
+    /// denied otherwise, so it is held so for nothing, and opened again from there. An entry being deleted is told as that
+    /// (<see cref="DeletePending"/>), and one below a directory being deleted, where nothing is any more, as not there.
     /// </summary>
     /// <param name="path">The entry, fully qualified: a link as the link.</param>
     /// <param name="access">The rights asked for.</param>
     internal static int Asked(string path, uint access)
     {
-        // By its name in its folder where that can be held, so Windows' own status is heard: of a file being deleted, Win32's
-        // open says only that access was denied.
+        // By its name in its folder where that can be held - the one a link there leads to, for Windows opens nothing relative to a
+        // link - so Windows' own status is heard: of a file being deleted, Win32's open says only that access was denied.
         if (Path.GetDirectoryName(path) is { } folder && Path.GetFileName(path) is { Length: > 0 } name)
         {
-            using var parent = Win32Files.Open(folder, 0, Win32Files.BackupSemantics);
+            using var parent = Win32Files.OpenDirectory(folder);
 
             if (!parent.IsInvalid)
             {
                 return Asked(parent, name);
+            }
+
+            // A directory being deleted refuses every open below it in the same words, and holds nothing any more: Windows deletes
+            // none that is not empty, and makes nothing in one it deletes. So what is asked below it is asked of it, one
+            // directory up at a time.
+            if (Marshal.GetLastPInvokeError() == AccessDenied && WindowsHeld.Asked(folder, 0) is DeletePending or FileNotFound or PathNotFound)
+            {
+                return PathNotFound;
             }
         }
 

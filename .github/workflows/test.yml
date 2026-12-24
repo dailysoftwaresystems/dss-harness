@@ -103,12 +103,15 @@ jobs:
           # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
           # the Test step's limit, the answer is more shards here, or that method made several - never
           # a longer limit.
+          #
+          # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
+          # runs on arm64. GitHub removes macos-15-intel in November 2027: see docs/releasing.md.
           RUNNERS: |
             ubuntu-latest 4           # Linux x86_64
             ubuntu-24.04-arm 5        # Linux arm64
             windows-latest 5          # Windows x86_64
             windows-11-vs2026-arm 9   # Windows arm64
-            macos-26-intel 30         # macOS x86_64
+            macos-15-intel 30         # macOS x86_64
             macos-latest 14           # macOS arm64
         run: |
           set -eo pipefail

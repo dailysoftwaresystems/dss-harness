@@ -12099,6 +12099,48 @@ public sealed class FlowServiceTests
         }
 
         /// <summary>
+        /// A pause whose wait looks at the run's owner in the very moment that goes is answered that its engine has gone, never that how
+        /// the run stands could not be read: its next look would have told it so. Red where Windows' denial of a file being deleted is
+        /// taken for one the command cannot read.
+        /// </summary>
+        [Fact]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task APauseWhoseWaitLooksAsTheOwnerIsBeingDeleted_SaysTheEngineHasGone()
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies the open of a file being deleted.");
+
+            var (repository, finished, runner) = await ServiceAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await finished.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var store = repository.Harness.OrchestrationStore;
+            var asks = new Signalling(repository.Harness.FileSystem);
+            var owner = new FlowRunOwner(store, new Engines(repository.Harness.Identity) { Being = Engines.Another });
+            _ = owner.Claim(run);
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+
+            var pausing = Service(repository.Harness, runner, fileSystem: asks, identity: new Engines(repository.Harness.Identity)).PauseAsync(repository.Path, "r1", all: false, json: false, Token);
+            await asks.Written(run.StopFile).WaitAsync(Bound, Token);
+
+            CommandOutcome outcome;
+
+            using (PhysicalFileSystemTests.DeletedOnceClosed(run.OwnerFile))
+            {
+                outcome = await pausing.WaitAsync(Bound, Token);
+            }
+
+            Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+            Assert.Equal(
+                "run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and resume-orchestrator goes on from the records; "
+                    + "its engine ended before it took the pause, which was taken back, so nothing was paused",
+                outcome.Message);
+            Assert.False(File.Exists(run.StopFile));
+        }
+
+        /// <summary>
         /// A run deleted as its session's owner goes - its records with it - is written nothing again: the letting go asks what
         /// was handed to the session again in the one entry of the repository's one section the owner goes in, where the deletion
         /// decides and removes, so the deletion removes that too and no folder of the run comes back.

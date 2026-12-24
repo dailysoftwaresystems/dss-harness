@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Codebase;
 
@@ -304,7 +305,7 @@ public sealed record CodeGraphManifest(
     /// <param name="onDisk">The manifest on disk, which another process's sync wrote.</param>
     /// <param name="followed">The manifest this sync followed.</param>
     /// <param name="changed">Each path whose entry this sync changed of <paramref name="followed"/>.</param>
-    /// <param name="standingOf">How the file at a path relative to the tree stands now; null where no file is there.</param>
+    /// <param name="standingOf">How the file at a path relative to the tree stands now; null where no file is there. One it fails for is taken to stand otherwise than this sync says.</param>
     /// <param name="since">
     /// When this process's last whole sync of the tree wrote its record, as the file system stamped it - written before this
     /// sync looked at any file; null where none did.
@@ -329,7 +330,7 @@ public sealed record CodeGraphManifest(
                 continue;
             }
 
-            if (theirs != followed.Files.GetValueOrDefault(path) && !CodeGraphFileEntry.StandsAs(mine, standingOf(path), since))
+            if (theirs != followed.Files.GetValueOrDefault(path) && !Stands(path, mine))
             {
                 continue;
             }
@@ -340,6 +341,20 @@ public sealed record CodeGraphManifest(
 
         var sum = SumOf(files, onDisk, differ);
         return ((this with { Files = files, Digest = DigestOf(Extractors, sum), Dirty = Dirty || onDisk.Dirty, Readings = ReadingsWith(onDisk) }).Summed(sum), differ);
+
+        // One that cannot be looked at is not known to stand as this sync says, nor to be gone: the other's is kept, for the next look
+        // to take.
+        bool Stands(string path, CodeGraphFileEntry? mine)
+        {
+            try
+            {
+                return CodeGraphFileEntry.StandsAs(mine, standingOf(path), since);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return false;
+            }
+        }
     }
 
     /// <summary>

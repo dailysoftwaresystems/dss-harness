@@ -1758,12 +1758,185 @@ public sealed class PhysicalFileSystemTests
         }
     }
 
-    /// <summary>A handle of <paramref name="path"/> whose file is deleted as Windows' older deletion does: marked, and gone once the handle is closed.</summary>
+    /// <summary>
+    /// A file being deleted is not found by whoever opens one that must be there - a read of it, whole or in a directory held, a
+    /// writer that goes on with it, a removal of one nothing holds -, as on every other system, and nothing is made beside it. Red
+    /// where Windows' denial of a file on its way out is taken for a right this user lacks.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AFileBeingDeleted_IsNotFound_ByAnyOpenOfOneThatMustBeThere()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies the open of a file being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var going = temp.WriteFile("going.txt", "x");
+
+        using (var held = HeldDirectory.Hold(temp.Path, temp.Path, make: false))
+        using (DeletedOnceClosed(going))
+        {
+            Assert.Equal(going, Assert.Throws<FileNotFoundException>(() => files.OpenRead(going)).FileName);
+            Assert.Equal(going, Assert.Throws<FileNotFoundException>(() => held.OpenRead("going.txt")).FileName);
+            Assert.Equal(going, Assert.Throws<FileNotFoundException>(() => files.OpenExistingForAppend(going)).FileName);
+            Assert.Equal(new UnheldRemoval(UnheldEnd.NotIt), files.RemoveUnheld(going, _ => true));
+            Assert.Equal([going], Directory.EnumerateFileSystemEntries(temp.Path));
+        }
+
+        // Gone by the time it is asked, as a deletion met in its moment most often is.
+        Assert.Equal((DeniedName.Gone, DeniedName.Gone), (WindowsHolds.AfterADenial(going), WindowsHolds.AfterADenial(temp.Combine("none", "going.txt"))));
+        _ = Assert.Throws<FileNotFoundException>(() => files.OpenRead(going));
+    }
+
+    /// <summary>
+    /// What is asked by a junction on the way is asked of the directory it leads to: a file being deleted there, and whatever is below a
+    /// directory being deleted there, is gone. Red where the folder is held as the link, relative to which Windows opens nothing
+    /// (WindowsHeld.Asked).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AFileBeingDeleted_ByAJunctionOnTheWay_IsNotFound()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies the open of a file being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var directory = Directory.CreateDirectory(temp.Combine("kept")).FullName;
+        var steps = Directory.CreateDirectory(Path.Combine(directory, "steps")).FullName;
+        File.WriteAllText(Path.Combine(directory, "going.txt"), "x");
+        TestLinks.Junction(temp.Combine("junction"), directory);
+
+        using (DeletedOnceClosed(Path.Combine(directory, "going.txt")))
+        using (DeletedOnceClosed(steps))
+        {
+            _ = Assert.Throws<FileNotFoundException>(() => files.OpenRead(temp.Combine("junction", "going.txt")));
+            _ = Assert.Throws<FileNotFoundException>(() => files.OpenRead(temp.Combine("junction", "steps", "owner.json")));
+        }
+    }
+
+    /// <summary>
+    /// Nothing is there below a directory being deleted, for a look, a read, or a writer of a file that must be there. Red where
+    /// Windows' denial of whatever is asked below one is taken for a right this user lacks (WindowsHeld.Asked).
+    /// </summary>
+    /// <param name="below">What is asked, below the directory.</param>
+    [Theory]
+    [InlineData("owner.json")]
+    [InlineData("steps/owner.json")]
+    [SupportedOSPlatform("windows")]
+    public void BelowADirectoryBeingDeleted_NothingIsThere(string below)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies what is asked below a directory being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var going = Directory.CreateDirectory(temp.Combine("going")).FullName;
+        var path = Path.GetFullPath(Path.Combine(going, below));
+
+        using (DeletedOnceClosed(going))
+        {
+            Assert.Equal(path, Assert.Throws<FileNotFoundException>(() => files.OpenRead(path)).FileName);
+            Assert.Equal((PathKind.None, null), (files.KindOf(path), files.StandingOf(path)));
+            Assert.Equal(path, Assert.Throws<FileNotFoundException>(() => files.OpenExistingForAppend(path)).FileName);
+            Assert.Equal(new UnheldRemoval(UnheldEnd.NotIt), files.RemoveUnheld(path, _ => true));
+        }
+
+        Assert.False(Directory.Exists(going));
+    }
+
+    /// <summary>
+    /// What stands and is denied this user is denied as the system says it, never said to be gone: a file this user may not read, by
+    /// its own name, by a link to it or on its way and in a directory this user may do nothing with - its look there too -, and a directory. Red where a denial is
+    /// taken for a deletion without asking the name, or where the name is asked of a link on its way rather than of where that leads.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AFileThatStands_AndIsDenied_IsNeverSaidToBeGone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies a file being deleted in the words of a right denied.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var directory = Directory.CreateDirectory(temp.Combine("kept")).FullName;
+        var kept = Path.Combine(directory, "kept.txt");
+        File.WriteAllText(kept, "x");
+        var paths = new List<string> { kept, temp.Combine("junction", "kept.txt") };
+        TestLinks.Junction(temp.Combine("junction"), directory);
+
+        // This system makes a symbolic link only for whoever may: asked of each it made.
+        if (TestLinks.Try(() => TestLinks.DirectoryLink(temp.Combine("link"), directory)))
+        {
+            paths.Add(temp.Combine("link", "kept.txt"));
+        }
+
+        if (TestLinks.Try(() => TestLinks.FileLink(temp.Combine("linked.txt"), kept)))
+        {
+            paths.Add(temp.Combine("linked.txt"));
+        }
+
+        using (Denied(new FileInfo(kept), FileSystemRights.ReadData))
+        {
+            foreach (var path in paths)
+            {
+                Assert.NotEqual(DeniedName.Gone, WindowsHolds.AfterADenial(path));
+                _ = Assert.Throws<UnauthorizedAccessException>(() => files.OpenRead(path));
+                _ = Assert.Throws<UnauthorizedAccessException>(() => files.OpenExistingForAppend(path));
+                Assert.Equal(UnheldEnd.Untold, files.RemoveUnheld(path, _ => true).End);
+            }
+
+            using (Denied(new DirectoryInfo(directory), FileSystemRights.FullControl))
+            {
+                _ = Assert.Throws<UnauthorizedAccessException>(() => files.OpenRead(kept));
+
+                using (Denied(new FileInfo(kept), FileSystemRights.FullControl))
+                {
+                    _ = Assert.Throws<UnauthorizedAccessException>(() => files.KindOf(kept));
+                    _ = Assert.Throws<UnauthorizedAccessException>(() => files.StandingOf(kept));
+                }
+            }
+        }
+
+        _ = Assert.Throws<UnauthorizedAccessException>(() => files.OpenRead(directory));
+        Assert.Equal("x", File.ReadAllText(kept));
+    }
+
+    /// <summary><paramref name="rights"/> of <paramref name="entry"/> denied this user until it is disposed.</summary>
+    [SupportedOSPlatform("windows")]
+    private static Undone Denied(FileSystemInfo entry, FileSystemRights rights)
+    {
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, rights, AccessControlType.Deny);
+        Changed(access => access.AddAccessRule(rule));
+        return new Undone(() => Changed(access => access.RemoveAccessRule(rule)));
+
+        void Changed(Action<FileSystemSecurity> change)
+        {
+            if (entry is FileInfo file)
+            {
+                var access = file.GetAccessControl(AccessControlSections.Access);
+                change(access);
+                file.SetAccessControl(access);
+            }
+            else
+            {
+                var directory = (DirectoryInfo)entry;
+                var access = directory.GetAccessControl(AccessControlSections.Access);
+                change(access);
+                directory.SetAccessControl(access);
+            }
+        }
+    }
+
+    /// <summary>Does <paramref name="undo"/> once it is disposed.</summary>
+    private sealed class Undone(Action undo) : IDisposable
+    {
+        public void Dispose() => undo();
+    }
+
+    /// <summary>A handle of <paramref name="path"/> whose file, or empty directory, is deleted as Windows' older deletion does: marked, and gone once the handle is closed.</summary>
     [SupportedOSPlatform("windows")]
     internal static SafeFileHandle DeletedOnceClosed(string path)
     {
         const int FileDispositionInfo = 4;
-        var handle = Win32Files.Open(path, 0x00010000, 0);
+        var handle = Win32Files.Open(path, 0x00010000, Directory.Exists(path) ? Win32Files.BackupSemantics : 0);
         Assert.False(handle.IsInvalid);
         Assert.True(SetFileInformationByHandle(handle, FileDispositionInfo, [1], 1), new Win32Exception(Marshal.GetLastPInvokeError()).Message);
         return handle;

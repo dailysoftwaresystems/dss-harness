@@ -57,6 +57,10 @@ has), and fails the run where a class would go undealt or be dealt twice; each s
 and the `times` job after them keeps what each class took for the next run's deal. A shard that nears its limit is
 met by more shards, never a longer limit.
 
+macOS on Intel is `macos-15-intel`: GitHub loses contact with `macos-26-intel` machines in the middle of a job. macOS 26
+is tested on arm64. `docs/releasing.md` "How the suite is dealt" says why and until when. A runner's label names its
+file in `.github/test-times`, so the two change together.
+
 A change that passes on one operating system can fail on another: the file system folds case on Windows and macOS
 and not on Linux, macOS keeps a file's old spelling on a rename where Windows takes the new one, and test doubles that
 stand for a folding file system must answer alike everywhere. Run the whole suite on Windows and on Linux before
@@ -116,7 +120,8 @@ released. Never add a suite back to either; a slow runner is met by more shards 
    `StepRunning`). Find the tests a step is pinned by with `git grep -n "WorkflowFiles\." tests`, and change them in the
    same commit: `PackagePipelineTests` pins that neither Deploy nor the package pipeline runs a suite and that
    what Deploy starts publishes the commit it pinned and promoted; `BuildToolsTests` pins the build-tools variable on the step that runs the suite;
-   `TestMatrixTests` pins the one deal a run's shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
+   `TestMatrixTests` pins the runners the suite is dealt to, each with its file of times, the one deal a run's
+   shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
 2. A workflow that newly runs the suite sets `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"` on that step, among its
    variables, and joins the `BuildToolsTests` theory with the job that runs it. A test that needs a tool no runner holds
    yet comes with the step that installs it on one, at least.

@@ -1308,8 +1308,8 @@ public sealed class AgentContinuationTests : IDisposable
     /// <summary>
     /// A step's stream removed, or cut shorter, after a new session's answer looked at its length and before the copy of it
     /// is compared with it, is read once more - as one made again is - never raised: the copy is kept as far as it agrees
-    /// with the stream as it stands then. The stream is looked at once for each reading of it, the first's length and the
-    /// second's: what the comparison met is what its one open gave. Red where the comparison meets the stream gone or short
+    /// with the stream as it stands then. The stream is looked at once for each reading of it, the first's length and, of one
+    /// that is there, the second's: what the comparison met is what its one open gave. Red where the comparison meets the stream gone or short
     /// as a raw end of the file or a file not found, or looks at its path again (AgentContinuation.AgreeingThrough), or
     /// where a cut met there is not read again (Own).
     /// </summary>
@@ -1346,8 +1346,55 @@ public sealed class AgentContinuationTests : IDisposable
         kept = AgentOwnRecord.None;
         _ = await new AgentContinuation(cutting, _harness.Output, TimeProvider.System).RenderOwnAsync(work, next => kept = next(kept), handed, step, Reads, Token);
 
-        Assert.Equal((true, 2), (cutting.Acted, cutting.Looks));
+        Assert.Equal((true, removed ? 1 : 2), (cutting.Acted, cutting.Looks));
         Assert.Equal(removed ? [] : File.ReadAllBytes(stream), File.ReadAllBytes(copy));
+    }
+
+    /// <summary>
+    /// On Windows a step's stream being deleted while another program still has it open is no stream, though its name keeps its length:
+    /// it is met gone once, and the copy holds nothing of it. Red where its length is asked of the name again, which finds it gone at
+    /// every turn with no rest (AgentContinuation.Own): the program here lets go of it as it is opened a fifth time, so a red row ends.
+    /// </summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AStreamBeingDeleted_IsMetGoneOnce_NeverReadAgainWithoutARest()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps the name of a file being deleted.");
+
+        var (work, handed, copy) = await AnsweredOnceAsync();
+        var stream = Path.Combine(work.StepDirectory, StoredStream.FileName);
+        var kept = AgentOwnRecord.None;
+
+        using var going = PhysicalFileSystemTests.DeletedOnceClosed(stream);
+        var files = new OpensCounted(Disk, stream, opens =>
+        {
+            if (opens == 5)
+            {
+                going.Dispose();
+            }
+        });
+
+        _ = await new AgentContinuation(files, _harness.Output, TimeProvider.System).RenderOwnAsync(work, next => kept = next(kept), handed, work.StepDirectory, Reads, Token);
+
+        Assert.Equal(2, files.Opens);
+        Assert.Empty(File.ReadAllBytes(copy));
+    }
+
+    /// <summary>A file system that says each time <paramref name="path"/> is opened to be read, and how many times it was by then.</summary>
+    private sealed class OpensCounted(IFileSystem inner, string path, Action<int> opened) : PassThroughFileSystem(inner)
+    {
+        /// <summary>How many times the file was opened, or its open tried.</summary>
+        public int Opens { get; private set; }
+
+        public override Stream OpenRead(string other)
+        {
+            if (other == path)
+            {
+                opened(++Opens);
+            }
+
+            return base.OpenRead(other);
+        }
     }
 
     /// <summary>

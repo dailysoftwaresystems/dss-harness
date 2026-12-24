@@ -1064,12 +1064,8 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
 
         foreach (var call in cited.Numbers.Select(number => numbers?.Of(number)).OfType<AgentCitedCall>())
         {
-            var kept = AgentCallRecords.ResultFile(from, call.Id);
-
-            if (_fileSystem.IsFileOrUnlooked(kept))
-            {
-                results.KeepAnswer(call.Id, call.Found, kept);
-            }
+            // Its answer is whole in that step's file alone: the log says what it came to in a few words, which are no answer.
+            results.KeepAnswer(call.Id, text: null, AgentCallRecords.ResultFile(from, call.Id));
         }
     }
 
@@ -1221,8 +1217,10 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
             catch (LogCutException cut) when (string.Equals(cut.Path, source, StringComparison.Ordinal))
             {
                 // The stream alone is read again: what is met of the copy, which this answer holds open, is no reading's to mend.
+                // One not there holds nothing, whatever a look at its name says: on Windows a file being deleted keeps its name and its
+                // length until the last handle to it is closed, and compared by that length it would be met gone at every turn till then.
                 stands = false;
-                sourceLength = _fileSystem.StandingOf(source)?.Length ?? 0;
+                sourceLength = cut.Missing ? 0 : _fileSystem.StandingOf(source)?.Length ?? 0;
             }
         }
 

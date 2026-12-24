@@ -6782,6 +6782,46 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
+    /// A file this process may not look at - denied, and its folder with it - ends no check of others: the tree keeps it as
+    /// unreadable, saying why, as a sync's own read does, never as gone nor as it was read before, no dirtier for it; checked again
+    /// so, nothing changes; and it is read again once it may be. Red where the look's denial ends the check (CheckAsync).
+    /// </summary>
+    [Fact]
+    public async Task AFileACheckMayNotLookAt_IsKeptUnreadable_AndTheCheckGoesOn()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.WithFiles(files).SyncAsync();
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.StandingOf) && arguments?[0] is string path && Path.GetFileName(path) == "a.toy")
+            {
+                throw new UnauthorizedAccessException("it is closed to this user");
+            }
+        };
+
+        for (var turn = 0; turn < 2; turn++)
+        {
+            var check = await graph.CheckAsync(null, null, "a.toy", "b.toy");
+
+            Assert.Equal((2, 0), (check.Checked, check.Removed));
+            Assert.Null(check.Read.Extract("a.toy"));
+            Assert.Equal(["toy:B"], check.Read.Extract("b.toy")!.Nodes.Select(node => node.Id));
+            var kept = graph.Manifest();
+            Assert.Equal((CodeFileStates.Unreadable, "it could not be read: it is closed to this user", false), (kept.Files["a.toy"].State, kept.Files["a.toy"].Why, kept.Dirty));
+        }
+
+        watch.Before = null;
+        var read = await graph.CheckAsync(null, null, "a.toy");
+
+        Assert.Equal(["toy:A"], read.Read.Extract("a.toy")!.Nodes.Select(node => node.Id));
+        Assert.Equal((CodeFileStates.Parsed, false), (graph.Manifest().Files["a.toy"].State, graph.Manifest().Dirty));
+    }
+
+    /// <summary>
     /// A file the tree could not read is read again by the next check that names it, though its blob did not move, as every
     /// sync reads such a file again: the tree takes it, and is no dirtier for it - git finds the file as HEAD holds it.
     /// </summary>
