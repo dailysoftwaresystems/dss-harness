@@ -102,6 +102,28 @@ internal static class TestHost
     /// </summary>
     internal static string AssemblyProgram => Path.ChangeExtension(AssemblyPath, OperatingSystem.IsWindows() ? ".exe" : null);
 
+    /// <summary>
+    /// What a child said on a line of its own, once it did: or how it ended, its output with it, where it ended without saying it - every
+    /// line it wrote has been handed on by then.
+    /// </summary>
+    /// <param name="said">What the line says, set as it is handed on.</param>
+    /// <param name="run">The child's run.</param>
+    /// <param name="bound">How long either is waited for.</param>
+    /// <param name="cancellationToken">Gives the wait up.</param>
+    internal static async Task<T> SaidAsync<T>(Task<T> said, Task<ProcessResult> run, TimeSpan bound, CancellationToken cancellationToken)
+    {
+        await Task.WhenAny(said, run).WaitAsync(bound, cancellationToken);
+
+        // The line, wherever it was handed on: which of the two the wait heard first says nothing of it.
+        if (!said.IsCompleted)
+        {
+            var ended = await run;
+            Assert.Fail($"the child ended {ended.ExitCode}{(ended.TimedOut ? ", stopped," : string.Empty)} without its line; output: '{ended.StandardOutput}'; errors: '{ended.StandardError}'");
+        }
+
+        return await said;
+    }
+
     /// <summary>The child behaviour this process was started in, by a test; null in an ordinary test run.</summary>
     internal static string? ChildMode
         => Environment.GetEnvironmentVariable(ChildModeVariable) is { Length: > 0 } mode ? mode : null;

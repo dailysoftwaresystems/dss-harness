@@ -1092,21 +1092,22 @@ public sealed class MachineDispatchQueue(
     }
 
     /// <summary>
-    /// What tells one state of <paramref name="class"/>'s record from the next, read without its lock: a unit that waits in
-    /// line looks again as it changes - a slot given back, a unit asking - never only once its poll has passed. A record
-    /// that cannot be dated tells none apart, and is looked at once the poll has. One changed again within the tick of its file
-    /// system's clock it was dated in carries the same date, so a date tells only once two looks, a piece of the wait apart, have read it.
+    /// <paramref name="class"/>'s record as it stands, whole and read without its lock: what tells one state of it from the
+    /// next. A unit that waits in line looks again as it changes - a slot given back, a unit asking - never only once its poll
+    /// has passed. Told by what the record holds, which is one state's alone, never by its date: a change made within the tick
+    /// of the file system's clock the record was dated in leaves that as it was, and a tick may last longer than the wait
+    /// between two looks. A record that cannot be read tells none apart, and is looked at once the poll has passed.
     /// </summary>
     /// <param name="class">The class.</param>
-    internal DateTime ChangedAt(DispatchClassName @class)
+    internal string? RecordOf(DispatchClassName @class)
     {
         try
         {
-            return _fileSystem.LastWriteTimeUtc(Of(@class).File.Path);
+            return _fileSystem.ReadAllText(Of(@class).File.Path);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return default;
+            return null;
         }
     }
 

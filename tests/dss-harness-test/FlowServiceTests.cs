@@ -16162,7 +16162,7 @@ public sealed class FlowServiceTests
 
             try
             {
-                ids = await said.Task.WaitAsync(Bound, Token);
+                ids = await TestHost.SaidAsync(said.Task, engineRun, Bound, Token);
                 Assert.True(SpinWait.SpinUntil(() => File.Exists(ready), Bound), $"what the phase handed on, {ids.HandedOn}, never came to refuse a hangup");
 
                 var groupRecord = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"));

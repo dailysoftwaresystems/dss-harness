@@ -146,7 +146,7 @@ public sealed class ContainExecTests
             },
             TestContext.Current.CancellationToken);
 
-        var said = await ids.Task.WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var said = await TestHost.SaidAsync(ids.Task, running, LongBound, TestContext.Current.CancellationToken);
         var bound = LearnedProcess.Of(said["bound"]);
         var ordinary = LearnedProcess.Of(said["ordinary"]);
 
@@ -2526,7 +2526,7 @@ public sealed class ContainExecTests
 
         try
         {
-            said = await ids.Task.WaitAsync(ReadyBound, TestContext.Current.CancellationToken);
+            said = await TestHost.SaidAsync(ids.Task, run, ReadyBound, TestContext.Current.CancellationToken);
 
             Assert.Equal(0, kill(-said.Parent, Interrupt));
 

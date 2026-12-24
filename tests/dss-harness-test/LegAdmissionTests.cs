@@ -108,54 +108,41 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
-    /// A slot given back within the tick of the file system's clock the record was dated in as it was looked at leaves the
-    /// record's date as it was, and is taken within the second all the same: after the first look, and after one that met
-    /// another change. Red where one reading of a date is enough (LegAdmission's dateStands): it then waits out its poll. A
-    /// date two looks have read counts: what changes under it later is met as the poll passes, and no look is made between.
+    /// A slot given back is taken within the second though the record's date stands still, as it does within one tick of the
+    /// file system's clock, however long that lasts and however often the record was looked at under it: what the record
+    /// holds tells that it changed. Red where its date tells it (MachineDispatchQueue.RecordOf), though two looks have to
+    /// read one date before it counts: the leg then waits out its poll.
     /// </summary>
-    /// <param name="changed">The wait at which the record takes another date; 0 for never.</param>
-    /// <param name="givenBack">The wait at which the slot is given back, the date left as it is.</param>
-    /// <param name="waited">How long the leg waits, in seconds.</param>
+    /// <param name="givenBack">The wait, a second each, at which the slot is given back.</param>
     [Theory]
-    [InlineData(0, 1, 1)]
-    [InlineData(3, 4, 4)]
-    [InlineData(0, 5, 1 + AdmissionSettings.DefaultPollSeconds)]
-    public async Task ASlotGivenBackInTheTickItsRecordWasLookedAtIn_IsTakenWithinTheSecond(int changed, int givenBack, int waited)
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(5)]
+    public async Task ASlotGivenBack_IsTakenWithinTheSecond_ThoughTheRecordsDateStandsStill(int givenBack)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var record = temp.Combine("admission.json");
-        var dated = new DatedByTheTest(harness.FileSystem, Path.GetFullPath(record));
         var waits = 0;
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "first"));
 
-        using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: dated, onWait: () =>
+        using var admitted = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), new ManualClock(), fileSystem: new DatesStandStill(harness.FileSystem), onWait: () =>
         {
-            waits++;
-
-            if (waits == changed)
-            {
-                dated.Date = dated.Date.AddSeconds(1);
-            }
-
-            if (waits == givenBack)
+            if (++waits == givenBack)
             {
                 AdmissionKit.Write(record, [.. AdmissionKit.Read(record).Where(entry => entry.Leg != "first")]);
             }
         }).AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0), []), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted, admitted.Refusal);
-        Assert.Equal((waited, waited), (admitted.Fact.WaitedSeconds, waits));
+        Assert.Equal((givenBack, givenBack), (admitted.Fact.WaitedSeconds, waits));
     }
 
-    /// <summary>The real file system, save that the file at <paramref name="path"/> is dated by the test alone, whoever writes it.</summary>
-    private sealed class DatedByTheTest(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    /// <summary>The real file system, save that every file has one date, whoever writes it and whenever.</summary>
+    private sealed class DatesStandStill(IFileSystem inner) : PassThroughFileSystem(inner)
     {
-        /// <summary>The file's date.</summary>
-        public DateTime Date { get; set; } = new(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
-
-        public override DateTime LastWriteTimeUtc(string asked) => asked == path ? Date : base.LastWriteTimeUtc(asked);
+        public override DateTime LastWriteTimeUtc(string path) => new(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
     }
 
     /// <summary>
@@ -823,8 +810,7 @@ public sealed class LegAdmissionTests
 
     /// <summary>
     /// A poll that five minutes is no multiple of is cut at when the line is due, counted from the leg's last line and
-    /// not from the look before: looking every four minutes, once more a second in, before a date of the record counts, a leg
-    /// looks four minutes after that and again at five, where it says so.
+    /// not from the look before: looking every four minutes, a leg looks at four and again at five, where it says so.
     /// </summary>
     [Fact]
     public async Task APollFiveMinutesIsNoMultipleOf_IsCutAtWhenTheLineIsDue_CountedFromTheLastLine()
@@ -850,7 +836,7 @@ public sealed class LegAdmissionTests
             .AdmitAsync(request, TestContext.Current.CancellationToken);
 
         Assert.False(refused.Fact.Admitted);
-        Assert.Equal([TimeSpan.Zero, LegAdmission.LooksEvery, LegAdmission.LooksEvery + TimeSpan.FromMinutes(4), .. new[] { 5, 9, 10, 12 }.Select(minute => TimeSpan.FromMinutes(minute))], looked);
+        Assert.Equal([.. new[] { 0, 4, 5, 9, 10, 12 }.Select(minute => TimeSpan.FromMinutes(minute))], looked);
         Assert.Equal([.. new[] { 0, 5, 10 }.Select(minute => TimeSpan.FromMinutes(minute))], said);
     }
 
@@ -1136,7 +1122,7 @@ public sealed class LegAdmissionTests
 
         using var mine = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(request, TestContext.Current.CancellationToken);
 
-        Assert.Equal(waits ? LegAdmission.LooksEvery.TotalSeconds : 0, mine.Fact.WaitedSeconds);
+        Assert.Equal(waits ? AdmissionSettings.DefaultPollSeconds : 0, mine.Fact.WaitedSeconds);
         Assert.EndsWith($", and it takes ~{DiskSpace.Size(takes * AdmissionKit.Gibibyte)} by its runs before", mine.Fact.Memory, StringComparison.Ordinal);
         Assert.Equal(waits, said.Exists(line => line.Contains($"~{DiskSpace.Size(30 * AdmissionKit.Gibibyte)} still to be taken by {before.Entry.Describe()}", StringComparison.Ordinal)));
         Assert.DoesNotContain(said, line => line.Contains("to show in the memory", StringComparison.Ordinal));
@@ -2076,7 +2062,7 @@ public sealed class LegAdmissionTests
         using var admitted = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1), []), TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(LegAdmission.LooksEvery, clock.Moved);
+        Assert.Equal(TimeSpan.FromSeconds(AdmissionSettings.DefaultPollSeconds), clock.Moved);
         Assert.Single(
             harness.StandardOutput.ToString().Split('\n'),
             line => line.Contains("Reclaimed a heavy-leg slot from '/src/killed'", StringComparison.Ordinal));
@@ -2107,7 +2093,7 @@ public sealed class LegAdmissionTests
             new ScriptedGauge(10),
             clock,
 
-            // A process that ends changes no record: one is seen gone by the look that follows the first, the next as a poll passes.
+            // A process that ends changes no record: each is seen gone as a poll passes.
             onWait: () =>
             {
                 identity.End(1001);
@@ -2122,9 +2108,8 @@ public sealed class LegAdmissionTests
 
         Assert.True(admitted.Fact.Admitted);
 
-        // Two polls, the second it looks again in before a date counts, and as many as two after it took the first out of the
-        // record itself, whose new date it reads twice.
-        Assert.InRange(admitted.Fact.WaitedSeconds, 2 * AdmissionSettings.DefaultPollSeconds, (2 * AdmissionSettings.DefaultPollSeconds) + 3);
+        // Two polls, and the second it looks again in once it took the first out of the record itself.
+        Assert.InRange(admitted.Fact.WaitedSeconds, 2 * AdmissionSettings.DefaultPollSeconds, (2 * AdmissionSettings.DefaultPollSeconds) + 1);
         Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead; held by '/src/holding'", said[0], StringComparison.Ordinal);
         Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 1 leg(s) ahead; held by '/src/waiting'", said[1], StringComparison.Ordinal);
     }

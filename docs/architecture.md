@@ -19993,8 +19993,9 @@ taken, waits for the machine to take it:
    leg let start before it has run `settleSeconds`' most ([15, 90]; `[0, 0]` waits for none) or ended;
    see *A leg waits for a start, never for a slot* below. Looked at again every `pollSeconds` (30, at least 1); the slot is looked at again too, so a leg whose place
    went while it waited waits its turn again. A leg in line looks again within a second of the slots' record changing
-   (`LegAdmission.LooksEvery`), so a slot given back is not waited a poll for - told by the record's date, which a change made
-   within the same tick of the file system's clock leaves as it was, so a date counts only once two looks in a row have read it. Seconds are at most 3600 and the wait at most 10080
+   (`LegAdmission.LooksEvery`), so a slot given back is not waited a poll for - told by what
+   the record holds, read again each second, never by its date, which a change made within the same tick of the file system's
+   clock leaves as it was. Seconds are at most 3600 and the wait at most 10080
    minutes, so every wait is one a timer holds.
 3. **Then room for its build**, where its need is known: on the filesystem the build fills, what is
    free less what every other admitted leg there claims must hold it. Claimed as the leg is let

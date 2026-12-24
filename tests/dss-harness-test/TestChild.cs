@@ -57,10 +57,10 @@ internal static class TestChild
             "step-reaching-nothing" => StepReachingNothing(standardError),
             "say-pid-and-sleep" => SayPidAndSleep(standardOutput, arguments),
             "say-pid-then" => SayPidThen(standardOutput, arguments),
-            "contain-and-wait" => ContainAndWait(standardOutput, arguments),
-            "contain-recorded-and-wait" => RecordedAndWait(standardOutput, arguments, scoped: false),
-            "scoped-recorded-and-wait" => RecordedAndWait(standardOutput, arguments, scoped: true),
-            "bind-and-wait" => BindAndWait(standardOutput, arguments),
+            "contain-and-wait" => ContainAndWait(standardOutput, standardError, arguments),
+            "contain-recorded-and-wait" => RecordedAndWait(standardOutput, standardError, arguments, scoped: false),
+            "scoped-recorded-and-wait" => RecordedAndWait(standardOutput, standardError, arguments, scoped: true),
+            "bind-and-wait" => BindAndWait(standardOutput, standardError, arguments),
             "interrupt-own-console" => InterruptOwnConsole(standardOutput),
             "print-code-page" => PrintCodePage(standardOutput),
             "print-parent" => PrintParent(standardOutput),
@@ -898,7 +898,7 @@ internal static class TestChild
     /// process's own group reads, since the one started as always is in that group and the
     /// contained one is not.
     /// </summary>
-    private static int ContainAndWait(TextWriter output, string[] arguments)
+    private static int ContainAndWait(TextWriter output, TextWriter errors, string[] arguments)
     {
         var runner = new Core.Processes.ProcessRunner(new Core.Platform.HostPlatform(), Core.Platform.FilePermissionsFactory.Create(), arguments[0]);
         var containedId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -906,7 +906,7 @@ internal static class TestChild
         var contained = runner.RunAsync(Saying(containedId) with { Contained = true });
         var ordinary = runner.RunAsync(Saying(ordinaryId));
 
-        if (Task.WhenAny(Task.WhenAll(containedId.Task, ordinaryId.Task), contained, ordinary).GetAwaiter().GetResult() is not Task<string[]>)
+        if (!AllSaid(errors, [containedId.Task, ordinaryId.Task], [contained, ordinary]))
         {
             return 95;
         }
@@ -934,7 +934,7 @@ internal static class TestChild
     /// were - writes its own id and both of theirs on one line, and waits for them: the process a test kills where it
     /// stands, so the one bound is seen to end with it and the other to outlive it.
     /// </summary>
-    private static int BindAndWait(TextWriter output, string[] arguments)
+    private static int BindAndWait(TextWriter output, TextWriter errors, string[] arguments)
     {
         var runner = new Core.Processes.ProcessRunner(new Core.Platform.HostPlatform(), Core.Platform.FilePermissionsFactory.Create(), arguments[0]);
         var boundId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -942,7 +942,7 @@ internal static class TestChild
         var bound = runner.RunAsync(Saying(boundId) with { Bound = true });
         var ordinary = runner.RunAsync(Saying(ordinaryId));
 
-        if (Task.WhenAny(Task.WhenAll(boundId.Task, ordinaryId.Task), bound, ordinary).GetAwaiter().GetResult() is not Task<string[]>)
+        if (!AllSaid(errors, [boundId.Task, ordinaryId.Task], [bound, ordinary]))
         {
             return 95;
         }
@@ -965,6 +965,31 @@ internal static class TestChild
     }
 
     /// <summary>
+    /// Waits until the children have each said their line, or one has ended: whether all did, how each that ended first ended told on
+    /// <paramref name="errors"/> where they did not. The lines themselves are asked, never which of the two the wait heard first: a
+    /// line is handed on before its child's run ends, but what waits for it is told through the thread pool, and a child that ends
+    /// right after its line - on a machine whose pool is behind - has its end heard before it.
+    /// </summary>
+    private static bool AllSaid(TextWriter errors, Task<string>[] said, Task<Core.Processes.ProcessResult>[] children)
+    {
+        Task.WhenAny([Task.WhenAll(said), .. children]).GetAwaiter().GetResult();
+
+        if (said.All(line => line.IsCompleted))
+        {
+            return true;
+        }
+
+        foreach (var ended in children.Where(child => child.IsCompleted))
+        {
+            errors.WriteLine(ended.IsCompletedSuccessfully
+                ? $"a child ended {ended.Result.ExitCode} without its line; output: '{ended.Result.StandardOutput}'; errors: '{ended.Result.StandardError}'"
+                : $"a child ended without its line: {ended.Exception?.InnerException}");
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Starts a child through a process runner of its own that starts its contained and apart children through the tool
     /// <c>arguments[0]</c> names, recorded in the step directory <c>arguments[1]</c> as an orchestrator's step records one:
     /// a sleeper for <c>arguments[2]</c> milliseconds, contained, writing its own id and the sleeper's as <c>child</c> -
@@ -974,7 +999,7 @@ internal static class TestChild
     /// so the record names a session or a group whose owner has gone, or the job that bound the child ends it - or lets
     /// end, leaving what its child left.
     /// </summary>
-    private static int RecordedAndWait(TextWriter output, string[] arguments, bool scoped)
+    private static int RecordedAndWait(TextWriter output, TextWriter errors, string[] arguments, bool scoped)
     {
         var platform = new Core.Platform.HostPlatform();
         var permissions = Core.Platform.FilePermissionsFactory.Create();
@@ -1016,7 +1041,7 @@ internal static class TestChild
             child = runner.RunAsync(request with { Contained = true, SessionRecord = sessions.For(arguments[1]) });
         }
 
-        if (Task.WhenAny(said.Task, child).GetAwaiter().GetResult() != said.Task)
+        if (!AllSaid(errors, [said.Task], [child]))
         {
             return 95;
         }

@@ -238,7 +238,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            holder = await held.Task.WaitAsync(LongBound, Token);
+            holder = await TestHost.SaidAsync(held.Task, run, LongBound, Token);
 
             await stop.CancelAsync();
 
@@ -284,7 +284,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            handedOn = await orphan.Task.WaitAsync(LongBound, Token);
+            handedOn = await TestHost.SaidAsync(orphan.Task, run, LongBound, Token);
             Assert.True(handedOn.Running, $"the process {handedOn} the child's tree handed on had ended before the stop");
 
             await stop.CancelAsync();
@@ -319,7 +319,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            var owner = await new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
+            var running = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
                 TestHost.ChildRequest("scoped-recorded-and-wait", CliRunner.CliProgram, step, "spawn-orphan", "300000") with
                 {
                     Timeout = LongBound,
@@ -329,11 +329,12 @@ public sealed class ChildSessionsTests
                         said.TrySetResult((LearnedProcess.Of(words["owner"]), LearnedProcess.Of(words["orphan"])));
                     },
                 },
-                Token).WaitAsync(LongBound, Token);
+                Token);
 
-            ids = await said.Task.WaitAsync(LongBound, Token);
+            ids = await TestHost.SaidAsync(said.Task, running, LongBound, Token);
+            var owner = await running.WaitAsync(LongBound, Token);
 
-            Assert.Equal(0, owner.ExitCode);
+            Assert.True(owner.ExitCode == 0, $"the owner ended {owner.ExitCode}: {owner.StandardError}");
             Assert.True(ids.Orphan.Running, $"what the scoped child left, {ids.Orphan}, ended with it");
 
             var record = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"));
@@ -385,7 +386,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            holder = await held.Task.WaitAsync(LongBound, Token);
+            holder = await TestHost.SaidAsync(held.Task, run, LongBound, Token);
             leader = LearnedProcess.Of(int.Parse(heard[0].Split(' ')[1], CultureInfo.InvariantCulture));
 
             var ending = await new LeftSessions(harness.Platform, harness.ProcessTable).EndAsync(leader.Id, group: true).WaitAsync(LongBound, Token);
@@ -444,7 +445,7 @@ public sealed class ChildSessionsTests
                 },
                 Token);
 
-            said = await ids.Task.WaitAsync(LongBound, Token);
+            said = await TestHost.SaidAsync(ids.Task, owner, LongBound, Token);
 
             if (!OperatingSystem.IsWindows())
             {
@@ -745,7 +746,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            var leader = await said.Task.WaitAsync(LongBound, Token);
+            var leader = await TestHost.SaidAsync(said.Task, run, LongBound, Token);
 
             Assert.Equal(leader.Id, capturing.Leader);
             Assert.NotNull(capturing.Started);
@@ -839,7 +840,7 @@ public sealed class ChildSessionsTests
                 },
                 Token);
 
-            said = await ids.Task.WaitAsync(LongBound, Token);
+            said = await TestHost.SaidAsync(ids.Task, owner, LongBound, Token);
             var record = OrchestratorLayout.ChildFile(step, said.Contained.Id);
 
             Assert.True(File.Exists(record), $"no record of session {said.Contained} at '{record}'");
@@ -2395,7 +2396,7 @@ public sealed class ChildSessionsTests
             Sleeper("300000") with { Contained = true, OnOutputLine = line => _ = LearnedProcess.In(line, "pid=") is { } id && said.TrySetResult(id) },
             stop);
 
-        return (run, await said.Task.WaitAsync(LongBound, Token));
+        return (run, await TestHost.SaidAsync(said.Task, run, LongBound, Token));
     }
 
     /// <summary>
