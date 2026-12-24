@@ -58,8 +58,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>
     /// A type as what makes a value of it, or of a type built on it, finds it: code that constructs it, or gives it as a type
-    /// argument or a <c>typeof</c>, and a test framework that makes it to run its tests - never code that only declares
-    /// something of it. What a call no reference of the repository says comes to is reached here: a member that answers another
+    /// argument or a <c>typeof</c> to what makes one, and a test framework that makes it to run its tests - never code that only declares
+    /// something of it, names a static member on it or gives it to what makes none. What a call no reference of the repository says comes to is reached here: a member that answers another
     /// in a type (<see cref="HalfOf"/>), and one that answers code outside the repository.
     /// </summary>
     public const string Making = "making";
@@ -164,8 +164,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     private static readonly string[] Raisers = [GraphRelations.Overrides, GraphRelations.Dispatchers];
     private static readonly string[] OfFiles = [GraphRelations.Readers, GraphRelations.IncludedBy];
 
-    /// <summary>What calls, uses, makes or names a node, its tests first.</summary>
-    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming = [.. Namers.SelectMany(GraphRelations.Edges).Distinct()];
+    /// <summary>What calls, uses, makes or names a node, its tests first: never what only writes its name (<see cref="CodeEdgeKinds.Spells"/>), which runs none of it.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming = [.. Namers.SelectMany(GraphRelations.Edges).Where(edge => edge.Kind != CodeEdgeKinds.Spells).Distinct()];
 
     /// <summary>What a member answers for.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Raising = [.. Raisers.SelectMany(GraphRelations.Edges)];
@@ -616,14 +616,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// The two halves of the gate of <paramref name="id"/>, where it answers for another member in a type
     /// (<see cref="OfDeclaration"/>): the place of each member it answers for, what calls it, and that of what makes a value of
-    /// the type that declares it (<see cref="Making"/>); none where it answers for none, or is in no type.
+    /// the type that declares it (<see cref="Making"/>) - of a static one, what names that type, for a call comes to it on the type
+    /// a type parameter is given and on no value; none where it answers for none, or is in no type.
     /// </summary>
     private IEnumerable<GraphStep> OfAnswering(string id)
     {
         var raised = _index.Sure(id, Raising).Select(step => step.To).Distinct(StringComparer.Ordinal).ToList();
-        var types = raised.Count == 0 ? [] : queries.PartsOf(id).Select(part => TypeOf(part.Node)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        var types = raised.Count == 0 ? [] : queries.PartsOf(id).Select(part => TypeOf(part.Node) is { } type ? Key(IsTypes(part.Node) ? Type : Making, type) : null).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
 
-        return types.Count == 0 ? [] : raised.Select(member => Step(Key(Dispatched, member), AnsweredBy)).Concat(types.Select(type => Step(Key(Making, type), Answers)));
+        return types.Count == 0 ? [] : raised.Select(member => Step(Key(Dispatched, member), AnsweredBy)).Concat(types.Select(type => Step(type, Answers)));
     }
 
     /// <summary>
@@ -789,14 +790,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     }
 
     /// <summary>What a type leads to: what makes, uses or names it, and what is built on it; with the projects it is run with, and the tests it runs.</summary>
-    private IEnumerable<GraphStep> OfType(string id) => Follow(id, Naming, step => Does(step.To), OwnCodes).Concat(Follow(id, Answering, step => Does(step.To))).Concat(OfRunning(id));
+    private IEnumerable<GraphStep> OfType(string id) => Follow(id, Naming, step => Erased(step) ? null : Does(step.To), OwnCodes).Concat(Follow(id, Answering, step => Erased(step) ? null : Does(step.To))).Concat(OfRunning(id));
 
     /// <summary>
     /// What makes a value of the type <paramref name="id"/> with no constructor said (<see cref="Constructed"/>): all that makes
     /// a value of it (<see cref="OfMaking"/>) but what its compiler binds to the constructor it runs - code whose every
     /// <c>new</c> of it says which (<see cref="CodebaseAffectedIndex.SaysConstructor"/>), and a type built on it whose file a
     /// compiler binds, or that only generated code declares, each of whose constructors is bound to the one it chains to. A
-    /// type argument - a container's registration - a <c>typeof</c>, a framework that makes it to run its tests and code no
+    /// type argument or a <c>typeof</c> given to what makes one - a container's registration -, a framework that makes it to run its tests and code no
     /// compiler binds say none, so each may run any.
     /// </summary>
     private IEnumerable<GraphStep> OfConstructed(string id)
@@ -809,19 +810,28 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>
     /// The code that makes a value of the type <paramref name="id"/> or gives the type to code that may, each as what it does:
-    /// all that makes, uses or names it but what names it only as the type a declaration is of
+    /// all that makes, uses or names it but what names it only where no value is made, as the type a declaration is of
     /// (<see cref="CodebaseAffectedIndex.NamesOnlyAsDeclared"/>), which makes none, and what <paramref name="but"/> takes.
     /// A type whose head names it - <c>Check : IEquatable&lt;Order&gt;</c> - does so only as it is made (<see cref="Making"/>), where a
     /// compiler binds that head: code of a class's own that runs as its file is loaded is another language's.
     /// </summary>
     private IEnumerable<GraphStep> Makers(string id, Func<GraphStep, bool> but)
-        => Follow(id, Naming, step => (step.Kind == CodeEdgeKinds.References && _index.NamesOnlyAsDeclared(step.To, id)) || but(step) ? null
+        => Follow(id, Naming, step => (step.Kind is CodeEdgeKinds.References or CodeEdgeKinds.Uses && _index.NamesOnlyAsDeclared(step.To, id)) || Erased(step) || but(step) ? null
             : IsType(step.To) && (CodeGraphGeneratedMember.Is(step.To) || _index.IsBound(step.To)) ? Key(Making, step.To)
             : Does(step.To), OwnCodes);
 
     /// <summary>Each type built on the type <paramref name="id"/>, and each other part of it, as <paramref name="as"/>, but one built on it that <paramref name="but"/> takes; any other declaration that answers for it, as what it does.</summary>
     private IEnumerable<GraphStep> BuiltOn(string id, string @as, Func<string, bool> but)
-        => Follow(id, Answering, step => step.Kind == CodeEdgeKinds.Inherits && but(step.To) ? null : IsType(step.To) ? Key(@as, step.To) : Does(step.To));
+        => Follow(id, Answering, step => Erased(step) || (step.Kind == CodeEdgeKinds.Inherits && but(step.To)) ? null : IsType(step.To) ? Key(@as, step.To) : Does(step.To));
+
+    /// <summary>
+    /// Whether <paramref name="step"/>, from a type to what names or implements it, is of a type gone as the code runs
+    /// (<see cref="CodebaseAffectedIndex.ErasesTypes"/>), which runs nothing of it. Not one from an alias or an interface: that is
+    /// gone too, and leads to what its own name is kept by.
+    /// </summary>
+    private bool Erased(GraphStep step)
+        => step is { Side: GraphSide.In, Kind: CodeEdgeKinds.References or CodeEdgeKinds.Implements } && _index.ErasesTypes(step.To)
+            && !queries.PartsOf(step.To).Any(part => part.Node.SubKind is "type" or "interface");
 
     /// <summary>The projects the type <paramref name="id"/> is run with, and the tests it runs.</summary>
     private IEnumerable<GraphStep> OfRunning(string id)
@@ -852,10 +862,26 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
         if (_index.IsCode(path))
         {
-            foreach (var step in Follow(id, Importing, to => CodeGraphIds.PathOf(to.To) is { } importer && _index.IsCode(importer) ? Key(Loaded, to.To) : null))
+            // The lines each file imports it on, looked for once and only where one may import its types alone.
+            var lines = new Lazy<ILookup<string, int>>(() => _index.SureAt(id, Importing).SelectMany(step => step.Lines.Select(line => (step.To, line))).ToLookup(one => one.To, one => one.line, StringComparer.Ordinal));
+
+            foreach (var step in Follow(id, Importing, to => CodeGraphIds.PathOf(to.To) is { } importer && _index.IsCode(importer) && !TypesAlone(importer, to.To, lines) ? Key(Loaded, to.To) : null))
             {
                 yield return step;
             }
+        }
+
+        // Whether each import the file writes on the lines it imports this one on is of types alone, which loads nothing.
+        bool TypesAlone(string importer, string file, Lazy<ILookup<string, int>> lines)
+        {
+            if (!_index.ErasesTypes(file) || queries.ExtractOf(importer) is not { } extract)
+            {
+                return false;
+            }
+
+            var on = lines.Value[file].ToHashSet();
+            var written = Work.Each(extract.Imports).Where(import => on.Contains(import.Line)).ToList();
+            return written.Count > 0 && written.All(import => import.TypeOnly);
         }
 
         if (queries.Files.GetValueOrDefault(path)?.Language is not { } language)

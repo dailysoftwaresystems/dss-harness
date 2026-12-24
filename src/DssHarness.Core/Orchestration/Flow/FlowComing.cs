@@ -21,7 +21,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// a failure's stop ended or kept from running, a check a plan update ended, and an <c>always</c> step, which the next
 /// session runs again;</item>
 /// <item>what is sent back already, once: each step a redirect decided and not made resets
-/// (<see cref="FlowState.Redirects"/>), the step a visit of the recovery puts right, where the visit is under way or ended
+/// (<see cref="FlowFile.Redirects"/>), the step a visit of the recovery puts right, where the visit is under way or ended
 /// with that not decided, and what the <c>then</c> of a handler raised, or owed its raise, sends the run back over;</item>
 /// <item>each handler whose source can still end, to its bound (<see cref="WorkflowStep.VisitsAllowed"/>) widened by what was
 /// granted it, with the steps its <c>then</c> sends the run back over (<see cref="FlowScopeResets"/>) at each visit - and the
@@ -1665,7 +1665,7 @@ internal sealed partial class FlowComing
                 of.RaiseOwed = of.Raising = true;
             }
 
-            // What a redirect decided and not made yet resets, each by the id of its visit now.
+            // What a redirect decided and not made yet resets, whichever visit of it the redirect names: a step is sent back, not a visit.
             foreach (var reset in Work.Each(flow.Redirects ?? []).SelectMany(redirect => Work.Each(redirect.Steps)).Where(ids.Reads))
             {
                 At(reset).SentBack = true;
@@ -1765,14 +1765,12 @@ internal sealed partial class FlowComing
 
             // A done visit whose own record does not yet hold its source among what it sent the run back to still owes that
             // rerun (FlowPlaced holds no record of a done visit that keeps no such list).
-            var drawn = PlaceOf(source)?.Step.On is null;
-
             if (IsLeft(visit) || (done && !SentBackBy(visit, source.Instance)))
             {
                 of.SentBack = of.TakesAlong = true;
 
                 // One still at work holds its take-ins among the steps it has not drawn yet.
-                if (done && drawn && source.Agent is not null)
+                if (done && source.Agent is not null)
                 {
                     TakenIn.AddRange(Work.Each(PlaceOf(visit)?.Members ?? []).Where(member => member.Step.RaisedBySendBack).Select(member => new Unit(Made.Visit, member, 1)));
                 }

@@ -1427,8 +1427,9 @@ public sealed class PhaseRunnerTests
             await Assert.ThrowsAsync<HarnessException>(() => Runner(factory).RunAsync(Child("exit", temp.Combine("run.log")) with { Phase = "run", SuccessPattern = " " }, token));
         }
 
-        await Runner(factory).RunAsync(Child("exit", temp.Combine("after.log")) with { Phase = "after" }, token);
+        var after = await Runner(factory).RunAsync(Child("exit", temp.Combine("after.log"), "0") with { Phase = "after" }, token);
 
+        Assert.Equal(0, after.ExitCode);
         Assert.Equal(["build began: logged True, stamped True", "build ended: 3, None", "test began: logged True, stamped True", "test cut"], watch.Said);
         Assert.Null(PhaseWatch.Current);
     }

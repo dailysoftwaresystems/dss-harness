@@ -463,9 +463,8 @@ public sealed class AgentFoldTests
 
         Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
         Assert.Equal(edited ? "one\nthe agent's\n" : "one\n", OrchestrationKit.Read(kit.Main, "A.txt"));
-        Assert.Contains("a.txt", seed.Absent ?? []);
-        Assert.Contains("A.txt", seed.Paths.Keys);
-        Assert.DoesNotContain("a.txt", seed.Paths.Keys);
+        Assert.Empty(seed.Absent ?? []);
+        Assert.Equal(seed.Paths["A.txt"], seed.Paths["a.txt"]);
     }
 
     /// <summary>
@@ -505,8 +504,8 @@ public sealed class AgentFoldTests
         var seed = kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!;
 
         Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
-        Assert.Contains("docs/x.md", seed.Absent ?? []);
-        Assert.Contains("Docs/x.md", seed.Paths.Keys);
+        Assert.Empty(seed.Absent ?? []);
+        Assert.Equal(seed.Paths["Docs/x.md"], seed.Paths["docs/x.md"]);
     }
 
     /// <summary>
@@ -1420,9 +1419,9 @@ public sealed class AgentFoldTests
         OrchestrationKit.Write(kit.Main, "b.txt", "two\nmerged by hand\n");
         var copy = Path.Combine(worktree, "b.txt");
 
-        // Its third reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
+        // It is read once as it is weighed, and its second reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 2, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances { Settled = ["b.txt"] }, apply: true, TestContext.Current.CancellationToken);
@@ -1456,9 +1455,9 @@ public sealed class AgentFoldTests
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         var copy = Path.Combine(worktree, "b.txt");
 
-        // Its third reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
+        // It is read once as it is weighed, and its second reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 2, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances { Settled = ["b.txt"] }, apply: true, TestContext.Current.CancellationToken);

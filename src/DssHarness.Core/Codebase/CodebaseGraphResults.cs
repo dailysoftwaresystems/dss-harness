@@ -392,7 +392,7 @@ public static class GraphRelations
     /// </summary>
     /// <param name="edge">An edge a walk follows: its side and kind.</param>
     public static bool ReachesThroughAnswered((GraphSide Side, string Kind) edge)
-        => edge.Side == GraphSide.In && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses or CodeEdgeKinds.References or CodeEdgeKinds.Tests;
+        => edge.Side == GraphSide.In && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses or CodeEdgeKinds.Spells or CodeEdgeKinds.References or CodeEdgeKinds.Tests;
 
     /// <summary>
     /// Whether <paramref name="edge"/>, followed from a member, reaches one that answers it: an edge of <see cref="Answers"/>
@@ -411,7 +411,7 @@ public static class GraphRelations
         Callees => [(GraphSide.Out, CodeEdgeKinds.Calls)],
         Derived => [(GraphSide.In, CodeEdgeKinds.Inherits), (GraphSide.In, CodeEdgeKinds.MixesIn)],
         Implementations => [(GraphSide.In, CodeEdgeKinds.Implements), (GraphSide.Out, CodeEdgeKinds.Dispatches)],
-        References => [(GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Instantiates)],
+        References => [(GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Instantiates), (GraphSide.In, CodeEdgeKinds.Spells)],
         Tests => [(GraphSide.In, CodeEdgeKinds.Tests)],
         IncludedBy => [(GraphSide.In, CodeEdgeKinds.Imports), (GraphSide.In, CodeEdgeKinds.ProjectReference), (GraphSide.In, CodeEdgeKinds.Includes)],
         StyledBy => [(GraphSide.Out, CodeEdgeKinds.Uses)],

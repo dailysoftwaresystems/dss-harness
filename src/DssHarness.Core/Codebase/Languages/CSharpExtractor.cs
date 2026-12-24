@@ -135,8 +135,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// (<see cref="ExtractBuilt.Edges"/>); a static constructor run by what it stores to, a field's or a property's
     /// initializer said apart from what else runs with its type (<see cref="ExtractNode.Initialized"/>), and the builds that
     /// compile a file that holds conditions (<see cref="FileExtract.Builds"/>); and nothing of where a value goes: no list, no argument given, no delegate held.
-    /// 0.7.2 read C# at 4; every reading since, unreleased, is held in 19 - 5 to 18 held with it, as no release read any - so
-    /// a graph a build of 0.7.2 stored binds its C# again.
+    /// 0.7.2 read C# at 4; every reading since, unreleased, is held in 26 - 5 to 25 held with it, as no release read any - so
+    /// a graph a build of 0.7.2 stored binds its C# again. 22: what a file shows holds what its names mean to its compiler
+    /// (<see cref="ExtractSurfaceRow.Digest"/>), so a graph kept with their words alone is made again. 23: a type argument, a <c>typeof</c> and what a static
+    /// member is named on make no value of the type, but where what it is given to says one is made (<see cref="CSharpMakers"/>), which a
+    /// file shows of its generics, and a <c>nameof</c> names what it does by an edge of its own (<see cref="CodeEdgeKinds.Spells"/>).
+    /// 24: what a library or a test framework makes of what it is given is told by its signature or by the one table of those that say nothing.
+    /// 25: what is given one is filled only by what fills it, and what gives one that stood makes none.
+    /// 26: two more libraries' deserializers fill what they give.
     /// </remarks>
     public int Version => Current;
 
@@ -145,7 +151,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// (<see cref="Read(string, CodeFileInput)"/>) and carries what it reads in its extracts holds in its own - Razor's
     /// (<see cref="RazorExtractor.Version"/>), as <see cref="ReadingVersions"/> holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 20;
+    internal const int Current = 26;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["razor"];
@@ -1904,6 +1910,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                         (ExtractQualifier Qualifier, TypeSyntax Written)? on = name.TypedBy is not { } by ? cases : said.TryGetValue(by, out var beside) ? beside : null;
                         named |= name.TypedBy is null;
 
+                        // What no rule read says it finds, a nameof does: the member its compiler binds there.
+                        var given = site is InvocationExpressionSyntax written && NamedBy(written) is not null ? bound.Model.GetSymbolInfo(written.ArgumentList.Arguments[0].Expression) : (SymbolInfo?)null;
+
+                        if (given is { } binding && (name.Perhaps || name.Source is null))
+                        {
+                            Uses(name.Name, new ExtractQualifier(CodeQualifierKinds.This), site, binding.Symbol is { } symbol ? [symbol] : binding.CandidateSymbols);
+                        }
+
                         if (name.Source is { } source)
                         {
                             Asks(name.Name, source, site, on, name.Perhaps);
@@ -1916,8 +1930,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                             _dynamic.Add(new ExtractDynamic(Line(site.SpanStart), why, UntoldRelease) { Node = from.Id });
                         }
 
-                        // Looked for on the type it says, else on the test's own: once, where a nameof binds no other.
-                        if (on is not null || site is not ExpressionSyntax written || NamedBy(written) is null)
+                        // Looked for on the type it says, else on the test's own: once, where a nameof gives no other.
+                        if (on is not null || given is null)
                         {
                             Uses(name.Name, on?.Qualifier ?? new ExtractQualifier(CodeQualifierKinds.This), site, bound.MembersNamed(bound.TypeOf(on?.Written, attribute), name.Name), perhaps: true);
                         }

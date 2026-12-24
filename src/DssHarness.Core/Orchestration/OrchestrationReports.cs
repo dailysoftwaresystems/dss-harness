@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -55,7 +56,10 @@ public static class OrchestrationReports
         {
             var record = orchestrator.Record;
 
-            yield return $"{record.Name}  model {record.Model}, {orchestrator.Open.Count} of at most {ReportText.Counted(record.Parallel, "agent")} open{Session(record.Session)}";
+            // What counts against the limit is each open agent but the paused ones and those a use counts itself, named beside them.
+            var (paused, ownPool) = FlowStatus.CountsBeside(orchestrator.Run?.Flow, orchestrator.Open);
+
+            yield return $"{record.Name}  model {record.Model}, {orchestrator.Open.Count - paused.Count - ownPool.Count} of at most {ReportText.Counted(record.Parallel, "agent")} open{(paused.Count > 0 ? $", and paused beside them: {string.Join(", ", paused)}" : string.Empty)}{(ownPool.Count > 0 ? $", and counted by a use's own maxOpenAgents: {string.Join(", ", ownPool)}" : string.Empty)}{Session(record.Session)}";
 
             foreach (var line in RunLines(orchestrator, questions))
             {

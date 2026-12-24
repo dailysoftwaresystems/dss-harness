@@ -189,7 +189,7 @@ public sealed partial class FlowCoordinator
 
         if (ready && cause is not null)
         {
-            var limit = LimitOf(instance);
+            var limit = WaitsAtLimit(instance);
             var want = FlowWant.Of(ClaimsOf(instance, read), limit, limit is { } key ? GoverningOf(instance, key)?.Place : null, instance.Step.Alone == true);
             Queued.Put(instance, want, _queuesNamed.GetValueOrDefault(instance), parked: gated);
 
@@ -309,6 +309,8 @@ public sealed partial class FlowCoordinator
             _ = _looseIn.Remove(instance);
             _ = _queuesNamed.Remove(instance);
             _ = _readyOf[(int)ClassOf(instance)].Remove(instance);
+            KeepForItsSeat(instance, ready: false, seat: false);
+            KeepAsAFixMaker(instance, waits: false);
         }
     }
 
@@ -328,7 +330,14 @@ public sealed partial class FlowCoordinator
         // What holds each step is asked of the steps whose cause turned and of those asked at each walk alone: one still held
         // by what held it is no step of this walk, and stands where it stood (WholeWalk says it with the rest).
         var holds = new PassHolds(this);
+        JudgeWhatTurned();
         AskTheHeld(holds);
+        JudgeTheSeats();
+
+        if (GiveSeats())
+        {
+            AskTheHeld(holds, walk: false);
+        }
 
         // The quiescence barrier: an alone step found waiting for quiet stays the barrier until it starts, and while it
         // waits nothing new is admitted, so it starts when nothing runs, and nothing starts while it runs.

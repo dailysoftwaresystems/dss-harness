@@ -18,12 +18,15 @@ public sealed class FlowRecoverTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step as its test scripted it.</summary>
-    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Answers <paramref name="step"/> with one result, every time it is asked.</summary>
         public FakeRunner On(string step, FlowStepResult result)

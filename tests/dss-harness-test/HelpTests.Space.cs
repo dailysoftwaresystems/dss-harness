@@ -50,6 +50,20 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The space topic says what a run's paused agents take of the disk beside its limit, that no room is weighed before a worktree
+    /// is made, and what a full disk does to its making.
+    /// </summary>
+    [Fact]
+    public void TheSpaceTopic_SaysPausedAgentsKeepTheirRoom_AndThatNoneIsWeighedForAWorktree()
+        => Assert.Contains(
+            "An agent an older issue pauses keeps its worktree and what was built in it, and maxOpenAgents does not count it, so a run can "
+            + "hold more of both than that limit ('help workflows'). No room is weighed before a worktree is made: on a full disk its "
+            + "making fails in git's words, or the system's, and what was made of it is taken back. A leg's build is weighed against what "
+            + "is free then, whatever fills the disk ('help admission').",
+            Prose.Words(HelpText.Of("space").StandardOutput),
+            StringComparison.Ordinal);
+
+    /// <summary>
     /// The space topic names every key --json carries a host's room under, and the key that says why each could not be
     /// measured, which stands in its place: a script reading only the room's key would take an unmeasured host for one
     /// with no room.

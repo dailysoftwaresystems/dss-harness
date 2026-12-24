@@ -108,7 +108,7 @@ public sealed class UserCredentialsTests
 
     /// <summary>
     /// Off Windows each declared place is whole in the home - ssh's directory with its known_hosts and config left read -
-    /// the configuration directory where XDG_CONFIG_HOME names it, and each place a tool's own variable moves its own to
+    /// the configuration directory where XDG_CONFIG_HOME names it and in the home, and each place a tool's own variable moves its own to
     /// beside the home's, each entry of a list; a variable, or an entry of a list, that names no whole path is a place no
     /// reader can tell, handed as it is spelt with why naming the variable, never left out; none of Windows' own places is
     /// among them.
@@ -138,6 +138,7 @@ public sealed class UserCredentialsTests
                 (Home(".aws"), true, string.Empty),
                 (Home(".azure"), true, string.Empty),
                 (Elsewhere("config", "gh"), true, string.Empty),
+                (Home(".config", "gh"), true, string.Empty),
                 (Home(".kube"), true, string.Empty),
                 (Elsewhere("k1"), false, string.Empty),
                 ("relative", null, KubeWhy),
@@ -147,6 +148,7 @@ public sealed class UserCredentialsTests
                 (Home(".netrc"), false, string.Empty),
                 (Home(".git-credentials"), false, string.Empty),
                 (Elsewhere("config", "git", "credentials"), false, string.Empty),
+                (Home(".config", "git", "credentials"), false, string.Empty),
                 (Home(".gnupg", "private-keys-v1.d"), true, string.Empty),
                 (Home(".gnupg", "secring.gpg"), false, string.Empty),
                 (Elsewhere("gnupg", "private-keys-v1.d"), true, string.Empty),
@@ -163,9 +165,49 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// Every place hidden where no variable is set is hidden still where any of the variables, or all of them, name another: a
+    /// login of before the variable, or of a shell without it, is there still. Red where XDG_CONFIG_HOME, and APPDATA, moved what is
+    /// hidden instead of adding to it. And no variable's place is declared with none in the home, which a reader takes without it.
+    /// </summary>
+    /// <param name="platform">The system.</param>
+    /// <param name="home">The home there.</param>
+    /// <param name="elsewhere">What each variable names.</param>
+    [Theory]
+    [InlineData(PlatformId.Linux, "/home/u", "/srv/elsewhere")]
+    [InlineData(PlatformId.MacOs, "/Users/u", "/Volumes/elsewhere")]
+    [InlineData(PlatformId.Windows, @"C:\Users\u", @"D:\elsewhere")]
+    public void APlaceHiddenWithNoVariable_IsHiddenWhateverOneNames(PlatformId platform, string home, string elsewhere)
+    {
+        var heads = UserCredentials.Declared
+            .Where(place => place.Only is null || place.Only == platform)
+            .Select(place => place.Spelled.Split('/')[0])
+            .Where(head => head[0] is '$' or '%')
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(heads.Count >= 12, string.Join(' ', heads));
+
+        IReadOnlyList<ReadPlace> With(params string[] set)
+            => UserCredentials.Of(new HarnessConfig(), home, platform, name => set.Contains(name) ? elsewhere : null, new SystemKept(null));
+
+        var without = With();
+
+        foreach (var set in heads.Select(head => new[] { head.Trim('$', '%') }).Append([.. heads.Select(head => head.Trim('$', '%'))]))
+        {
+            var with = With(set);
+
+            Assert.Empty(without.Select(Said).Except(with.Select(Said)));
+            Assert.Contains(with, place => Said(place).Text.StartsWith(elsewhere, StringComparison.Ordinal));
+        }
+
+        Assert.All(
+            UserCredentials.Declared.Where(place => place.Spelled[0] == '$'),
+            moved => Assert.Contains(UserCredentials.Declared, place => place.Holds == moved.Holds && (place.Spelled[0] == '~' || UserCredentials.FallingBack.Any(variable => place.Spelled.StartsWith(variable.Head + "/", StringComparison.Ordinal)))));
+    }
+
+    /// <summary>
     /// A variable of the fallback list the system keeps a folder of its own for has its places in that folder too, after
-    /// the variable's - for GnuPG may take the system's whatever APPDATA names - and after the home's where it names none,
-    /// each once; none there where the system keeps none or answers empty.
+    /// the variable's and the home's - for GnuPG may take the system's whatever APPDATA names - each once; none there where the system keeps none or answers empty.
     /// </summary>
     [Fact]
     public void AFallbackVariablesPlaces_AreInTheFolderTheSystemKeepsForItToo()
@@ -186,19 +228,19 @@ public sealed class UserCredentialsTests
 
         var kept = new SystemKept(KeptFolder);
 
-        Assert.Equal(Each(Named, KeptFolder), AppDatas(Named, kept));
+        Assert.Equal(Each(Named, Roaming, KeptFolder), AppDatas(Named, kept));
         Assert.Equal(Each(Roaming, KeptFolder), AppDatas(null, kept));
-        Assert.Equal(Each(KeptFolder), AppDatas(KeptFolder, kept));
-        Assert.Equal(Each(Named), AppDatas(Named, new SystemKept(null)));
-        Assert.Equal(Each(Named), AppDatas(Named, new SystemKept(string.Empty)));
+        Assert.Equal(Each(KeptFolder, Roaming), AppDatas(KeptFolder, kept));
+        Assert.Equal(Each(Named, Roaming), AppDatas(Named, new SystemKept(null)));
+        Assert.Equal(Each(Named, Roaming), AppDatas(Named, new SystemKept(string.Empty)));
         Assert.Empty(UserCredentials.Of(new HarnessConfig(), Home, PlatformId.Windows, name => name == "APPDATA" ? Named : null, new SystemKept(string.Empty)).OfType<UnplacedPlace>());
     }
 
     /// <summary>
     /// A value that is no whole path is a place no reader can tell whatever variable names it - one of the fallback list's
     /// too, for git and gh read it from wherever each starts - handed as it is spelt with why naming the variable, so every
-    /// launch and execution that would hide it is refused; a variable of the fallback list that names none reads its place
-    /// in the home, any other none.
+    /// launch and execution that would hide it is refused; a variable of the fallback list has its place in the home too,
+    /// whatever it names, any other none.
     /// </summary>
     [Fact]
     public void AVariableThatNamesNoWholePath_IsUnplaced_NamingIt_AndOneOfTheFallbackListThatNamesNoneReadsItsPlaceInTheHome()
@@ -220,8 +262,10 @@ public sealed class UserCredentialsTests
         Assert.Equal(
             [
                 (@"config\gh", $"XDG_CONFIG_HOME names 'config', {NoWholePath}, so gh's login there cannot be hidden"),
+                ($@"{Home}\.config\gh", null),
                 ("gh", $"GH_CONFIG_DIR names 'gh', {NoWholePath}, so gh's login there cannot be hidden"),
                 (@"roaming\GitHub CLI", $"APPDATA names 'roaming', {NoWholePath}, so gh's login there cannot be hidden"),
+                ($@"{Home}\AppData\Roaming\GitHub CLI", null),
             ],
             Gh(named));
         Assert.Equal($"XDG_CONFIG_HOME names 'config', {NoWholePath}, so gh's login there cannot be hidden", named.OfType<UnplacedPlace>().First().Why);

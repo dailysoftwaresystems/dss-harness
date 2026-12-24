@@ -432,18 +432,72 @@ public static class CSharpLibraries
         [.. Scanners.SelectMany(scanner => scanner.Members.Select(member => ((scanner.Type, member), scanner)))]);
 
     /// <summary>
-    /// The types whose members make a value of a type they are given by its description - a container's registrations, a
-    /// serializer's - by documentation id; what reflection itself makes is its model's (<see cref="Reflection"/>).
+    /// The attributes, interfaces and classes of the libraries that make a value of each type they are given, by a type argument or
+    /// a <c>typeof</c>, and whose declarations say nothing of it, by documentation id: the test frameworks' fixtures, data
+    /// classes and parts - xUnit's as xunit.core 2.9.3 and xunit.v3.core 4.0.4 declare them, NUnit's as its documentation says -
+    /// ASP.NET Core's filters and binders, Newtonsoft.Json's converters, and Moq's mock, which is built on the type. What a
+    /// declaration does say is read off it (<see cref="CSharpMakers"/>), and named here by nothing.
     /// </summary>
-    private static readonly IReadOnlySet<string> Describing = Set<string>(
+    private static readonly IReadOnlySet<string> Making = Set<string>(
     [
-        "T:Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions", "T:Microsoft.Extensions.DependencyInjection.ServiceDescriptor",
-        "T:Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions", "T:System.Text.Json.JsonSerializer",
+        "T:Xunit.IClassFixture`1", "T:Xunit.ICollectionFixture`1", "T:Xunit.AssemblyFixtureAttribute", "T:Xunit.AssemblyFixtureAttribute`1",
+        "T:Xunit.ClassDataAttribute", "T:Xunit.ClassDataAttribute`1", "T:Xunit.CollectionBehaviorAttribute", "T:Xunit.TestFrameworkAttribute",
+        "T:Xunit.TestCaseOrdererAttribute", "T:Xunit.TestCaseOrdererAttribute`1", "T:Xunit.TestMethodOrdererAttribute", "T:Xunit.TestMethodOrdererAttribute`1",
+        "T:Xunit.TestClassOrdererAttribute", "T:Xunit.TestClassOrdererAttribute`1", "T:Xunit.TestCollectionOrdererAttribute", "T:Xunit.TestCollectionOrdererAttribute`1",
+        "T:Xunit.v3.TestPipelineStartupAttribute", "T:Xunit.v3.XunitTestCaseDiscovererAttribute",
+        "T:NUnit.Framework.TestFixtureAttribute", "T:NUnit.Framework.TestFixtureSourceAttribute", "T:NUnit.Framework.TestCaseSourceAttribute", "T:NUnit.Framework.ValueSourceAttribute",
+        "T:Microsoft.AspNetCore.Mvc.ServiceFilterAttribute", "T:Microsoft.AspNetCore.Mvc.ServiceFilterAttribute`1", "T:Microsoft.AspNetCore.Mvc.TypeFilterAttribute",
+        "T:Microsoft.AspNetCore.Mvc.TypeFilterAttribute`1", "T:Microsoft.AspNetCore.Mvc.ModelBinderAttribute", "T:Microsoft.AspNetCore.Mvc.ModelBinderAttribute`1",
+        "T:Microsoft.AspNetCore.Mvc.MiddlewareFilterAttribute", "T:Microsoft.AspNetCore.Mvc.MiddlewareFilterAttribute`1",
+        "T:Newtonsoft.Json.JsonConverterAttribute", "T:Newtonsoft.Json.JsonPropertyAttribute", "T:Newtonsoft.Json.JsonContainerAttribute", "T:Moq.Mock`1",
     ]);
 
-    /// <summary>Whether <paramref name="symbol"/>, a member the compiler bound, makes a value of a type it is given by its description (<see cref="Describing"/>).</summary>
+    /// <summary>The members that do so, of types whose others do not: ASP.NET Core's filters, by the type that makes each, and Moq's mocks, by the repository of them.</summary>
+    private static readonly IReadOnlySet<(string Type, string Member)> MakingMembers = new HashSet<(string Type, string Member)>
+    {
+        ("T:Microsoft.AspNetCore.Mvc.Filters.FilterCollection", "Add"), ("T:Microsoft.AspNetCore.Mvc.Filters.FilterCollection", "AddService"), ("T:Moq.MockFactory", "Create"),
+    };
+
+    /// <summary>
+    /// The types whose members' signatures give a value as one that makes it does, and that give one that stood before, or none:
+    /// what an argument is matched by where a mock's call is set up, the arguments of a call made, a request's features, an
+    /// endpoint's metadata, and a task given its failure. No signature tells these from a container's; by documentation id.
+    /// </summary>
+    private static readonly IReadOnlySet<string> Standing = Set<string>(
+    [
+        "T:Moq.It", "T:Moq.Match", "T:NSubstitute.Arg", "T:NSubstitute.Compatibility.CompatArg", "T:NSubstitute.Core.CallInfo",
+        "T:Microsoft.AspNetCore.Http.Features.IFeatureCollection", "T:Microsoft.AspNetCore.Http.Features.FeatureCollection", "T:Microsoft.AspNetCore.Http.Features.FeatureCollectionExtensions",
+        "T:Microsoft.AspNetCore.Http.EndpointMetadataCollection", "T:System.Threading.Tasks.Task", "T:System.Threading.Tasks.ValueTask",
+    ]);
+
+    /// <summary>Whether <paramref name="symbol"/>, a member the compiler bound, gives a value that stood before it, or none (<see cref="Standing"/>).</summary>
     /// <param name="symbol">A bound member.</param>
-    internal static bool MakesDescribed(ISymbol? symbol) => MemberOf(symbol) is { } key && Describing.Contains(key.Type);
+    internal static bool Stands(ISymbol? symbol) => MemberOf(symbol) is { } key && Standing.Contains(key.Type);
+
+    /// <summary>The types whose members that map make a value, filled, of the one they are given as an object: AutoMapper's and Mapster's.</summary>
+    private static readonly IReadOnlySet<string> Mappers = Set<string>(["T:AutoMapper.IMapperBase", "T:AutoMapper.IMapper", "T:AutoMapper.Mapper", "T:MapsterMapper.IMapper", "T:MapsterMapper.Mapper", "T:Mapster.TypeAdapter"]);
+
+    /// <summary>Whether <paramref name="symbol"/>, a member the compiler bound, makes a value of another it is given (<see cref="Mappers"/>).</summary>
+    /// <param name="symbol">A bound member.</param>
+    internal static bool Maps(ISymbol? symbol) => MemberOf(symbol) is { Member: "Map" or "Adapt" } key && Mappers.Contains(key.Type);
+
+    /// <summary>The types whose members that deserialize fill the type they are given, whatever their signature says of it: .NET's, Newtonsoft.Json's and YamlDotNet's.</summary>
+    private static readonly IReadOnlySet<string> Deserializers = Set<string>(
+    [
+        "T:System.Text.Json.JsonSerializer", "T:Newtonsoft.Json.JsonConvert", "T:Newtonsoft.Json.JsonSerializer", "T:Newtonsoft.Json.Linq.JToken",
+        "T:YamlDotNet.Serialization.IDeserializer", "T:YamlDotNet.Serialization.Deserializer",
+    ]);
+
+    /// <summary>Whether <paramref name="symbol"/>, a type the compiler bound, a constructor of one or another member, makes a value of each type it is given (<see cref="Making"/>, <see cref="MakingMembers"/>).</summary>
+    /// <param name="symbol">A bound type or member.</param>
+    internal static bool MakesGiven(ISymbol? symbol)
+        => (symbol as INamedTypeSymbol ?? (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made ? made.ContainingType : null)) is { } type
+            ? IdOf(type.OriginalDefinition) is { } id && Making.Contains(id)
+            : MemberOf(symbol) is { } key && MakingMembers.Contains(key);
+
+    /// <summary>Whether <paramref name="symbol"/>, a member the compiler bound, gives a value of the type it is given, filled.</summary>
+    /// <param name="symbol">A bound member.</param>
+    internal static bool FillsGiven(ISymbol? symbol) => MemberOf(symbol) is { } key && Deserializers.Contains(key.Type) && (key.Member == "ToObject" || key.Member.StartsWith("Deserialize", StringComparison.Ordinal));
 
     /// <summary>
     /// The scanner <paramref name="symbol"/>, a member the compiler bound, is, as <see cref="Scanners"/> says it: by the

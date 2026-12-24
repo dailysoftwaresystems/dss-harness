@@ -632,6 +632,7 @@ public sealed partial class HelpTests
             + "says beside it what a three-way merge of the two gives - from what the agent last shared, or its base - shows the conflicts, and names "
             + "the arguments that take the clean ones. Two such paths that differ in case alone, one file in the agent's worktree, are weighed once: "
             + "under the name the main tree's git gives the file, from the base's file found in any case, whatever core.ignorecase says. "
+            + "A fold weighs the two once too, and its --merge and --settled, and a refresh's --merge, take either name. "
             + "--merge <path>, once for each, takes a clean merge: written into the agent's worktree as its "
             + "change, for its fold to write, and the path recorded as handed the main tree's copy, which the merge descends from. It is never taken "
             + "unasked, and a clean textual merge proves nothing about the program; one naming no path under the paths refreshed is refused as a "
@@ -737,7 +738,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "refuses the hand-over, forced or not, naming each: copied, it would write over them, or through the link out of its worktree. A file of "
             + "the agent's written after it was weighed is never written over or removed by either, forced or not: the hand-over stops there, exit "
-            + $"{HarnessExit.Incomplete}, naming it, and run again weighs it anew. A place the harness cannot look into stops a hand-over or a "
+            + $"{HarnessExit.Incomplete}, naming it, and run again weighs it anew - seed-agent without --force, which would write over the file that stopped it. A place the harness cannot look into stops a hand-over or a "
             + $"merge there too, what it handed and merged recorded in the seed, exit {HarnessExit.Refused}, naming the place. Neither "
             + "hands anything while a move of the agent's base stands stopped part way, or its HEAD is off its base. Both say when the agent's base "
             + "is not the main tree's HEAD. A path named otherwise than in UTF-8, committed or not, refuses any hand-over, naming it as git quotes it: "
@@ -1269,13 +1270,14 @@ public sealed partial class HelpTests
             + "run again, the new name deleted after only where the agent's session deleted the old - unless a move that stopped part way removed it, "
             + "as its record says, which running it again finishes. "
             + $"A file of the agent's written after it was weighed is never written over or removed: the move stops there, exit {HarnessExit.Incomplete}, "
-            + "before git writes anything, naming it.",
+            + "before git writes anything, naming it; a file the agent's session saves after its path was asked and before git reaches it is written over with no word, "
+            + "so move no base under an agent at work.",
             text,
             StringComparison.Ordinal);
         Assert.Contains(
             "A rename of case alone the agent made, where both trees find a name in any case and the main tree's git index names the file as before, is "
             + "refused by name: a fold writes files, and the main tree's git would go on naming the file as before - git mv -f there makes the rename, of "
-            + "a file in a directory renamed in case too, and the fold run again finds the old name absent from both. The renamed file is weighed "
+            + "a file in a directory renamed in case too, and the fold run again weighs the one file, under its new name. The renamed file is weighed "
             + "against the base's under its old name, found in any case whatever core.ignorecase says: an edit made with the rename merges with the main "
             + "tree's, and the main tree's "
             + "removal of the file refuses it, never undone.",
@@ -1310,7 +1312,7 @@ public sealed partial class HelpTests
             + "does (`PathCase.Spelled`) - never as the other. Where the main tree's git index spells that file otherwise, each tree "
             + "holding it, and the main tree finds a name in any case too, a fold cannot write the rename - the main tree's git would go on naming the "
             + "file as before - so it is refused by name, saying to run `git mv -f` there, forced since git finds the new name taken where the "
-            + "repository does not say it ignores case; once that is run, the old name is already in, absent from both. Every path the agent shares "
+            + "repository does not say it ignores case; once that is run, the file is weighed once, under its new name, and recorded under both. Every path the agent shares "
             + "nothing for is weighed against the base's entry found as git spells it, as `Came` finds it, so a file renamed in case alone is weighed "
             + "against the base's under its old name: an edit made with the rename merges with the main tree's, and a removal of the file in the main "
             + "tree refuses it, never undone.",
@@ -1326,7 +1328,7 @@ public sealed partial class HelpTests
         Assert.Contains("a path the agent already holds as the main tree does - the same file, or no file in either, a directory of the agent's own files there included -", architecture, StringComparison.Ordinal);
         Assert.Contains(
             "refused over anything of its own what comes in would go over, a file renamed in case alone over the agent's copy at its old name, or its "
-            + "deletion of it, among it; a file the agent's session wrote after it was weighed stops it, exit 21, never written over;",
+            + "deletion of it, among it; a file the agent's session wrote after it was weighed stops it, exit 21, before git writes anything - a file it saves after its path was asked and before git reaches it is written over with no word, so move no base under an agent at work;",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

@@ -137,9 +137,45 @@ public static partial class CSharpBinder
             _finders.Add(new ExtractDynamic(LineOf(at), why, CSharpExtractor.Reflection) { Node = FromOf(at) });
         }
 
-        /// <summary>The types <c>typeof</c> names among <paramref name="arguments"/>, given <paramref name="member"/> of code outside the repository that makes a value of a type it is so described.</summary>
+        /// <summary>The types <c>typeof</c> names among <paramref name="arguments"/> of which <paramref name="member"/>, of code outside the repository, makes a value: each given to a parameter that says so, or to a member that does of any it is so described.</summary>
         private static IEnumerable<ITypeSymbol> Described(IMethodSymbol member, ImmutableArray<IArgumentOperation> arguments)
-            => CSharpLibraries.MakesDescribed(member) ? arguments.Select(argument => Bare(argument.Value)).OfType<ITypeOfOperation>().Select(named => named.TypeOperand) : [];
+            => arguments.Where(argument => CSharpMakers.Takes(argument, member)).SelectMany(argument => CSharpMakers.DescribedBy(argument.Value));
+
+        /// <summary>Whether <paramref name="site"/> stands in what a <c>nameof</c> names: a text its compiler writes, which runs nothing.</summary>
+        private bool Spelt(SyntaxNode site)
+        {
+            var at = site;
+            var met = new List<SyntaxNode> { site };
+
+            while (at.Parent is NameSyntax or MemberAccessExpressionSyntax or TypeSyntax or TypeArgumentListSyntax)
+            {
+                at = at.Parent;
+
+                if (_spelt.TryGetValue(at, out var known))
+                {
+                    return All(known);
+                }
+
+                Work.Step();
+                met.Add(at);
+            }
+
+            return All(at.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } named }
+                && _model.GetOperation(named) is INameOfOperation);
+
+            bool All(bool spelt)
+            {
+                foreach (var one in met)
+                {
+                    _spelt[one] = spelt;
+                }
+
+                return spelt;
+            }
+        }
+
+        /// <summary>Whether each name met stands in a <c>nameof</c> (<see cref="Spelt"/>).</summary>
+        private readonly Dictionary<SyntaxNode, bool> _spelt = [];
 
         /// <summary>
         /// The types of the items of <paramref name="type"/>: an array's; a sequence's own; else of each sequence it is, of none where

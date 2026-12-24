@@ -106,6 +106,21 @@ internal sealed record FlowWaitHold(string Scope, string? Loop, string Word)
     }
 
     /// <summary>
+    /// Whether the hold covers the step <paramref name="instance"/>: the scope it stands in (<see cref="Covers"/>), or, for a
+    /// take-in the recovery raised for a step it sends back, the scope that step stands in, for the step runs again in it once
+    /// the take-in has ended, and the plan the hold is for waits for that.
+    /// </summary>
+    /// <param name="instance">The step's instance.</param>
+    /// <param name="type">Its type.</param>
+    /// <param name="raisedBy">What raised it; null for one the schedule draws. A take-in is the one refresh another scope's step raises.</param>
+    /// <param name="ids">The run's instances.</param>
+    public bool CoversStep(string instance, string? type, string? raisedBy, FlowInstanceTree ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        return Covers(ids.MemberOf(type == "refresh" && raisedBy is not null ? raisedBy : instance).Scope, ids);
+    }
+
+    /// <summary>
     /// Whether the hold covers the scope <paramref name="scope"/> - the run's top (the empty string), a block's visit, a loop's
     /// iteration or item, as <paramref name="ids"/> holds them: one it holds itself (<see cref="Holds"/>), or one that stands
     /// in such a scope at any depth. A step a scope it covers declares is never held by it. Costs the scopes around
@@ -543,6 +558,12 @@ internal sealed record FlowWaitsStanding
         return With(FlowWaitTurn.OfTakenBack(at, id, new FlowTakenBack(order, made)));
     }
 
+    /// <summary>Whether the run took back the very step <paramref name="id"/> that <paramref name="drawnIn"/> drew (<see cref="TookBack"/>), never one it drew under that id since.</summary>
+    /// <param name="id">The step's id.</param>
+    /// <param name="drawnIn">The pass that drew it, as its record says.</param>
+    public bool HasTakenBack(string id, long drawnIn)
+        => TakenBack.GetValueOrDefault(id) is { } times && Work.Each(times).Any(turn => turn.TakenBack!.Value.Order.DrawnIn == drawnIn);
+
     /// <summary>This as it stands from <paramref name="at"/> on, where each class is held as <paramref name="classes"/> says and the run by <paramref name="hold"/>: itself where nothing turned.</summary>
     /// <param name="at">The moment of the change that says it.</param>
     /// <param name="classes">What holds whole classes now.</param>
@@ -914,7 +935,7 @@ internal sealed record FlowWaitsStanding
         return [.. Work.Each(steps).Select(step => Over(
             step,
             () => ClassOf(step),
-            hold => hold.Covers(ids.MemberOf(step.Instance).Scope, ids),
+            hold => hold.CoversStep(step.Instance, step.Type, step.RaisedBy, ids),
             other => (order ??= FlowAdmissionOrder.Among([.. steps.Select(record => (record.Instance, FlowAdmissionOrder.Of(record)))]))(step.Instance, other),
             () => steps.PlaceOf(step.Instance),
             at))];
@@ -967,7 +988,7 @@ internal sealed record FlowWaitsStanding
         Func<string, string, int?>? order = null;
         return [.. steps.Select(step => step.Queue is { } queue
             && new FlowLooseStep(queue, other => (order ??= FlowAdmissionOrder.Among([.. steps.Select(said => (said.Instance, FlowAdmissionOrder.Of(said)))]))(step.Instance, other), FlowAdmissionOrder.Of(step), step.Recorded, step.Instance, step.OwnTree) is var loose
-            ? Told(step, loose, hold => hold.Covers(ids.MemberOf(step.Instance).Scope, ids))
+            ? Told(step, loose, hold => hold.CoversStep(step.Instance, step.Type, step.RaisedBy, ids))
             : step)];
 
         FlowSnapshotStep Told(FlowSnapshotStep step, FlowLooseStep loose, Func<FlowWaitHold, bool> covers)

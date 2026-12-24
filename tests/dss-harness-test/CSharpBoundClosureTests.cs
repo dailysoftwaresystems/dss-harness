@@ -81,6 +81,156 @@ public sealed class CSharpBoundClosureTests
     }
 
     /// <summary>
+    /// A type registered by its description, or through a generic of the repository's own that hands its type parameter on to
+    /// the container's - from another file, at two removes -, is made by the registration: a change of its constructor reaches
+    /// the test that resolves it.
+    /// </summary>
+    [Theory]
+    [InlineData("services.AddSingleton(typeof(IJob), typeof(Job));")]
+    [InlineData("services.Register<IJob, Job>();")]
+    [InlineData("services.Both<IJob, Job>();")]
+    [InlineData("Registers.Register<IJob, Job>(services);")]
+    public void ATypeRegisteredThroughAnother_IsMadeByItsRegistration(string registers)
+    {
+        var tree = AffectedTree.Bound(
+            (Job, "public interface IJob { void Run(); }\npublic sealed class Job : IJob { public Job() { Made = true; } public static bool Made; public void Run() { } }\n"),
+            ("src/Registers.cs", "using Microsoft.Extensions.DependencyInjection;\npublic static class Registers\n{\n    public static void Register<I, T>(this IServiceCollection services) where I : class where T : class, I => services.AddSingleton<I, T>();\n    public static void Both<I, T>(this IServiceCollection services) where I : class where T : class, I => services.Register<I, T>();\n}\n"),
+            ("src/Wiring.cs", $"using Microsoft.Extensions.DependencyInjection;\npublic static class Wiring {{ public static IJob Resolve() {{ var services = new ServiceCollection(); {registers} return services.BuildServiceProvider().GetRequiredService<IJob>(); }} }}\n"),
+            ("tests/WiringTests.cs", "using Xunit;\npublic class WiringTests { [Fact] public void Resolves() => Wiring.Resolve(); [Fact] public void Runs() => Wiring.Resolve().Run(); }\n"));
+
+        Assert.Equal(["csharp:/Tree/WiringTests.Resolves()", "csharp:/Tree/WiringTests.Runs()"], AffectedTree.Named(tree.Affected(Job, "csharp:/Tree/Job.Job()").Tests));
+        Assert.Equal(["csharp:/Tree/WiringTests.Runs()"], AffectedTree.Named(tree.Affected(Job, "csharp:/Tree/Job.Run()").Tests));
+    }
+
+    /// <summary>
+    /// A static member runs its type's static constructor, and makes no value of the type: a change of what that runs reaches
+    /// the test that calls it, and one of the instance constructor, of an instance initializer or of a member an interface's
+    /// call comes to does not. What a static initializer runs is met by what reads the member it gives a value. A <c>nameof</c> runs none of them.
+    /// </summary>
+    [Fact]
+    public void AStaticCall_RunsWhatItsTypesFirstUseDoes_AndMakesNoValue_AndANameofRunsNothing()
+    {
+        const string Held = "src/Held.cs";
+        var tree = AffectedTree.Bound(
+            (Held, "public interface IHeld { int Of(); }\npublic sealed class Held : IHeld { static Held() { Start.Begin(); } public static int First = Start.One(); private int _n = Start.Two(); public Held(int n) { _n = n; } public static int Go() => First; public int Of() => _n; }\npublic static class Start { public static void Begin() { } public static int One() => 1; public static int Two() => 2; }\n"),
+            ("tests/HeldTests.cs", "using Xunit;\npublic class HeldTests { private static int Asks(IHeld? held) => held?.Of() ?? 0; [Fact] public void Calls() { Held.Go(); Asks(null); } [Fact] public void Names() { _ = nameof(Held) + nameof(Held.Go) + nameof(Held.First); Asks(null); } [Fact] public void Makes() => Asks(new Held(1)); }\n"));
+
+        string[] Reached(string changed) => [.. AffectedTree.Named(tree.Affected(Held, changed).Tests).Select(id => id["csharp:/Tree/HeldTests.".Length..])];
+
+        Assert.Equal(["Calls()", "Makes()"], Reached("csharp:/Tree/Start.Begin()"));
+        Assert.Equal(["Calls()"], Reached("csharp:/Tree/Start.One()"));
+        Assert.Equal(["Makes()"], Reached("csharp:/Tree/Start.Two()"));
+        Assert.Equal(["Makes()"], Reached("csharp:/Tree/Held.Held(int)"));
+        Assert.Equal(["Makes()"], Reached("csharp:/Tree/Held.Of()"));
+        Assert.Equal(["Calls()"], Reached("csharp:/Tree/Held.Go()"));
+    }
+
+    /// <summary>
+    /// A structure comes to be where no constructor runs - a <c>default</c>, an array's, by a type parameter that is a structure's -, so
+    /// a change of a member of it an interface's call comes to reaches the test that makes one so, and one of its constructor
+    /// does not; its constructor of no parameter is what a type parameter that makes one runs.
+    /// </summary>
+    [Fact]
+    public void AStructureGivenByNoConstructor_IsMetByItsMembers_AndNotByItsConstructor()
+    {
+        const string Fnv = "src/Fnv.cs";
+        var tree = AffectedTree.Bound(
+            (Fnv, "public interface IMix { int Mix(); }\npublic struct Fnv : IMix { public int N; public Fnv(int n) { N = n; } public int Mix() => N; }\npublic struct Made : IMix { public int N; public Made() { N = 1; } public Made(int n) { N = n; } public int Mix() => N; }\npublic static class Hash { public static int Of<T>() where T : struct, IMix => default(T).Mix(); public static int New<T>() where T : IMix, new() => new T().Mix(); public static int Go(IMix one) => one.Mix(); }\n"),
+            ("tests/HashTests.cs", "using Xunit;\npublic class HashTests { [Fact] public void Given() => Hash.Of<Fnv>(); [Fact] public void Default() => Hash.Go(default(Fnv)); [Fact] public void Array() => Hash.Go((new Fnv[1])[0]); [Fact] public void New() => Hash.Go(new Fnv(1)); [Fact] public void Made() => Hash.New<Made>(); }\n"));
+
+        string[] Reached(string changed) => [.. AffectedTree.Named(tree.Affected(Fnv, changed).Tests).Select(id => id["csharp:/Tree/HashTests.".Length..])];
+
+        Assert.Equal(["Array()", "Default()", "Given()", "New()"], Reached("csharp:/Tree/Fnv.Mix()"));
+        Assert.Equal(["New()"], Reached("csharp:/Tree/Fnv.Fnv(int)"));
+        Assert.Equal(["Made()"], Reached("csharp:/Tree/Made.Made()"));
+        Assert.Empty(Reached("csharp:/Tree/Made.Made(int)"));
+    }
+
+    /// <summary>
+    /// What a test framework makes for a test, and its declarations say nothing of, is made by it, as xUnit's own assemblies bind it: a class's
+    /// fixture, a collection's, the assembly's, and the class that holds a theory's cases. A change of its constructor, of
+    /// what the framework runs of it first and last, and of what either runs, reaches the tests it is made for and no other.
+    /// </summary>
+    /// <param name="xunit">The package that gives xUnit.</param>
+    /// <param name="code">What the tests' file declares beside its tests.</param>
+    /// <param name="marks">What marks the class.</param>
+    /// <param name="heads">What the class is built on.</param>
+    /// <param name="data">What marks its test.</param>
+    [Theory]
+    [InlineData(MsbuildDouble.RealXunit, "", "", " : IClassFixture<Server>", "[Fact]")]
+    [InlineData(MsbuildDouble.RealXunit, "[CollectionDefinition(\"one\")] public class One : ICollectionFixture<Server> { }", "[Collection(\"one\")] ", "", "[Fact]")]
+    [InlineData(MsbuildDouble.RealXunit, "public class One : ICollectionFixture<Server> { }", "[Collection(typeof(One))] ", "", "[Fact]")]
+    [InlineData(MsbuildDouble.RealXunit, "", "", "", "[Theory, ClassData(typeof(Server))]")]
+    [InlineData(MsbuildDouble.RealXunit, "", "", "", "[Theory, ClassData<Server>]")]
+    [InlineData(MsbuildDouble.RealXunit, "[assembly: AssemblyFixture(typeof(Server))]", "", "", "[Fact]")]
+    [InlineData(MsbuildDouble.RealXunit, "[assembly: AssemblyFixture<Server>]", "", "", "[Fact]")]
+    [InlineData(MsbuildDouble.FormerXunit, "", "", " : IClassFixture<Server>", "[Fact]")]
+    [InlineData(MsbuildDouble.FormerXunit, "[CollectionDefinition(\"one\")] public class One : ICollectionFixture<Server> { }", "[Collection(\"one\")] ", "", "[Fact]")]
+    [InlineData(MsbuildDouble.FormerXunit, "", "", "", "[Theory, ClassData(typeof(Server))]")]
+    public void WhatATestFrameworkMakesForATest_IsMadeByIt(string xunit, string code, string marks, string heads, string data)
+    {
+        const string Server = "src/Server.cs";
+        var given = data.Contains("ClassData", StringComparison.Ordinal) ? "int" : string.Empty;
+        var ended = xunit == MsbuildDouble.RealXunit ? ("ValueTask", "default") : ("Task", "System.Threading.Tasks.Task.CompletedTask");
+        var tree = AffectedTree.BoundUnder(
+            xunit,
+            (Server, $"public sealed class Server : System.Collections.Generic.List<object[]>, Xunit.IAsyncLifetime {{ public Server() {{ Start.Begin(); }} public System.Threading.Tasks.{ended.Item1} InitializeAsync() {{ Start.Open(); return {ended.Item2}; }} public System.Threading.Tasks.{ended.Item1} DisposeAsync() {{ Start.Close(); return {ended.Item2}; }} }}\npublic static class Start {{ public static void Begin() {{ }} public static void Open() {{ }} public static void Close() {{ }} }}\n"),
+            ("tests/CartTests.cs", $"using Xunit;\n{code}\n{marks}public class CartTests{heads} {{ {data} public void Goes({given}{(given.Length > 0 ? " one" : string.Empty)}) {{ }} }}\npublic class OtherTests {{ [Fact] public void Stays() {{ }} }}\n"));
+        string[] goes = code.StartsWith("[assembly", StringComparison.Ordinal) ? ["csharp:/Tree/CartTests.Goes()", "csharp:/Tree/OtherTests.Stays()"] : [$"csharp:/Tree/CartTests.Goes({given})"];
+
+        Assert.All(
+            (string[])["Server.Server()", "Server.InitializeAsync()", "Server.DisposeAsync()", "Start.Begin()", "Start.Open()", "Start.Close()"],
+            changed => Assert.Equal(goes, AffectedTree.Named(tree.Affected(Server, $"csharp:/Tree/{changed}").Tests)));
+    }
+
+    /// <summary>A method of a library that gives back a value it was given as an object, or that the code it runs threw, makes none: an assertion's type argument is what it looks for.</summary>
+    [Theory]
+    [InlineData("Assert.IsType<Shape>(null)")]
+    [InlineData("Assert.Throws<Shape>(() => { })")]
+    [InlineData("Assert.Single<Shape>([])")]
+    public void WhatAnAssertionLooksFor_IsMadeByNoneOfIt(string asserts)
+    {
+        var tree = AffectedTree.BoundUnder(
+            MsbuildDouble.RealXunit,
+            ("src/Shape.cs", "public class Shape : System.Exception { public Shape(int sides) { } }\n"),
+            ("tests/ShapeTests.cs", $"using Xunit;\npublic class ShapeTests {{ [Fact] public void Made() => new Shape(1); [Fact] public void Used() => {asserts}; }}\n"));
+
+        Assert.Equal(["csharp:/Tree/ShapeTests.Made()"], AffectedTree.Named(tree.Affected("src/Shape.cs", "csharp:/Tree/Shape.Shape(int)").Tests));
+    }
+
+    /// <summary>What NUnit makes a generic class of tests of, by the type its fixture attribute is given among its arguments, is made by it.</summary>
+    [Fact]
+    public void ATypeANUnitFixtureIsGiven_IsMadeByIt()
+    {
+        var tree = AffectedTree.BoundUnder(
+            LibraryStandIns.NUnit,
+            ("src/Stores.cs", "public interface IStore { }\npublic sealed class FileStore : IStore { public FileStore() { } }\npublic sealed class OtherStore : IStore { public OtherStore() { } }\n"),
+            ("tests/StoreTests.cs", "using NUnit.Framework;\n[TestFixture(typeof(FileStore))] public class StoreTests<T> where T : IStore { [Test] public void Saves() { } }\n[TestFixture] public class OtherTests { [Test] public void Stays() { } }\n"));
+
+        Assert.Equal(["csharp:/Tree/StoreTests`1.Saves()"], AffectedTree.Named(tree.Affected("src/Stores.cs", "csharp:/Tree/FileStore.FileStore()").Tests));
+        Assert.Empty(tree.Affected("src/Stores.cs", "csharp:/Tree/OtherStore.OtherStore()").Tests);
+    }
+
+    /// <summary>Whether a name stands in a <c>nameof</c> is told in work linear in a chain of names, each of which is asked of: a link passed is told with the one that asked.</summary>
+    [Fact]
+    public void AChainOfNames_IsBoundInWorkLinearInItsLinks()
+        => LinearWork.Holds(
+            size => () => AffectedTree.Bound(("src/Link.cs", $"public class Link {{ public Link Next => this; public Link Last() => Next{string.Concat(Enumerable.Repeat(".Next", size))}; }}\n")),
+            50,
+            "a chain of names bound");
+
+    /// <summary>A static member an interface declares is answered by the type a type argument gives, of which no value is made: a change of the answer reaches the test that gives the type.</summary>
+    [Fact]
+    public void AStaticMemberOfAnInterface_IsAnsweredByTheTypeGiven()
+    {
+        var tree = AffectedTree.Bound(
+            ("src/Parses.cs", "public interface IParses { static abstract int Of(); }\npublic sealed class Parses : IParses { public static int Of() => 1; }\npublic sealed class Other : IParses { public static int Of() => 2; }\npublic static class Asks { public static int Go<T>() where T : IParses => T.Of(); }\n"),
+            ("tests/ParsesTests.cs", "using Xunit;\npublic class ParsesTests { [Fact] public void One() => Asks.Go<Parses>(); [Fact] public void Two() => Asks.Go<Other>(); }\n"));
+
+        Assert.Contains("csharp:/Tree/ParsesTests.One()", AffectedTree.Named(tree.Affected("src/Parses.cs", "csharp:/Tree/Parses.Of()").Tests));
+    }
+
+    /// <summary>
     /// A method named as a value and a lambda belong to the member that writes them: a change of what either runs reaches each
     /// test that runs that member - whatever is done with the value, a handler stored in an event, one taken out of it and one
     /// never invoked alike - and no test that raises the event but runs no code that names it.
@@ -402,7 +552,7 @@ public sealed class CSharpBoundClosureTests
 
     /// <summary>
     /// A text the repository's own data attribute is given, which may be a member's name or a title, chooses no test where that
-    /// member changes, and is shown there as a doubt; a nameof that names one is a link.
+    /// member changes, and is shown there as a doubt; one a nameof gives it is the member its test runs.
     /// </summary>
     [Fact]
     public void ATextThatOnlyMayNameAMember_ChoosesNoTest_AndIsShown_WhereANameofIsALink()
@@ -908,11 +1058,12 @@ public sealed class CSharpBoundClosureTests
     /// delegate, an operator, a conversion or a lambda, a field's, a property's, an indexer's, a variable's, a loop's, a catch's,
     /// an <c>out</c> one's, itself or what a nullable, an array or a reference, scoped or not, is of - or as the type a cast, an
     /// <c>as</c>, an <c>is</c> or a pattern gives or tests a value as, makes no value of it, so a change of a
-    /// constructor of the type reaches no test by that code; code that gives the type as a type argument, or asks
-    /// <c>typeof</c> of it, may make one, and is reached - though it names the type as a declaration's too, on its line or on
-    /// another. Red where such a mention is taken for what may make one (<c>ExtractReference.MakesNone</c>,
-    /// <c>CodebaseAffectedIndex.NamesOnlyAsDeclared</c>), where a type argument or a <c>typeof</c> is taken for such a mention,
-    /// or where code that names the type both ways is taken by one of them.
+    /// constructor of the type reaches no test by that code; nor does code that gives the type as a type argument, asks
+    /// <c>typeof</c> of it, names a static member on it, or names it in a <c>nameof</c>. What makes one is code that gives it where
+    /// the compiler says one is made: to a type parameter with a <c>new()</c> constraint, to one or a parameter annotated so, or
+    /// to one of the repository's own whose code hands it on to such a one, at any remove, in a ring too. Red where any of the
+    /// first is taken for what makes one (<c>ExtractReference.MakesNone</c>, <c>CodebaseAffectedIndex.NamesOnlyAsDeclared</c>),
+    /// or any of the last for what does not (<c>CSharpMakers</c>).
     /// </summary>
     [Theory]
     [InlineData("public static int Use(Shape? given) => 1;", false)]
@@ -939,14 +1090,88 @@ public sealed class CSharpBoundClosureTests
     [InlineData("public static object? Use(Shape[]? given) => given;", false)]
     [InlineData("public static object? Use(object? given) { Shape? held = null; ref Shape? at = ref held; return at; }", false)]
     [InlineData("public static object? Use(object? given) { Shape? held = null; scoped ref Shape? at = ref held; return at; }", false)]
-    [InlineData("public static object Use(object? given) => new System.Collections.Generic.List<Shape>();", true)]
-    [InlineData("public static object Use(object? given) => typeof(Shape);", true)]
-    [InlineData("public static object Use(Shape? given) => typeof(Shape);", true)]
-    [InlineData("public static object Use(Shape? given)\n        => typeof(Shape);", true)]
-    public void CodeThatNamesATypeOnlyAsADeclarationsType_MakesNoneOfIt_WhereATypeArgumentOrATypeofMay(string use, bool makes)
+    [InlineData("public static object Use(object? given) => new System.Collections.Generic.List<Shape>();", false)]
+    [InlineData("public static object Use(object? given) => typeof(Shape);", false)]
+    [InlineData("public static object Use(object? given) => new System.Collections.Concurrent.ConcurrentQueue<Shape[]>();", false)]
+    [InlineData("public static object Use(object? given) => System.Array.Empty<Shape>();", false)]
+    [InlineData("public static object Use(object? given) => System.Threading.Tasks.Task.FromResult<Shape?>(null);", false)]
+    [InlineData("public static object Use(object? given) => (System.Func<Shape?>)(() => null);", false)]
+    [InlineData("private static int Count<T>() => new System.Collections.Generic.List<T>().Count;\n    public static int Use(object? given) => Count<Shape>();", false)]
+    [InlineData("private static string Name<T>() => typeof(T).Name;\n    public static string Use(object? given) => Name<Shape>();", false)]
+    [InlineData("public static string Use(object? given) => nameof(Shape);", false)]
+    [InlineData("public static string Use(object? given) => nameof(Shape.Sides);", false)]
+    [InlineData("public static int Use(object? given) => Shape.Sides;", false)]
+    [InlineData("public static int Use(object? given) => global::Shape.Count();", false)]
+    [InlineData("public static object? Use(object? given) => Shape.Inner.None;", false)]
+    [InlineData("public static object? Use(object? given) => System.Activator.CreateInstance<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => System.Activator.CreateInstance(typeof(Shape));", true)]
+    [InlineData("public static object? Use(object? given) => new System.Lazy<Shape>();", true)]
+    [InlineData("private static T Make<T>() where T : new() => new();\n    public static object? Use(object? given) => Make<Shape>();", true)]
+    [InlineData("private static T Make<T>() => System.Activator.CreateInstance<T>();\n    public static object? Use(object? given) => Make<Shape>();", true)]
+    [InlineData("private static object? Make<T>() => System.Activator.CreateInstance(typeof(T));\n    public static object? Use(object? given) => Make<Shape>();", true)]
+    [InlineData("private static T Far<T>(int at) => at > 0 ? Far<T>(at - 1) : Near<T>();\n    private static T Near<T>() => System.Activator.CreateInstance<T>();\n    public static object? Use(object? given) => Far<Shape>(1);", true)]
+    [InlineData("private static int Far<T>(int at) => at > 0 ? Far<T>(at - 1) : Near<T>();\n    private static int Near<T>() => Far<T>(0);\n    public static object? Use(object? given) => Far<Shape>(1);", false)]
+    [InlineData("[System.AttributeUsage(System.AttributeTargets.All)] private sealed class Many(params string[] all) : System.Attribute { public string[] All => all; }\n    private static object? Take<[Many(\"a\", \"b\")] T>([Many(\"c\")] System.Type of) => null;\n    public static object? Use(object? given) => Take<Shape>(typeof(Shape));", false)]
+    [InlineData("private sealed class Repo<T> where T : new() { public T Create() => new T(); }\n    private static readonly Repo<Shape> Held = new();\n    public static object? Use(object? given) => Held.Create();", true)]
+    [InlineData("private sealed class Repo<T> where T : new() { public T Create() => new T(); }\n    public static object? Use(object? given) { Repo<Shape>? one = given is null ? new() : null; return one; }", true)]
+    [InlineData("private sealed class Bag<T> { public int Count => 0; }\n    private static readonly Bag<Shape> Held = new();\n    public static int Use(object? given) => Held.Count;", false)]
+    [InlineData("private class Base<T> { public T Held = System.Activator.CreateInstance<T>(); }\n    private sealed class Built : Base<Shape> { }\n    public static object? Use(object? given) { Built one = new(); return one; }", true)]
+    [InlineData("private static Kept<T> Make<T>() => new();\n    private sealed class Kept<T> { public T Held = System.Activator.CreateInstance<T>(); }\n    public static object? Use(object? given) => Make<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) { System.Lazy<Shape> one = new(); return one; }", true)]
+    [InlineData("public static object? Use(object? given) { System.Collections.Generic.List<Shape> one = new(); return one; }", false)]
+    [InlineData("private static bool Read<T>(out T one) where T : new() { one = new(); return true; }\n    public static object? Use(object? given) => Read(out Shape one) ? one : null;", true)]
+    [InlineData("private interface IModels { T Create<T>(); }\n    private sealed class Models : IModels { public T Create<T>() => System.Activator.CreateInstance<T>(); }\n    private static object? Go(IModels models) => models.Create<Shape>();\n    public static object? Use(object? given) => Go(new Models());", true)]
+    [InlineData("private interface IModels { T? Create<T>(); }\n    private sealed class Models : IModels { public T? Create<T>() => default; }\n    private static object? Go(IModels models) => models.Create<Shape>();\n    public static object? Use(object? given) => Go(new Models());", false)]
+    [InlineData("private abstract class Models { public abstract object? Create<T>(); }\n    private sealed class Made : Models { public override object? Create<T>() => System.Activator.CreateInstance<T>(); }\n    private static object? Go(Models models) => models.Create<Shape>();\n    public static object? Use(object? given) => Go(new Made());", true)]
+    [InlineData("public interface IModels { T Create<T>(); }\n    public static object? Use(object? given) => (given as IModels)?.Create<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => given is null ? null : System.Text.Json.JsonSerializer.Deserialize<Shape>(\"\");", true)]
+    [InlineData("public static object? Use(object? given) => given is null ? null : System.Text.Json.JsonSerializer.Deserialize<System.Collections.Generic.Dictionary<string, Shape[]>>(\"\");", true)]
+    [InlineData("private static T? Read<T>(string text) => System.Text.Json.JsonSerializer.Deserialize<T>(text);\n    public static object? Use(object? given) => given is null ? null : Read<System.Collections.Generic.List<Shape>>(\"\");", true)]
+    [InlineData("public static object? Use(object? given) => given is null ? null : System.Text.Json.JsonSerializer.Deserialize(\"\", typeof(Shape));", true)]
+    [InlineData("public static object? Use(object? given) => (given as System.Net.Http.HttpContent) is { } content ? System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<System.Collections.Generic.List<Shape>>(content) : null;", true)]
+    [InlineData("public static object? Use(object? given) => System.Text.Json.JsonSerializer.Serialize<Shape?>(null);", false)]
+    [InlineData("public static object? Use(object? given) => System.Activator.CreateInstance(given is null ? typeof(Shape) : typeof(object));", true)]
+    [InlineData("public static object? Use(object? given) => System.Activator.CreateInstance(given switch { null => typeof(Shape), _ => typeof(object) });", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.ServiceFilter(typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.ServiceFilter<Shape>] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.TypeFilter(typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.TypeFilter<Shape>] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.ModelBinder(typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.ModelBinder(BinderType = typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.ModelBinder<Shape>] public static object? Use(object? given) => given;", true)]
+    [InlineData("public static object? Use(object? given) => Moq.Mock.Of<System.Collections.Generic.IList<Shape>>();", false)]
+    [InlineData("public static object? Use(object? given) => System.Threading.Tasks.Task.FromException<Shape>(new System.Exception());", false)]
+    [InlineData("public static object? Use(object? given) => System.Threading.Tasks.ValueTask.FromCanceled<Shape>(new System.Threading.CancellationToken(true));", false)]
+    [InlineData("public interface IBus { System.Threading.Tasks.Task Publish<T>(T one); }\n    public static object? Use(object? given) => given is Shape one ? (given as IBus)?.Publish(one) : null;", false)]
+    [InlineData("public static object? Use(object? given) => (given as NSubstitute.Core.CallInfo)?.Arg<Shape>();", false)]
+    [InlineData("public static object? Use(object? given) => (given as Microsoft.AspNetCore.Http.Features.IFeatureCollection)?.Get<Shape>();", false)]
+    [InlineData("public static object? Use(object? given) => Polly.Policy.Handle<Shape>(one => one.Message.Length > 0);", false)]
+    [InlineData("public static object? Use(object? given) => Moq.Match.Create<Shape>(one => one.Message.Length > 0);", false)]
+    [InlineData("public static object? Use(object? given) => (given as AutoMapper.IMapperBase)?.Map<System.Collections.Generic.List<Shape>>(given!);", true)]
+    [InlineData("public static object? Use(object? given) => new Moq.MockRepository().Create<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => new Microsoft.AspNetCore.Mvc.Filters.FilterCollection().Add<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => new Microsoft.AspNetCore.Mvc.Filters.FilterCollection().Add(typeof(Shape));", true)]
+    [InlineData("[Microsoft.AspNetCore.Mvc.MiddlewareFilter(typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("[Newtonsoft.Json.JsonProperty(ItemConverterType = typeof(Shape))] public static object? Use(object? given) => given;", true)]
+    [InlineData("public static object? Use(object? given) => Newtonsoft.Json.JsonConvert.DeserializeObject<System.Collections.Generic.List<Shape>>(\"\");", true)]
+    [InlineData("public static object? Use(object? given) => given is null ? null : System.Text.Json.JsonSerializer.Deserialize(\"\", typeof(System.Collections.Generic.List<Shape>));", true)]
+    [InlineData("public static object? Use(object? given) => (given as Newtonsoft.Json.Linq.JToken)?.ToObject<System.Collections.Generic.List<Shape>>();", true)]
+    [InlineData("public static object? Use(object? given) => (given as YamlDotNet.Serialization.IDeserializer)?.Deserialize<System.Collections.Generic.List<Shape>>(\"\");", true)]
+    [InlineData("public static object? Use(object? given) => new YamlDotNet.Serialization.Deserializer().Deserialize<System.Collections.Generic.List<Shape>>(\"\");", true)]
+    [InlineData("public static object? Use(object? given) => new YamlDotNet.Serialization.Deserializer().Deserialize(\"\", typeof(Shape));", true)]
+    [InlineData("public static object? Use(object? given) => Moq.Mock.Of<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => new Moq.Mock<Shape>();", true)]
+    [InlineData("public static object? Use(object? given) => Moq.It.IsAny<Shape>();", false)]
+    [InlineData("public static object? Use(object? given) => Moq.It.Is<Shape>(one => one != null);", false)]
+    [InlineData("public static object? Use(object? given) => new Shape[0];", false)]
+    [InlineData("public static object? Use(object? given) => default(Shape);", false)]
+    [InlineData("private static class Kept<T> { public static T Go() => System.Activator.CreateInstance<T>(); }\n    public static object? Use(object? given) => Kept<Shape>.Go();", true)]
+    [InlineData("private sealed class Kept<T> { public T Held = System.Activator.CreateInstance<T>(); }\n    public static object? Use(object? given) => new Kept<Shape>();", true)]
+    [InlineData("private sealed class Kept<T> { public T Held = System.Activator.CreateInstance<T>(); }\n    public static object? Use(object? given) => given as Kept<Shape>;", false)]
+    public void CodeThatNamesAType_MakesAValueOfItOnlyWhereWhatItIsGivenToSaysSo(string use, bool makes)
     {
         var tree = AffectedTree.Bound(
-            ("src/Shapes.cs", $"public class Shape : System.Exception\n{{\n    public Shape(int sides) {{ }}\n}}\n\npublic static class Uses\n{{\n    {use}\n}}\n"),
+            ("src/Shapes.cs", $"public class Shape : System.Exception\n{{\n    static Shape() {{ }}\n    public Shape(int sides) {{ }}\n    public Shape() : this(0) {{ }}\n    public static int Sides => 1;\n    public static int Count() => 2;\n    public static class Inner {{ public static object? None => null; }}\n}}\n\npublic static class Uses\n{{\n    {use}\n}}\n"),
             ("tests/ShapeTests.cs", "using Xunit;\npublic class ShapeTests { [Fact] public void Made() => new Shape(1); [Fact] public void Used() => Uses.Use(null); }\n"));
 
         Assert.Equal(
@@ -2345,7 +2570,7 @@ public sealed class CSharpBoundClosureTests
     public void TwoReferencesAlikeInAllAJoinReads_ArePairedInTheOrderEachBuildMadeThem()
     {
         using var temp = new TempDirectory();
-        var bound = Joining(temp.Path, "public sealed class Order\n{\n    public Order() { }\n\n    public Order(int n) { }\n}\n\npublic static class Prices\n{\n    public static object Make() => System.Array.Empty<Order>();\n}\n")()["Shop/Prices.cs"];
+        var bound = Joining(temp.Path, "public sealed class Order\n{\n    public Order() { }\n\n    public Order(int n) { }\n}\n\npublic static class Prices\n{\n    public static object Make() => System.Activator.CreateInstance<Order>();\n}\n")()["Shop/Prices.cs"];
 
         Assert.Equal(
             ["csharp:/Shop/Order.Order()", "csharp:/Shop/Order.Order(int)"],

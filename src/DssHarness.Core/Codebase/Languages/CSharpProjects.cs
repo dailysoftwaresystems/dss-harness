@@ -1453,22 +1453,22 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
     /// <summary>
     /// The build tool's environment as it would be started now (<see cref="Variables(IReadOnlyDictionary{string, string?})"/>
-    /// of what it is started with): what keys a listing by what no file sets (<see cref="CSharpItemTypes.Unset"/>).
+    /// of what the runner that starts it says it sees, <see cref="IProcessRunner.Sees"/>): what keys a listing by what no file sets (<see cref="CSharpItemTypes.Unset"/>).
     /// </summary>
-    internal IReadOnlyDictionary<string, string> Variables() => Variables(_environment);
+    internal IReadOnlyDictionary<string, string> Variables() => Variables(runner.Sees(_environment));
 
     /// <summary>
-    /// The environment a build tool started with <paramref name="environment"/> sees, by each name in any case - as it reads
+    /// The environment <paramref name="environment"/> a build tool sees, by each name in any case - as it reads
     /// a property of a variable - with each variable so named and its value, in order, told in a line: what the runner gives
-    /// a child (<see cref="ProcessRunner.Sees"/>, the one reading of it, a setting reaching each spelling a name has where
+    /// a child (<see cref="IProcessRunner.Sees"/>, the one reading of it, a setting reaching each spelling a name has where
     /// the system tells spellings apart) as MSBuild's properties (<see cref="EnvironmentVariables.AsProperties"/>), each
     /// secret-shaped name left out - the build tool is started without it
     /// (<see cref="ResolverChildren.Environment"/>), and its value is never kept. Read once of the environment as it stands,
     /// a step a variable.
     /// </summary>
-    /// <param name="environment">What the build tool is started with over the tool's own environment.</param>
+    /// <param name="environment">What the build tool sees.</param>
     internal static IReadOnlyDictionary<string, string> Variables(IReadOnlyDictionary<string, string?> environment)
-        => EnvironmentVariables.AsProperties(Work.Each(ProcessRunner.Sees(environment)).Where(variable => !AgentChildEnvironment.SecretShaped(variable.Key)))
+        => EnvironmentVariables.AsProperties(Work.Each(environment).Where(variable => !AgentChildEnvironment.SecretShaped(variable.Key)))
             .ToDictionary(
                 named => named.Key,
                 named => string.Join('\0', named.Select(variable => $"{variable.Key}={variable.Value}")),
@@ -1779,7 +1779,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// </summary>
     /// <param name="project">The project file's full path.</param>
     internal MSBuildResponseFiles.Evaluated Responded(string project)
-        => MSBuildResponseFiles.Evaluation(fileSystem, project, MSBuildResponseFiles.Variable(ProcessRunner.Sees(_environment)), system);
+        => MSBuildResponseFiles.Evaluation(fileSystem, project, MSBuildResponseFiles.Variable(runner.Sees(_environment)), system);
 
     /// <summary>
     /// <paramref name="argument"/> of a command line as the run for the generators is given it, from the project's folder

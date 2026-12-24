@@ -75,6 +75,13 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "An agent an older issue pauses keeps its worktree and what was built in it, and maxOpenAgents does not count it, so "
+            + "a run can hold more of both than that limit ('help workflows'). No room is weighed before a worktree is made: on a "
+            + "full disk its making fails in git's words, or the system's, and what was made of it is taken back. A leg's "
+            + "build is weighed against what is free then, whatever fills the disk ('help admission').");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             $"clean {CleanService.FormerWorkersOption} removes only the workers an earlier version of this tool kept beside the "
             + "repository's trees, as <tree>.mutation-<key><mark>-<n>, or in them, as "
             + $"<tree>/{HarnessLayout.FormerMutationsDirectoryName}/<key><mark>-<n>, once a machine: here beside and in the main "

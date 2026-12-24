@@ -111,9 +111,9 @@ public static class OrchestratorStateReports
         shown ??= path => path;
         var record = step.Kept.Step;
 
-        if (record.WaitsOn is { Count: > 0 } waits)
+        if (FlowStatus.WaitsSaid(record) is { } waits)
         {
-            yield return $"{indent}waits for {string.Join(", ", waits)}{(!step.CutOff && record.Measure?.WaitingSince is { } since ? $", for {FlowStatus.Span(FlowStatus.Since(since, asOf))} ({ByTheClock})" : string.Empty)}";
+            yield return $"{indent}{waits}{(!step.CutOff && record.Measure?.WaitingSince is { } since ? $", for {FlowStatus.Span(FlowStatus.Since(since, asOf))} ({ByTheClock})" : string.Empty)}";
         }
 
         if (step.Last is { } last)

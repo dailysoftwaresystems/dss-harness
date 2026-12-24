@@ -12333,7 +12333,7 @@ public sealed class FlowResumeTests
     }
 
     /// <summary>A runner that answers each step as its test scripted it, holding open the steps the test wants to time.</summary>
-    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, StepStarts.Gate<FlowStepResult>> _gates = new(StringComparer.Ordinal);
         private readonly StepStarts _starts = new();
@@ -12343,6 +12343,9 @@ public sealed class FlowResumeTests
 
         /// <summary>Every instance asked, in order.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>The handoff each attempt was given, by attempt number from 1.</summary>
         public Dictionary<int, string?> Given { get; } = new();

@@ -565,6 +565,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         try
         {
             var kind = fileSystem.KindOf(file);
+            var over = HeldBaseline.AsFound;
 
             if (kind == PathKind.File && UnfollowedFiles.LinkOnTheWay(fileSystem, copy, file, itself: false) is null)
             {
@@ -574,6 +575,8 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
                 {
                     return;
                 }
+
+                over = HeldBaseline.Of(now.Digest);
             }
             else if (kind == PathKind.Directory)
             {
@@ -582,8 +585,8 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
             }
 
             _ = holds.Root is { } root
-                ? await VerifiedFileCopy.CopyUnfollowedAsync(fileSystem, root, holds.File, copy, file, holds.Digest, cancellationToken).ConfigureAwait(false)
-                : await VerifiedFileCopy.RewriteUnfollowedAsync(fileSystem, holds.File, copy, file, holds.Digest, holds.Executable, cancellationToken).ConfigureAwait(false);
+                ? await VerifiedFileCopy.CopyUnfollowedAsync(fileSystem, root, holds.File, copy, file, over, holds.Digest, cancellationToken).ConfigureAwait(false)
+                : await VerifiedFileCopy.RewriteUnfollowedAsync(fileSystem, holds.File, copy, file, over, holds.Digest, holds.Executable, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {

@@ -13,16 +13,16 @@ namespace DssHarness.Core.Agents.Runtime;
 /// asked as a delete, which a step's <c>writes</c> let by where the step made the path itself
 /// (<see cref="AgentPolicy.Delete"/>); the directories made on a path's way are part of the write
 /// to that path, decided with it and never asked apart. Each then acts relative to the directories it touches, held from
-/// the writable root it was decided in with no link on the way (<see cref="UnfollowedFiles"/>, <see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>):
+/// the writable root it was decided in with no link on the way (<see cref="UnfollowedFiles"/>, <see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>):
 /// a link a command still running puts on the way after the decision reaches nothing, and the call is refused naming it.
 /// </summary>
 public sealed partial class AgentToolRuntime
 {
     /// <summary>
     /// <c>create_file</c>: a new file holding the content as given, in UTF-8 with no mark, the directories on its way made,
-    /// where it lands decided again before a byte is written (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>).
+    /// where it lands decided again before a byte is written (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>).
     /// </summary>
-    private async Task<Answer> Create(JsonObject input)
+    private async Task<Answer> Create(JsonObject input, CancellationToken cancellationToken)
     {
         var path = Text(input, "path")!;
         var place = WritePlace(path);
@@ -35,7 +35,9 @@ public sealed partial class AgentToolRuntime
         var full = place.Full!;
         var files = _host.FileSystem;
 
-        switch (files.KindOf(full))
+        var kind = files.KindOf(full);
+
+        switch (kind)
         {
             case PathKind.Directory:
                 return Answer.Failed($"'{Said(full)}' is a directory");
@@ -46,7 +48,7 @@ public sealed partial class AgentToolRuntime
         // The directories on its way are made by the write itself.
         var bytes = Utf8Text.Encode(Text(input, "content")!);
 
-        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied) is { } moved)
+        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied, kind == PathKind.None ? HeldBaseline.Of(digest: null) : HeldBaseline.AsFound, cancellationToken) is { } moved)
         {
             return Answer.Refused(path, moved);
         }
@@ -114,7 +116,7 @@ public sealed partial class AgentToolRuntime
     /// - for its digest, its lines and the endings that decide the edit; refused where the file was not viewed or changed
     /// since, or where <paramref name="refused"/> says why it would not be made; then copied a block at a time into the
     /// file that replaces it, the edit made on the way (<paramref name="copy"/>), read again through its decided open and
-    /// held to the digest the first pass read, and put in place in one write (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>) -
+    /// held to the digest the first pass read, and put in place in one write (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>) -
     /// or dropped, the file as it was, where <paramref name="dropped"/> says why the copy is not kept. A file of any size
     /// is edited in a block of memory.
     /// </summary>
@@ -190,7 +192,7 @@ public sealed partial class AgentToolRuntime
 
                 // What the copy says is not kept leaves the file as it was: the write is given up before it is put in place.
                 made = dropped(copied) is { } reason ? throw new EditDroppedException(reason) : copied;
-            }, landing => OpenedPlace(landing, write: true).Denied);
+            }, landing => OpenedPlace(landing, write: true).Denied, HeldBaseline.Of(scan.Digest), cancellationToken);
         }
         // Each answered as what ended the write, a part-copy the write could not take back said after it (TemporaryBeside).
         catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditDroppedException given)
@@ -201,7 +203,7 @@ public sealed partial class AgentToolRuntime
         {
             return Answer.Refused(path, moved.Denied with { Reason = TemporaryBeside.Told(moved.Denied.Reason, raised) });
         }
-        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditMovedException or StreamedTextUnreadException)
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditMovedException or HeldChangedException or StreamedTextUnreadException)
         {
             return Answer.Failed(TemporaryBeside.Told(ChangedSinceViewed, raised));
         }

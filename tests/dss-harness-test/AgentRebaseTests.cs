@@ -2096,6 +2096,75 @@ public sealed class AgentRebaseTests
     }
 
     /// <summary>
+    /// A file the agent's session puts, once the move is weighed, in a directory a file of the new base replaces stops the move
+    /// before git writes anything, exit 21, naming it: git would remove the directory whole. Red where only the paths the move
+    /// takes are asked again.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentsSessionPutsInADirectoryTheMoveReplaces_StopsTheMove_AndIsNotRemoved()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(kit.Main, "docs", "a file now\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var agents = kit.Harness.Agents(
+            new WrittenMeanwhileFileSystem(kit.Harness.FileSystem, kit.Layout.AgentRecordFile("ag"), "\"moving\"", () => OrchestrationKit.Write(worktree, "docs/late.md", "the session's\n")),
+            kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal("the session's\n", OrchestrationKit.Read(worktree, "docs/late.md"));
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.Contains(
+            "stopped part way: 'docs/late.md' stands in the way of 'docs' in the agent's worktree now, and did not when it was measured, so it was not written over or removed.",
+            stopped.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(from, await HeadAsync(worktree));
+    }
+
+    /// <summary>
+    /// A file the agent's session puts there once git emptied that directory, before the new base's file is written in its place,
+    /// stops the move there too, exit 21, naming it: the last checkout would remove it. Red where what stands in the way is
+    /// asked before the first checkout alone.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentsSessionPutsInADirectoryTheMoveEmptied_StopsTheMoveBeforeItsLastWrite_AndIsNotRemoved()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(kit.Main, "docs", "a file now\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            AfterCheckOut = paths =>
+            {
+                if (paths.Contains("docs/x.md", StringComparer.Ordinal))
+                {
+                    OrchestrationKit.Write(worktree, "docs/late.md", "the session's\n");
+                }
+            },
+        };
+
+        var stopped = await kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal("the session's\n", OrchestrationKit.Read(worktree, "docs/late.md"));
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.Contains("stopped part way: 'docs/late.md' stands in the way of 'docs' in the agent's worktree now,", stopped.Message, StringComparison.Ordinal);
+
+        // Out of the way, the move is finished by running it again.
+        File.Move(Path.Combine(worktree, "docs", "late.md"), Path.Combine(worktree, "late.md"));
+        var finished = await RebaseAsync(kit, apply: true);
+
+        Assert.True(finished.Succeeded, OrchestrationKit.Describe(finished));
+        Assert.Equal("a file now\n", OrchestrationKit.Read(worktree, "docs"));
+    }
+
+    /// <summary>
     /// A file the move takes whose directory the agent's session turns into a link after it was weighed is no file of the
     /// worktree's any more, though the link leads to the very file that was weighed: the move stops before git writes
     /// anything, exit 21, naming it, and nothing is written through the link.

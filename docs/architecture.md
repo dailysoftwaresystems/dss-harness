@@ -1347,7 +1347,9 @@ profile; on Windows the builds MXC needs, or WSL 2). On Windows each of node, gi
 container and must end 0 having said something; one that does not is no mechanism, named with its
 path and how it ended, a status the system ended it with written in hexadecimal, and one not on the
 machine is not asked. MXC 1.3.0 ends every program of Git Bash's with `0xC0000142`, so a Windows
-with Git for Windows has none yet.
+with Git for Windows has none yet. In a session with no desktop (`WindowsContainerHost.HasDesktop`: over ssh, a service's)
+Windows ends so, inside the container, each program that loads its user interface library, while `cmd.exe` runs: the trial holds,
+node or git does not, and the reason and the remedy name the session, for no later MXC mends it.
 What MXC writes to Windows event tracing of each start inside the container, for Microsoft's telemetry - its four
 Required diagnostic events, what they hold and never hold, and that no setting turns them off - the README says, where it
 says what isolates the agents' work, in the words help says it in.
@@ -3807,7 +3809,30 @@ refresh-agent before anything is written (`AgentFold.InSubmodulesAsync`): a hand
 repository, and rebase-agent, whose move takes the index along, brings in what the main tree committed there. A
 symbolic link is refused rather than
 handed over as the file it leads to, before the worktree is made, so the refusal leaves nothing behind. seed-agent
-counts as the agent's own only a change of what it shares that it made itself. What the main tree holds later is
+is refused over the agent's own work by the rule its fold weighs it by (`AgentFold.OwnWorkAsync`): every path its status
+lists and every path it shares, less what it still holds as both trees held it, so a file git ignores that it was handed
+and changed, or one it put back as its base holds it, is its change, and a copy it left alone is not. Refused besides over
+a file of the agent's making that git ignores where one is to be handed (`AgentFold.OwnUnderAsync`), which no fold takes and
+the copy would lose; never over a path to be handed that both trees hold alike (`AgentFold.HeldAlikeAsync`), where nothing is
+lost. A name the main tree alone gave a file, renaming it in case where the agent's worktree finds a name in any case, is no
+change of the agent's: the file it finds there is weighed as the one shared, or held at its base, under the other name
+(`AgentFold.SpelledOtherwiseAsync`), and the two names, one file, are handed one after the other, the second asked to hold what
+the first left - both where a refresh was asked for one of them alone, since the other would be recorded nowhere and read as
+the agent's change. A fold weighs the two once, under the main tree's name for the file (`AgentFold.OneNameEachAsync`, the rule a
+refresh weighs them by), whichever of them `--merge` or `--settled` names, and records what it did under both
+(`FoldPlan.OtherNames`) - one the agent and the main tree both renamed so among them; a seed 0.7.2 wrote, which records the old
+name of such a file absent beside the file, is read as naming that file under both (`AgentFold.Baselines`) - as a refresh records a merge of it (`RefreshMerge.OtherNames`); and the agent's deletion of the file is its
+change under either. A path in a submodule is told before any of this. The refusal says of each path whether the agent changed what it was handed, changed what its base
+holds or made it, and what keeps it: a fold first, or a refresh-agent of every other path with these left out by name - only those the refresh itself would be
+refused over, told by its own weighing (`AgentFold.RefusingARefreshAsync`), since it takes no other name there. An agent whose
+making stopped part way is taken by neither, so its refusal names the two seeds that finish it instead - `--empty`, which leaves
+each as its own and hands nothing of the rest of the main tree's uncommitted state, and `--force` - and where no seed was recorded it says that nothing tells a copy from its work. What seed-agent, refresh-agent and rebase-agent may
+write over is weighed (`AgentFold.HoldingAsync`) before any of them asks whose each file is, so one the agent's session
+writes after that answer stops the write, never taken for what was weighed - but for the moment rebase-agent leaves to git,
+said with it below. `fold-agent --settled` hands a path over what the fold read of it as it judged it reconciled, never read
+again. `delete-agent --discard-uncommitted` lists what it loses by the same reading (`AgentFold.DiscardedAsync`), but for the
+files git ignores that the agent was never handed: they go with its worktree and are not listed, since a build's outputs would
+hide the rest, and its answer says so. What the main tree holds later is
 weighed against what the agent shares (`AgentFold.MovedAsync`), never against git status alone, which forgets a path
 the main tree commits or puts back as its HEAD holds it: a path the agent was handed or folded is stale once the main
 tree's copy is not the one its seed records, and any other once the main tree's copy - committed since or not - is not
@@ -3871,7 +3896,8 @@ directory where a handed file goes that the hand-over does not delete. What the 
 handed is measured with the rest (`AgentFold.HoldingAsync`) - the file whole, its digest and whether it could be run -
 and the hand-over writes over or removes only that (`AgentFold.HandAsync`, asked before each path): a file the agent's
 session wrote since - or made runnable, where the platform keeps such a bit - stops it there, exit 21, naming
-it, with what it handed recorded, for a run again to weigh anew - seed-agent's forced hand-over included; create-agent's,
+it, with what it handed recorded, for a run again to weigh anew - by the plain seed-agent, `--force` named only where what was
+handed could not be recorded, since it would write over the very file that stopped it - seed-agent's forced hand-over included; create-agent's,
 into a worktree just made, asks nothing. A place the harness cannot look into stops a hand-over, or a refresh's merge,
 the same way: `AgentFold.HandAsync` and `AgentFold.MergeRefreshAsync` hand back what stopped them beside how many they
 did, the seed records those, and the command ends 13 naming the place beside how far it went (`KnownCauses.PartWay`) -
@@ -4019,7 +4045,13 @@ record - is refused so, costing a refusal, never a file. The main checkout keeps
 (`refs/harness/worktree-moving/<orchestrator>/<agent>`, exit 16 and nothing changed where it cannot) and the record
 names where the move goes (`Moving`) before anything is written; then each
 path the move takes is asked to hold what was measured there (`RebasePlan.Held`, `AgentFold.RequireTakenAsync`), so a
-file the agent's session wrote since stops the move, exit 21, before git writes anything, never written over; then the new
+file the agent's session wrote since stops the move, exit 21, before git writes anything, never written over; so does anything
+put since where what comes in needs room - in a directory a file of the new base replaces, which git removes whole - asked then
+and again before what is written last (`RebasePlan.Room`, `AgentFold.RequireRoom`). From there the paths are git's to write, and
+git is asked for all of them at once and looks at none before it writes over it: a file the agent's session saves after its path
+was asked and before git reaches it is written over with no word. No git command closes that - one that refuses over a changed
+file asks every path first and writes them after, as this does - so nothing else guards it, and an agent is best not at work
+while its base moves; then the new
 base's paths are written, HEAD and the index move (`git reset --mixed`), then the record and the worktree's base ref
 name the new base, and the move's keepalive goes: a move that stopped part way, exit 21, is finished where it was going by running rebase-agent
 again - the command its last words name, with every `--merge` and `--settled` the move was given, a merge it wrote
@@ -4112,7 +4144,7 @@ and otherwise as its file system does (`PathCase.Spelled`) - never as the other.
 that file otherwise, each tree holding it, and the main tree finds a name in any case too, a fold cannot
 write the rename - the main tree's git would go on naming the file as before - so it is refused by name, saying to run
 `git mv -f` there, forced since git finds the new name taken where the repository does not say it ignores case; once
-that is run, the old name is already in, absent from both. Every path the agent shares nothing for is weighed against
+that is run, the file is weighed once, under its new name, and recorded under both. Every path the agent shares nothing for is weighed against
 the base's entry found as git spells it, as `Came` finds it, so a file renamed in case alone is weighed against the
 base's under its old name: an edit made with the rename merges with the main tree's, and a removal of the file in the
 main tree refuses it, never undone. A path this process
@@ -4145,7 +4177,10 @@ that worked in the tree as it leaves, still inside, so the sync reads the tree b
 never while a leg waits for its slot, so a least-priority wait in the queue never becomes the run's: each
 side waits the other out, for a long leg holds the folds back for as long as it runs, so nothing the engine weighed
 is changed under it before it writes, and the step's output says how long it waited and for what
-(`MainTreeWriteLock.WaitedFor`). The command's or the step's own stop ends the engine's wait, nothing weighed or
+(`MainTreeWriteLock.WaitedFor`), a line saying it as the wait begins and every so often while it lasts, naming what holds
+the tree by its kind, which is all the lock knows. A side-task's edit of a file another program holds waits for that
+program under the lock, as the registries' writers do, and so holds every fold back until the file is let go or the side
+task is stopped. The command's or the step's own stop ends the engine's wait, nothing weighed or
 written - every wait of the engine's, a copy's making and taking away among them, taken through one owner
 (`MainTreeWriteLock.TakeAsync`), which ends with that stop; once held, the work is never interrupted. A fold, and a
 deletion that folds, called by a step of a run, record in the run's ledger of its folds, under that hold and before they
@@ -5328,16 +5363,23 @@ hold the two equal at every pass (`StandingBeside`). As a triage ends, its answe
 spelling, whichever id it was told by, so a chain of names is one of triages; one that would fix, ask about, list or put off an
 issue another triage holds repeats that one, and where a triage alone had listed it or put it off, a `fix` that is not urgent has
 that one fixed (`answered`), for only a person's decision outranks a fix. One that would ask a person asks all the same where a
-triage alone had listed the issue or put it off, for nobody was asked of it; the listed one then repeats the one that asks
+triage alone had listed the issue or put it off, for nobody was asked of it (an urgent one asks nobody, and has it fixed at once); the listed one then repeats the one that asks
 (`FollowWhatIsAsked`), told by the id it had still, and says what it was (`was`). A repeat or a join keeps its answer, and nothing is
 kept with it of what else its title stands under: that is settled from the relation whenever a holder of the issue turns, those
 issues alone (`SettleWhatStands`), each by the same table: one a person is asked of has its question withdrawn for what stands
-before it (`FollowWhatStands`), and one decided on is fixed after all where a repeat or a join of the issue is urgent. Titles a
+before it (`FollowWhatStands`), and one decided on is fixed after all where a repeat or a join of the issue is urgent. What a person
+had decided is kept with the triage they decided of, and with each repeat of it that is not urgent (`decidedFor`), once nothing of the
+issues of the step that met it is left to settle and the step is not to run again (`KeepWhatTheyGoOnFor`), whether the step goes on
+then or had gone on before: it is not run again for a fix made of the issue after all, and a repeat is triaged no more where
+that fix is given up. It is kept then and not as the fix is made, for a decision may be overruled before the step went on for it - in
+the moment it comes to stand for the issue, by the very triage that finds the two to be one, or while the step waits for another
+issue: the step waits for the fix. That reads what the records say alone, so each session keeps the same. Titles a
 triage said to be one issue stay one there (`AreOne`): what holds either holds both, and where an output names another triage
 since, the one its answer named is kept beside it (`saidToBe`), so a session that takes the run up knows them as one too. A
 `duplicates` beside a course that cannot say it - a join, one not proved - is refused. A fix done before the issue was met holds nothing for it, by the run's own order (`FixedBeforeItWasMet`), and
 a join that waits on the triage asking holds nothing for that one. A repeat whose own triage had answered that its issue be fixed or asked
-about is held against every way what it repeats can end (`ProvedItself`): one that settles nothing of it gives it a triage of its
+about is held against every way what it repeats can end (`ProvedItself`), by the one rule that says what an answer is made to name
+too (`Settles`), so no triage names what has it triaged again: one that settles nothing of it gives it a triage of its
 own again. A repeat is triaged on its own (`OwesATriageOfItsOwn`) where
 the fix it ends at was done before it was met, or where it is urgent and what it repeats could not be proved. A repeat of an id
 nothing of the run is told by is refused, and so is one that names none. Runs drawn from a seed hold all of it to rules that share
@@ -5360,8 +5402,12 @@ follows what the person decided, marked `[worked around before yours was met]` t
 triage answered `fix` for the same title at the same place too - turns it to its solution once the visit at work on it is over,
 its output naming the workaround's last visit (`workaroundVisit`), so no reader of the fix's visits (`RecoveriesOf`) nor its
 bound counts those; what it left filed goes to that fix by its id (`source.filedAs`), which closes it. A repeat of an issue
-no triage of the run holds, ignored in an earlier run for one, holds the issue for the run (`RepeatsNothingHeld`), so the chain of a later repeat ends at it. A join that was given a triage of its own
-stays given up (`GivenUp`), whatever becomes later of the issue it joined. What a person is told of an issue that blocks is one
+no triage of the run holds, ignored in an earlier run for one, holds the issue for the run (`RepeatsNothingHeld`), so the chain of a later repeat ends at it. An urgent join of an issue
+a workaround was built of, which came too late for the visit it joined, is given no fix of its own: it follows the workaround's triage, whose
+solution is built for it (`FixLeave.Asked`), and none is built for it while that visit is still at work (`MayBeOwedItsOwn`). A join that was given a triage of its own
+stays given up (`GivenUp`), whatever becomes later of the issue it joined; and one given a fix of its own that waits says so in its record
+(`fixedAlone`) till that fix has a visit, so a session that takes the run up gives it that fix, and never has it go with one the issue it
+joined came to since. What a person is told of an issue that blocks is one
 type's to say (`FlowBlocker`), read from the triage's typed `blocks`, never its prose - the step and the reason of the triage
 that says so, the solution and the days of the one whose fix settles it (`BlockerOf`): the question, the record of the fix as
 it begins, `{run.preExisting}`, the status, the report and each `--json` (`blocking`), only while the issue may still be fixed and the run has not gone past the step it
@@ -5381,7 +5427,7 @@ The top level's `commit`, `push` and `pull-request` steps after the one that tak
 A triage's tree is the commit its step names, so it claims no read of the main tree (`FlowClaims.Of`), and a fold goes on beside it.
 
 An issue a triage sends to fix is the recovery's at once, its visit beside any other at work (`FlowCoordinator.FixOf`):
-only one that a step of a visit reported waits, for that visit to end - the recovery never calls itself (V50) - and one
+only one that a step of a visit reported and that stops no step of a visit at work waits, for that visit to end - the recovery never calls itself (V50) - and one
 a visit at work fixes already, for another step it stopped, waits for that visit, and so does one whose own visit would
 fix beside its issue another that a visit at work fixes already - one a triage of which joined it or repeats it - so one
 defect has one fix at a time, whichever of the two was asked for first, and
@@ -5427,8 +5473,66 @@ triages joined or repeat, each one's visit at work, where it was first done and 
 one of those turns (`FlowCoordinator.NamedFixesOf`) - never every triage of the issue, nor every fix they ever led to. A step
 two issues stop runs again once (`RunTheReporterAgain`): after every issue that stops it is settled - no triage of one
 still to answer, no fix of one waiting or at work - where a visit fixed one, sent back by the visit that ended last;
-never while a fix of another still works, and never twice. One a redirect the run owes is to reset is sent back all
-the same: the rerun names the step it sends back (`FlowCoordinator.PendingRedirect.SentBack`, written in `flow.json`
+never while a fix of another still works, and never twice - nor for a fix done while its group was over, where a plan update puts
+that group in progress again later (`WasPastAs`), in the session that made it or one that takes the run up. Whether a step is
+owed its rerun has one owner (`RerunOwedFor`), which what keeps a person's decision with a step that goes on asks too. Till then, done though it ended, it is not over
+(`FlowInstance.StoppedByAnIssue`): what depends on it waits, and the group, the work item or the loop's round it is of does
+not end - so nothing half made is folded in or committed, and no agent it works in is closed - and its record says the first
+issue it waits for and how many more there are (`waitsOn`, `WaitForItsIssues`), which the status, `--follow` and a look at the
+run's state tell; the status names every one where it says what blocks the run. It is over at
+once where the last of them is settled without a fix: listed, not proved, ignored, planned, or given up. A failure that
+ended the run settles nothing: the next session takes it up, and what waits for it waits on (`FlowInstance.FailureUndecided`).
+What its ending owes waits too: the handlers its success raises, and, where it is a handler itself, its `then` and the ending it
+answers. Its done record says what it owes, and once no issue stops it the run goes on past it (`GoOnPastTheSettled`): its
+handlers raised, that ending settled - by the visit that runs again, where one does. It stays stopped, by
+that one mark, till what became of the issues is settled, for one only listed may be fixed after all for another that names it
+(`SettlesFirst`): a pause or a stop, which settles nothing, leaves it stopped for the session that takes the run up, and no handler of
+it is raised, no ending settled and no group ended meanwhile. A step sent back for a fix waits for the same, so it runs once, after
+the fixes of all its issues. Whether a step may still run again has one
+owner, for one the schedule draws and for a handler alike (`RunsAgainAs`): not one another redirect left, one whose group failed
+or is over, one of a work item an update ended, nor a handler whose ending waits for it no more. A handler is sent back by a
+redirect that resets nothing: its agent takes the main tree in, and it is raised again for the ending it answers
+(`RaiseAgain`), which waits for that from the redirect's own record on, whatever session makes it (`EndedForItsEnding`), as does what depends on
+the handler (`Means`). The
+two are one visit of the `maxVisits` it is allowed (`FlowInstance.WentOnAnew`). One let go because its group failed is over
+with nothing made of its half-done work (`LetItsEndingGo`): no handler of it is raised, and the ending it answers is not settled
+by it, so its `then` goes nowhere; the session that takes that group up where it stood owes both again (`OweItsEndingAgain`).
+Never so waits a step of the scope a plan update is being planned in, till that plan stands, for its fix would wait for it; nor
+one of a visit of the recovery that is over. A visit of the recovery at work waits as any group does: it stays open while an
+issue stops a step in it, that issue's fix made beside it, and the step then goes on in its agent - so nothing of
+the stopped work is folded in, committed or pushed before, and the visit's issue is not told as fixed. An issue one step of it met
+beside its way is fixed beside it too once a stopped step waits for that fix, having met it since. Two such fixes may wait for each other, round, the one's issue stopping a
+step of the other's visit. Nothing lets a circle go, so it is looked for only where nothing runs at all (`FlowCoordinator.Circles.cs`,
+`CutTheCircles`): one walk over the visits a stopped step keeps open and what each waits for - a visit at work on that issue,
+or the one its fix is to wait for - and in each circle the step whose wait closes it fails, 13, naming both, its own `onFailure`
+deciding, so a person is asked where that is `pause`. The write that says it failed names that issue's triage too (`waitsCut`),
+so wherever the process ends a person is asked once: that report stops the step no more, its next attempt goes on without the
+fix, and where it meets the issue again a new triage takes it. Told to run again while something else that stopped it is still open, or
+fixed since, it stands stopped by that as before (`WaitsForWhatElseStoppedIt`) and runs again once the last is settled, for what was
+fixed - or, where nothing was, as a plain retry. The agent such a step works in, or
+that its work item was given, is paused (`FlowCoordinator.Seats.cs`, `JudgeTheSeats`) once nothing in it runs or is ready to:
+it keeps its worktree and its conversation, and gives back its seat of `maxOpenAgents` - the run's pool, or a use's own - so
+more worktrees than that limit are a run's ordinary state, and what counts against it is every open agent that is not paused.
+Whoever makes an agent of that orchestrator by hand is held to the same count, and the listing says it (`FlowStatus.CountsBeside`):
+neither a paused agent nor one of a use that counts its own, which its create-agent step's record says (`ownPool`), is in it.
+So is the agent of a visit of the recovery that is over, its fix given up: nobody works in it, and it stays to be looked at.
+Its create-agent step's record says what it waits for (`waitsOn`, `FlowInstance.PausedFor`), which a session that takes the
+run up reads; no count is kept. A step that is to run in a paused agent takes a seat first (`SeatFor`), and free seats are
+given at each admission walk (`GiveSeats`): to the fix a stopped step waits for, then to the paused agents in the order they
+were paused, then to what else makes an agent. A paused agent waits for a seat only while others work: where nothing at all
+runs and one of the first two waits, the idle agent made last gives its own up (`LetASeatGo`), its record saying why, so no
+run stands still over the seats. Where neither waits, the limit holds as it is. Each pool's line is kept in that order as a
+step joins or leaves it, parted by what may hold its steps whole (`LinePart`), and its seated agents by when each was made: a
+walk looks at the first in line for each seat it gives, never at those that wait on. Whether a step waits for a fix is a
+count kept as each issue is judged (`CountWhoWaits`), so what makes the fix's agent is asked again as the first step comes to
+wait and as the last no longer does; and the idle agents of a work item or a group no stopped step works in (`_idleIn`) are
+paused as a first step is stopped there, their records naming that item or group, and judged no more as that step goes on
+and another is stopped: only a step that is to run in one, or a seat it takes, turns it. A step sent back that made a read-only agent
+of its own goes on in the agent of the very visit that was stopped (`FlowCoordinator.SentBackIn`: the last before it that
+began, in the same scope, or, for a handler, for the same ending): the visit is given it as it is made (`GoOnInItsAgent`), so
+it claims that agent's tree before it starts, and from the redirect until that visit is over nothing deletes the agent
+(`ReadOnlyAgentsOver`, `GoesOnInItsNextVisit`), nor that of a step the one sent back resumes (`KeeperOf`). One a redirect the run owes is to reset is sent back all
+the same: the rerun names the step it sends back (`FlowCoordinator.PendingRedirect.SentBack`, written in `steps.jsonl`
 as `sentBack`) and resets nothing where an earlier redirect has left that step by the rerun's turn - it runs again by
 that one (`FlowCoordinator.ApplyRedirect`) - so a redirect given up by `no`, or dropped with the handler that decided
 it, never leaves the step unsent. `{run.preExisting}` says each issue in the place it was taken,
@@ -8325,7 +8429,8 @@ copy over its own (`HiddenGround.Refusing`), whatever the variable - git and gh
 read a relative `XDG_CONFIG_HOME`, and gh a relative `APPDATA`, so, the XDG Base Directory Specification's word to
 ignore one notwithstanding, and a drive's letter and colon alone with a name joined after it is one too, for on Windows
 `PlatformPaths.Joined` adds no separator after it, as Go's `filepath.Join` and Python's `ntpath.join` - gh's and
-Google Cloud's CLI's - do (`C:gcloud`, the folder in whatever directory is current on that drive) - and only a variable that names none falls back, one of `UserCredentials.FallingBack`'s,
+Google Cloud's CLI's - do (`C:gcloud`, the folder in whatever directory is current on that drive) - and one of `UserCredentials.FallingBack`'s falls back to a place in the home where it names none, that place hidden
+whatever it names - as every other variable's is by a declared place under `~/`, for a login of before the variable is there still -
 each with why, its spelling in the declared list (`$NAME`, `%NAME%` for Windows' own) made from the variable and its
 place in the home held as names: `XDG_CONFIG_HOME` to `~/.config`, `APPDATA` to `~/AppData/Roaming`; a value beginning `~/` is read in the
 home, by the one reading of the home's shorthand a configured place under `~/` is read by, only for a variable whose
@@ -9763,7 +9868,12 @@ in its place starts beside a runner still writing; else it is given back. A stop
 waited for keeps no handoff of them, and each step's own record says it stopped, so the resume takes it up as one a stop
 ended, never as one a crash cut off.
 The coordinator deletes the read-only agent once no step can go on with its work (`FlowCoordinator.ReadOnlyAgentsOver`,
-over the declarations that resume its maker and the instances drawn of them, each agent once - `FlowRunKept.AgentDeleted`, the session's one holder of the agents it deleted, which a plan update's raise asks (`FlowRunKept.IsDeleted`) to plan in a fresh agent where the one its planning goes on with is gone - through
+over the declarations that resume its maker and the instances drawn of them - one that passed can still run again while a
+handler's `then` may send the run back over it, until the ending that handler answers has come and is settled
+(`FlowCoordinator.MayBeSentBack`) - looking only at the agents that may have become over since it looked last: an agent whose own
+visits are over is kept under the one thing that keeps it (`FlowCoordinator.KeeperOf`), and is asked of again only once that
+turned (`FlowCoordinator.KeepsNoMore`), so a look costs what turned and never every step that made an agent; what turned says
+when an agent is looked at, and the look decides anew whether it is over - each agent once - `FlowRunKept.AgentDeleted`, the session's one holder of the agents it deleted, which a plan update's raise asks (`FlowRunKept.IsDeleted`) to plan in a fresh agent where the one its planning goes on with is gone - through
 the `deleteAgent` the service wires to `IAgentService.DeleteAsync` - `FlowService.DeleteReadingAgentAsync` - which
 removes its tree and folds nothing, writes a refusal and a throw alike in the agent's log - a failure whose line the
 log will not take warned, naming the failure and the log, and a place the log's write met raised in those words, the
@@ -10792,7 +10902,8 @@ starts once the first has ended - two visits of one that goes on with its own, w
 made, claiming that agent by the declaration before either is given it (`FlowCoordinator.ClaimedAgentOf`); within the
 recovery, by the declaration and the thing its visit puts right (`FlowInstance.RecoveryThread`, `RecoveryThreadOf`), so visits
 for different issues each make an agent of their own and diagnose side by side, each within the run's limits - and no
-step's start discards another's scratch under it. A reading step that begins work of its own is given its agent as it
+step's start discards another's scratch under it. A reading step that begins work of its own - save one the recovery sent
+back, given its agent as it is made (`FlowCoordinator.GoOnInItsAgent`) - is given its agent as it
 starts, and holds write on that agent's tree from then (`FlowCoordinator.ClaimsOf`, read again once `Start` names it),
 so what its attempt keeps held past its end names the tree too. A step that waits on a question holds nothing, so the
 second may start while the first waits - and the first's going on brings the tree there again; an advice of the run's
@@ -11003,7 +11114,9 @@ such a walk costs the depth of the planning, and every redirect owed, which thos
 the hold ends, at every round. What the hold covers, and its word, which spells the visit held for, are made once as the run
 is held for it (`FlowCoordinator.HoldFor`), never at each look; and an update whose planning waits for a visit to turn is not
 read at all while it waits (`FlowCoordinator.SettleUpdates`), nor at a round no failure ended the run for good
-(`FlowCoordinator.GiveUpWhatNothingPlans`). A redirect owed outside the held scope is passed over once, taken out of turn until the
+(`FlowCoordinator.GiveUpWhatNothingPlans`). A redirect owed that resets anything outside the held scope is passed over once, whoever decided
+it - a visit of the recovery that sends a step of the planning back stands outside that scope, and is made under the hold, for the
+plan waits for it, as is what has that step's agent take the main tree in before it runs again (`FlowWaitHold.CoversStep`) -, taken out of turn until the
 run is held otherwise, for nothing else changes whether the hold covers it - told through the schedule's door for the
 hold (`FlowCoordinator.OwedRedirects.PassOver`, `OwedRedirects.HoldTurned`) - and put back then at its place in the order
 the redirects were decided, so each round looks only at those in turn (`FlowCoordinator.RedirectToMake`), never again at
@@ -11233,6 +11346,8 @@ carrier's record back under the add step's name holds the place drawn and runs n
 (`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
 carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`),
 the steps the same drawing made beside a carrier the stop caught before it started taken back with it, under the same ids.
+A step raised for an issue or for a plan that a stop caught before it started is put back as it was raised, for the schedule
+draws none (`FlowCoordinator.RedrawWhatTheStopLeft`).
 An instance's kind is that of the last piece it was given (`FlowCoordinator.CarryPiece`, which the placing of a piece
 and a resume reading the instance's record back both set it through, the resume from the update's entry): an item that
 waits given a piece of another kind - one an `added` piece names is `added` - has a place drawn for its old kind, none
@@ -11562,7 +11677,7 @@ step's own directory - the tool's state, which no work writes - with `GIT_CEILIN
 repository, never the main checkout's, whose git directory a side-task's work may write - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
 started (`WorkflowNamedFiles.ReadText`, the one rule the definition's check holds a named file to) and the runner wrote
 to the step's directory; `FlowReports.LeftForAPerson` names each older issue whose fix was given up and that no fix of it
-mended since (`FlowGivenUp`: its title, place, solution and estimate, and who gave it up), each pull request the run opened or found, and each path
+mended since (`FlowGivenUp`, which reads the engine's own word of it, kept in the record of the triage that met the issue last, `leavesItsIssue`, `SayWhatIsLeft`: its title, place, solution and estimate, and who gave it up), each pull request the run opened or found, and each path
 its folds changed that git ignores, as its commits answered them. Every command a
 publishing step runs is one of `PublisherCommands.All`, over `IGitClient.RunWithinAsync` and `GhProcess` - the commit
 and the push over `IGitClient.RunWithHooksAsync`, the repository's hooks run inside the isolation their step asked -
@@ -12181,7 +12296,7 @@ unwritten - a step's own record, the run's questions, its plan updates, its affe
 session's last record (`FlowRunRecords.Keep`, `FlowCoordinator.RecordTheSessionsEnd`) - keeping the index's order and adopting what only a step's
 directory holds at the end, in the order the run makes such instances - a step's visits, a loop's iterations and a list's
 items by their number (`FlowInstanceTree.PlaceOf`), never as their directories' names sort - each after the one it stands in
-where that one is adopted too - each record kept, taken out of the
+where that one is adopted too, and never one the log says the run took back (`FlowWaitsStanding.HasTakenBack`) - each record kept, taken out of the
 order it was found in and walked in one counted step (`FlowResume.OrderedRecords`), so the reading is linear in the run's
 records whatever order the index takes them in. The graph is rebuilt in that order, never sorted again - `build+10` after
 `build+2`, `rounds#10` after `rounds#2`, a loop's later visit (`rounds+2`) and its items as their own,
@@ -12239,7 +12354,21 @@ stop, a claim every system of a machine takes, what an attempt before left besid
 same removal (`FileHolds.RemoveRecord`, over `FileHolds.Delete`, which a log's removal takes too), and an owner is read so
 where a change is made from it under a lock that is none of the store's (`OrchestrationStore.ReadOwnerToChange`): such a
 record goes as its work ends, and a scanner's look at it that moment is no failure of that work. A stop that ends that wait
-leaves the file's own failure (`FileHolds.OrAtOnce`), said beside what the work came to. Every read of a record the store makes inside one of its sections - the run's
+leaves the file's own failure (`FileHolds.OrAtOnce`), said beside what the work came to. A file put whole over another waits
+in one place too (`PhysicalFileSystem.ReplaceWithAsync`): for as long as another program holds either, and for as long as
+Windows denies the rename though this user lacks no right to it - the file there is being deleted, or what held it was gone
+before the look; where a right is missing - a read-only file, a file or a folder this user may not change - it is raised at
+once, in Windows' words (`WindowsHolds.RightMissing`; a file being deleted, which refuses every open as a right denied would, told apart by Windows' own status).
+A whole write into a held directory - an agent's file tools, a fold's merge, a sync's files on this machine, a build's
+own records - waits by the same rule (`HeldDirectory.Write`, over `PhysicalFileSystem.WaitsOn`); a caller with no stop
+to give has its wait ended by the work's, and is then told what the file met. A write decided on what was read of the
+file - an agent's edit, a fold's write, a hand-over, a checked copy - is handed that as its baseline by whoever read
+it (`HeldBaseline`), never taken once the write had to wait: after each refusal the file is asked again - how it stands
+taken before and after its bytes are read, so one written meanwhile is asked once more - and one that is that no longer, changed or gone, is left as it stands (`HeldChangedException`), which an agent's edit answers as a
+file changed since it was viewed. It asks of the place the directory it holds stands at now, so one removed since -
+which denies every rename into it while the write holds it - is never waited for. A mirror's own files are written
+without a wait, under the lock every git that reads the mirror waits for.
+Every read of a record the store makes inside one of its sections - the run's
 own, where a change is decided from what is read - goes through one door that waits so (`OrchestrationStore.Door`), as a
 record (`OrchestrationStore.Seen`) or as what the store reads by its look at one file - a graph's record, its journal, a
 fold's writes (`OrchestrationStore.ReadOf`): a person's inbox, an agent's record, the run's facts, `stop.json` and the run's
@@ -12334,8 +12463,8 @@ to and its readers every entry. A record of schema 1 is read for what it says fi
 turned as read, so no line ever holds a unit of it as a name or a filter.
 
 A run's state is two files. `flow.json` holds its facts (`FlowState`, schema 2) - its status, its definition's digest,
-what it spent, the requests handed on to it, what it owes - few however long the run is, and written whole at
-each change. Its inputs and its steps are a log of their changes, `steps.jsonl` (`FlowStepsLog`), which the facts name with
+what it spent, the requests handed on to it - few however long the run is, and written whole at
+each change. Its inputs, its steps and the redirects it owes are a log of their changes, `steps.jsonl` (`FlowStepsLog`), which the facts name with
 how many of its bytes are the run's (`log`, `FlowStepsAt`): its head names the run and the log's form, its first change
 gives the inputs and the steps the run begins with, and each line after it is one change (`FlowStepsLine`) - the ids of the
 steps it takes back (`drop`), then each step it makes or changes, whole (`put`), with where each value those are the first to
@@ -12353,8 +12482,16 @@ written for it (`FlowRunRecords.HeldAlone`): a step's record, whose runs grow wi
 `steps.jsonl` and in `step.json`, only where the step itself changes, so a step held and let go n times writes bytes linear
 in n. Every reader folds a hold onto the record it follows by its one owner (`FlowStepHold.Over`, through
 `FlowStepsHeld.After`) - the run's state, `list-orchestrator` and the report alike - and a line whose hold follows no record
-of the step running that attempt and counting the hold before it is refused by its number. A change that changes no step
-writes no line. So what one change of a run writes of its steps is what changed of them, however many the run has.
+of the step running that attempt and counting the hold before it is refused by its number. What turned of the redirects the run
+owes stands in the line of the change that turned it (`redirects`, `FlowRedirectsTurn`): those settled, by number, each decided, whole
+(`FlowRedirectRecord`, `n` its number, going on from the greatest owed), and what each asks now that asked another question
+before. So a redirect and what its deciding changed of the steps are the run's together or not at all, and one costs what it
+resets, never the others owed. What it resets is named as it is decided and never again: each step by the id of its first
+visit, drawn or not, with that id's link in a run of keys (`links`), so a visit another redirect makes meanwhile changes
+nothing of it, and a reader takes the name for the step, whichever visit it is (`FlowComing`, `FlowCoordinator`'s replay). The
+state of schema 1 held them whole beside its steps (`redirects`), each named by the visit that stood then, and is read so
+still. A log of another form - a run an earlier build of this release began - is refused, 13, saying both forms. A change that
+changes no step and turns no redirect writes no line. So what one change of a run writes of its steps is what changed of them, however many the run has.
 
 What holds a whole class of steps is said once for every step it holds, never in each step's record (`FlowWaitsStanding`,
 `Orchestration\Flow\FlowWaitsStanding.cs`), each turn of it made by one factory per kind, which sets its kind once
@@ -12532,7 +12669,7 @@ back, so an ending's record that passes every handler by still holds it owed unt
 (`FlowCoordinator.HandleFailureNow`) - an ending whose handlers its record holds `owed`, save one whose question is open (a handler
 at its bound), which its answer makes, issues a step's record
 holds owed their triage (`issuesOwed`), an issue a triage answered fix for whose recovery was never
-raised, and every redirect in `flow.json`'s `redirects`, each in its turn (a rerun of the recovery read back with
+raised, and every redirect the lines of `steps.jsonl` leave owed (`redirects`), each in its turn (a rerun of the recovery read back with
 the step it sends back, `sentBack`, which it resets nothing for where an earlier redirect has left that step by its
 turn; one a release up to 0.7.2 wrote names none, and is made as it was decided) - a pause and a hard stop
 alike leave a redirect owed, never making it, for the resume makes it once what they stopped stands
@@ -12553,7 +12690,7 @@ hold of the work items not begun, kept with each item a hold meets and asked aga
 turned met or meets - and asked again, and said again, only as that cause turns (a redirect decided asks again, in each
 scope it keeps from starting, the steps of the names it keeps there, or every step of a scope it keeps whole - never every
 step of a scope it keeps a few names of, so each redirect costs what it touches however many steps wait beside them:
-`FlowCoordinator.OwedRedirects`, `FlowHolds.Again`, each step filed under the name a redirect asks of it, `FlowCoordinator.WiredBy`),
+`FlowCoordinator.OwedRedirects`, which finds the one that keeps a step by the step's name, `FlowHolds.Again`, each step filed under the name a redirect asks of it, `FlowCoordinator.WiredBy`),
 `FlowHolds`, told by the schedule as it is of what turned, keeping what each scope's and loop's turn was last read only of
 groups the run opened - never of a place-holder a stop drew NotRun, the one kind of instance a session takes back, so
 nothing of it is let go of there (`FlowCoordinator.RedrawWhatTheStopLeft`); a step nothing holds is ready, filed under what could hold it
@@ -13789,11 +13926,12 @@ implementation whose code another reads - an HTML page's scripts and styles, a V
 that reader's limits among its own (`JsHelp.Unseen`, `TypeScriptExtractor.TypesUnseen`, `CssExtractor.SheetUnseen`,
 `CSharpExtractor.CodeUnseen`). Beside the calls, every
 reader of C#, JavaScript, TypeScript, PHP, Dart, C, C++ and Python gives each member a member reads or writes without calling
-it - a field, a property, a constant, an enum member, any name a `nameof` names, a `case`'s constant (Dart's pattern
+it - a field, a property, a constant, an enum member, a `case`'s constant (Dart's pattern
 constants among them), the first name of a receiver's chain - a member's or, in JavaScript and TypeScript, an
 element's - where the reader takes it for a value (JavaScript and TypeScript by what the file says of the name: a
 variable, a function, an import's binding but a namespace's and a type-only one's, whatever its case), a conditional's
-branches - as a `uses` reference, qualified as its receiver is where the file says - a chain of
+branches - as a `uses` reference (a name a C# `nameof` names, bound by its compiler, is a `spells` one, which runs nothing: an answer shows it and no test
+is chosen by it), qualified as its receiver is where the file says - a chain of
 any length written as links, each name's use qualified by a link to the use of the name before it
 (`ExtractQualifier.Link`, its names spelt back by `FileExtract.Written`) - a chain of C++ scopes too, each scope written
 between two `::` a use of its own, a template's name before its arguments among them, and what follows a `::` qualified
@@ -15180,13 +15318,14 @@ extension is reached. Extracts keep names, not targets, so a name a changed file
 binds callers in files that did not change. Each finding keeps every key it read - a chain's
 links' keys kept once and read through whole
 (`KeptReads`), a name's declarations, an id's parts,
-a qualified name's containers, a name's run's end, a scope's parent, a type's bases, a file's imports and open scopes,
+a qualified name's containers, which ids those have, a name's run's end, a scope's parent, a type's bases, a file's imports, its open scopes and the closed ones at its top,
 a language's global imports, the address roots, the path mappings, the import maps and the packages' own names of a directory's files, a path, a file name - each read through the one accessor of its index,
-which says the key (`Named`, `ScopeNamed`, `ContainersOf`, `ParentOf`, `PartsOf`, `BasesOf`, `ImportsOf`, `IsFile` and
+which says the key (`Named`, `ScopeNamed`, `ContainersOf`, `IdsNamed`, `ParentOf`, `TopsOf`, `PartsOf`, `BasesOf`, `ImportsOf`, `IsFile` and
 the rest); `CodeGraphLinker.Relink` takes the link it is made from (`CodeGraphLinked.Memory`, held in memory alone)
 and finds again only the references of the files not given as the very object that link was given, and those whose
 finding read a key whose part - what each changed file holds of it - is not what it was, the bases each round found moved
-among them; every other reference keeps its finding, and `References` counts what was found. Those are found by what
+among them. The ids of a qualified name (`Read.QualifiedIds`), which are all an import of a scope reads of what it names, are altered by the whole tree's alone: where an id comes to
+stand under the name or the last file that gave it is gone, never by one file more or fewer of a namespace, whose every importer would be found again for it. Every other reference keeps its finding, and `References` counts what was found. Those are found by what
 they read, never by a walk of every reference: the memory keeps the findings by what they read, backwards
 (`LinkMemory.Reads`, `ReadIndex`) - each key with the parts of reads that read it directly, each part with those that
 read it through, each finding's own with its reference - so the references whose finding read what a change altered
@@ -15377,14 +15516,18 @@ read again.
 
 A sync holds no such link from one call to the next: a change is linked from the lookups on disk, which keep beside the answer what a link is made
 again from (`ILinkKept`, `LinkKeptEntries`, `LinkKeptFile`): the files that hold a part of each key a finding reads, the files whose findings and passes
-read each, the parts of reads many are made through with what each reads, and how often what is given more than once is - each key by the hash of what it is
+read each, those whose part of the files' join does apart from them, the parts of reads many are made through with what each reads, and how often what is given more than once is - each key by the hash of what it is
 (`LinkKeyHash`), so two keys of one hash are read as one, which makes a change reach too much and never too little. `LinkPatcher` makes two links of a part of the tree
 (`CodeGraphLinker.LinkOfPart`), as it was and as it is: a tree with a file taken out is a change of it as `Relink` knows one, so what reads no key that file
 holds is found as in the whole. The part begins as the files that changed, and is linked until it holds every file that holds a key something found in
 it read, has found the bases of every type whose bases it went through and theirs, and has found every file that read a key the change altered or that what moved
 alters in turn. Each link of it is made from the one before by the files come to stand, or to be found, since, as `Relink` makes a tree's, and what is to stand
 next is told by what it has that the one before had not (`LinkGrowth`): a file is found once, a reference is found again only where a file come holds
-a key it read, and the last link of each tree alone is held - so the work and the memory are of what the change reaches, however many links it is carried over. A file that holds only a key that was read stands with the nodes that hold it alone (`CodeGraphLinker.Cut`, held to give every key read what
+a key it read, and the last link of each tree alone is held - so the work and the memory are of what the change reaches, however many links it is carried over. A file whose joins alone read a key the change
+altered, as those of a test that reads every file below a directory do when one comes there, goes or, a document, changes, has its part of the files' join made again and none of its references found - but where it binds what it
+reads to a type its reference names. What its joins read is kept in a table of their own, so what they read no more never takes a reference's key of the same hash with it. What the passes of a node read is kept as read by the first file that declares it - the first whose code reads a document, for what the keys' join
+of a node reads -, so where a change makes another file the first, that one is found too; and which passes of a node are made
+is told by every file that declares it, so those that give it a base are found with the one, and the others stand with what they say of it. A file that holds only a key that was read stands with the nodes that hold it alone (`CodeGraphLinker.Cut`, held to give every key read what
 the whole file does), placed again as more of it is asked and whole once its cuts together come to cost what it does, and one a lookup of a path or of the files' join finds by its path alone. What moved of the graph is what the owners of the one link gave
 less what those of the other did, summed as each link is made (`OutputMoved`) and put to the counts the lookups keep (`LinkPatch`). Only where the bases' rounds come back to an earlier
 round does a whole link alone tell; and a change that reaches so much that its links would find more references than a link of the whole tree does is linked whole, which is less work. The proof is `LinkPatcherTests` and `GraphLookupsFileTests`: over trees and changes made at random under seeds, what is patched
@@ -16675,11 +16818,13 @@ is made with, an attribute or an accessor changed is what names it alone (`own`)
 whole, with everything it declares, where what runs for all of it changed (a static constructor of a file no compiler
 binds). A constructor of a file its compiler binds is run by what that compiler binds to it alone - each `new`, each constructor
 that chains to it and, of a record's copy constructor, each `with` -, so it leads past those to its type only as what may
-make one and says no constructor finds it (`constructed`, `CodebaseAffectedPlaces.OfConstructed`): a type argument, a
-`typeof`, a framework that makes a class of tests - never to a `new` of another of its constructors, nor to a type built
+make one and says no constructor finds it (`constructed`, `CodebaseAffectedPlaces.OfConstructed`): a type argument or a
+`typeof` given where its compiler says a value is made (`CSharpMakers`), a framework that makes a class of tests - never to a `new` of another of its constructors, nor to a type built
 on it that chains to another, nor to code that names it only as the type a declaration is of - a parameter's, a return's,
-a field's, a variable's, a cast's, a pattern's - which makes none (`ExtractReference.MakesNone`,
-`CodebaseAffectedIndex.SaysConstructor`, `NamesOnlyAsDeclared`). An override with no mark of its own is what the mark of
+a field's, a variable's, a cast's, a pattern's -, as what a static member is named on, by any other `typeof` or as any other
+type argument - which makes none (`ExtractReference.MakesNone`,
+`CodebaseAffectedIndex.SaysConstructor`, `NamesOnlyAsDeclared`). A static member that answers an interface's is called on the
+type a type parameter is given, so what names its type is its value's half. An override with no mark of its own is what the mark of
 what it overrides says, however many are between, as a test framework reads it.
 
 A file is one by its text, which leads to what imports it, to a file of no code whose own language names it - a style sheet's
@@ -17913,7 +18058,8 @@ file may define a test framework's collection (`CompilerIds`, `CompilerKnown`), 
 What a file's text moves of another's binding is told by what the file shows (`CSharpSurface`, held by its extract as
 `ExtractSurface`): of each declaration another file may name or be bound through, a digest of what a binding reads of it
 - its kind, name, modifiers, types, parameters and their defaults, constraints, attributes, a constant's or an enum's value -
-with the names a value or a base writes, each file's usings and aliases, whether the file holds what every file of its project is
+with what each name there means to its compiler (`CSharpMeaning`: the assembly and the whole name of what it is bound to, never where that is declared) - so a using directive or an alias
+that came or went moves the declarations it gives another meaning and no other -, whether the file holds what every file of its project is
 bound by (a global using, an assembly's attributes, top-level statements), and the builds that compile it; never a body, an
 initializer, a comment or a line. Each sync holds what each file that moved shows to what the extract the tree was last bound with showed (`CodeGraphTree.Before`: the
 manifest's or view's own entries, so a new process tells it as the one that bound it does) (`CSharpReach`):
@@ -17931,12 +18077,16 @@ attribute, in a lambda whose parameters say no type or a query (before a dot on 
 the compiler knows, where its type writes the member's own name, where the compiler looks its name up unwritten, or where it moved between files or builds. What a structure's values
 hold is shown apart (`ExtractSurfaceKinds.Storage`: fields, properties with no code, parameters its code keeps), for by it the structure is `unmanaged` or not and a call given one takes
 another method: where that may have moved - not where it holds, as it did, what is of a class - each file is asked that writes the name of anything written with the structure, at any remove - by an alias of the whole project
-too (`CSharpSurface.GlobalAliases`) -, and each bound to a constructor written with it, which gives a value of it with no word of either. A constructor that moved, or what a type has its makers give (`required`), is asked of the files that name its type or are bound to it. And where the compiler asks what a type holds
+too (`CSharpSurface.GlobalAliases`) -, and each bound to a constructor written with it, which gives a value of it with no word of either. A constructor that moved, or what a type has its makers give (`required`), is asked of the files that name its type or are bound to it; so is a member of the name of one its type's bases require, for a type in which one is hidden is taken
+to require nothing (`Hiding`). A structure that holds one that may hold itself, which the compiler passes over, is looked at again where that ring came or went (`Ringed`), by what the last binding says it held. And where the compiler asks what a type holds
 with no name of what moved written there, by a few questions kept in one table (`CSharpQuestions`: whether a type has a constructor of no arguments, where a type parameter's constraint says `new()`; whether `new(...)` makes one in a function given as a value or a query,
 tried for several types; whether a collection expression, or arguments listed for a `params` parameter that is no array, make a collection of one; whether an interpolated string makes a type that handles one, in such a function), a file one is put in is asked where what answers it moved - of a type a value is had of by a name written with it, at any remove: a `new()` constraint
 is read off each library's metadata too, of what the build may call there (`CSharpLibraryQuestions`), one of a method no other file can call is put by its own file alone, and a member of an extension block is written with what its receiver is. Every file of those projects is asked where that is not told by names:
 a type come to stand otherwise - its bases, its parameters, whether it is a ref struct -, a delegate, an operator or a conversion, a static constructor, an
 attribute's class, what a whole project is bound by, a declaration in `System` or `Microsoft`, a file whose surface is not known, and one a compiler of another SDK compiles, where its binding, made first, shows another thing than it did (`Binding.ToldByBinding`).
+Another SDK is one than the tree's own build runs - a `global.json` nearer the project chose it (`CSharpCompilations.ElsewhereOf`) -, never one than the tool's package is of: a tree is bound, and what its
+names mean read, through its own SDK's compiler. A declaration that only stands in another file now, of the same builds - its file given another name, or written as two -, has the files their last bindings
+say are bound to it asked, and each other part of its type, and none more (`CSharpReach`).
 A project's own generated code is bound again wherever a file it sees shows another thing. The row that holds it is the graph taken up held to the one made whole, byte for byte, after an edit of each of
 these, and after edits made at random under a seed it prints (`CSharpReachTests`). Only those projects are compiled, with the projects they
 reference (`CSharpCompilations.Compile` with `only`): a tree nothing moved in is bound from what the graph held, its build
@@ -18023,9 +18173,42 @@ member, and a type's static constructor from each static member it stores to - o
 writes, or one a call it makes for no value is made on, each write as `CSharpWrites` reads it -, or, where it stores to none,
 from any use of a member of its type, through an edge from the type (`FirstRuns`, `Initializes`); a raise of an event - its delegate invoked where its type holds it,
 at once or through `?.` - is a call of the event (`Raised`), and a handler a `+=` gives it a reference of the member that writes it; a
-type of the repository's handed as a type argument to code outside it - a container's registration - is made there, at
-any depth of what it is given, a type argument of a type argument (`Lazy<Order>`) and an array's items among them
-(`Handed`); a member the compiler makes - whatever syntax the compiler says declares it, which is its type's - is the
+type of the repository's handed to code outside it that makes a value of it - a container's registration - is made there, at
+any depth of what it is given, a type argument of a type argument (`Lazy<Order>`) among them (`Handed`). What makes one is
+told by what the compiler binds (`CSharpMakers`): a type parameter with a `new()` or a `struct` constraint; one, or a
+parameter a `typeof` is given to, that `DynamicallyAccessedMembers` says the constructors of are used; one of a library's
+method that gives a value of it where it was given none, as a deserializer does - it returns one, ends a task with one or hands
+one to a function it is given (`Configure<Order>(o => ...)`), and takes none, nor an `object`, nor code that may be or throw one or
+that only tells whether one is looked for (`ComesOut`); and one of the repository's own that its code hands on to one of these, at
+any remove, or that what answers it does, where that is code its caller's compilation reads - of a member with no code that nothing
+it reads answers, its signature tells it as a library's does. What gives one makes that type alone. A deserializer, a mapper and
+what says it reads types by reflection (`RequiresUnreferencedCode`) fill what they give, so what is in it at any depth is made too
+(`List<Order>`). A type that stands where a `new()` takes its type from it, or that the compiler infers, is told by what the call or
+the `new` is bound to (`MadeWith`). What no declaration says stands in tables by documentation id (`CSharpLibraries`): the
+attributes, interfaces, classes and members that make what they are given (`MakesGiven`: xUnit's and NUnit's fixtures, data classes and
+parts, ASP.NET Core's filters and binders, Newtonsoft.Json's converters, Moq's mocks), .NET's,
+Newtonsoft.Json's and YamlDotNet's deserializers (`FillsGiven`), AutoMapper's and Mapster's mappers, which take an `object` (`Maps`), and the few whose signature is a
+maker's and that give one that stood, or none (`Stands`: a mock's matchers and a call's arguments, a request's features, an
+endpoint's metadata, `Task.FromException`). A list's, a task's or a function's type parameter names what it is given and makes
+none of it, and an array or a `default` runs no constructor: of a structure they give a value, which its members are met by. Known
+to make one and met by nothing: a library's member that gives a sequence of it, and any whose signature gives none (Dapper's
+`Query`, Entity Framework's `Set`, AutoMapper's `ProjectTo`, an Autofac that annotates nothing); a type a deserialized one holds only as the type of a member;
+what is in the type (`List<Order>`) a deserializer is given that neither the table names nor its signature says reads by reflection; what an
+open generic makes that a container is given for another (`AddSingleton(typeof(IRepo<>), typeof(Repo<>))`: `IRepo<Order>` makes no `Order`);
+a `Type` kept in a variable or handed on through a parameter that says nothing; a type named by a text, as xUnit v2's orderers
+are; and what a member's answer makes in a project its caller's does not reference, where its signature gives none or another answer
+is read. Taken as made and it may not be: what any other library gives back of what it kept, by a signature that is a container's. So is each
+type C and C++ name in a type's place, as a silent conversion may make one there and no compiler tells which: up to 44 too many
+of 491 tests on a real repository, five constructors changed. TypeScript's types are gone as it runs
+(`ICodeGraphExtractor.ErasesTypes`): a `references` edge to a type, but one from an alias or an interface, and an `implements` one choose no test
+(`CodebaseAffectedPlaces.Erased`), nor does an import of types alone (`ExtractImport.TypeOnly`) load a file; what the code keeps
+its reader says a `uses` of too - the type a decorator's class, parameter, field or method is written with, whatever
+`emitDecoratorMetadata` says, for that is another file's to say, and what a Vue component's `defineProps`, `defineEmits` or
+`defineModel` is given. A compiler's plug-in that makes a value of a type argument is met by nothing.
+Nor is a test that reads one static field met by what another's initializer runs, though the runtime runs both: with
+`static int Size = Build.Of(); static int Other = 1;` a `Build.Of` that throws fails a test that reads `Other` alone, which is not
+chosen. Which type parameters of a generic are made its file shows (`ExtractSurfaceKinds.Makes`), and where one that
+stood makes otherwise every file is bound again; a member the compiler makes - whatever syntax the compiler says declares it, which is its type's - is the
 node its reader makes of it (a positional record's `Deconstruct`, `MadeNodes`), else the declaration that makes it, its type's - a constructor, a record's `Equals`,
 `ToString` and operators, a delegate's `Invoke` - so a change of the type reaches what runs it, and, with a record's, the
 member's own id, which leads to what C# says it reads and runs (`Binding.RecordReads`): `ToString` each public value it and
@@ -18143,10 +18326,10 @@ marked where the compiler binds a call or a read to a member reflection's model 
 documentation id, the one table of finders), in the declaration the call is part of, saying what it asks for
 (`CSharpBinder.Finds`): a type or a member by a string or by a computed name, an assembly's types, a type's members, its
 constructors, the types it declares, what it implements - none where it is asked on what `typeof` names outside the
-repository, or by the name `nameof` gives, which links what it names. An assembly given to code outside the repository,
+repository, or by the name `nameof` gives, which names what it is of (`spells`). An assembly given to code outside the repository,
 which may look through its types, is marked too (`HandsOn`), and so is what a library's scanner registers -
 FluentValidation's, MediatR's, AutoMapper's, Scrutor's - by its model in the same table (`CSharpLibraries.Scanners`). An
-answer shows each such mark, with the call it is of, and what the call names by `typeof`, `nameof` or a type argument is a
+answer shows each such mark, with the call it is of, and what the call names by `typeof` or a type argument is a
 reference as any other; no test is chosen by what it may find. What the compiler cannot bind is marked with its diagnostic (`compile-error`), a `dynamic` one as it is, and a file no compilation binds
 (`CSharpBinder.UnboundOf`) has every reference bound to nothing and is marked `unbound` at its first line with why; one
 some build of its project does not bind whole - one not compiled beside one that is, or one compiled without what its

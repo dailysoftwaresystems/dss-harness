@@ -253,25 +253,6 @@ internal sealed class WritesHeld(IFileSystem inner, string file, Func<System.Tex
     /// <summary>Whether a write failed.</summary>
     public bool Held => _held;
 
-    /// <summary>One whose writes of the run's state (<c>flow.json</c>) fail from the first whose owed redirects <paramref name="from"/> says.</summary>
-    /// <param name="inner">The file system every member passes through to.</param>
-    /// <param name="from">Told the redirects each write of the state would say owed.</param>
-    public static WritesHeld State(IFileSystem inner, Func<System.Text.Json.Nodes.JsonArray, bool> from)
-        => new(inner, "flow.json", state => from(state["redirects"] as System.Text.Json.Nodes.JsonArray ?? []));
-
-    /// <summary>One whose writes of the run's state fail from the first that owes no asking redirect any more, once one was owed.</summary>
-    /// <param name="inner">The file system every member passes through to.</param>
-    public static WritesHeld OnceNoneAsks(IFileSystem inner)
-    {
-        var wasAsking = false;
-        return State(inner, redirects =>
-        {
-            var asks = redirects.Any(redirect => redirect!["question"] is not null);
-            wasAsking |= asks;
-            return wasAsking && !asks;
-        });
-    }
-
     public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
     {
         if (Path.GetFileName(path) == file)
@@ -282,6 +263,75 @@ internal sealed class WritesHeld(IFileSystem inner, string file, Func<System.Tex
             {
                 _held = true;
                 throw Failure;
+            }
+        }
+
+        base.WriteAtomic(path, write, cancellationToken);
+    }
+}
+
+/// <summary>
+/// A file system whose every write of the run's facts (<c>flow.json</c>), which make a change of the run its own, fails from the first
+/// change after which the redirects the run owes are what <paramref name="from"/> says, with nothing written, as one another program
+/// holds does; every other file is written - the line of the run's steps that says what turned of its redirects, before its facts, too.
+/// </summary>
+/// <param name="inner">The file system every member passes through to.</param>
+/// <param name="from">Told the redirects the run would owe by each write of its facts, until the first that fails.</param>
+internal sealed class RedirectsHeld(IFileSystem inner, Func<IReadOnlyList<FlowRedirectRecord>, bool> from) : PassThroughFileSystem(inner)
+{
+    private readonly Lock _gate = new();
+    private RecordEntries<FlowRedirectRecord> _owed = RecordEntries<FlowRedirectRecord>.None();
+    private FlowRedirectsTurn? _turn;
+    private volatile bool _held;
+
+    /// <summary>What each write that failed threw.</summary>
+    public IOException Failure { get; } = new("The process cannot access the file because it is being used by another process.");
+
+    /// <summary>Whether a write failed.</summary>
+    public bool Held => _held;
+
+    /// <summary>One whose writes of the run's facts fail from the first change after which the run owes what <paramref name="from"/> says.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="from">Told the redirects the run would owe.</param>
+    public static RedirectsHeld State(IFileSystem inner, Func<IReadOnlyList<FlowRedirectRecord>, bool> from) => new(inner, from);
+
+    /// <summary>One whose writes of the run's facts fail from the first change after which it owes no asking redirect any more, once one was owed.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    public static RedirectsHeld OnceNoneAsks(IFileSystem inner)
+    {
+        var wasAsking = false;
+        return State(inner, redirects =>
+        {
+            var asks = redirects.Any(redirect => redirect.Question is not null);
+            wasAsking |= asks;
+            return wasAsking && !asks;
+        });
+    }
+
+    public override IAppendFile OpenForAppend(string path)
+        => Path.GetFileName(path) != OrchestratorLayout.StepsFileName ? base.OpenForAppend(path) : new LinesSeen(base.OpenForAppend(path), line =>
+        {
+            lock (_gate)
+            {
+                _turn = System.Text.Json.JsonSerializer.Deserialize<FlowStepsLine>(line, JsonStateFile.LineOptions)!.Redirects;
+            }
+        });
+
+    public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+    {
+        if (Path.GetFileName(path) == OrchestratorLayout.FlowFileName)
+        {
+            lock (_gate)
+            {
+                var owes = _turn?.After(_owed) ?? _owed;
+
+                if (_held || from(owes))
+                {
+                    _held = true;
+                    throw Failure;
+                }
+
+                (_owed, _turn) = (owes, null);
             }
         }
 

@@ -244,8 +244,9 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
         // goes after every step the index named, in the order the run makes such instances - a step's visits, a loop's
         // iterations and a list's items by their number, never as their directories' names sort, which is no order of the
         // run's - and after the one it stands in where that one is adopted too, so the run's steps stand each parent before
-        // its children, as the index keeps them: each read once, up to the first one placed, then placed down again.
-        var unplaced = records.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        // its children, as the index keeps them: each read once, up to the first one placed, then placed down again. One the run
+        // took back, and drew no step under its id again since, is no crash's: its directory holds what it was before that still.
+        var unplaced = records.Where(pair => !waits.HasTakenBack(pair.Key, pair.Value.DrawnIn ?? 0)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         var ids = FlowInstanceTree.Of(file with { Steps = [.. steps, .. unplaced.Values] });
 
         // A step's own record that names no step of the definition stands there, is refused naming its instance as a person

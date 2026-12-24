@@ -1701,11 +1701,11 @@ public sealed class FlowRecordsTests
 
         var asksNoMore = Snapshot([StepOf("one", FlowInstanceState.Done)]) with { Redirects = [owed with { Question = null }] };
         told.Write(FlowChangeKind.Answer, asksNoMore);
-        Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+        Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
 
         told.WriteOwed();
         told.Write(FlowChangeKind.Answer, asksNoMore);
-        Assert.Null(Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+        Assert.Null(Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
     }
 
     /// <summary>
@@ -2242,6 +2242,28 @@ public sealed class FlowRecordsTests
         store.WriteStepRecord(file, check with { Joined = null });
         Assert.DoesNotContain("\"joined\"", File.ReadAllText(file), StringComparison.Ordinal);
         Assert.Null(store.ReadStepRecord(file)!.Joined);
+    }
+
+    /// <summary>
+    /// That the agent a create-agent step made counts in a use's own <c>maxOpenAgents</c> is said by true alone, of a step that made
+    /// one; a record without it says none. Red where false or another step is taken, or the member is not read back.
+    /// </summary>
+    [Fact]
+    public void AnAgentOfAUsesOwnPool_IsSaidByTrueAlone_OfAStepThatMadeOne()
+    {
+        using var temp = new TempDirectory();
+        var store = new HarnessFactory().OrchestrationStore;
+        var file = Path.Combine(temp.Path, OrchestratorLayout.StepRecordFileName);
+        var maker = new FlowStepRecord("one", "one", false, nameof(FlowInstanceState.Done), 1, 1, [], [], "create-agent") { Made = "a1", OwnPool = true };
+
+        Assert.Null(maker.Problem());
+        store.WriteStepRecord(file, maker);
+        Assert.Contains("\"ownPool\"", File.ReadAllText(file), StringComparison.Ordinal);
+        Assert.Equal((bool?)true, store.ReadStepRecord(file)!.OwnPool);
+        Assert.Equal("it says its agent counts in no use's own pool, which a record says by saying nothing", (maker with { OwnPool = false }).Problem());
+        Assert.Equal("it says its agent counts in a use's own pool, and only a create-agent step that made one does", (maker with { Made = null }).Problem());
+        Assert.Equal("it says its agent counts in a use's own pool, and only a create-agent step that made one does", (maker with { Type = "orient", Made = null }).Problem());
+        Assert.Null((maker with { OwnPool = null }).Problem());
     }
 
     /// <summary>
@@ -3665,6 +3687,54 @@ public sealed class FlowRecordsTests
     }
 
     /// <summary>
+    /// What a disk has a record's write do again is no step of a count (<see cref="Core.Work"/>): the same changes of a run's records
+    /// take the same steps on a disk that refuses nothing and on one that refuses every other opening, removal and put in place
+    /// for a program that holds the file, and the first read of the state each is made over. So a row counts a run over its
+    /// records as it stands, and a count that differs from one run to the next has another cause. Red where a refused try
+    /// counts a step.
+    /// </summary>
+    [Fact]
+    public void WhatADiskHasAWriteDoAgain_IsNoStepOfTheWork()
+    {
+        var (once, none) = Steps(repeats: false);
+        var (again, repeated) = Steps(repeats: true);
+
+        Assert.Equal(0, none);
+        Assert.True(repeated >= 10, $"the disk had {repeated} acts done again, too few to tell");
+        Assert.True(once > 0);
+        Assert.Equal(once, again);
+
+        static (long Steps, int Repeated) Steps(bool repeats)
+        {
+            using var temp = new TempDirectory();
+            var clock = new ManualClock();
+            var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+            new HarnessFactory().RunStands(layout);
+            var disk = new RepeatingDisk();
+            var files = new HeldReads(disk, layout.FlowFile);
+            var store = new OrchestrationStore(files, Substitute.For<IHarnessOutput>());
+            using var records = new FlowRunRecords(files, store, layout, FlowRunContext.Of("r1", Parse(OneStep), startedAt: clock.GetUtcNow()), clock);
+            IFlowRecords writer = records;
+            writer.Write(FlowChangeKind.SessionBegan, Snapshot([]));
+            disk.Repeats = repeats;
+
+            var steps = Core.Work.Counted(() =>
+            {
+                for (var at = 1; at <= 10; at++)
+                {
+                    files.Refusals = repeats ? 1 : 0;
+                    writer.Write(FlowChangeKind.Step, Snapshot([StepOf("one", FlowInstanceState.Done) with { Attempt = at }]), "one", "Running", "Done");
+                    Assert.Equal(0, files.Refusals);
+                    _ = store.AskStopFile(layout, FlowStopFile.Asked(new FlowStopPause(false, DateTimeOffset.UnixEpoch.AddSeconds(at)), stop: null));
+                    store.RemoveStopFile(layout);
+                }
+            });
+
+            return (steps, disk.Repeated);
+        }
+    }
+
+    /// <summary>
     /// Every change made inside the run's own section reads through one door that waits for a program holding what it reads
     /// - <c>flow.json</c> or <c>stop.json</c> - each wait said: a pause asked, a stop taken back, <c>stop-orchestrator
     /// --now</c>, the engine's poll and a claim alike, never refused over a scanner that looked at the file; and a resume's
@@ -4670,5 +4740,73 @@ public sealed class FlowRecordsTests
 
         public override DssHarness.Core.FileSystem.IAppendFile OpenForAppend(string path)
             => Path.GetFileName(path) == OrchestratorLayout.EventsFileName ? base.OpenForAppend(path) : new AppendsSeen(base.OpenForAppend(path), () => Writes.Add(path));
+    }
+
+    /// <summary>
+    /// The real disk, every other opening for append, removal and whole write of a file that stands meeting another program's
+    /// hold of it once: a write's a real one on Windows, let go as its wait is told; elsewhere no rename is refused for one.
+    /// </summary>
+    private sealed class RepeatingDisk : PassThroughFileSystem
+    {
+        private readonly Holder _holder;
+        private int _asked;
+
+        public RepeatingDisk()
+            : this(new Holder())
+        {
+        }
+
+        private RepeatingDisk(Holder holder)
+            : base(new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create(), _ => holder.LetGo()))
+            => _holder = holder;
+
+        /// <summary>Whether it refuses any.</summary>
+        public bool Repeats { get; set; }
+
+        /// <summary>How many acts it had done again.</summary>
+        public int Repeated { get; private set; }
+
+        public override IAppendFile OpenForAppend(string path) => Again() ? throw HeldReads.Refusal() : base.OpenForAppend(path);
+
+        public override void DeleteFile(string path)
+        {
+            if (Again())
+            {
+                throw HeldReads.Refusal();
+            }
+
+            base.DeleteFile(path);
+        }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (OperatingSystem.IsWindows() && File.Exists(path) && Again())
+            {
+                _holder.Hold(path);
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+
+        private bool Again()
+        {
+            if (!Repeats || ++_asked % 2 == 0)
+            {
+                return false;
+            }
+
+            Repeated++;
+            return true;
+        }
+
+        /// <summary>Another program's open of a file, which shares no deletion.</summary>
+        private sealed class Holder
+        {
+            private FileStream? _open;
+
+            public void Hold(string path) => _open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+            public void LetGo() => _open?.Dispose();
+        }
     }
 }

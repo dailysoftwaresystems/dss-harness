@@ -1162,12 +1162,17 @@ public sealed class FoldStepTests : AsTheEngineRuns
         Assert.NotNull(sideTask);
 
         var waits = MachineWideHold.WaitBegins(tree);
+        var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var telling = DssHarness.Core.Waiting.Waits.TellingTo(wait => told.Enqueue(wait.Line()));
         var folding = Task.Run(() => Runner(kit).RunAsync(Run(kit, Fold()), Token));
 
         // Let go only once the fold waits for the lock: it waited then, and nothing of it reached the tree meanwhile.
         await waits.WaitAsync(Token);
         Assert.False(folding.IsCompleted, "the fold completed while a side-task held the main tree's lock");
         Assert.Equal("two\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+
+        // Said as the wait begins, with what holds the tree: a fold held back is never silent.
+        Assert.Equal([$"waits for the main tree '{kit.Main}', held by {MainTreeWriteLock.WaitedOutOn}"], told);
 
         sideTask.Dispose();
 

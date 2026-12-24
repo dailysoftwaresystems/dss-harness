@@ -1146,9 +1146,9 @@ public sealed class FlowStepsLogTests
     }
 
     /// <summary>
-    /// A run of keys names in neither of its files an instance it does not hold: a redirect that resets one is refused in its
-    /// facts, and a line that puts a step of none in its log - by a session's write, and by a state written whole - with the
-    /// two files left as they stood. Facts that name one all the same are refused by a reader of the steps, who alone can tell.
+    /// A run of keys names in neither of its files an instance it does not hold: a line that says a redirect that resets one is
+    /// refused, and one that puts a step of none - by a session's write, and by a state written whole - with the
+    /// two files left as they stood. A log that names one all the same is refused by its reader.
     /// </summary>
     [Fact]
     public void AnInstanceTheRunDoesNotHold_IsNamedInNeitherFile()
@@ -1160,7 +1160,7 @@ public sealed class FlowStepsLogTests
         var (one, stray) = (keys.Member(null, "one", 1), keys.Member(null, "stray", 1));
         var made = new FlowFile(1, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0, [Of(one, "one")], [], At);
         var ids = FlowInstanceTree.Of(made);
-        var owed = new List<FlowRedirectRecord> { new(one, "one", [stray]) };
+        var owed = new List<FlowRedirectRecord> { new(one, "one", [stray]) { N = 1 } };
         var said = $"its redirects: it resets '{stray}', which names no instance its run holds";
 
         store.WriteFlow(run, made);
@@ -1169,7 +1169,7 @@ public sealed class FlowStepsLogTests
 
         using (var steps = store.FlowSteps(run))
         {
-            Assert.Equal(Unwritten(run.FlowFile, said), NotWritten(() => store.WriteFlowChange(run, facts with { Redirects = owed }, _ => null, steps, ids)));
+            Assert.Equal(Unwritten(run.StepsFile, said), NotWritten(() => store.WriteFlowChange(run, facts, _ => FlowStepsLine.Of([], [], At, redirects: new FlowRedirectsTurn(Decided: owed)), steps, ids)));
             Assert.Equal(
                 Unwritten(run.StepsFile, $"its steps hold one that is not a record: '{stray}' names no instance its run holds"),
                 NotWritten(() => store.WriteFlowChange(run, facts, _ => FlowStepsLine.Of([], [Of(stray, "stray")], At), steps, ids)));
@@ -1178,12 +1178,19 @@ public sealed class FlowStepsLogTests
         Assert.Equal(Unwritten(run.FlowFile, said), NotWritten(() => store.WriteFlow(run, made with { Redirects = owed })));
         Assert.Equal(stood, Files(run));
 
-        store.WriteFlowState(run, facts with { Redirects = owed });
+        using (var log = new FlowStepsLog(new HarnessFactory().FileSystem, run.StepsFile, null, TimeProvider.System))
+        {
+            _ = log.Write(
+                facts.Log!.Through,
+                _ => FlowStepsLine.Of([], [], At, redirects: new FlowRedirectsTurn(Decided: owed)),
+                through => store.WriteFlowState(run, facts with { Log = facts.Log with { Through = through } }),
+                TestContext.Current.CancellationToken);
+        }
 
-        Assert.Equal(stray, Assert.Single(Assert.Single(store.ReadFlowState(run)!.Redirects!).Steps));
-        Assert.Equal(
-            (HarnessExit.Refused, $"'{run.FlowFile}' is the run's state in one file, and does not read as one: {said}. Nothing was changed: a record is never guessed at."),
-            Refusal(() => store.ReadFlow(run)));
+        var (exit, refused) = Refusal(() => store.ReadFlow(run));
+        Assert.Equal(HarnessExit.Refused, exit);
+        Assert.Contains($"'{run.StepsFile}'", refused, StringComparison.Ordinal);
+        Assert.Contains(said, refused, StringComparison.Ordinal);
 
         FlowStepRecord Of(string id, string step)
             => new(id, step, false, "Running", 1, 1, [], []) { Parent = keys.LinkOf(id).Parent, Mark = keys.LinkOf(id).Mark };
@@ -1334,8 +1341,12 @@ public sealed class FlowStepsLogTests
     [InlineData(1, "says its run", "line 2: it says whose log it is, which the first line alone does")]
     [InlineData(0, "names no run", "line 1: it names no run")]
     [InlineData(0, "says no inputs", "line 1: it says not what the run was started with")]
-    [InlineData(0, "is a later form's", "line 1: its schema is 3, and this build reads 2")]
-    [InlineData(0, "is an earlier form's", "line 1: its schema is 1, and this build reads 2")]
+    [InlineData(0, "is a later form's", "line 1: its schema is 4, and this build reads 3")]
+    [InlineData(0, "is an earlier form's", "line 1: its schema is 2, and this build reads 3")]
+    [InlineData(1, "says a redirect of no number", "line 2: its redirects: it says no number of its own")]
+    [InlineData(1, "says one redirect twice", "line 2: it says redirect 1 twice")]
+    [InlineData(1, "says what a redirect nobody owes asks", "line 2: it says what redirect 7 asks, which no line says is owed")]
+    [InlineData(1, "says a redirect asks what is no question", "line 2: its redirects: ' ' is not a question's id")]
     [InlineData(0, "is another run's", "it says it is run 'r2''s, and the state that names it is run 'r1''s")]
     [InlineData(1, "holds no state", "its steps hold one that is not a record: {state}")]
     [InlineData(1, "holds a step no line puts", "line 2: it holds 'nine', which no line puts")]
@@ -1378,13 +1389,25 @@ public sealed class FlowStepsLogTests
                 _ = read.Remove("inputs");
                 break;
             case "is a later form's":
-                read["schema"] = 3;
+                read["schema"] = 4;
                 read["kept"] = "otherwise";
                 break;
             case "is an earlier form's":
-                // The form that said a step's word by its id in the place of its queue's, which no release wrote: nothing
-                // reads it, so its schema is said, whatever its lines hold.
-                read["schema"] = 1;
+                // The form beside which the run's facts held the redirects it owes, which no release wrote: nothing reads it, so
+                // its schema is said, whatever its lines hold.
+                read["schema"] = 2;
+                break;
+            case "says a redirect of no number":
+                read["redirects"] = new JsonObject { ["decided"] = new JsonArray(Redirect(null)) };
+                break;
+            case "says one redirect twice":
+                read["redirects"] = new JsonObject { ["decided"] = new JsonArray(Redirect(1)), ["asks"] = new JsonArray(new JsonObject { ["n"] = 1, ["question"] = "q1" }) };
+                break;
+            case "says what a redirect nobody owes asks":
+                read["redirects"] = new JsonObject { ["asks"] = new JsonArray(new JsonObject { ["n"] = 7, ["question"] = "q1" }) };
+                break;
+            case "says a redirect asks what is no question":
+                read["redirects"] = new JsonObject { ["decided"] = new JsonArray(Redirect(1, " ")) };
                 break;
             case "is another run's":
                 read["run"] = "r2";
@@ -1443,6 +1466,9 @@ public sealed class FlowStepsLogTests
                 read["put"]![0]!["state"] = "Finished";
                 break;
         }
+
+        static JsonNode Redirect(int? n, string? question = null)
+            => new JsonObject { ["handler"] = "one", ["target"] = "one", ["steps"] = new JsonArray("one"), ["n"] = n, ["question"] = question };
 
         lines[line] = read.ToJsonString(JsonStateFile.LineOptions);
         File.WriteAllText(run.StepsFile, string.Concat(lines.Select(each => each + "\n")));
@@ -1833,7 +1859,7 @@ public sealed class FlowStepsLogTests
         Assert.Equal(made.GetParameters().Select(parameter => parameter.Name), members.Select(member => member.Name));
         Assert.All(members, member => Assert.False(Equals(member.GetValue(facts), member.PropertyType.IsValueType ? Activator.CreateInstance(member.PropertyType) : null), $"nothing is said of {member.Name}"));
 
-        var whole = FlowFile.Of(facts, Inputs, [], []);
+        var whole = FlowFile.Of(facts, Inputs, [], [], null);
         var again = whole.Facts();
 
         Assert.Equal(typeof(FlowState), again.GetType());

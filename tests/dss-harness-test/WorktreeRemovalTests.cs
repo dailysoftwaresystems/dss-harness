@@ -2265,6 +2265,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Runs before each checkout of paths at a commit, with the paths it asks git to write.</summary>
     public Action<IReadOnlyList<string>>? BeforeCheckOut { get; init; }
 
+    /// <summary>Runs as each checkout of paths at a commit has ended, told the paths it wrote.</summary>
+    public Action<IReadOnlyList<string>>? AfterCheckOut { get; init; }
+
     /// <summary>
     /// A path a checkout of paths cannot write: asked for it among others, git writes the others, then fails naming it, as
     /// one that cannot remove a file another program holds open does.
@@ -2518,6 +2521,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         }
 
         await inner.CheckOutAtAsync(directory, commit, paths, Token(cancellationToken)).ConfigureAwait(false);
+        AfterCheckOut?.Invoke(paths);
     }
 
     public Task<IReadOnlySet<string>> ListHeldAsAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)

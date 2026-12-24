@@ -3,6 +3,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -483,7 +484,9 @@ public sealed class HeldDirectory : IDisposable
     /// mode, or given what <paramref name="mode"/> answers where it is given. Whatever ends the write before its file is in
     /// place - what <paramref name="write"/> or <paramref name="check"/> raises, a failure, a stop - leaves the file as it
     /// was and the one begun gone, one that cannot be removed said beside why the write ended, never in its place
-    /// (<see cref="TemporaryBeside.TakeBack"/>).
+    /// (<see cref="TemporaryBeside.TakeBack"/>). The rename waits as every whole write's does, by the one rule of it
+    /// (<see cref="PhysicalFileSystem.WaitsOn"/>): for as long as another program holds the file there, or deletes it, each
+    /// wait told, and a right this user lacks raised at once.
     /// </summary>
     /// <param name="name">One name.</param>
     /// <param name="write">Writes what the file is to hold; given the file begun, which <see cref="IFileSystem.FinalPathOf"/> names.</param>
@@ -505,7 +508,22 @@ public sealed class HeldDirectory : IDisposable
     /// that lets it be read (<see cref="Platform.PosixFilePermissions.Executable"/>): a file kept to its owner alone stays so.
     /// Left as it is on a file system that keeps no such thing. Null to leave it.
     /// </param>
+    /// <param name="stop">
+    /// Ends a wait for the file there, raised as the stop. Null where the caller has none to give: the stop of the work it is
+    /// made for ends the wait then (<see cref="FileHolds.StopOf"/>), raised as what the file met, as the file's own failure.
+    /// </param>
+    /// <param name="over">
+    /// What the file there was as this write was decided, given by whoever decided it, from what they read
+    /// (<see cref="HeldBaseline"/>): asked again after each wait, so one that is no longer that is left as it stands
+    /// (<see cref="HeldChangedException"/>) - an edit's, a merge's. Null where what is written was decided of nothing there.
+    /// </param>
+    /// <param name="waits">
+    /// Whether the rename waits at all: false where its caller holds a lock others wait for and writes a place of the tool's
+    /// own under it, a mirror's (<see cref="MirrorLock"/>), a refusal then raised as it came.
+    /// </param>
     /// <exception cref="HeldIsADirectoryException">A directory is at the name.</exception>
+    /// <exception cref="HeldChangedException">The file there is no longer what <paramref name="over"/> says, asked once the rename was refused; or the wait ended with it unread.</exception>
+    /// <exception cref="StoppedLeavingException">The stop ended a wait for the file there, which stands as it stood.</exception>
     public void Write(
         string name,
         Action<Stream> write,
@@ -513,16 +531,23 @@ public sealed class HeldDirectory : IDisposable
         Action<Stream>? check = null,
         bool durable = false,
         DateTime? written = null,
-        bool? executable = null)
+        bool? executable = null,
+        CancellationToken? stop = null,
+        HeldBaseline? over = null,
+        bool waits = true)
     {
         ArgumentNullException.ThrowIfNull(write);
 
         var path = Child(name);
         var temporary = TemporaryBeside.For(Checked(name));
 
+        // One that is the file as this write finds it is taken here, before a byte is written, never once the rename is refused.
+        var decided = over is null ? null : new Decided(over, over.Found ? Stands(name) : null);
+
         // Its owner's alone until it is given the mode of the file it replaces: written open to everyone meanwhile, one kept to
-        // its owner would be read as it was made.
-        var stream = new FileStream(_native.CreateFile(_handle, temporary, Child(temporary), ownersAlone: mode is null && KindOf(name) == PathKind.File), FileAccess.Write, 4096);
+        // its owner would be read as it was made. Windows keeps no such mode, and may not say what stands at a name whose file is
+        // being deleted, which the rename waits for.
+        var stream = new FileStream(_native.CreateFile(_handle, temporary, Child(temporary), ownersAlone: mode is null && !OperatingSystem.IsWindows() && KindOf(name) == PathKind.File), FileAccess.Write, 4096);
         var placed = false;
 
         try
@@ -569,17 +594,7 @@ public sealed class HeldDirectory : IDisposable
                 MakeExecutable(stream.SafeFileHandle, runs);
             }
 
-            try
-            {
-                _native.Replace(_handle, temporary, stream.SafeFileHandle, name, path);
-            }
-            catch (Exception ex) when (KnownCauses.FileFailure(ex) && KindOf(name) == PathKind.Directory)
-            {
-                // A directory at the name, said as what it is on every system: Linux and macOS answer that it is one, Windows
-                // only that the rename was refused.
-                throw new HeldIsADirectoryException(path, ex);
-            }
-
+            PutInPlace(name, path, temporary, stream.SafeFileHandle, stop, decided, waits);
             placed = true;
 
             if (durable)
@@ -598,6 +613,213 @@ public sealed class HeldDirectory : IDisposable
         {
             stream.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Renames the file begun over <paramref name="name"/>, waiting for another program there as <see cref="Write"/> says: one
+    /// given no stop ends its wait with the work's, and then says what the file itself met (<see cref="FileHolds.OrAtOnce"/>).
+    /// </summary>
+    private void PutInPlace(string name, string path, string temporary, SafeFileHandle begun, CancellationToken? stop, Decided? decided, bool waits)
+    {
+        // What the last try waited for, and the refusal it was read from; null until one was refused.
+        (string Cause, Exception Refused)? waited = null;
+
+        if (!waits)
+        {
+            Put();
+        }
+        else if (stop is { } given)
+        {
+            _ = OnceFree(given);
+        }
+        else
+        {
+            _ = FileHolds.OrAtOnce(
+                () => OnceFree(FileHolds.StopOf(CancellationToken.None)),
+                () =>
+                {
+                    if (!AsDecided())
+                    {
+                        ExceptionDispatchInfo.Throw(waited!.Value.Refused);
+                    }
+
+                    Put();
+                    return path;
+                });
+        }
+
+        string OnceFree(CancellationToken until)
+            => FileHolds.OnceFree<string>(
+                $"the rename over '{path}'",
+                () =>
+                {
+                    if (!AsDecided())
+                    {
+                        return new RetryTry<string>.Passing(waited!.Value.Cause, After: null);
+                    }
+
+                    try
+                    {
+                        Put();
+                        return new RetryTry<string>.Done(path);
+                    }
+                    catch (Exception ex) when (ex is not HeldIsADirectoryException && KnownCauses.FileFailure(ex))
+                    {
+                        if (Place() is not { } place || PhysicalFileSystem.WaitsOn(ex, source: null, System.IO.Path.Join(place, name), ofTheRename: true) is not { } cause)
+                        {
+                            throw;
+                        }
+
+                        waited = (cause, ex);
+                        return new RetryTry<string>.Passing(cause, After: null);
+                    }
+                },
+                Waits.Told,
+                TimeProvider.System,
+                until,
+                GivenNone.Stands);
+
+        // Whether the file is what the write was decided on, once a try was refused: false while another program keeps it from
+        // being read, so nothing is put over what cannot be told.
+        bool AsDecided()
+        {
+            if (waited is null || decided is null)
+            {
+                return true;
+            }
+
+            return AsItWas(name, decided) switch
+            {
+                true => true,
+                false => throw new HeldChangedException(path),
+                null => false,
+            };
+        }
+
+        void Put()
+        {
+            try
+            {
+                _native.Replace(_handle, temporary, begun, name, path);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) && KindOf(name) == PathKind.Directory)
+            {
+                // A directory at the name, said as what it is on every system: Linux and macOS answer that it is one, Windows
+                // only that the rename was refused.
+                throw new HeldIsADirectoryException(path, ex);
+            }
+        }
+
+        // Where the directory held stands now, never where it was reached: one moved since is asked about where it is, and one
+        // removed since, which denies every rename into it for as long as this very handle is open, is null and waited for never.
+        string? Place()
+        {
+            try
+            {
+                return FinalPath();
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the entry <paramref name="name"/> is still what a write over it was decided on: null while another program keeps
+    /// that from being told - one that shares nothing of the file, deletes it, or wrote it while it was read. Its bytes are read only where it does not
+    /// stand as it stood when they were last proved what was decided. Gone where a file was, and there where none was, is
+    /// changed; a directory is the rename's to refuse.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">This user may not read it, which no wait changes.</exception>
+    /// <exception cref="IOException">It could not be read for a reason no wait changes.</exception>
+    private bool? AsItWas(string name, Decided decided)
+    {
+        try
+        {
+            var now = StandingOf(name);
+
+            if (now is { Directory: true, Link: false })
+            {
+                return true;
+            }
+
+            if (now is null || decided.Nothing)
+            {
+                return now is null && decided.Nothing;
+            }
+
+            if (decided.Stood is { } stood && Same(now, stood))
+            {
+                return true;
+            }
+
+            if (decided.Over.Digest is not { } digest || !now.Regular)
+            {
+                return false;
+            }
+
+            using var read = OpenRead(name);
+
+            // How it stands is taken before its bytes and again after them, by the file read itself: one written in a part read
+            // already stands otherwise after, and what was read says nothing of what it holds now - it is asked again.
+            var standing = _native.StandingOf(read.SafeFileHandle, Child(name));
+
+            if (!string.Equals(FileContentHash.OfStream(read), digest, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!Same(_native.StandingOf(read.SafeFileHandle, Child(name)), standing))
+            {
+                return null;
+            }
+
+            decided.Stood = standing;
+            return true;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && _native.TellsHolds)
+        {
+            if (ex is IOException refusal && FileHolds.HeldElsewhere(refusal))
+            {
+                return null;
+            }
+
+            // Gone between the look and the open: the next look says so.
+            if (ex is FileNotFoundException or DirectoryNotFoundException || (OperatingSystem.IsWindows() && ex is UnauthorizedAccessException && !WindowsHolds.ReadMissing(System.IO.Path.Join(FinalPath(), name))))
+            {
+                return null;
+            }
+
+            throw;
+        }
+
+        static bool Same(HeldStanding one, HeldStanding other) => (one.Length, one.Written, one.Created, one.Link) == (other.Length, other.Written, other.Created, other.Link);
+    }
+
+    /// <summary>How the entry <paramref name="name"/> stands; null where nothing does, or the system does not say, as of a file being deleted.</summary>
+    private HeldStanding? Stands(string name)
+    {
+        try
+        {
+            return StandingOf(name);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What a write was decided on, as it is asked again: the baseline given, and how the file stood when it was last known to be that.</summary>
+    /// <param name="Over">The baseline given.</param>
+    /// <param name="Stood">How it stood as this write found it, for a baseline that is that; null for one by content until it is proved.</param>
+    private sealed record Decided(HeldBaseline Over, HeldStanding? Stood)
+    {
+        /// <summary>Whether no file was there.</summary>
+        public bool Nothing { get; } = Over is { Found: false, Digest: null } || (Over.Found && Stood is null);
+
+        /// <summary>How the file stood when it was last known to be what was decided; null until it is.</summary>
+        public HeldStanding? Stood { get; set; } = Stood;
     }
 
     /// <summary>Makes the file just made here one that can be run, or one that cannot, where its file system keeps that.</summary>
@@ -1636,7 +1858,7 @@ public sealed class HeldDirectory : IDisposable
     /// by its bytes and keeping its mode: read from the file opened as itself (<see cref="OpenRead"/>), written whole and at once
     /// as a whole write into a held directory is (<see cref="Write"/>) - a file made beside, renamed over; unlike a copy made
     /// as the caller's own temporary (<see cref="CopyAs"/>), which is made in place. For a mirror where the system refuses a
-    /// hard link of the file (<see cref="TreeMirror"/>).
+    /// hard link of the file (<see cref="TreeMirror"/>), under its lock, so its rename waits for nothing.
     /// </summary>
     /// <param name="name">One name in this directory, a regular file.</param>
     /// <param name="into">The directory the copy is made in.</param>
@@ -1656,7 +1878,7 @@ public sealed class HeldDirectory : IDisposable
         // The mode is read through the handle where the system keeps one; Write asks for it on those systems alone.
         UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(opened.SafeFileHandle);
 
-        into.Write(newName, stream => Copied(opened, stream, digest), mode: mode is { } kept ? _ => kept : null, written: written);
+        into.Write(newName, stream => Copied(opened, stream, digest), mode: mode is { } kept ? _ => kept : null, written: written, waits: false);
 
         return digest.Bytes();
     }
@@ -2087,6 +2309,36 @@ public sealed class LinkOnTheWayException : IOException
     /// <summary>The link.</summary>
     public string Link { get; }
 }
+
+/// <summary>
+/// What a file was as a write over it was decided, handed from whoever read it down to the write (<see cref="HeldDirectory.Write"/>),
+/// so a change made at any moment after that read - before the write's first try as much as while it waits - is never written
+/// over once the write had to wait.
+/// </summary>
+public sealed record HeldBaseline
+{
+    private HeldBaseline(string? digest, bool found) => (Digest, Found) = (digest, found);
+
+    /// <summary>The file's content as it was read, by its SHA-256 (<see cref="FileContentHash"/>); null where no file was there, or <see cref="Found"/>.</summary>
+    public string? Digest { get; }
+
+    /// <summary>Whether it is the file as the write finds it as it begins.</summary>
+    public bool Found { get; }
+
+    /// <summary>The file as the write finds it as it begins, for one decided to go over whatever is there: only what changes after that is kept.</summary>
+    public static HeldBaseline AsFound { get; } = new(digest: null, found: true);
+
+    /// <summary>The file read as <paramref name="digest"/>; none there where it is null.</summary>
+    /// <param name="digest">The SHA-256 of what was read, as <see cref="FileContentHash"/> spells it.</param>
+    public static HeldBaseline Of(string? digest) => new(digest, found: false);
+}
+
+/// <summary>
+/// A whole write into a held directory waited for another program to let go of the file there, which is no longer what the
+/// write was decided on (<see cref="HeldBaseline"/>): nothing was written over it.
+/// </summary>
+/// <param name="path">The file.</param>
+public sealed class HeldChangedException(string path) : IOException($"'{path}' changed after this write was decided, while another program held it, and it is left as it stands");
 
 /// <summary>A directory a removal of a file met, or a write of a file met at its name (<see cref="HeldDirectory.Write"/>).</summary>
 /// <param name="path">The directory.</param>

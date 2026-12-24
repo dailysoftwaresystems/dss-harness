@@ -21,7 +21,7 @@ public static class WorkflowKeys
         new("description", "what the workflow is for"),
         new("maxReasoningAgents", "reasoning agents a run has at once; absent, 2"),
         new("maxParallelProcesses", $"processes the steps of a run that run legs have at once: one each, and a test step with shards one for each shard, of those free as it starts and at least one; absent, {WorkflowDefinition.DefaultParallelProcesses}"),
-        new("maxOpenAgents", "agents with a worktree a run has open at once; absent, maxReasoningAgents"),
+        new("maxOpenAgents", "agents at work with a worktree of their own at once; absent, maxReasoningAgents. A paused one is not counted - its step was stopped by an older issue, or its fix was given up - so there may be more worktrees than this; it takes a place again before its step runs on, ahead of new work. It is a limit and orders nothing: dependsOn does"),
         new("maxRetries", "retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use; absent, 3"),
         new("backoffSeconds", $"seconds a reasoning step waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, {WorkflowStep.DefaultBackoffSeconds}"),
         new("maxInstances", $"the most step instances a run may have, each step skipped or never run among them; one past it is refused, whatever would make it; absent, {WorkflowDefinition.DefaultMaxInstances}"),

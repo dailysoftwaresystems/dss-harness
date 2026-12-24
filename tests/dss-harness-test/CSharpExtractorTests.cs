@@ -537,19 +537,19 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
     ];
 
     /// <summary>
-    /// 0.7.2 read C# at 4; every reading since, unreleased, is held in 20 (<see cref="CSharpExtractor.Version"/>), its extracts
+    /// 0.7.2 read C# at 4; every reading since, unreleased, is held in 26 (<see cref="CSharpExtractor.Version"/>), its extracts
     /// named by it: a graph a build of 0.7.2 stored names extracts no sync takes for this reading's, so each of its C# files is
     /// read and bound again, as a raised version reads its files again
     /// (<see cref="CodebaseGraphServiceTests.ARaisedVersion_ReadsItsFilesAgain_AndNoOther"/>). Red with the version left at 4,
-    /// or at any version but 20.
+    /// or at any version but 26.
     /// </summary>
     [Fact]
-    public void ItsReadingSinceTheLastRelease_IsTwenty_SoWhatFourStoredIsReadAgain()
+    public void ItsReadingSinceTheLastRelease_IsTwentySix_SoWhatFourStoredIsReadAgain()
     {
         const string Blob = "0123456789abcdef0123456789abcdef01234567";
         var version = new CSharpExtractor().Version;
 
-        Assert.Equal(20, version);
+        Assert.Equal(26, version);
         Assert.NotEqual(CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, 4), CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, version));
     }
 

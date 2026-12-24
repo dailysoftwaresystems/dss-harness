@@ -94,6 +94,37 @@ public sealed class OrchestratorItemServiceTests
     }
 
     /// <summary>
+    /// An item an older issue stopped says so of the step, done though it is, and that its agent is paused and what for: never of the
+    /// step that made the agent, done long ago, that it waits itself. The same words the run's state says of each.
+    /// </summary>
+    /// <param name="waits">What the stopped step waits for.</param>
+    [Theory]
+    [InlineData("the issue 'a hole in the parser' (triage), which stops it")]
+    [InlineData("the run to go on past the issue 'a hole in the parser' (triage), which stopped it")]
+    public async Task AnItemAnOlderIssueStopped_SaysWhatItsStepWaitsFor_AndThatItsAgentIsPaused(string waits)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await ReadyAsync(kit);
+        var steps = StepsOf().Select(step => step.Instance switch
+        {
+            Implement => step with { WaitsOn = [waits] },
+            $"{Item}.agent" => step with { WaitsOn = [FlowWaits.GoOn(Implement, waits)] },
+            _ => step,
+        }).ToArray();
+        WriteFlow(kit, steps);
+
+        var read = await ReadAsync(kit, new OrchestratorItemAsk("Parser"));
+
+        Assert.Equal(
+            [
+                $"  {Item}.agent: done after 1m00s, create-agent, its agent is paused and waits for '{Implement}' to go on, which waits for {waits}",
+                $"  {Implement}: done after 4m00s, reason, agent a1, which writes its code, waits for {waits}",
+            ],
+            read.Data.Where(line => line.Contains(".agent:", StringComparison.Ordinal) || line.Contains(".implement:", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
     /// An item is named whole: a part of a name, and one several items have, are refused with the names to choose from, an
     /// instance's spelling tells two alike apart, and one planned that has not begun is found by its name.
     /// </summary>

@@ -269,7 +269,7 @@ internal static class CodebaseCodeChanges
             // for what a name reaches through another file's imports moves with them.
             var compiled = files.Where(file => file.Compiled).Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
 
-            foreach (var id in Work.Each(relinked ?? now.Nodes))
+            foreach (var id in Work.Each(relinked ?? NotCompiled()))
             {
                 if (Unbound(id) is { } path && EdgesDiffer(moved.Was(id), id))
                 {
@@ -316,6 +316,11 @@ internal static class CodebaseCodeChanges
                     }
                 }
             }
+
+            // Where a link says not which nodes it linked otherwise, those of each file no compiler binds: a file is asked that
+            // once, and nothing of one a compiler binds is looked at.
+            IEnumerable<string> NotCompiled()
+                => Work.Each(now.Files.Keys).Where(path => !compiled.Contains(path) && now.BoundOf(path) == false).SelectMany(now.InFile).Distinct(StringComparer.Ordinal);
 
             // The file that holds a node of no compiler's binding; null for any other, and for one whose own code changed.
             string? Unbound(string id)

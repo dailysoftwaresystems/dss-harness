@@ -452,6 +452,9 @@ internal sealed class CodebaseGraphTree : IDisposable
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Of(command)?.Locate(command, startsIn) ?? new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
 
+        /// <summary>What a run sees on this machine: the tree's build tool's (<see cref="MsbuildDouble.Sees"/>), never the process's the rows run in, which another of them may change.</summary>
+        public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => Of(CSharpProjects.Dotnet)!.Sees(environment);
+
         private IProcessRunner? Of(string program) => toolchains.FirstOrDefault(toolchain => toolchain.Program == program).Runner;
     }
 }

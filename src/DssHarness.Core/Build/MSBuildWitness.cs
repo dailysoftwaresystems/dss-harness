@@ -1147,7 +1147,7 @@ internal sealed partial class MSBuildWitness
         ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
         ArgumentNullException.ThrowIfNull(environment);
 
-        var read = MSBuildResponseFiles.Files(_fileSystem, _project, startedIn, arguments, MSBuildResponseFiles.Variable(ProcessRunner.Sees(environment)));
+        var read = MSBuildResponseFiles.Files(_fileSystem, _project, startedIn, arguments, MSBuildResponseFiles.Variable(ProcessRunner.Sees(environment).AsReadOnly()));
 
         lock (_gate)
         {

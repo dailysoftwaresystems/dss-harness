@@ -1552,6 +1552,229 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// On Windows, a rename denied (ERROR_ACCESS_DENIED) for what another program does, which no look finds held, is waited
+    /// out for as long as it lasts, each wait told, and lands: over a file another program deletes and still holds open,
+    /// over one a program runs from, and by Windows' own move over one held as the rename met it and let go before the look.
+    /// Red where a denial with no holder found is tried once more and raised.
+    /// </summary>
+    /// <param name="kind">What denies it.</param>
+    [Theory]
+    [InlineData("deleting")]
+    [InlineData("deleting where the folder lets this user remove nothing")]
+    [InlineData("running")]
+    [InlineData("let go")]
+    [SupportedOSPlatform("windows")]
+    public async Task ARenameDeniedForWhatAnotherProgramDoes_IsWaitedOut_AndLands(string kind)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies a rename over a file for what another program does with it.");
+
+        using var temp = new TempDirectory();
+        var source = temp.Combine("new.json");
+        var destination = temp.Combine("record.json");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        IDisposable? holder = null;
+
+        using var rights = kind.EndsWith("remove nothing", StringComparison.Ordinal) ? RemovingNothing(temp.Path) : null;
+
+        if (kind.StartsWith("deleting", StringComparison.Ordinal))
+        {
+            // Windows' older deletion, which keeps the name until the last handle of the file is closed.
+            holder = DeletedOnceClosed(destination);
+        }
+        else if (kind == "running")
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), destination, overwrite: true);
+            var program = Process.Start(new ProcessStartInfo(destination, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+            holder = new EndedProgram(program);
+        }
+
+        var tries = 0;
+        (Exception? Refused, List<string> Told) renamed;
+
+        try
+        {
+            renamed = await RenamedAsync(
+                source,
+                destination,
+                (from, to) =>
+                {
+                    if (kind == "let go" && ++tries <= 4)
+                    {
+                        using var scanner = new FileStream(to, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        PhysicalFileSystem.Renaming(() => File.Move(from, to, overwrite: true));
+                    }
+
+                    PhysicalFileSystem.Replace(from, to, TestContext.Current.CancellationToken);
+                },
+                told =>
+                {
+                    if (told.Count == 4)
+                    {
+                        holder?.Dispose();
+                    }
+                });
+        }
+        finally
+        {
+            holder?.Dispose();
+        }
+
+        Assert.Null(renamed.Refused);
+        Assert.Equal(4, renamed.Told.Count);
+        Assert.All(renamed.Told, line => Assert.Contains($"the rename over '{destination}': another program ", line, StringComparison.Ordinal));
+        Assert.Equal((false, "new"), (File.Exists(source), File.ReadAllText(destination)));
+    }
+
+    /// <summary>
+    /// On Windows, a rename denied for a right this user lacks is raised at once, in Windows' own words, no wait told: over a
+    /// read-only file, over one neither its own access nor its folder's lets this user remove, and into a folder that takes
+    /// nothing new. Red where a missing right is waited for, or tried again.
+    /// </summary>
+    /// <param name="missing">What is missing.</param>
+    [Theory]
+    [InlineData("read-only")]
+    [InlineData("the file's")]
+    [InlineData("the folder's")]
+    [SupportedOSPlatform("windows")]
+    public async Task ARenameDeniedForARightThisUserLacks_IsRaisedAtOnce(string missing)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "The rights read are Windows'.");
+
+        using var temp = new TempDirectory();
+        var folder = Directory.CreateDirectory(temp.Combine("folder"));
+        var source = temp.Combine(Path.Combine("folder", "new.json"));
+        var destination = temp.Combine(Path.Combine("folder", "record.json"));
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "old");
+        var user = WindowsIdentity.GetCurrent().User!;
+        var file = new FileInfo(destination);
+        var tries = 0;
+        (Exception? Refused, List<string> Told) renamed;
+
+        try
+        {
+            switch (missing)
+            {
+                case "read-only":
+                    file.IsReadOnly = true;
+                    break;
+
+                case "the file's":
+                    Deny(file, FileSystemRights.Delete);
+                    DenyIn(FileSystemRights.DeleteSubdirectoriesAndFiles);
+                    break;
+
+                default:
+                    DenyIn(FileSystemRights.CreateFiles);
+                    break;
+            }
+
+            renamed = await RenamedAsync(source, destination, (from, to) =>
+            {
+                tries++;
+                PhysicalFileSystem.Replace(from, to, TestContext.Current.CancellationToken);
+            });
+        }
+        finally
+        {
+            // Each rule added is taken away, so the directory goes with the test.
+            folder.SetAccessControl(Without(folder.GetAccessControl()));
+            file.Refresh();
+            file.SetAccessControl(Without(file.GetAccessControl()));
+            file.IsReadOnly = false;
+        }
+
+        Assert.Equal($"{new Win32Exception(5).Message} : '{destination}'", Assert.IsType<UnauthorizedAccessException>(renamed.Refused).Message);
+        Assert.Equal((1, 0, "old"), (tries, renamed.Told.Count, File.ReadAllText(destination)));
+
+        void Deny(FileInfo of, FileSystemRights right)
+        {
+            var access = of.GetAccessControl();
+            access.AddAccessRule(new FileSystemAccessRule(user, right, AccessControlType.Deny));
+            of.SetAccessControl(access);
+        }
+
+        void DenyIn(FileSystemRights right)
+        {
+            var access = folder.GetAccessControl();
+            access.AddAccessRule(new FileSystemAccessRule(user, right, AccessControlType.Deny));
+            folder.SetAccessControl(access);
+        }
+
+        T Without<T>(T access)
+            where T : FileSystemSecurity
+        {
+            foreach (FileSystemAccessRule rule in access.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType == AccessControlType.Deny)
+                {
+                    access.RemoveAccessRule(rule);
+                }
+            }
+
+            return access;
+        }
+    }
+
+    /// <summary>
+    /// The folder at <paramref name="path"/> granting this user what Modify alone does: what is in it is removed by each
+    /// file's own right, never by the folder's; as it was again once disposed.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static IDisposable RemovingNothing(string path)
+    {
+        var folder = new DirectoryInfo(path);
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Deny);
+        var access = folder.GetAccessControl();
+        access.AddAccessRule(rule);
+        folder.SetAccessControl(access);
+        return new RightsPutBack(folder, rule);
+    }
+
+    /// <summary>A folder's rule taken away again as it is disposed.</summary>
+    [SupportedOSPlatform("windows")]
+    private sealed class RightsPutBack(DirectoryInfo folder, FileSystemAccessRule rule) : IDisposable
+    {
+        public void Dispose()
+        {
+            var access = folder.GetAccessControl();
+            access.RemoveAccessRule(rule);
+            folder.SetAccessControl(access);
+        }
+    }
+
+    /// <summary>A program ended, and waited for, as it is disposed.</summary>
+    private sealed class EndedProgram(Process program) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!program.HasExited)
+            {
+                program.Kill();
+            }
+
+            program.WaitForExit();
+        }
+    }
+
+    /// <summary>A handle of <paramref name="path"/> whose file is deleted as Windows' older deletion does: marked, and gone once the handle is closed.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static SafeFileHandle DeletedOnceClosed(string path)
+    {
+        const int FileDispositionInfo = 4;
+        var handle = Win32Files.Open(path, 0x00010000, 0);
+        Assert.False(handle.IsInvalid);
+        Assert.True(SetFileInformationByHandle(handle, FileDispositionInfo, [1], 1), new Win32Exception(Marshal.GetLastPInvokeError()).Message);
+        return handle;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, byte[] information, uint size);
+
+    /// <summary>
     /// On Windows, a file put in place over one a holder shares no deletion with, whose caller asks it to stop as the wait
     /// for the holder begins, stops: the wait ends as asked, raised as a stop that says the record was left unwritten -
     /// nothing put at the destination, and what the put waited on (StoppedLeavingException.Undone), having left nothing of

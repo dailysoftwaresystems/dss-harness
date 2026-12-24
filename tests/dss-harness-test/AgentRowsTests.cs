@@ -628,7 +628,7 @@ public sealed class AgentRowsTests
     /// the agent's verdict whole, the row closed again and moved to the done registry as set-anchor would move it.
     /// </summary>
     [Fact]
-    public async Task ARowTheMainTreeReopened_ThatTheLaneClosesAgain_IsOneVerdict_WrittenWhereAcceptOverNamesItsStatusAndTrigger()
+    public async Task ARowTheMainTreeReopened_ThatTheAgentClosesAgain_IsOneVerdict_WrittenWhereAcceptOverNamesItsStatusAndTrigger()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);

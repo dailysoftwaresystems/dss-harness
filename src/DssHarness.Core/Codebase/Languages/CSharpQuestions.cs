@@ -19,16 +19,16 @@ internal enum CSharpQuestions
     /// <summary>None.</summary>
     None = 0,
 
-    /// <summary>Whether a type inferred for a type parameter has a constructor of no arguments, and requires none given: <c>where T : new()</c>. A method of whose it fails is no candidate.</summary>
+    /// <summary>Whether a type inferred for a type parameter has a constructor of no arguments, and requires none given: <c>where T : new()</c>. A method of whose it fails is no candidate. A member answers it as a constructor does where a type it is built on requires one of its name (<c>CSharpReach.Hiding</c>).</summary>
     New = 1 << 0,
 
     /// <summary>The same of a type the code writes, which no parameter gives: it is written there, or one built on it, or an alias.</summary>
     NewOfWritten = 1 << 1,
 
-    /// <summary>Whether a type is <c>unmanaged</c>: by what a structure holds. A value of one is had by no name but of what is written with it, whatever puts the question, so that is what is asked for (<c>Walk.Holds</c>).</summary>
+    /// <summary>Whether a type is <c>unmanaged</c>: by what a structure holds, and whether one it holds may hold itself (<c>CSharpReach.Ringed</c>). A value of one is had by no name but of what is written with it, whatever puts the question, so that is what is asked for (<c>Walk.Holds</c>).</summary>
     Unmanaged = 1 << 2,
 
-    /// <summary>Whether a type is a class, a structure or may be null, and what it is built on: by its own head, for which every file is asked.</summary>
+    /// <summary>Whether a type is a class, a structure, a <c>ref struct</c> or may be null, and what it is built on - <c>struct</c>, <c>class</c>, <c>notnull</c>, <c>allows ref struct</c>, a base or an interface: by its own head, for which every file is asked.</summary>
     Kind = 1 << 3,
 
     /// <summary>Whether a value can be made by <c>new(...)</c>, which writes no type, in code tried for several types: a function's given as a value, a query's.</summary>

@@ -81,6 +81,7 @@ internal readonly record struct FlowWalked(FlowInstance Instance, IReadOnlyList<
 /// <param name="BeforeTheDriveEnds">What is done at the end of each session it drives (<see cref="FlowCoordinator.BeforeTheDriveEnds"/>); null for nothing.</param>
 /// <param name="AsTheDriveBegins">What is done as each session it drives begins (<see cref="FlowCoordinator.AsTheDriveBegins"/>); null for nothing.</param>
 /// <param name="AsTheLoopsWaitTurns">What is done each time what its loop waits on may have turned (<see cref="FlowCoordinator.AsTheLoopsWaitTurns"/>); null for nothing.</param>
+/// <param name="AgentsLooked">What is done each time the run looked for read-only agents that are over, and began the deletion of each it found; null for nothing.</param>
 internal readonly record struct FlowLooks(
     Action<FlowSnapshot, Func<FlowRunNow>>? Taken,
     Action<FlowTurn, FlowCoordinator.ScheduleView>? Scheduled,
@@ -89,7 +90,8 @@ internal readonly record struct FlowLooks(
     Action<FlowCoordinator>? Made = null,
     Action? BeforeTheDriveEnds = null,
     Action? AsTheDriveBegins = null,
-    Action? AsTheLoopsWaitTurns = null);
+    Action? AsTheLoopsWaitTurns = null,
+    Action<FlowCoordinator.ScheduleView>? AgentsLooked = null);
 
 /// <content>What the schedule of a run says it did, and the run as the schedule reads it.</content>
 public sealed partial class FlowCoordinator
@@ -164,6 +166,14 @@ public sealed partial class FlowCoordinator
         /// <summary>What the run keeps of its instances.</summary>
         public FlowRunKept Kept => run._kept;
 
+        /// <summary>Whether something keeps the agents <paramref name="maker"/> made, whatever its own visits do, asked anew of the run as it stands.</summary>
+        /// <param name="maker">A declared reasoning step.</param>
+        public bool KeepsTheAgentsOf(FlowScope.Placed maker) => run.KeeperOf(maker) is not null;
+
+        /// <summary>Whether the visit after <paramref name="made"/>, still to be drawn, goes on in the agent that one made.</summary>
+        /// <param name="made">A visit of a reasoning step.</param>
+        public bool GoesOnInItsNextVisit(FlowInstance made) => run.GoesOnInItsNextVisit(made);
+
         /// <summary>
         /// What the run keeps of where the names its triages give lead to and of where each issue's fix stands
         /// (<see cref="NamedChains"/>), each beside what a reading of the run as it stands makes of it from nothing: the
@@ -205,6 +215,18 @@ public sealed partial class FlowCoordinator
 
             return Judged(beside);
 
+            FlowMadeOrder Unsettled(FlowInstance reporter)
+            {
+                var left = new FlowMadeOrder.Stored();
+
+                foreach (var triage in run._kept.Stopping(reporter).Where(run.MayStillFix))
+                {
+                    left.Put(triage);
+                }
+
+                return left;
+            }
+
             // Asked after the kept chains are held to a reading, for a judgment asks the chains and makes them as it does; and
             // judging nothing, so the engine's own judging costs what it costs: one that what turned reaches it judges anew.
             List<(string What, string Kept, string Read)> Judged(List<(string What, string Kept, string Read)> said)
@@ -216,8 +238,14 @@ public sealed partial class FlowCoordinator
                     var judged = run._unsettled.GetValueOrDefault(reporter);
                     said.Add((
                         $"the issues that stop {reporter.Spelling} and may yet be fixed",
-                        string.Join(", ", run._kept.Stopping(reporter).Where(triage => turning.Contains(triage) ? run.MayStillFix(triage) : judged?.Contains(triage) == true).Select(triage => triage.Spelling)),
+                        string.Join(", ", run._kept.Stopping(reporter).Where(triage => turning.Contains(triage) ? run.MayStillFix(triage) : judged?.Holds(triage) == true).Select(triage => triage.Spelling)),
                         string.Join(", ", run._kept.Stopping(reporter).Where(run.MayStillFix).Select(triage => triage.Spelling))));
+
+                    // One an issue of which turned is looked at again before anything follows (RunTheReportersAgain).
+                    if (!run._stoppedTurned.Contains(reporter) && !run._kept.Stopping(reporter).Any(turning.Contains))
+                    {
+                        said.Add(($"what {reporter.Spelling} waits for", reporter.WaitsForIssues ?? string.Empty, run.IssuesWaitedFor(reporter, Unsettled(reporter)) ?? string.Empty));
+                    }
                 }
 
                 var leading = new HashSet<FlowInstance>(run.NamedAround(run._leadsTurned), ReferenceEqualityComparer.Instance);
@@ -397,6 +425,9 @@ public sealed partial class FlowCoordinator
         /// pass takes an asking or lets it go, and as one begins.
         /// </summary>
         public IReadOnlyList<(FlowInstance? Instance, bool Ended)> Advising => [.. run._advising.Select(asked => (asked.Instance, asked.Ended))];
+
+        /// <summary>Whether <paramref name="step"/> takes a seat of the open agents before it starts, of an agent that is paused or for a fix a stopped step waits for, as the engine reads it now.</summary>
+        public bool NeedsASeat(FlowInstance step) => run.SeatFor(step, run.IsForAWaitedFixAnew) is not null;
 
         /// <summary>The steps whose agent is open.</summary>
         public IReadOnlyCollection<FlowInstance> AgentsOpen => run._agentsOpen.Values;

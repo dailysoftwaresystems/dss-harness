@@ -177,6 +177,7 @@ public static class VerifiedFileCopy
     /// <param name="source">The file to copy.</param>
     /// <param name="destinationRoot">The root of the tree it is written in.</param>
     /// <param name="destination">Where it goes; a file there is replaced, a link there replaced as itself.</param>
+    /// <param name="over">What the file there was as the copy was decided (<see cref="HeldBaseline"/>): one that is no longer that, after a wait, is left as it stands.</param>
     /// <param name="expected">The SHA-256 the source held when it was measured; a source that holds anything else now is not copied.</param>
     /// <param name="cancellationToken">Stops it before the copy is put in place.</param>
     /// <exception cref="LinkOnTheWayException">A link stands on either's way, or at the source.</exception>
@@ -189,12 +190,14 @@ public static class VerifiedFileCopy
         string source,
         string destinationRoot,
         string destination,
+        HeldBaseline over,
         string? expected = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentNullException.ThrowIfNull(over);
 
         var read = UnfollowedFiles.OpenRead(fileSystem, sourceRoot, source);
 
@@ -223,7 +226,9 @@ public static class VerifiedFileCopy
                     }
 
                     cancellationToken.ThrowIfCancellationRequested();
-                });
+                },
+                stop: cancellationToken.CanBeCanceled ? cancellationToken : null,
+                over: over);
 
             return copied;
         }
@@ -238,6 +243,7 @@ public static class VerifiedFileCopy
     /// <param name="contents">The bytes to write.</param>
     /// <param name="root">The root of the tree it is written in.</param>
     /// <param name="destination">Where they go; a file there is replaced, a link there replaced as itself.</param>
+    /// <param name="over">What the file there was as the copy was decided (<see cref="HeldBaseline"/>): one that is no longer that, after a wait, is left as it stands.</param>
     /// <param name="executable">Whether the file written is one that can be run, where the platform keeps that.</param>
     /// <param name="cancellationToken">Stops it before the file is put in place.</param>
     /// <exception cref="LinkOnTheWayException">A link stands on the way.</exception>
@@ -247,12 +253,14 @@ public static class VerifiedFileCopy
         byte[] contents,
         string root,
         string destination,
+        HeldBaseline over,
         bool executable,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(contents);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentNullException.ThrowIfNull(over);
 
         var given = FileContent.Of(contents);
 
@@ -272,7 +280,9 @@ public static class VerifiedFileCopy
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-            });
+            },
+            stop: cancellationToken.CanBeCanceled ? cancellationToken : null,
+            over: over);
 
         return Task.FromResult(given);
     }
@@ -287,6 +297,7 @@ public static class VerifiedFileCopy
     /// <param name="source">The file whose bytes are written.</param>
     /// <param name="root">The root of the tree it is written in.</param>
     /// <param name="destination">Where they go; a file there is replaced, a link there replaced as itself.</param>
+    /// <param name="over">What the file there was as the copy was decided (<see cref="HeldBaseline"/>): one that is no longer that, after a wait, is left as it stands.</param>
     /// <param name="expected">The SHA-256 the source held when it was measured; a source that holds anything else now is not copied.</param>
     /// <param name="executable">Whether the file written is one that can be run, where the platform keeps that.</param>
     /// <param name="cancellationToken">Stops it before the file is put in place.</param>
@@ -299,6 +310,7 @@ public static class VerifiedFileCopy
         string source,
         string root,
         string destination,
+        HeldBaseline over,
         string expected,
         bool executable,
         CancellationToken cancellationToken = default)
@@ -306,6 +318,7 @@ public static class VerifiedFileCopy
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentNullException.ThrowIfNull(over);
         ArgumentException.ThrowIfNullOrWhiteSpace(expected);
 
         var from = fileSystem.OpenRead(source);
@@ -334,7 +347,9 @@ public static class VerifiedFileCopy
                     }
 
                     cancellationToken.ThrowIfCancellationRequested();
-                });
+                },
+                stop: cancellationToken.CanBeCanceled ? cancellationToken : null,
+                over: over);
 
             return written;
         }

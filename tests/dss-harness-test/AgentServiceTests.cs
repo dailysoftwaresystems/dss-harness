@@ -1,7 +1,9 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -76,6 +78,35 @@ public sealed class AgentServiceTests
 
         Assert.True((await kit.DeleteAsync("first", apply: true, discard: true)).Succeeded);
         await kit.CreateAgentAsync("second");
+    }
+
+    /// <summary>
+    /// Whoever makes an agent by hand is held to the limit as the run is: an agent its older issue paused, and one of a use that
+    /// counts its own, count in none of it, and the refusal and the listing name each beside those that do. Red where either is
+    /// counted, by the one or by the other.
+    /// </summary>
+    [Fact]
+    public async Task TheOrchestratorsLimit_CountsNoAgentThatIsPaused_NorOneAUseCountsItself()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp, parallel: 3);
+
+        foreach (var agent in new[] { "paused", "part", "first" })
+        {
+            await kit.CreateAgentAsync(agent);
+        }
+
+        static FlowStepRecord Maker(string agent) => new(agent, agent, false, nameof(FlowInstanceState.Done), 1, 1, [], [], "create-agent") { Made = agent };
+        kit.Harness.OrchestrationStore.WriteFlow(
+            kit.Layout,
+            new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [Maker("paused") with { WaitsOn = ["'think' to go on"] }, Maker("part") with { OwnPool = true }, Maker("first")], [], DateTimeOffset.UnixEpoch));
+
+        await kit.CreateAgentAsync("second");
+        await kit.CreateAgentAsync("third");
+        var refused = await kit.Harness.AgentService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "fourth", "model-b", false, null, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith("Orchestrator 'o1' already has 3 open agent(s), its limit: first, second, third; paused beside them, and not counted: paused. Delete one with ", refused.Message);
     }
 
     /// <summary>
@@ -651,6 +682,10 @@ public sealed class AgentServiceTests
 
         Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
         Assert.Contains("stopped after 1 of 2 path(s)", stopped.Message);
+        Assert.Contains(
+            "Its seed records the 1 it was handed. 'dssharness seed-agent o1 ag' finishes it once that is dealt with, and 'dssharness delete-agent o1 ag --apply --discard-uncommitted' drops it.",
+            stopped.Message,
+            StringComparison.Ordinal);
         Assert.Contains($"seed {kit.Layout.SeedFile("ag")}", stopped.Details!);
         Assert.Equal(["a.txt"], seed.Paths.Keys);
     }
@@ -1324,10 +1359,10 @@ public sealed class AgentServiceTests
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         var copy = Path.Combine(worktree, "a.txt");
 
-        // A refresh reads it three times as it weighs it - once, and again under its holds and the tree's lock - so its
-        // seventh reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
+        // A refresh reads it twice as it weighs it - once, and again under its holds and the tree's lock - so its fifth
+        // reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 7, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("a.txt"), apply: true, Token);
@@ -1350,18 +1385,83 @@ public sealed class AgentServiceTests
         var worktree = await kit.CreateAgentAsync("ag");
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         var copy = Path.Combine(worktree, "a.txt");
+
+        // It is read as it is weighed, and as it is asked whose it is; its third reading is the one that asks, before the
+        // copy, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 2, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
 
         Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
-        Assert.StartsWith(
-            "Seeding agent 'ag' of 'o1' stopped after 0 of 1 path(s): 'a.txt' holds other content in the agent's worktree now than when it was measured, so it was not written over.",
-            stopped.Message,
-            StringComparison.Ordinal);
+        Assert.Equal(
+            "Seeding agent 'ag' of 'o1' stopped after 0 of 1 path(s): 'a.txt' holds other content in the agent's worktree now than when it was measured, so it was not written over. "
+                + "Its seed records what it was handed; run 'dssharness seed-agent o1 ag' again once that is dealt with.",
+            stopped.Message);
         Assert.Equal("one\nthe session's edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+
+        // The line it names, run, is refused over that very file: forced, it would write over what it stopped for.
+        var again = await RunPrintedAsync(kit, stopped.Message);
+
+        Assert.Equal(HarnessExit.Refused, again.ExitCode);
+        Assert.Contains("a.txt: changed by it, never handed to it", again.StandardOutput + again.StandardError, StringComparison.Ordinal);
+        Assert.Equal("one\nthe session's edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+    }
+
+    /// <summary>
+    /// A file the agent's session writes once a seed has weighed it, while it is asked whose it is, is the agent's own work:
+    /// the seed is refused, naming it, and it is never written over. Red where what may be written over is weighed after that
+    /// question, the session's edit then taken for what was weighed.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentChangedBetweenItsWeighingAndTheQuestionWhoseItIs_IsNeverWrittenOver()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        var copy = Path.Combine(worktree, "a.txt");
+        var agents = kit.Harness.Agents(
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 2, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            kit.Harness.AnchorRegistryService);
+
+        var refused = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal("one\nthe session's edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains("  a.txt: changed by it, never handed to it", refused.Details!);
+    }
+
+    /// <summary>
+    /// A refresh and a move of an agent's base hold the same: a file the agent's session writes under their hold, once they
+    /// have weighed it or as they do, is its own change, refused and never written over. Red where what may be written over is
+    /// weighed after they asked what the agent changed.
+    /// </summary>
+    /// <param name="rebase">Whether its base is moved, rather than the path refreshed.</param>
+    /// <param name="read">Which reading of the file the session writes before: under the hold, the last one the old order weighed it by.</param>
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(true, 2)]
+    public async Task AFileTheAgentChangedAsARefreshOrARebaseAskedWhoseItIs_IsNeverWrittenOver(bool rebase, int read)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        await kit.GitAsync(kit.Main, "add", "a.txt");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "main edit");
+        var copy = Path.Combine(worktree, "a.txt");
+        var agents = kit.Harness.Agents(
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, read, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            kit.Harness.AnchorRegistryService);
+
+        var refused = rebase
+            ? await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token)
+            : await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("a.txt"), apply: true, Token);
+
+        Assert.Equal("one\nthe session's edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+        Assert.True(refused.ExitCode == HarnessExit.Refused, OrchestrationKit.Describe(refused));
     }
 
     /// <summary>
@@ -1377,9 +1477,9 @@ public sealed class AgentServiceTests
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         var copy = Path.Combine(worktree, "b.txt");
 
-        // Its second reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
+        // Its third reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 2, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
@@ -1408,10 +1508,10 @@ public sealed class AgentServiceTests
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         var copy = Path.Combine(worktree, "a.txt");
 
-        // A refresh reads it three times as it weighs it - once, and again under its holds and the tree's lock - so its
-        // seventh reading is the one that asks, before the copy, whether it is what was weighed: the session flips the bit first.
+        // A refresh reads it twice as it weighs it - once, and again under its holds and the tree's lock - so its fifth
+        // reading is the one that asks, before the copy, whether it is what was weighed: the session flips the bit first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 7, () => kit.Harness.FilePermissions.SetExecutable(copy, executable: true)),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => kit.Harness.FilePermissions.SetExecutable(copy, executable: true)),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("a.txt"), apply: true, Token);
@@ -1438,10 +1538,10 @@ public sealed class AgentServiceTests
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         var copy = Path.Combine(worktree, "b.txt");
 
-        // A refresh reads it three times as it weighs it - once, and again under its holds and the tree's lock - so its
-        // seventh reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
+        // A refresh reads it twice as it weighs it - once, and again under its holds and the tree's lock - so its fifth
+        // reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 7, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("b.txt"), apply: true, Token);
@@ -1499,11 +1599,11 @@ public sealed class AgentServiceTests
         File.Copy(Path.Combine(kit.Main, "z.txt"), Path.Combine(worktree, "z.txt"), overwrite: true);
         var alike = Path.Combine(worktree, "a.txt");
 
-        // A refresh weighs once, and again under its holds and the tree's lock, reading z.txt twice each time: its fourth
+        // A refresh weighs once, and again under its holds and the tree's lock, reading z.txt once each time: its second
         // reading is the one that follows a.txt's measuring read under the lock - the session makes a.txt runnable in
         // between, after it was weighed and before the refresh records it.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, "z.txt"), 4, () => kit.Harness.FilePermissions.SetExecutable(alike, executable: true)),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, "z.txt"), 2, () => kit.Harness.FilePermissions.SetExecutable(alike, executable: true)),
             kit.Harness.AnchorRegistryService);
 
         var applied = await agents.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true }, apply: true, Token);
@@ -2467,6 +2567,562 @@ public sealed class AgentServiceTests
         Assert.Contains("docs/x.md", kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Absent!);
         Assert.Empty(files.Looked);
         Assert.Equal("x\nhanded\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
+    }
+
+    /// <summary>
+    /// Seeding an agent again is refused over every change of its own, whatever its git status says of it, by the one rule its
+    /// fold weighs them by: a file it was handed that git ignores, changed since; one it was handed and put back as its base
+    /// holds it, which leaves its status; and one of its own making that git ignores, where the main tree now holds a file.
+    /// Each is named, its copy stays, and only --force hands the main tree's over it. Red where the seed asks git's status
+    /// alone (AgentService.SeedLiveAsync).
+    /// </summary>
+    /// <param name="change">What the agent did.</param>
+    [Theory]
+    [InlineData("changed an ignored one")]
+    [InlineData("put one back")]
+    [InlineData("made an ignored one")]
+    public async Task SeedingAgain_IsRefusedOverAChangeItsStatusNeverLists_NamingIt(string change)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, ".gitignore", "*.local\n");
+        await kit.GitAsync(kit.Main, "add", ".gitignore");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "ignores");
+        var worktree = await kit.CreateAgentAsync("ag");
+        var agents = kit.Harness.AgentService;
+        var path = change == "put one back" ? "a.txt" : "gen.local";
+        var own = change == "put one back" ? OrchestrationKit.Read(worktree, "a.txt") : "the agent's\n";
+
+        if (change != "made an ignored one")
+        {
+            await MainHoldsAsync("handed\n");
+            var seeded = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+            Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+            Assert.Equal("handed\n", OrchestrationKit.Read(worktree, path));
+        }
+
+        OrchestrationKit.Write(worktree, path, own);
+        await MainHoldsAsync("the main tree's\n");
+
+        var refused = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(own, OrchestrationKit.Read(worktree, path));
+        Assert.Equal(
+            (HarnessExit.Refused, $"Agent 'ag' of 'o1' already holds 1 changed path(s) of its own - {path} - and seeding it now would overwrite them. "
+                + "Seed an agent before it starts; --empty hands it nothing more, and --force seeds it anyway."),
+            (refused.ExitCode, refused.Message));
+
+        // Each said as what it is, with what keeps it: a fold where one takes it, and a refresh of everything else.
+        IReadOnlyList<string> keeps = change == "made an ignored one"
+            ? [$"  {path}: made by it; git ignores it, so no fold takes it - copy it elsewhere to keep it"]
+            : [$"  {path}: handed to it, and changed by it since", "to keep what a fold takes, fold it into the main tree first, then seed it again: 'dssharness fold-agent o1 ag'"];
+        Assert.Equal([.. keeps, $"to hand it every other path and leave these as they are: 'dssharness refresh-agent o1 ag --all --except {path}'"], refused.Details!.SkipLast(1));
+        Assert.StartsWith("log ", refused.Details![^1], StringComparison.Ordinal);
+
+        var refreshed = await agents.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true, Except = [path] }, apply: false, Token);
+        Assert.True(refreshed.Succeeded, OrchestrationKit.Describe(refreshed));
+
+        var forced = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: true, Token);
+
+        Assert.True(forced.Succeeded, OrchestrationKit.Describe(forced));
+        Assert.Equal("the main tree's\n", OrchestrationKit.Read(worktree, path));
+
+        async Task MainHoldsAsync(string text)
+        {
+            OrchestrationKit.Write(kit.Main, path, text);
+            await kit.GitAsync(kit.Main, "add", "--force", path);
+        }
+    }
+
+    /// <summary>
+    /// A file git ignores that an agent was handed and left alone is not its change: seeding it again goes on, and hands it
+    /// the main tree's file as it stands now. Red where every file it was handed is taken for its own.
+    /// </summary>
+    [Fact]
+    public async Task SeedingAgain_GoesOnOverAnIgnoredFileItWasHandedAndLeftAlone()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, ".gitignore", "*.local\n");
+        await kit.GitAsync(kit.Main, "add", ".gitignore");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "ignores");
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        foreach (var text in new[] { "handed\n", "handed again\n" })
+        {
+            OrchestrationKit.Write(kit.Main, "gen.local", text);
+            await kit.GitAsync(kit.Main, "add", "--force", "gen.local");
+
+            var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+            Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+            Assert.Equal(text, OrchestrationKit.Read(worktree, "gen.local"));
+        }
+    }
+
+    /// <summary>
+    /// Deleting an agent with its work discarded names every change of its own that is lost, one its git status never lists
+    /// among them: a file it was handed that git ignores, changed since. Red where the status alone is read
+    /// (AgentFold.DiscardedAsync).
+    /// </summary>
+    [Fact]
+    public async Task DeletingAnAgent_ItsWorkDiscarded_NamesAnIgnoredFileItChanged()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, ".gitignore", "*.local\n");
+        await kit.GitAsync(kit.Main, "add", ".gitignore");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "ignores");
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Main, "gen.local", "handed\n");
+        await kit.GitAsync(kit.Main, "add", "--force", "gen.local");
+        var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+        Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+        OrchestrationKit.Write(worktree, "gen.local", "the agent's\n");
+
+        var dry = await kit.DeleteAsync("ag", apply: false, discard: true);
+
+        Assert.True(dry.Succeeded, OrchestrationKit.Describe(dry));
+        Assert.Contains("2 changed path(s) discarded:", dry.Details!);
+        Assert.Contains("  .harness-config/lock.json", dry.Details!);
+        Assert.Contains("  gen.local", dry.Details!);
+        Assert.Contains("files git ignores that it was never handed are deleted with its worktree too, and are not listed", dry.Details!);
+    }
+
+    /// <summary>
+    /// The refresh a refused seed names is one the refresh takes: it leaves out by name only what the refresh would be refused
+    /// over - a path the main tree moved since - and neither a change of the agent's to a path the main tree left as it was
+    /// handed, nor one both trees made alike. Red where every path the seed would hand is named.
+    /// </summary>
+    /// <param name="moved">What the main tree did at a.txt, which the agent changed.</param>
+    /// <param name="excepts">What the line leaves out by name.</param>
+    [Theory]
+    [InlineData("nothing since it was handed", "")]
+    [InlineData("the same change", "")]
+    [InlineData("another change", " --except a.txt")]
+    public async Task TheRefreshARefusedSeedNames_IsOneTheRefreshTakes(string moved, string excepts)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nhanded\n");
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "a.txt", "one\nthe agent's\n");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nthe agent's\n");
+
+        if (moved != "nothing since it was handed")
+        {
+            OrchestrationKit.Write(kit.Main, "a.txt", moved == "the same change" ? "one\nthe agent's\n" : "one\nthe main tree's\n");
+        }
+
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+
+        var refused = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        var line = Assert.Single(refused.Details!, detail => detail.StartsWith("to hand it every other path", StringComparison.Ordinal));
+        Assert.Equal($"to hand it every other path and leave these as they are: 'dssharness refresh-agent o1 ag --all{excepts}'", line);
+
+        foreach (var apply in new[] { false, true })
+        {
+            var ran = await RunPrintedAsync(kit, line, apply ? ["--apply"] : []);
+            Assert.True(ran.Succeeded, ran.StandardOutput + ran.StandardError);
+        }
+
+        Assert.Equal("one\nthe agent's\n", OrchestrationKit.Read(worktree, "a.txt"));
+        Assert.Equal("two\nthe agent's\n", OrchestrationKit.Read(worktree, "b.txt"));
+        Assert.Equal("x\nmoved\n", OrchestrationKit.Read(worktree, "docs/x.md"));
+    }
+
+    /// <summary>
+    /// A path to be handed that both trees hold alike is nothing a seed would lose: both having put back what was handed, or
+    /// made the same change, it goes on, and records the path as shared. Red where any change of the agent's refuses it.
+    /// </summary>
+    /// <param name="putBack">Whether both put the handed file back, rather than made one change each.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SeedingAgain_GoesOnOverAPathBothTreesHoldAlike(bool putBack)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var based = OrchestrationKit.Read(kit.Main, "a.txt");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nhanded\n");
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        foreach (var tree in new[] { kit.Main, worktree })
+        {
+            OrchestrationKit.Write(tree, "a.txt", putBack ? based : "one\nboth\n");
+        }
+
+        var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+        Assert.Equal(await DigestAsync(kit.Main, "a.txt"), kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Paths["a.txt"]);
+        Assert.Equal(OrchestrationKit.Read(kit.Main, "a.txt"), OrchestrationKit.Read(worktree, "a.txt"));
+    }
+
+    /// <summary>
+    /// A file the main tree alone renamed in case and changed is no change of the agent's where its worktree finds a name in
+    /// any case: a seed and a refresh hand it, both names one file. Red where the new name, which the agent's base holds
+    /// nothing at, is taken for a file of the agent's making, and where the second name is held to what the first replaced.
+    /// </summary>
+    /// <param name="command">What hands it.</param>
+    /// <param name="ignoresCase">Whether the repository says it ignores case.</param>
+    [Theory]
+    [InlineData("seed", true)]
+    [InlineData("seed", false)]
+    [InlineData("refresh everything", true)]
+    [InlineData("refresh the new name", true)]
+    public async Task AFileTheMainTreeAloneRenamedInCaseAndChanged_IsHanded_AndIsNoChangeOfTheAgents(string command, bool ignoresCase)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase);
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        OrchestrationKit.Write(kit.Main, "A.txt", "one\nrenamed and changed\n");
+        var agents = kit.Harness.AgentService;
+
+        var handed = command == "seed"
+            ? await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token)
+            : await agents.RefreshAsync(kit.Main, "o1", "ag", command == "refresh everything" ? new RefreshRequest { All = true } : RefreshRequest.Under("A.txt"), apply: true, Token);
+
+        Assert.True(handed.Succeeded, OrchestrationKit.Describe(handed));
+        Assert.Equal("one\nrenamed and changed\n", OrchestrationKit.Read(worktree, "a.txt"));
+
+        // Handed new bytes again, it is still no change of the agent's.
+        OrchestrationKit.Write(kit.Main, "A.txt", "one\nchanged again\n");
+        var again = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.True(again.Succeeded, OrchestrationKit.Describe(again));
+        Assert.Equal("one\nchanged again\n", OrchestrationKit.Read(worktree, "a.txt"));
+    }
+
+    /// <summary>
+    /// The agent's own change of a file the main tree renamed in case refuses the seed still, said once under the name the
+    /// agent has it by - never as a second file it made that git ignores - and the refresh named takes both names.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheMainTreeRenamedInCase_ThatTheAgentChanged_RefusesTheSeed_SaidOnce()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase: true);
+        OrchestrationKit.Write(worktree, "a.txt", "one\nthe agent's\n");
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        OrchestrationKit.Write(kit.Main, "A.txt", "one\nrenamed and changed\n");
+
+        var refused = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(
+            [
+                "  a.txt: changed by it, never handed to it",
+                "to keep what a fold takes, fold it into the main tree first, then seed it again: 'dssharness fold-agent o1 ag'",
+                "to hand it every other path and leave these as they are: 'dssharness refresh-agent o1 ag --all --except A.txt --except a.txt'",
+            ],
+            refused.Details!.SkipLast(1));
+
+        var ran = await RunPrintedAsync(kit, refused.Details![2], "--apply");
+
+        Assert.True(ran.Succeeded, ran.StandardOutput + ran.StandardError);
+        Assert.Equal("one\nthe agent's\n", OrchestrationKit.Read(worktree, "a.txt"));
+    }
+
+    /// <summary>
+    /// A file handed under both its names, the main tree having renamed it in case, is one file for the fold: the agent's edit,
+    /// deletion and merge of it each go in once, recorded under both, and nothing is left to fold. Red where each name is
+    /// weighed: the second is then written over what the first left, and the fold stops part way.
+    /// </summary>
+    /// <param name="change">What the agent did, and the main tree with a merge.</param>
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("deletion")]
+    [InlineData("merge")]
+    [InlineData("merge under its old name")]
+    [InlineData("settled under its old name")]
+    public async Task AFileHandedUnderBothItsNames_IsFoldedOnce(string change)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase: true);
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        OrchestrationKit.Write(kit.Main, "A.txt", AgentFoldMergeTests.Text());
+        var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+        Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+        var allowances = new FoldAllowances();
+        var expected = AgentFoldMergeTests.Text((2, "AGENT 2"));
+
+        if (change == "deletion")
+        {
+            File.Delete(Path.Combine(worktree, "a.txt"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, "a.txt", expected);
+        }
+
+        if (change.StartsWith("merge", StringComparison.Ordinal) || change == "settled under its old name")
+        {
+            OrchestrationKit.Write(kit.Main, "A.txt", AgentFoldMergeTests.Text((9, "MAIN 9")));
+            allowances = change == "settled under its old name" ? new FoldAllowances { Settled = ["a.txt"] } : new FoldAllowances { Merge = [change == "merge" ? "A.txt" : "a.txt"] };
+            expected = allowances.Settled.Count == 0 ? AgentFoldMergeTests.Text((2, "AGENT 2"), (9, "MAIN 9")) : AgentFoldMergeTests.Text((9, "MAIN 9"));
+        }
+
+        var folded = await kit.FoldAsync("ag", apply: true, allowances);
+
+        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
+        var seed = kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!;
+
+        if (change == "deletion")
+        {
+            Assert.False(File.Exists(Path.Combine(kit.Main, "A.txt")));
+            Assert.Equal(["A.txt", "a.txt"], seed.Absent);
+        }
+        else
+        {
+            Assert.Equal(expected, OrchestrationKit.Read(kit.Main, "A.txt"));
+            Assert.Equal(expected, OrchestrationKit.Read(worktree, "a.txt"));
+            Assert.Equal([await DigestAsync(kit.Main, "A.txt"), await DigestAsync(kit.Main, "A.txt")], new[] { seed.Paths["A.txt"], seed.Paths["a.txt"] });
+        }
+
+        // Nothing of it is the agent's own any more, under either name.
+        var again = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+        Assert.True(again.Succeeded, OrchestrationKit.Describe(again));
+    }
+
+    /// <summary>
+    /// A file the agent and the main tree both renamed in case is one file under both names once folded: the main tree's next
+    /// edit of it is handed by a seed and by a refresh, never taken for the agent's change. A seed that records the old name
+    /// absent beside it, as 0.7.2's fold wrote it, is read so too. Red where the old name's absence is held against the file.
+    /// </summary>
+    /// <param name="refresh">Whether a refresh hands it, rather than a seed.</param>
+    /// <param name="recordedAbsent">Whether the old name is recorded as 0.7.2's fold recorded it.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AFileBothTreesRenamedInCase_OnceFolded_IsNoChangeOfTheAgents(bool refresh, bool recordedAbsent)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase: true);
+        await kit.GitAsync(worktree, "mv", "-f", "a.txt", "A.txt");
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        var folded = await kit.FoldAsync("ag", apply: true);
+        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
+
+        if (recordedAbsent)
+        {
+            var file = kit.Layout.SeedFile("ag");
+            var record = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(file, Token))!.AsObject();
+            record["paths"]!.AsObject().Remove("a.txt");
+            record["absent"] = new System.Text.Json.Nodes.JsonArray("a.txt");
+            await File.WriteAllTextAsync(file, record.ToJsonString(), Token);
+        }
+
+        OrchestrationKit.Write(kit.Main, "A.txt", "one\nthe main tree's next edit\n");
+
+        var handed = refresh
+            ? await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true }, apply: true, Token)
+            : await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.True(handed.Succeeded, OrchestrationKit.Describe(handed));
+        Assert.Equal("one\nthe main tree's next edit\n", OrchestrationKit.Read(worktree, "A.txt"));
+        var seed = kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!;
+        Assert.Equal((await DigestAsync(kit.Main, "A.txt"), 0), (seed.Paths["a.txt"], seed.Absent?.Count ?? 0));
+    }
+
+    /// <summary>
+    /// A refresh merges a file under two names once, asked by either of them, and records it under both, so the agent's fold
+    /// then writes the merge. Red where the name the main tree's git does not spell the file by merges nothing, and where the
+    /// other name of a file merged still refuses the refresh.
+    /// </summary>
+    /// <param name="named">The name the merge is asked by.</param>
+    [Theory]
+    [InlineData("A.txt")]
+    [InlineData("a.txt")]
+    public async Task ARefreshMergesAFileUnderTwoNamesOnce_AskedByEither(string named)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "a.txt", AgentFoldMergeTests.Text());
+        await kit.Harness.CommitAllAsync(kit.Main, "a file two will change", Token);
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase: true);
+        OrchestrationKit.Write(worktree, "a.txt", AgentFoldMergeTests.Text((2, "AGENT 2")));
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        OrchestrationKit.Write(kit.Main, "A.txt", AgentFoldMergeTests.Text((9, "MAIN 9")));
+        var both = AgentFoldMergeTests.Text((2, "AGENT 2"), (9, "MAIN 9"));
+
+        var merged = await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { Paths = [named], Merge = [named] }, apply: true, Token);
+
+        Assert.True(merged.Succeeded, OrchestrationKit.Describe(merged));
+        Assert.Equal(both, OrchestrationKit.Read(worktree, "a.txt"));
+        var paths = kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Paths;
+        var main = await DigestAsync(kit.Main, "A.txt");
+        Assert.Equal((main, main), (paths["A.txt"], paths["a.txt"]));
+
+        var folded = await kit.FoldAsync("ag", apply: true);
+
+        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
+        Assert.Equal(both, OrchestrationKit.Read(kit.Main, "A.txt"));
+    }
+
+    /// <summary>
+    /// The refresh a refused seed names leaves a file the agent deleted deleted, where the main tree renamed it in case and
+    /// changed it: the new name is that file too. Red where only the old name is told as the agent's change, and the file comes
+    /// back under the new one.
+    /// </summary>
+    /// <param name="handedFirst">Whether the agent was handed the file before it deleted it, rather than having it from its base.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheRefreshARefusedSeedNames_NeverHandsBackAFileTheAgentDeleted_UnderItsNewCase(bool handedFirst)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (handedFirst)
+        {
+            OrchestrationKit.Write(kit.Main, "a.txt", "one\nhanded\n");
+        }
+
+        var worktree = await kit.CreateAgentAsync("ag");
+        await AgentFoldTests.CaseFoldedAsync(kit, ignoresCase: true);
+        File.Delete(Path.Combine(worktree, "a.txt"));
+        await kit.GitAsync(kit.Main, "mv", "-f", "a.txt", "A.txt");
+        OrchestrationKit.Write(kit.Main, "A.txt", "one\nrenamed and changed\n");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmoved\n");
+
+        var refused = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(handedFirst ? "  a.txt: handed to it, and deleted by it since" : "  a.txt: deleted by it, never handed to it", refused.Details![0]);
+
+        var ran = await RunPrintedAsync(kit, refused.Details![2], "--apply");
+
+        Assert.True(ran.Succeeded, ran.StandardOutput + ran.StandardError);
+        Assert.False(File.Exists(Path.Combine(worktree, "A.txt")), "The refresh handed the deleted file back.");
+        Assert.Equal("two\nmoved\n", OrchestrationKit.Read(worktree, "b.txt"));
+    }
+
+    /// <summary>
+    /// A plain seed refused over an agent whose making stopped part way names what works on one: neither the fold nor the
+    /// refresh, which both refuse it, but the seed that finishes it with its files kept and the one that writes over them. With
+    /// no seed recorded, each path is said to be a copy or its work, which nothing tells. Red where the fold and the refresh
+    /// are named.
+    /// </summary>
+    /// <param name="recorded">Whether the making recorded what it handed.</param>
+    /// <param name="option">Which of the two lines it names is run.</param>
+    [Theory]
+    [InlineData(false, "--empty")]
+    [InlineData(false, "--force")]
+    [InlineData(true, "--empty")]
+    [InlineData(true, "--force")]
+    public async Task ASeedRefusedOverAnAgentWhoseMakingStopped_NamesWhatFinishesIt(bool recorded, string option)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nhanded\n");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nhanded\n");
+        var worktree = kit.Worktree("ag");
+        var agents = kit.Harness.Agents(new AgentFoldMergeTests.UnwritableFile(kit.Harness.FileSystem, Path.Combine(worktree, "b.txt")), kit.Harness.AnchorRegistryService);
+        Assert.Equal(HarnessExit.Incomplete, (await agents.CreateAsync(kit.Main, "o1", "ag", "model-b", false, null, Token)).ExitCode);
+
+        if (!recorded)
+        {
+            File.Delete(kit.Layout.SeedFile("ag"));
+        }
+
+        OrchestrationKit.Write(worktree, "a.txt", "one\nthe agent's\n");
+
+        var refused = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith($"Agent 'ag' of 'o1' already holds 1 changed path(s) {(recorded ? "of its own" : "that may be its own")} - a.txt - ", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                recorded ? "  a.txt: handed to it, and changed by it since" : "  a.txt: a copy its making handed it, or its own work: no seed records which",
+                "making it stopped part way, so neither a fold nor a refresh takes it until a seed finishes it: 'dssharness seed-agent o1 ag --empty' finishes it, leaves "
+                    + "each of these as its own and hands it nothing of the rest of the main tree's uncommitted state, and 'dssharness seed-agent o1 ag --force' finishes it and writes the main tree's over them",
+            ],
+            refused.Details!.SkipLast(1));
+
+        var lines = refused.Details![1];
+        var ran = await RunPrintedAsync(kit, option == "--empty" ? lines[..lines.IndexOf(" finishes it, leaves", StringComparison.Ordinal)] : lines);
+
+        Assert.True(ran.Succeeded, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(option == "--empty" ? "one\nthe agent's\n" : "one\nhanded\n", OrchestrationKit.Read(worktree, "a.txt"));
+
+        // Whole now: what it holds of its own is the fold's to weigh, and the refresh takes it.
+        var refreshed = await kit.Harness.AgentService.RefreshAsync(
+            kit.Main, "o1", "ag", new RefreshRequest { All = true, Except = option == "--empty" && !recorded ? ["a.txt"] : [] }, apply: false, Token);
+        Assert.True(refreshed.Succeeded, OrchestrationKit.Describe(refreshed));
+    }
+
+    /// <summary>
+    /// A path in a submodule the agent has checked out is told as that, whoever changed what is there: the seed and the refresh
+    /// say it lies in the submodule and that moving the agent's base brings it in, never that the agent made it or that git
+    /// ignores it. Red where whose the files are is asked first.
+    /// </summary>
+    /// <param name="refresh">Whether it is refreshed, rather than seeded.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APathInASubmoduleTheAgentHasCheckedOut_IsToldAsThat_NeverAsItsOwnFile(bool refresh)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var nested = Path.Combine(kit.Main, "vendor", "lib");
+        await AgentFoldTests.MakeSubmoduleAsync(kit, nested, file: "the library's\n", committed: true);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "vendor/lib/x.c", "the submodule's\n");
+        await TurnTheSubmoduleIntoFilesAsync(kit, nested, committed: false);
+
+        var refused = refresh
+            ? await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true }, apply: true, Token)
+            : await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith($"{(refresh ? "Refreshing" : "Seeding")} agent 'ag' of 'o1' would write into or remove from ", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("'vendor/lib/x.c' in 'vendor/lib'", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("the submodule's\n", OrchestrationKit.Read(worktree, "vendor/lib/x.c"));
+    }
+
+    /// <summary>
+    /// A file the agent's session saves as the main tree holds it, between a refresh's weighing of it and the question whether
+    /// both are alike, is never recorded as shared at the bytes it held before. Red where that question reads it again.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentMadeAlikeAsItWasWeighed_IsNeverRecordedAtWhatItHeldBefore()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        var copy = Path.Combine(worktree, "a.txt");
+        var agents = kit.Harness.Agents(
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "one\nmain edit\n")),
+            kit.Harness.AnchorRegistryService);
+
+        await agents.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under("a.txt"), apply: true, Token);
+
+        Assert.Equal("one\nmain edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+        Assert.DoesNotContain(kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Paths, shared => shared.Key == "a.txt" && shared.Value != DigestAsync(kit.Main, "a.txt").GetAwaiter().GetResult());
+    }
+
+    /// <summary>Runs the last command line <paramref name="text"/> prints, quoted as it prints it, and <paramref name="more"/> after it.</summary>
+    private static Task<ProcessResult> RunPrintedAsync(OrchestrationKit kit, string text, params string[] more)
+    {
+        const string Tool = "'dssharness ";
+        var line = text[(text.LastIndexOf(Tool, StringComparison.Ordinal) + Tool.Length)..];
+
+        return CliRunner.RunAsync([.. line[..line.IndexOf('\'', StringComparison.Ordinal)].Split(' '), .. more], Token, workingDirectory: kit.Main);
     }
 
     /// <summary>

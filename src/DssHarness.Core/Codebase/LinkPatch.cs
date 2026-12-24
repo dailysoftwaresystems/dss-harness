@@ -42,6 +42,9 @@ internal sealed class LinkPatch
     /// <summary>The files that read a key no more, and those that do now (<see cref="ILinkKept.Reading"/>).</summary>
     public LinkMoved<string> Reads { get; } = new();
 
+    /// <summary>The files whose part of the files' join reads a key no more, and those whose does now (<see cref="ILinkKept.Joining"/>).</summary>
+    public LinkMoved<string> Joins { get; } = new();
+
     /// <summary>The parts of reads that read a key no more, and those that do now (<see cref="ILinkKept.ReadThrough"/>).</summary>
     public LinkMoved<uint> Through { get; } = new();
 

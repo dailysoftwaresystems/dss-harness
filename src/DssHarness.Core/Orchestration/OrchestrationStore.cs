@@ -1435,7 +1435,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             throw Unreadable(orchestrator.StepsFile, FlowStepsKind, $"it says it is run '{held.Run}''s, and the state that names it is run '{state.Run}''s");
         }
 
-        var whole = Flow.FlowFile.Of(state, held.Inputs, held.Steps, Flow.FlowAdmissionOrder.Next(held.Steps)) with { Origins = held.Origins };
+        var whole = Flow.FlowFile.Of(state, held.Inputs, held.Steps, Flow.FlowAdmissionOrder.Next(held.Steps), held.Redirects) with { Origins = held.Origins };
         var ids = whole.Instances();
 
         if (whole.StepsProblem(ids) is { } steps)
@@ -1443,9 +1443,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             throw Unreadable(orchestrator.StepsFile, FlowStepsKind, steps);
         }
 
-        if (state.Problem(ids.Value) is { } facts)
+        if (whole.RedirectsProblem(ids) is { } redirects)
         {
-            throw Unreadable(orchestrator.FlowFile, FlowKind, facts);
+            throw Unreadable(orchestrator.StepsFile, FlowStepsKind, redirects);
         }
 
         if (own || !held.Waits.Turned && !whole.Steps.Any(step => step.Queue is not null))
@@ -1462,7 +1462,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             _output.Warn(Hosts.ToolPackage.Id, ClassWordsUntold(orchestrator, unread.Why));
         }
 
-        return (Flow.FlowFile.Of(state, held.Inputs, told, Flow.FlowAdmissionOrder.Next(told)), held.Waits, held.HoldsSincePut);
+        return (Flow.FlowFile.Of(state, held.Inputs, told, Flow.FlowAdmissionOrder.Next(told), held.Redirects), held.Waits, held.HoldsSincePut);
 
         // The run's definition, placed: read once, the first time a step's class is asked; none where it does not read, each
         // step then told as its record says.
@@ -1544,7 +1544,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>
     /// Writes the run's state whole, as given: a run's state made outside a session's own records, and a test's. What differs
-    /// of its steps from those that stand is one line of its step log (<see cref="Flow.FlowStepsLine.Between"/>), and the facts
+    /// of its steps, and of the redirects it owes, from those that stand is one line of its step log (<see cref="Flow.FlowStepsLine.Between"/>), and the facts
     /// name it; where nothing does, the log is left as it is, and its writer's. Over a state that does not read the log is made
     /// anew.
     /// </summary>
@@ -1753,8 +1753,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         {
             var stood = FlowStateOrWhy(orchestrator);
             var written = made.Over(steps.IsOpen ? stood.Record : Answered(stood, FlowKind));
-
-            Refuse(orchestrator.FlowFile, written.Problem(ids));
 
             var appended = steps.Write(
                 stood.Record?.Log?.Through,

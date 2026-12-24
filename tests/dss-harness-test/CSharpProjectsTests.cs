@@ -1317,6 +1317,26 @@ public sealed class CSharpProjectsTests
     }
 
     /// <summary>
+    /// The environment that keys what no file settles is what the runner that starts the build tool says it sees, the machine's
+    /// variables with it, and never what else the process that asks holds: every row of this suite runs in that one process, and
+    /// one that set a variable of it would change what those beside it read, and count.
+    /// </summary>
+    [Fact]
+    public void TheEnvironmentThatKeysWhatNoFileSettles_IsWhatTheRunnerSaysTheBuildToolSees_NeverTheProcesssOwn()
+    {
+        using var runner = new MsbuildDouble();
+        var named = $"DssHarnessGraphRow{Guid.NewGuid():N}";
+        var none = new CSharpProjects(runner, Files, TestHost.System, []).Variables();
+        runner.Variables[named] = "machine";
+        runner.Variables[named + "_TOKEN"] = "kept from it";
+        var seen = new CSharpProjects(runner, Files, TestHost.System, []).Variables();
+
+        Assert.DoesNotContain(none.Keys, name => name.Equals("PATH", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal([named], seen.Keys.Except(none.Keys));
+        Assert.Equal($"{named}=machine", seen[named]);
+    }
+
+    /// <summary>
     /// The environment that keys what no file settles is the one the build tool sees: a setting it is started with under
     /// another spelling of a name the tool's own environment holds is that variable's value - in each spelling where the
     /// system tells them apart - never the old value beside it.
@@ -1330,7 +1350,7 @@ public sealed class CSharpProjectsTests
         {
             System.Environment.SetEnvironmentVariable(named, "old");
 
-            var line = CSharpProjects.Variables(new Dictionary<string, string?> { [named.ToLowerInvariant()] = "new" })[named];
+            var line = CSharpProjects.Variables(ProcessRunner.Sees(new Dictionary<string, string?> { [named.ToLowerInvariant()] = "new" }).AsReadOnly())[named];
 
             Assert.All(line.Split('\0'), variable => Assert.EndsWith("=new", variable, StringComparison.Ordinal));
         }

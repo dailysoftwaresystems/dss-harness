@@ -39,7 +39,7 @@ internal sealed record GraphFileUnsaid(IReadOnlySet<(string From, string Type)> 
         foreach (var reference in extract.Bound ? Work.Each(extract.References) : [])
         {
             var pairs = reference.Kind == CodeEdgeKinds.Instantiates && reference.Constructor is not { Count: > 0 } ? makes
-                : reference is { Kind: CodeEdgeKinds.References, MakesNone: false } ? names
+                : reference is { Kind: CodeEdgeKinds.References, MakesNone: false } or { Kind: CodeEdgeKinds.Uses, Qualifier.Kind: CodeQualifierKinds.Fixture } ? names
                 : null;
 
             foreach (var target in pairs is null ? [] : reference.SureTargets())

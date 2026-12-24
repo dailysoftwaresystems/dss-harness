@@ -856,6 +856,36 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
+    /// A using directive changed in one file chooses the test whose call the compiler binds to another method by it, in a file the change never touched, and not one whose call it binds as it did: what is read is each
+    /// binding before and after, never the name the directive brings.
+    /// </summary>
+    [Fact]
+    public async Task AUsingDirectiveChanged_ChoosesTheTestTheCompilerBindsOtherwise()
+    {
+        using var kept = new TempDirectory();
+        const string Makes = "using N;\n\npublic static class Makes\n{\n    public static One Make() => null;\n    public static int Size() => 1;\n}\n";
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("src/Ones.cs", "namespace N\n{\n    public class One { }\n}\n\nnamespace M\n{\n    public class One { }\n}\n"),
+            ("src/Makes.cs", Makes),
+            ("src/Takes.cs", "public static class Takes\n{\n    public static int Take(N.One one) => 1;\n    public static int Take(M.One one) => 2;\n}\n"),
+            ("src/MakesTests.cs", "public class MakesTests\n{\n    [Fact] public void Takes_One() => Takes.Take(Makes.Make());\n\n    [Fact] public void Sizes() => Makes.Size();\n}\n"));
+        tree.Project(CodebaseGraphTree.RepositoryProject, new MsbuildProject { Packages = ["xunit.v3"] });
+        await tree.SyncAsync();
+        var side = new CodeFileSides("src/Makes.cs", new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", "HEAD:src/Makes.cs")).Trim()), Held(kept, Makes.Replace("using N;", "using M;", StringComparison.Ordinal)));
+        tree.Write("src/Makes.cs", Makes.Replace("using N;", "using M;", StringComparison.Ordinal));
+        await tree.SyncAsync();
+
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        var compared = await tree.Service.CompareAsync(tree.Request(), [side], reach: true, _token);
+        List<GraphAffecting> changes = [.. compared.Before!.Changes.Select(was => was.Change)];
+
+        Assert.Null(compared.Unheld);
+        Assert.Contains("csharp:/Repository/MakesTests.Takes_One()", changes.Select(change => change.Id));
+        Assert.DoesNotContain("csharp:/Repository/MakesTests.Sizes()", changes.Select(change => change.Id));
+        Assert.Equal(["MakesTests.Takes_One"], CodebaseAffected.Of(after, changes, [compared.Before!]).Tests.Select(test => test.Qualified));
+    }
+
+    /// <summary>
     /// A member a change takes out reaches what called it in a file the change never touched, as its compiler bound it before:
     /// a member that hid a base's, an overload the code called where a wider one answers now, on a value whose type the code says
     /// or on a lambda's parameter - never a call of a member of the same name on a value of another type, a lambda's parameter's

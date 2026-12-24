@@ -47,6 +47,12 @@ internal sealed class LinkPatcher
     /// <summary>The files the bases of whose types are found.</summary>
     private readonly HashSet<string> _bases = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The files whose part of the files' join is made, and, but for those of <see cref="_found"/>, no reference found: those that read a key of that join the change altered, which only that
+    /// join and the keys' join after it read. A test that reads every file below a directory is asked so by each file that comes there or goes, whatever else it holds.
+    /// </summary>
+    private readonly HashSet<string> _joined = new(StringComparer.Ordinal);
+
     /// <summary>The files that stand for what is read of them, with their extracts.</summary>
     private readonly HashSet<string> _held = new(StringComparer.Ordinal);
 
@@ -68,7 +74,7 @@ internal sealed class LinkPatcher
     /// <summary>The files come to stand, or to stand as more, since the links under way were given theirs.</summary>
     private HashSet<string> _come = new(StringComparer.Ordinal);
 
-    /// <summary>The files come to be found, or to have the bases of their types found, since.</summary>
+    /// <summary>The files come to be found, or to have the bases of their types found or their part of the files' join made, since.</summary>
     private HashSet<string> _again = new(StringComparer.Ordinal);
 
     /// <summary>The nodes come to <see cref="_ids"/> since.</summary>
@@ -188,12 +194,13 @@ internal sealed class LinkPatcher
             // What the change altered of what a finding reads is the same whatever stands beside it, so it is told once.
             if (told is null)
             {
-                told = AlteredBy(was, now, keys, before.Hashes);
+                told = AlteredBy(was, now, keys, before.Hashes, before.Reader);
                 FindReaders(told.Keys);
 
                 foreach (var id in told.Ids)
                 {
                     HoldAll(Read.Id, LinkKeyHash.Of(Read.Id, id));
+                    FirstMoved(was, now, id);
                 }
             }
 
@@ -229,7 +236,7 @@ internal sealed class LinkPatcher
             Applied(patch, _moved);
             Nodes(patch, now, told);
             Kept(patch, told, LinkReads.Of(was, before.Hashes), LinkReads.Of(now, after.Hashes));
-            patch.Reached = (_found.Count, _held.Union(_found).Union(_bases).Count(), links);
+            patch.Reached = (_found.Count, _held.Union(_found).Union(_bases).Union(_joined).Count(), links);
             patch.Resolved = _found.Sum(path => _now.File(path)?.Extract?.References.Count ?? 0)
                 + _bases.Where(path => !_found.Contains(path)).Sum(path => _now.File(path)?.Extract?.References.Count(reference => CodeGraphLinker.IsBase(reference.Kind)) ?? 0);
             return patch;
@@ -386,7 +393,7 @@ internal sealed class LinkPatcher
     /// <summary>The links of the part of both trees as it is now, each made from its last by what came since.</summary>
     private (CodeGraphLinked Was, CodeGraphLinked Now) Linked(Chain before, Chain after, CodeGraphLinker.LinkKeys keys)
     {
-        var part = new CodeGraphLinker.LinkedPart(_found, _bases, _ids, _names, keys) { Again = _again, IdsCome = _idsCome, NamesCome = _namesCome, Tables = _tables, Held = _keysHeld };
+        var part = new CodeGraphLinker.LinkedPart(_found, _bases, _ids, _names, keys) { Again = _again, IdsCome = _idsCome, NamesCome = _namesCome, Joined = _joined, Tables = _tables, Held = _keysHeld };
         var (come, asked) = (_come, _keysCome);
 
         (_come, _again, _idsCome, _namesCome, _keysCome) = (new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal));
@@ -462,6 +469,20 @@ internal sealed class LinkPatcher
         }
     }
 
+    /// <summary>Has the part each of <paramref name="paths"/> gives the files' join made.</summary>
+    private void Join(IEnumerable<string> paths)
+    {
+        foreach (var path in Work.Each(paths))
+        {
+            if (_joined.Add(path) && !_found.Contains(path))
+            {
+                Stand(path);
+                _again.Add(path);
+                _grown = true;
+            }
+        }
+    }
+
     /// <summary>Has every file that holds a part of <paramref name="key"/>, one of <paramref name="kind"/>, stand: by its path alone where that is all the key reads of it.</summary>
     private void HoldAll(Read kind, uint key) => Holding(key, kind is Read.Path or Read.FileName || CodeGraphLinker.IsOfJoin(kind));
 
@@ -495,7 +516,10 @@ internal sealed class LinkPatcher
         }
     }
 
-    /// <summary>Has every file found whose findings or passes read one of <paramref name="keys"/>, itself or through a part of reads.</summary>
+    /// <summary>
+    /// Has every file found whose findings or passes read one of <paramref name="keys"/>, itself or through a part of reads - and of one whose joins alone read it, its part of the files' join made and no reference
+    /// found (<see cref="ILinkKept.Joining"/>).
+    /// </summary>
     private void FindReaders(IEnumerable<uint> keys)
     {
         var pending = new Stack<uint>(keys);
@@ -510,6 +534,7 @@ internal sealed class LinkPatcher
             }
 
             Find(_kept.Reading(key));
+            Join(_kept.Joining(key));
 
             foreach (var part in _kept.ReadThrough(key))
             {
@@ -521,8 +546,29 @@ internal sealed class LinkPatcher
     /// <summary>The files that declare the node <paramref name="id"/> in the tree as it was: those of the change are found already.</summary>
     private IReadOnlyCollection<string> Declaring(string id) => CodeGraphIds.PathOf(id) is { } path ? [path] : _kept.Holding(LinkKeyHash.Of(Read.Id, id));
 
+    /// <summary>
+    /// Has the first of the files the change did not touch that declare the node <paramref name="id"/> found where it is the first of all in one tree alone: what the node's own passes read is kept as read by
+    /// that one (<see cref="LinkReads.FilesOf"/>), so a part of a type gone, come or given another path takes it to another file, or lets it go, though nothing of what those passes read moved.
+    /// None for a namespace, which has no such pass: the first file of one is found for no reason of its own.
+    /// </summary>
+    private void FirstMoved(CodeGraphLinked was, CodeGraphLinked now, string id)
+    {
+        if ((Any(was.Memory!, id, HasPasses) || Any(now.Memory!, id, HasPasses))
+            && Work.Each(Declaring(id)).Where(path => !_changed.Contains(path)).Min(StringComparer.Ordinal) is { } first && Leads(was, id, first) != Leads(now, id, first))
+        {
+            Find([first]);
+        }
+    }
+
+    /// <summary>Whether a node such as <paramref name="node"/> may have passes of its own - its dispatches, its tests: any but a namespace, which is built on nothing and is no test.</summary>
+    private static bool HasPasses(ExtractNode node) => node.Kind != CodeNodeKinds.Namespace;
+
+    /// <summary>Whether no file the change touched declares the node <paramref name="id"/> in <paramref name="linked"/>'s tree before the one at <paramref name="first"/>.</summary>
+    private bool Leads(CodeGraphLinked linked, string id, string first)
+        => !Work.Each(linked.Memory!.Tables.Ids[QualifiedName.Of(id)]).Any(part => _changed.Contains(part.File.Path) && string.CompareOrdinal(part.File.Path, first) < 0);
+
     /// <summary>What the change altered, told of the files it touched as each link reads them.</summary>
-    private ChangeTold AlteredBy(CodeGraphLinked was, CodeGraphLinked now, CodeGraphLinker.LinkKeys keys, LinkKeyHashes ofWas)
+    private ChangeTold AlteredBy(CodeGraphLinked was, CodeGraphLinked now, CodeGraphLinker.LinkKeys keys, LinkKeyHashes ofWas, CodeGraphLinker.PartsReader reader)
     {
         string[] changed = [.. _changed.Order(StringComparer.Ordinal)];
         var before = changed.Select(path => was.Memory!.Tree.Files.GetValueOrDefault(path)).ToList();
@@ -539,6 +585,7 @@ internal sealed class LinkPatcher
             [.. join.Altered.Where(moved => moved.Lookup == CodeFileJoin.Lookup.Names).Select(moved => moved.Key)],
             new(StringComparer.Ordinal));
         var numbers = new HashSet<int>();
+        var given = new Dictionary<int, CodeGraphLinker.GivenIds>();
 
         // What names a file by the machine's absolute path reads where the tree stands.
         if (!CodeGraphTreeRoot.Same(_was.Root, _now.Root))
@@ -556,7 +603,10 @@ internal sealed class LinkPatcher
 
             foreach (var key in held[at].Keys.Union(holds[at].Keys))
             {
-                if (!(held[at].GetValueOrDefault(key) ?? []).SequenceEqual(holds[at].GetValueOrDefault(key) ?? []))
+                IReadOnlyList<object> had = held[at].GetValueOrDefault(key) ?? [];
+                IReadOnlyList<object> has = holds[at].GetValueOrDefault(key) ?? [];
+
+                if (!CodeGraphLinker.GivenIds.Take(given, key, had, has) && !had.SequenceEqual(has))
                 {
                     numbers.Add(key);
                     told.Keys.Add(hashes[key]);
@@ -568,6 +618,10 @@ internal sealed class LinkPatcher
                 after[at] is { } other ? LinkKeeping.HoldsOf(other, holds[at].Keys, hashes, now.Join!) : []);
         }
 
+        // An id comes to stand under a name, or goes from it, where no file the change did not touch gives it: those say what they said.
+        var read = new Dictionary<string, CodeGraphLinker.FileParts>(StringComparer.Ordinal);
+        told.Keys.UnionWith(Work.Each(given).Where(name => !GivenByOthers(name.Value, hashes[name.Key], reader, read)).Select(name => hashes[name.Key]));
+
         // A file whose names the items of another moved is found by others, though it is what it was.
         foreach (var path in told.Named.Where(path => !told.Holds.ContainsKey(path)).ToList())
         {
@@ -576,6 +630,44 @@ internal sealed class LinkPatcher
 
         told.Ids.AddRange(numbers.Select(keys.At).Where(key => key.Table == (int)Read.Id).Select(key => key.Text!()));
         return told;
+    }
+
+    /// <summary>
+    /// Whether each id the changed files give <paramref name="name"/> in one tree alone is given it by a file they are not among: read of those held under <paramref name="key"/>
+    /// one after another, until each id is met - the first gives a namespace's, however many files it has.
+    /// </summary>
+    /// <param name="name">What the changed files give the name.</param>
+    /// <param name="key">The hash of its key.</param>
+    /// <param name="reader">Reads what a file of the tree as it was holds.</param>
+    /// <param name="read">What each file read so holds, read once whatever names are asked of it.</param>
+    private bool GivenByOthers(CodeGraphLinker.GivenIds name, uint key, CodeGraphLinker.PartsReader reader, Dictionary<string, CodeGraphLinker.FileParts> read)
+    {
+        var left = name.Ids.ToHashSet();
+
+        if (left.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (var path in Work.Each(_kept.Holding(key)).Where(path => !_changed.Contains(path)))
+        {
+            if (_was.File(path) is not { Extract: not null } file)
+            {
+                continue;
+            }
+
+            var parts = (read.TryGetValue(path, out var known) ? known : read[path] = reader.Of(file)).Parts.GetValueOrDefault(key) ?? [];
+
+            // One held for another key of this hash gives another name's.
+            left.ExceptWith(parts.OfType<CodeGraphLinker.GivenId>().Where(part => part.Qualified == name.Qualified).Select(part => part.Id));
+
+            if (left.Count == 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -665,9 +757,14 @@ internal sealed class LinkPatcher
 
         foreach (var owner in Work.Each(grown.Passes).Where(memory.Passes.Reads.ContainsKey))
         {
-            if (owner.Pass is OutputOwner.Dispatches or OutputOwner.Tests or OutputOwner.Documents)
+            if (owner.Pass is OutputOwner.Dispatches or OutputOwner.Tests)
             {
                 Find(Declaring(owner.Of));
+            }
+            else if (owner.Pass == OutputOwner.Documents)
+            {
+                // Made of what the join of each file that declares the node gives.
+                Join(Declaring(owner.Of));
             }
             else if (owner.Pass == OutputOwner.Parts)
             {
@@ -675,10 +772,18 @@ internal sealed class LinkPatcher
             }
         }
 
+        // A read that binds what it reads to a type is joined by what the reference that names the type found.
+        Find(Work.Each(grown.Passes).Where(owner => owner.Pass == OutputOwner.Joins && memory.JoinBound.TryGetValue(owner.Of, out var given) && given.Bound.Length > 0).Select(owner => owner.Of));
+
         // The passes of what either tree declares are made in both links: a node one declares no more gave something in the other.
         foreach (var node in grown.Files.Where(file => _found.Contains(file.Path)).SelectMany(file => Work.Each(file.Extract?.Nodes ?? [])))
         {
-            Come(_ids, _idsCome, node.Id.Whole());
+            var id = node.Id.Whole();
+
+            if (Come(_ids, _idsCome, id) && HasPasses(node))
+            {
+                Declared(id);
+            }
 
             if (node.Part)
             {
@@ -686,14 +791,31 @@ internal sealed class LinkPatcher
             }
         }
 
-        void Come(HashSet<string> all, HashSet<string> since, string one)
+        bool Come(HashSet<string> all, HashSet<string> since, string one)
         {
-            if (all.Add(one))
+            if (!all.Add(one))
             {
-                since.Add(one);
-                _grown = true;
+                return false;
             }
+
+            since.Add(one);
+            _grown = true;
+            return true;
         }
+    }
+
+    /// <summary>
+    /// Has stand what tells which passes of the node <paramref name="id"/>, one a file found declares, are made, for another file that declares it may: a base another gives it, by which its members answer
+    /// those of its bases - so that one is found - and what says a declaration of it may be a test. A pass not made for want of it would be taken for one that gives nothing in either tree.
+    /// </summary>
+    private void Declared(string id)
+    {
+        if (Before(id).Any(edge => CodeGraphLinker.IsBase(edge.Kind)))
+        {
+            Find(Declaring(id));
+        }
+
+        HoldAll(Read.Id, LinkKeyHash.Of(Read.Id, id));
     }
 
     /// <summary>Has what each owner either link gave another part than its last did summed (<see cref="_moved"/>).</summary>
@@ -1082,20 +1204,9 @@ internal sealed class LinkPatcher
 
         // What a file reads now is told by the two links alone, never by the record's readers of a key, which may be every file: a part of
         // reads is named by all it reads, and so is a cycle's, whichever of its members was asked first.
-        foreach (var path in Work.Each(_found))
-        {
-            var (before, after) = (was.Files.GetValueOrDefault(path) ?? [], now.Files.GetValueOrDefault(path) ?? []);
-
-            foreach (var key in before.Except(after))
-            {
-                patch.Reads.Go(key, path);
-            }
-
-            foreach (var key in after.Except(before))
-            {
-                patch.Reads.Put(key, path);
-            }
-        }
+        // Of a file whose part of the files' join alone was made they tell what its joins read, which the record keeps apart.
+        Told(patch.Reads, _found, was.Files, now.Files);
+        Told(patch.Joins, _found.Union(_joined), was.Joins, now.Joins);
 
         // One the record holds for a file outside the part is put again as it stands there: a part is named by all it reads.
         foreach (var (part, keys) in Work.Each(now.Parts).Where(part => !was.Parts.ContainsKey(part.Key)))
@@ -1116,8 +1227,9 @@ internal sealed class LinkPatcher
             Work.Step();
             var key = LinkKeyHash.Part(part);
 
-            if (gone.Contains(part) || patch.Reads.Come.ContainsKey(key) || patch.Through.Come.ContainsKey(key)
+            if (gone.Contains(part) || patch.Reads.Come.ContainsKey(key) || patch.Joins.Come.ContainsKey(key) || patch.Through.Come.ContainsKey(key)
                 || _kept.Reading(key).Any(path => patch.Reads.Gone.GetValueOrDefault(key)?.Contains(path) != true)
+                || _kept.Joining(key).Any(path => patch.Joins.Gone.GetValueOrDefault(key)?.Contains(path) != true)
                 || _kept.ReadThrough(key).Any(reader => !gone.Contains(reader)))
             {
                 continue;
@@ -1132,6 +1244,24 @@ internal sealed class LinkPatcher
                 foreach (var beneath in left[read])
                 {
                     pending.Push(beneath);
+                }
+            }
+        }
+
+        static void Told(LinkMoved<string> moved, IEnumerable<string> paths, Dictionary<string, HashSet<uint>> was, Dictionary<string, HashSet<uint>> now)
+        {
+            foreach (var path in Work.Each(paths))
+            {
+                var (before, after) = (was.GetValueOrDefault(path) ?? [], now.GetValueOrDefault(path) ?? []);
+
+                foreach (var key in Work.Each(before).Where(key => !after.Contains(key)))
+                {
+                    moved.Go(key, path);
+                }
+
+                foreach (var key in Work.Each(after).Where(key => !before.Contains(key)))
+                {
+                    moved.Put(key, path);
                 }
             }
         }

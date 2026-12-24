@@ -212,6 +212,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
             new AgentCreateRequest(place.Repository, place.Run, made.Name, model, Empty: record is null && empty, Session: null, ReadsOnly: readsOnly)
             {
                 ReadiedFor = readsOnly && run.Step.Commit is null ? ReadiedFor(run) : null,
+                ByRun = true,
             },
             cancellationToken).ConfigureAwait(false);
 

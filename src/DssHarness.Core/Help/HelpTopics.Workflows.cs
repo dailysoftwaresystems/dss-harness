@@ -353,7 +353,13 @@ public static partial class HelpTopics
         builder.AppendLine("whose triage failed, or met again after its fix was done, is raised anew; and it is never scheduled, as the");
         builder.AppendLine("recovery is not - and onAddress: recover: it reproduces the issue on the");
         builder.AppendLine("run's base commit, gives the recovery one that is in a step's way or critical, to fix at its");
-        builder.AppendLine("root (a step it was in the way of runs again from where it stopped); has a person asked about any");
+        builder.AppendLine("root (a step it was in the way of runs again from where it stopped, and nothing goes on past that");
+        builder.AppendLine("step before: what depends on it waits, and the work item or loop it is of stays open, its agent with");
+        builder.AppendLine("it - paused: it keeps its worktree and its conversation and holds no seat of maxOpenAgents, which");
+        builder.AppendLine("the fix's agent takes first, till the issue is settled and its step runs on by itself; a handler");
+        builder.AppendLine("stopped so runs again for the ending it answers, its then waiting for that, and the two count once");
+        builder.AppendLine("against its maxVisits);");
+        builder.AppendLine("has a person asked about any");
         builder.AppendLine("other worth a decision (olderIssue), one question an issue, in the triage's own words: what is");
         builder.AppendLine("wrong, the best long-term solution and what it costs a person in working days, and a workaround");
         builder.AppendLine("where one is sensible, said to be one, with its days and what it leaves unsolved. Its answers: fix,");
@@ -418,9 +424,10 @@ public static partial class HelpTopics
         builder.AppendLine("that issue is fixed later all the same, under another title.");
         builder.AppendLine();
         builder.AppendLine("An issue sent to fix is the recovery's at once, its visit beside any other at work - save one a");
-        builder.AppendLine("step of a visit of the recovery reported, which waits for that visit to end, for the recovery");
-        builder.AppendLine("never calls itself, and one a visit at work fixes already for another step it stopped, which");
-        builder.AppendLine("waits for that visit, or for the one it joined to - so one defect has one fix at a time: a visit");
+        builder.AppendLine("step of a visit of the recovery reported and that stops no step of a visit at work, which waits for that");
+        builder.AppendLine("visit to end, for the recovery never calls itself, and one a visit at work fixes already for");
+        builder.AppendLine("another step it stopped, which waits for that visit, or for the one it joined to - so one defect");
+        builder.AppendLine("has one fix at a time: a visit");
         builder.AppendLine("that ended failed is at work until what its failure does is answered; the next it is retried as,");
         builder.AppendLine("or one more a person gives the issue at its bound, waits where another fixes the issue already,");
         builder.AppendLine("with the text of its answer, and the fixes of one issue are taken in the order their triages");
@@ -430,6 +437,10 @@ public static partial class HelpTopics
         builder.AppendLine("its own - one joined to it, or that repeats it - waits for a visit at work on that issue too,");
         builder.AppendLine("and takes its turn among the fixes of that issue by where its triage ended, whichever was asked");
         builder.AppendLine("for first.");
+        builder.AppendLine("A visit of the recovery stays open while an issue stops a step of it: that issue is fixed beside");
+        builder.AppendLine("it, and the step then goes on in its agent, so nothing of the stopped work is folded, committed");
+        builder.AppendLine("or pushed before, and the issue it fixes is not told as fixed. Where two fixes wait for each other so, the step that closes the circle fails, and its");
+        builder.AppendLine("onFailure decides: under pause a person is asked.");
         builder.AppendLine("From the moment it is sent to fix until its visit ends, the issue holds the files its triage's where");
         builder.AppendLine("names - each a path from the repository's root, never a command - and, once a check of its");
         builder.AppendLine("visit has read the remedy items its diagnosis gives, the paths those items own: an instance of");
@@ -1602,8 +1613,9 @@ public static partial class HelpTopics
             """,
             "find answers a list of issues, the most pressing first, from wherever its prompt sends it: a backlog",
             "file, the repository's tracker read with the forge's own command line, what is red. each runs its steps",
-            "once for every one. The workflow's maxOpenAgents: 1 lets one worktree be open at a time, so the issues",
-            "are taken one after another, in the order of the list; it is a limit of the whole run, and no group",
+            "once for every one. The workflow's maxOpenAgents: 1 lets one agent be at work at a time, so the issues",
+            "are taken one after another, in the order of the list, as long as none is paused: a limit orders nothing",
+            "of itself, and work that has to follow other work says dependsOn. It is a limit of the whole run, and no group",
             "takes it. The agent's step is named builder, since work is a name the engine keeps for a run fact. An",
             "issue whose test stays red is not folded, its worktree discarded, and the next is taken: the run ends",
             "done and lists the one it passed over.");

@@ -34,7 +34,7 @@ public sealed partial class FlowCoordinator
                     var held = StandsAs(triage);
 
                     KeepAsOne(_stands, triage);
-                    _stands.Read(triage, held, held is null ? default : HoldsBy(held), held is null ? 0 : FirstFixedIn(held), held is not null && _kept.Names(triage) && Urgent(triage));
+                    _stands.Read(triage, held, held is null ? default : HoldsBy(held), held is null ? 0 : FirstFixedIn(held), held is not null && _kept.Names(triage) && Urgent(triage), IsGivenUp(triage));
                 }
 
                 _standsTurned.Clear();
@@ -56,10 +56,14 @@ public sealed partial class FlowCoordinator
             ? [("duplicates", held.Spelling), (SaidToBe, said)]
             : [("duplicates", held.Spelling)];
 
-    /// <summary>Keeps in <paramref name="stands"/> that the issue of <paramref name="triage"/> is the one its answer said it is, whatever became of it since: one that asks, that was fixed after all, or whose fix a person gave up, said so too.</summary>
+    /// <summary>
+    /// Keeps in <paramref name="stands"/> that the issue of <paramref name="triage"/> is the one its answer said it is, whatever
+    /// became of it since: one that asks, that was fixed after all, or whose fix a person gave up, said so too. One skipped over
+    /// its own failure said nothing: what it answered was refused, and its record keeps that as it was read.
+    /// </summary>
     private void KeepAsOne(StandingIssues stands, FlowInstance triage)
     {
-        if ((triage.State is FlowInstanceState.Done or FlowInstanceState.Skipped || IsAsked(triage)) && triage.Issue is { } issue && RepeatedOf(triage) is var repeated)
+        if ((triage.State == FlowInstanceState.Done || triage is { State: FlowInstanceState.Skipped, Error: null } || IsAsked(triage)) && triage.Issue is { } issue && RepeatedOf(triage) is var repeated)
         {
             var first = TextOf(triage.Output?[SaidToBe]) is { } said ? HeldBySpelling(said) : null;
 
@@ -113,12 +117,15 @@ public sealed partial class FlowCoordinator
         return ReferenceEquals(root, held)
             ? IsAsked(held) ? Holding.Asked
                 : OnlyListed(held) ? Holding.Listed
-                : NeedsAFix(held) ? Holding.Decided
+                : NeedsAFix(held) && !WorkaroundNeverBuilt(held) ? Holding.Decided
                 : FixOfIts(held)
             : root.State != FlowInstanceState.Done || OnlyListed(root) ? Holding.Waits
-                : NeedsAFix(root) ? Holding.Decided
+                : NeedsAFix(root) && !WorkaroundNeverBuilt(root) ? Holding.Decided
                 : FixOfIts(root);
     }
+
+    /// <summary>Whether a person chose a workaround for the issue of <paramref name="triage"/> of which nothing was built, nor may be yet: it holds nothing for another, as a fix given up does.</summary>
+    private bool WorkaroundNeverBuilt(FlowInstance triage) => IsWorkaround(triage) && FateOf(triage) == IssueFate.NotFixed;
 
     /// <summary>
     /// How the fix of the issue <paramref name="root"/> sent to be fixed holds it: the one reading of it. On its way, being built or
@@ -203,10 +210,10 @@ public sealed partial class FlowCoordinator
 
         var stands = StandsBeside(triage);
 
-        // What a triage alone listed, or put off, holds nothing for one that would ask a person, whom nobody asked yet; and two
+        // What settles nothing of it is not named, for it would be triaged again by that name (ProvedItself); and two
         // fixes of an issue two steps stopped on stay two, save where a person had decided on it and nothing is urgent.
         if (stands is var (held, by)
-            && !(by == Holding.Listed && course == AskCourse && !Urgent(triage))
+            && Settles(by, course, Urgent(triage))
             && !(by == Holding.Fix && course == "fix" && (Urgent(triage) || (triage.Issue is { Blocks: true } && StandsBeside(triage, fixes: false) is not { By: Holding.Decided }))))
         {
             triage.Output = course is "fix" or AskCourse
@@ -262,7 +269,8 @@ public sealed partial class FlowCoordinator
     /// <item>one a triage alone listed, or put off, follows a fix of the issue made since, else what was decided of it, else the
     /// question asked of it (<see cref="FollowWhatIsAsked"/>);</item>
     /// <item>one decided on that has nothing fixed is fixed after all, where a repeat or a join of the issue stops a step or is
-    /// critical, whatever that one named (<see cref="FixTheIssueFor"/>).</item>
+    /// critical, whatever that one named: by the fix that repeat or join leads to, which it follows (<see cref="FollowTheFix"/>);
+    /// one a workaround was built of by its own solution, which closes what that left (<see cref="FixTheIssueFor"/>).</item>
     /// </list>
     /// Read from what stands then, and nothing of it kept as decided: so whatever turns is settled again, in this session or a
     /// later one, at the cost of the issues that turned.
@@ -290,11 +298,78 @@ public sealed partial class FlowCoordinator
                 && IssuesStanding.OverruledBy(issue, (held, leads) => !ReferenceEquals(held, leads) && !ReferenceEquals(FixedBy(held), FixedBy(leads))) is var (urgent, leads, decided)
                 && !DidNotHoldFor(leads, decided))
             {
-                settled |= FixTheIssueFor(urgent, FixedBy(decided));
+                settled |= DecidedWithNothingBuilt(FixedBy(decided)) ? FollowTheFix(FixedBy(decided), leads) : !MayBeOwedItsOwn(leads) && FixTheIssueFor(urgent, FixedBy(decided));
             }
         }
 
         return settled;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="join"/> joined an issue whose visit at work it does not go with: once that is done it is owed a fix of
+    /// its own, which is then the solution of a workaround built of its issue (<see cref="FixLeave.Asked"/>), and none is made for it
+    /// before - else the issue would be fixed twice. Told as that visit ends, which turns every join of what it fixes.
+    /// </summary>
+    private bool MayBeOwedItsOwn(FlowInstance join)
+        => join.State == FlowInstanceState.Done && CourseOf(join) == JoinCourse && JoiningOf(join).Fate == Joining.After;
+
+    /// <summary>
+    /// Whether <paramref name="triage"/> was given up: skipped over its own failure, or over that of the fix it had sent - by a
+    /// person, or the workflow. It holds nothing of its issue then, which is there still where nothing else has it fixed.
+    /// </summary>
+    private static bool IsGivenUp(FlowInstance triage)
+        => triage.State == FlowInstanceState.Skipped && triage.Issue is not null && (triage.SkippedOverItsFailure || CourseOf(triage) is "fix" or JoinCourse);
+
+    /// <summary>
+    /// Has the record of each triage that was given up say whether its issue is there still for a person to see to
+    /// (<see cref="FlowStepRecord.LeavesItsIssue"/>): of each issue the one that met it last, unless its solution was built and
+    /// holds for that report (<see cref="DidNotHoldFor"/>), whichever triage had it built and by whichever of its names. Judged
+    /// again, for each issue, only where what holds it turned (<see cref="StandingIssues.TakeTurnedForWhatIsLeft"/>). The one
+    /// reading of it: what a person is told is left (<see cref="FlowGivenUp"/>) reads the record alone.
+    /// </summary>
+    private void SayWhatIsLeft()
+    {
+        if (EndsHere)
+        {
+            return;
+        }
+
+        foreach (var issue in IssuesStanding.TakeTurnedForWhatIsLeft())
+        {
+            foreach (var given in IssuesStanding.GivenUpOf(issue, holds: (fix, given) => !DidNotHoldFor(fix, given)))
+            {
+                WriteStepRecordOf(given);
+            }
+        }
+    }
+
+    /// <summary>Whether the issue of <paramref name="triage"/> ended decided with nothing built of it: ignored, here or in an earlier run, planned, listed or put off.</summary>
+    private bool DecidedWithNothingBuilt(FlowInstance triage)
+        => triage.State == FlowInstanceState.Done && (CourseOf(triage) is IgnoreCourse or FlowQuestions.Plan or "list" or "next" || RepeatsNothingHeld(triage));
+
+    /// <summary>
+    /// Has <paramref name="decided"/>, whose issue was decided on and is fixed after all by the fix <paramref name="leads"/> leads
+    /// to, repeat that one: one fix settles both, and no second is made. The run's list, and what it owes its next round, say no
+    /// decision of it any more.
+    /// </summary>
+    /// <returns>True: it did.</returns>
+    private bool FollowTheFix(FlowInstance decided, FlowInstance leads)
+    {
+        var was = CourseOf(decided)!;
+        Record(FlowChangeKind.Step, decided, detail: $"its issue, {was switch { IgnoreCourse => "ignored", FlowQuestions.Plan => "answered with a plan", "next" => "sent to the next round", "duplicate" => "told as one ignored in an earlier run", _ => "listed" }} before, is what '{leads.Spelling}' has fixed: that fix settles both");
+
+        if (_keptAs.GetValueOrDefault(decided) is { } keptAs && _issues.Of(keptAs) is { Decided: not null } listed)
+        {
+            _issues = _issues.Put(listed with { Decided = null });
+        }
+
+        if (_nextRound.Of(_tally[_tally.PlaceOf(decided)!.Value].Id) is { SettledBy: null } owed)
+        {
+            PutNextIssue(owed with { SettledBy = decided.Id });
+        }
+
+        RepeatFromHere(decided, leads, (WasCourse, DecidedCourseOf(decided)));
+        return true;
     }
 
     /// <summary>Has <paramref name="asked"/>, which asks a person of its issue, follow what else stands for it (<see cref="StandsBeside"/>), where anything does but a question asked after it, or what is only listed. Whether it did.</summary>
@@ -406,12 +481,20 @@ public sealed partial class FlowCoordinator
         /// <summary>
         /// The leave the table gives a new fix of the issue of <paramref name="triage"/>: none where a person decided of the issue, or
         /// is asked of it, though another fix of it is at work or done - which the issue then follows -, save where it stops a step or is critical, or is itself what a person answered or another needs fixed.
+        /// A join that stops a step, or is critical, follows a workaround built of its issue all the same: that one is fixed by its
+        /// solution for it (<see cref="ToFixFor"/>), and one of its own beside it would fix the issue twice.
         /// </summary>
         /// <param name="run">The run.</param>
         /// <param name="triage">The triage.</param>
         /// <param name="follows">What stands before a new fix, which the issue then follows; null where leave is given.</param>
         public static FixLeave? Asked(FlowCoordinator run, FlowInstance triage, out FlowInstance? follows)
         {
+            if (Urgent(triage) && CourseOf(triage) == JoinCourse)
+            {
+                follows = run.StandsBeside(triage, fixes: false) is ({ } worked, Holding.Decided) && IsWorkaround(run.FixedBy(worked)) ? worked : null;
+                return follows is null ? new(triage) : null;
+            }
+
             follows = !Urgent(triage)
                 && triage.Output?[DecidedBy] is null
                 && triage.Output?[FixedFor] is null
@@ -459,41 +542,71 @@ public sealed partial class FlowCoordinator
     private bool NeedsAFix(FlowInstance triage)
         => IsAsked(triage)
             || (IsWorkaround(triage) && (triage.State == FlowInstanceState.Done || triage.WaitingQuestion is not null))
-            || (triage.State == FlowInstanceState.Done && (CourseOf(triage) is IgnoreCourse or FlowQuestions.Plan or "list" or "next" || RepeatsNothingHeld(triage)));
+            || DecidedWithNothingBuilt(triage);
 
     /// <summary>
     /// Whether <paramref name="triage"/>, which repeats another, had proved its issue and answered that it be fixed or asked about,
-    /// and <paramref name="root"/>, the end of what it repeats, settles nothing of that. Held against every way a triage's issue
-    /// stands or ends, each named here, so none is let pass unsaid: a course the engine does not know throws.
+    /// and <paramref name="root"/>, the end of what it repeats, settles nothing of that (<see cref="Settles"/>), however that one
+    /// stands or ended (<see cref="HoldingOf"/>).
     /// </summary>
     private bool ProvedItself(FlowInstance triage, FlowInstance root)
     {
-        if (TextOf(triage.Output?[AnsweredItself]) is not ("fix" or AskCourse))
+        if (TextOf(triage.Output?[AnsweredItself]) is not { } answered || answered is not ("fix" or AskCourse))
         {
             return false;
         }
 
-        // Its triage failed, was skipped - its fix given up among them -, never ran or was stopped for good: it says nothing of the
-        // issue. One that waits, or runs, may say it yet.
-        if (root.State != FlowInstanceState.Done)
+        return !Settles(HoldingOf(root), answered, Urgent(triage));
+    }
+
+    /// <summary>
+    /// Whether an issue that is held as <paramref name="by"/> says settles another that repeats it, whose own triage answered
+    /// <paramref name="answered"/>. The one owner of it: what an answer is made to name (<see cref="NameWhatStands"/>) and whether
+    /// what it names gives it a triage of its own again (<see cref="ProvedItself"/>) both ask this, so an answer never names what has
+    /// it triaged again, each triage raising the next for ever.
+    /// </summary>
+    /// <param name="by">How the other is held (<see cref="HoldsBy"/>, <see cref="HoldingOf"/>).</param>
+    /// <param name="answered">The course the repeat's own triage answered.</param>
+    /// <param name="urgent">Whether the repeat stops a step or is critical.</param>
+    private static bool Settles(Holding by, string? answered, bool urgent)
+        => by switch
         {
-            return FateOf(root) == IssueFate.NotFixed;
+            // It is fixed or decided on, or a person is asked of it, or may yet be.
+            Holding.Fix or Holding.Decided or Holding.Asked or Holding.Waits => true,
+
+            // A triage alone listed it, or put it off: one that would ask a person asks still, for nobody was asked; one to be fixed, or
+            // that is urgent, of which nobody is asked, has it fixed (ToFixFor).
+            Holding.Listed => answered != AskCourse || urgent,
+
+            // Nothing of it is left to be done, and nothing was: one that was proved, and is to be fixed or asked about, still is.
+            Holding.GivenUp => answered is not ("fix" or AskCourse),
+            _ => throw new InvalidOperationException($"An issue is held as '{by}', of which nothing says what it settles."),
+        };
+
+    /// <summary>
+    /// How <paramref name="root"/>, the end of what a triage repeats, holds its issue, in whatever state it stands: as one that holds
+    /// an issue does (<see cref="HoldsBy"/>); being triaged, or gone with another's fix, it waits; and one whose triage failed, was
+    /// skipped - its fix given up among them -, never ran or was stopped for good, or that could not be proved, holds nothing.
+    /// A course the engine does not know throws.
+    /// </summary>
+    private Holding HoldingOf(FlowInstance root)
+    {
+        if (root.State != FlowInstanceState.Done && !IsAsked(root))
+        {
+            return FateOf(root) == IssueFate.NotFixed ? Holding.GivenUp : Holding.Waits;
         }
 
         return CourseOf(root) switch
         {
-            // Its fix is on its way or done; or it ended without one, as a visit a plan update ended does.
-            "fix" => FateOf(root) == IssueFate.NotFixed,
+            "unproven" => Holding.GivenUp,
+            AskCourse => Holding.Asked,
 
-            // It could not be proved, which this one did.
-            "unproven" => true,
+            // It goes with another's fix, and is triaged again where that ends without one.
+            JoinCourse => Holding.Waits,
 
-            // A triage alone listed it, or put it off: one that was to be asked still is; one to be fixed has it fixed (ToFixFor).
-            "list" or "next" => TextOf(triage.Output![AnsweredItself]) == AskCourse,
-
-            // A person is asked of it, or decided on it, in this run or an earlier one; or it goes with another's fix, and is triaged
-            // again where that ends without one.
-            AskCourse or IgnoreCourse or FlowQuestions.Plan or "duplicate" or JoinCourse => false,
+            // What it repeats was decided in an earlier run, for else that one were the end.
+            "duplicate" => Holding.Decided,
+            "fix" or "list" or "next" or IgnoreCourse or FlowQuestions.Plan => HoldsBy(root),
             var course => throw new InvalidOperationException($"'{root.Spelling}' ended with the course '{course}', of which nothing says what it settles."),
         };
     }
@@ -611,7 +724,7 @@ public sealed partial class FlowCoordinator
         /// <summary>A triage alone listed it, or put it off.</summary>
         Listed,
 
-        /// <summary>Its fix was given up: it holds nothing for another.</summary>
+        /// <summary>Its fix, or its triage, was given up, or it could not be proved: it holds nothing for another.</summary>
         GivenUp,
     }
 
@@ -626,6 +739,9 @@ public sealed partial class FlowCoordinator
 
         /// <summary>The issues a triage of which was read since they were last taken, in the order read.</summary>
         private List<(string Title, string Where)> _turned = [];
+
+        /// <summary>The same, since what is left of each was last said.</summary>
+        private List<(string Title, string Where)> _turnedForWhatIsLeft = [];
 
         /// <summary>
         /// Keeps <paramref name="issue"/> and <paramref name="another"/> as one, for a triage said the one repeats the other: what
@@ -655,7 +771,7 @@ public sealed partial class FlowCoordinator
             }
 
             into.TakeOver(from);
-            _turned.Add(issue);
+            Turned(issue);
         }
 
         /// <summary>
@@ -697,12 +813,39 @@ public sealed partial class FlowCoordinator
         /// <summary>The triages that hold <paramref name="issue"/> as <paramref name="by"/> says: the one whose fix was first done last, or is at work, first, then the newest.</summary>
         private IEnumerable<FlowInstance> Of((string Title, string Where) issue, Holding by) => _of.TryGetValue(issue, out var kept) ? kept.Of(by) : [];
 
+        /// <summary>Whether the holders of any issue may have turned since that was last asked (<see cref="TakeTurned"/>).</summary>
+        public bool HasTurned => _turned.Count > 0;
+
         /// <summary>The issues whose holders may have turned since this was last asked, each once, by one title of it.</summary>
         public IReadOnlyList<(string Title, string Where)> TakeTurned()
         {
             var turned = _turned;
             _turned = [];
             return [.. turned.DistinctBy(StandingOf)];
+        }
+
+        /// <summary>The issues whose holders may have turned since this was last asked, for what is left of each to be said, each once, by one title of it.</summary>
+        public IReadOnlyList<(string Title, string Where)> TakeTurnedForWhatIsLeft()
+        {
+            var turned = _turnedForWhatIsLeft;
+            _turnedForWhatIsLeft = [];
+            return [.. turned.DistinctBy(StandingOf)];
+        }
+
+        /// <summary>Has each given-up triage of <paramref name="issue"/> say whether the issue is there still (<see cref="SayWhatIsLeft"/>).</summary>
+        /// <param name="issue">An issue, by its title at its place.</param>
+        /// <param name="holds">Whether a fix holds for one given up.</param>
+        /// <returns>Those that say other than they did.</returns>
+        public IReadOnlyList<FlowInstance> GivenUpOf((string Title, string Where) issue, Func<FlowInstance, FlowInstance, bool> holds)
+        {
+            Work.Step();
+            return StandingOf(issue).SayWhatIsLeft(holds);
+        }
+
+        private void Turned((string Title, string Where) issue)
+        {
+            _turned.Add(issue);
+            _turnedForWhatIsLeft.Add(issue);
         }
 
         /// <summary>Every title of <paramref name="issue"/>, in one order.</summary>
@@ -718,7 +861,8 @@ public sealed partial class FlowCoordinator
         /// <param name="by">How that one holds it.</param>
         /// <param name="firstFixedIn">Where its fix was first done.</param>
         /// <param name="urgent">Whether <paramref name="triage"/> names another's issue, and stops a step or is critical.</param>
-        public void Read(FlowInstance triage, FlowInstance? held, Holding by, long firstFixedIn, bool urgent)
+        /// <param name="givenUp">Whether <paramref name="triage"/> was given up.</param>
+        public void Read(FlowInstance triage, FlowInstance? held, Holding by, long firstFixedIn, bool urgent, bool givenUp)
         {
             Work.Step();
 
@@ -729,7 +873,8 @@ public sealed partial class FlowCoordinator
 
             var key = issue.Key();
             var kept = StandingOf(key);
-            _turned.Add(key);
+            Turned(key);
+            kept.IsGivenUp(triage, givenUp);
 
             if (_by.Remove(triage, out var was))
             {
@@ -762,6 +907,15 @@ public sealed partial class FlowCoordinator
         /// <summary>Of those that have it fixed, the ones such an urgent one leads to, in the same order.</summary>
         private readonly SortedSet<Held> _urgentlyFixed = new(InOrder);
 
+        /// <summary>Of those that have it fixed, the ones whose fix is done, in the same order.</summary>
+        private readonly SortedSet<Held> _fixed = new(InOrder);
+
+        /// <summary>Those of its triages that were given up, by where in the run's order the report each took was made, then by when the run made it.</summary>
+        private readonly SortedSet<FlowInstance> _givenUp = new(Comparer<FlowInstance>.Create((one, other) => (one.ReportedIn, one.MadeAt).CompareTo((other.ReportedIn, other.MadeAt))));
+
+        /// <summary>Those that say the issue is there still: one at most, save where two issues were found to be one, or a session reads back what the one before had not said yet.</summary>
+        private readonly HashSet<FlowInstance> _saying = new(ReferenceEqualityComparer.Instance);
+
         /// <summary>Every title of the issue, at its place.</summary>
         public List<(string Title, string Where)> Titles { get; } = [issue];
 
@@ -773,6 +927,43 @@ public sealed partial class FlowCoordinator
         /// <summary>Of those that have it fixed and that an urgent one leads to, the one whose fix was first done last, or is at work, with the first such; null for none.</summary>
         public (FlowInstance Urgent, FlowInstance Leads)? UrgentlyFixed
             => _urgentlyFixed.Count > 0 && _urgentlyFixed.Max is { Triage: { } leads } ? (_holds[leads].Urgent.Min!, leads) : null;
+
+        /// <summary>Keeps whether <paramref name="triage"/>, one of the issue's, was given up.</summary>
+        public void IsGivenUp(FlowInstance triage, bool givenUp)
+        {
+            Size += givenUp ? _givenUp.Add(triage) ? 1 : 0 : _givenUp.Remove(triage) ? -1 : 0;
+
+            if (triage.LeavesItsIssue)
+            {
+                _ = _saying.Add(triage);
+            }
+        }
+
+        /// <summary>
+        /// Has the one given up that met the issue last say it is there still, unless a fix of it is done that holds for that one -
+        /// of those the one first done last, for where that did not, none did -, and no other.
+        /// </summary>
+        /// <param name="holds">Whether a fix holds for one given up.</param>
+        /// <returns>Those that say other than they did.</returns>
+        public IReadOnlyList<FlowInstance> SayWhatIsLeft(Func<FlowInstance, FlowInstance, bool> holds)
+        {
+            var left = _givenUp.Count > 0 && _givenUp.Max is { } last && !(_fixed.Count > 0 && holds(_fixed.Max.Triage, last)) ? last : null;
+            List<FlowInstance> turned = [.. Work.Each(_saying.Where(said => !ReferenceEquals(said, left)))];
+
+            foreach (var said in turned)
+            {
+                said.LeavesItsIssue = false;
+                _ = _saying.Remove(said);
+            }
+
+            if (left is not null && _saying.Add(left))
+            {
+                left.LeavesItsIssue = true;
+                turned.Add(left);
+            }
+
+            return turned;
+        }
 
         public IEnumerable<FlowInstance> Of(Holding by)
         {
@@ -812,6 +1003,9 @@ public sealed partial class FlowCoordinator
             Titles.AddRange(other.Titles);
             Size += other.Size;
 
+            _givenUp.UnionWith(Work.Each(other._givenUp));
+            _saying.UnionWith(Work.Each(other._saying));
+
             foreach (var (held, leading, urgents) in Work.Each(other._holds.Values))
             {
                 var (_, before, own) = Taken(held.Triage);
@@ -830,6 +1024,7 @@ public sealed partial class FlowCoordinator
 
             _ = _of[(int)kept.Held.By].Remove(kept.Held);
             _ = _urgentlyFixed.Remove(kept.Held);
+            _ = _fixed.Remove(kept.Held);
             return kept;
         }
 
@@ -842,6 +1037,11 @@ public sealed partial class FlowCoordinator
 
             _holds[held.Triage] = (held, leading, urgent);
             _ = _of[(int)held.By].Add(held);
+
+            if (held.By == Holding.Fix && held.FirstFixedIn != long.MaxValue)
+            {
+                _ = _fixed.Add(held);
+            }
 
             if (held.By == Holding.Fix && urgent.Count > 0)
             {

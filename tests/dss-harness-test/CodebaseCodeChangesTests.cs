@@ -253,9 +253,31 @@ public sealed class CodebaseCodeChangesTests
         Assert.Equal(["CartTests.Reads"], after.AffectedSince(before, [.. changes]).Tests.Select(test => test.Qualified));
     }
 
-    /// <summary>A type whose head names another as a type argument makes none of it by being named: a change of what the other is made with runs what makes the first, and no test that only names it.</summary>
+    /// <summary>
+    /// Where the link of the changed tree says not which nodes it linked otherwise, what a change moved is still told without a look at
+    /// what a compiler binds: as many steps beside a file of a thousand members that did not change as beside one of ten.
+    /// Red where every node of the graph is asked whose file holds it.
+    /// </summary>
     [Fact]
-    public void ATypeWhoseHeadNamesAnother_IsMetAsItIsMade()
+    public void WhatChanged_IsToldInAsManySteps_HoweverMuchCodeACompilerBindsStandsBesideIt()
+    {
+        static long Steps(int members)
+        {
+            const string Code = "public class Cart { public int A() => 1; }\n";
+            var before = AffectedTree.Bound((Cart, Code), ("src/Beside.cs", $"public class Beside {{ {string.Concat(Enumerable.Range(0, members).Select(at => $"public int M{at}() => {at}; "))} }}\n"));
+            var after = before.BoundWith((Cart, Code.Replace("=> 1", "=> 2", StringComparison.Ordinal)));
+            IReadOnlyList<GraphAffecting> changes = [];
+            var steps = Work.Counted(() => changes = after.ChangesSince(before));
+            Assert.Equal(["Cart.A own"], Said(changes));
+            return steps;
+        }
+
+        Assert.Equal(Steps(10), Steps(1000));
+    }
+
+    /// <summary>A type whose head names another as a type argument makes none of it, by being named or by being made: a change of what the other is made with runs what makes that other alone.</summary>
+    [Fact]
+    public void ATypeWhoseHeadNamesAnother_MakesNoneOfIt()
     {
         const string Orders = "src/Orders.cs";
         const string Code = "public class Order { private int _n = 1; }\npublic class Check : System.IEquatable<Order> { public bool Equals(Order? other) => true; }\n";
@@ -264,7 +286,7 @@ public sealed class CodebaseCodeChangesTests
             ("tests/OrderTests.cs", "public class OrderTests\n{\n    [Fact] public void Asks() => Assert.False(Is(new object()));\n    [Fact] public void Checks() => Assert.NotNull(new Check());\n    [Fact] public void Makes() => Assert.NotNull(new Order());\n    private static bool Is(object of) => of is Check;\n}\n"));
         var after = before.BoundWith((Orders, Code.Replace("_n = 1", "_n = 2", StringComparison.Ordinal)));
 
-        Assert.Equal(["OrderTests.Checks", "OrderTests.Makes"], after.AffectedSince(before, [.. after.ChangesSince(before)]).Tests.Select(test => test.Qualified).Order(StringComparer.Ordinal));
+        Assert.Equal(["OrderTests.Makes"], after.AffectedSince(before, [.. after.ChangesSince(before)]).Tests.Select(test => test.Qualified).Order(StringComparer.Ordinal));
     }
 
     /// <summary>The order a record's values are declared in is what its compiler prints it by: moved, what prints one runs, at once or as a record built on it, and no test that only makes or reads one; a private one is printed by none. Where each is given a value too, what makes one runs as well, and no test that only names the type.</summary>

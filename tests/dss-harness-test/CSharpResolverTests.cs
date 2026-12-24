@@ -764,7 +764,7 @@ public sealed class CSharpResolverTests
             }
             """);
 
-        Assert.Equal(["csharp:/P/Racks.Based"], Targets(bound, "csharp:/P/RackTests.FromBase(int)", "Based"));
+        Assert.Equal(["csharp:/P/Racks.Based"], Found(bound, "csharp:/P/RackTests.FromBase(int)", "Based"));
     }
 
     /// <summary>

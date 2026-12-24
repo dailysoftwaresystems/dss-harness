@@ -130,6 +130,8 @@ public sealed partial class FlowCoordinator
                 var words = HoldOf(instance, holds, out var cause);
                 var ready = words.Count == 0;
                 Kept(_readyOf[(int)ClassOf(instance)], instance, ready);
+                KeepForItsSeat(instance, ready, seat: cause is SeatOf);
+                KeepAsAFixMaker(instance, waits: true);
 
                 // Held by its class's word alone: it stays in its queue, parked, its record saying no word of its own - what
                 // holds it is said once for every step it holds - and it may not start; asked again as that word turns. One
@@ -311,9 +313,9 @@ public sealed partial class FlowCoordinator
             ? FlowWaitsStanding.Said(_classes.Holds.WordOf(ClassOf(instance)), HoldStanding, CoversOf(instance), own)
             : own;
 
-    /// <summary>Whether a hold covers the scope <paramref name="instance"/> is declared in: one declared in none is never held by one.</summary>
+    /// <summary>Whether a hold covers the scope <paramref name="instance"/> is declared in: one declared in none is never held by one (<see cref="FlowWaitHold.CoversStep"/>).</summary>
     private Func<FlowWaitHold, bool> CoversOf(FlowInstance instance)
-        => hold => instance.DeclaredScope is not { } scope || hold.Covers(scope.Id, _ids);
+        => hold => instance.DeclaredScope is null || hold.CoversStep(instance.Id, instance.Step.Type, instance.RaisedBy?.Id, _ids);
 
     /// <summary>
     /// <paramref name="instance"/>'s measure settled at <paramref name="at"/> with what it waits on now, <paramref name="words"/>,
@@ -439,11 +441,14 @@ public sealed partial class FlowCoordinator
         }
     }
 
-    /// <summary>Told as what a dependency named <paramref name="name"/> in <paramref name="scope"/> means to it turned: the step of that name held on its dependencies is asked again.</summary>
+    /// <summary>Told as what a dependency named <paramref name="name"/> in <paramref name="scope"/> means to it turned: the step of that name is asked again, whatever it is held on, for one drawn may wait on a dependency anew - an issue stops that one, which was over before.</summary>
     /// <param name="scope">The scope.</param>
     /// <param name="name">The dependent's own name.</param>
     private void HeldDependencyTurned(Scope scope, string name)
-        => _holds.Release(new HeldOn(scope, name, Own: true));
+    {
+        _holds.Release(new HeldOn(scope, name, Own: true));
+        _holds.Again(scope.Id, [name]);
+    }
 
     /// <summary>
     /// Told as <paramref name="scope"/>, or a group it is of, changed: where what every step of it asks turned - the plan update

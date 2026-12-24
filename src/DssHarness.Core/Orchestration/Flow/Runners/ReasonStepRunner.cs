@@ -1678,7 +1678,7 @@ public sealed class ReasonStepRunner(
         }
 
         var held = await new AgentFold(gitClient, fileSystem, FilePermissionsFactory.Create(), platform, local)
-            .WeighedAsync(worktree, store.ReadSeed(layout, agent), TreeFloor.OfAgentMoves(context.Config.Worktrees.Root), cancellationToken)
+            .OwnWorkAsync(worktree, store.ReadSeed(layout, agent), TreeFloor.OfAgentMoves(context.Config.Worktrees.Root), "what the agent holds cannot be recorded", cancellationToken)
             .ConfigureAwait(false);
 
         return [.. folded.Concat(held).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];

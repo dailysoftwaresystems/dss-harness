@@ -2064,6 +2064,14 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     public bool TypeScript { get; init; }
 
     /// <summary>
+    /// Whether it is of types alone, as its statement says (<c>import type</c>, <c>export type</c>), so no run loads the file for it: a change of
+    /// what loading that file does leads to the importing one by no such import. One that marks each name it lists
+    /// (<c>import { type A }</c>) does not say it, for a setting keeps the import.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TypeOnly { get; init; }
+
+    /// <summary>
     /// Whether <see cref="Target"/> is looked for in the file's own directory and in each above it up to the tree's root,
     /// and every one that holds it is imported, as tools that read each level's settings find them: one import, whose text
     /// is one name however deep the file stands. Only an import by a path relative to the file says it, of no nearest one
@@ -2715,9 +2723,9 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
     /// its file was read by one (<see cref="FileExtract.Bound"/>): a name the compiler binds to a type, written where a
     /// parameter's, a return's, a field's, a property's, an event's or a variable's type stands - a local's, a loop's, a
     /// catch's, an <c>out</c> one's, a query's range variable's - or the type a value is cast to or tested against - a cast, an
-    /// <c>as</c>, an <c>is</c>, a pattern - itself or as what a nullable, an array, a pointer or a tuple is of. Never a type argument,
-    /// a <c>typeof</c>, a <c>default</c>, an array a <c>new</c> makes, a constraint, a base or an attribute,
-    /// whose code, or code it is given to, may make one; never of a file no compiler binds. A change of a constructor of the
+    /// <c>as</c>, an <c>is</c>, a pattern - itself or as what a nullable, an array, a pointer or a tuple is of; what a static member is
+    /// named on; a constraint; and a type argument or a <c>typeof</c> given to what does not say it makes one. Never a
+    /// <c>default</c>, an array a <c>new</c> makes, a base or an attribute, whose code may make one; never of a file no compiler binds. A change of a constructor of the
     /// type leads to no code by it (<see cref="CodebaseAffectedPlaces.OfConstructed"/>).
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -2763,7 +2771,7 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
             : Constructor is { } constructor && constructor.Any(string.IsNullOrWhiteSpace) ? "a constructor it runs is named by nothing"
             : Constructor is not null && Targets is null ? "it runs a constructor its compiler binds, and is bound to nothing"
             : Perhaps is { } perhaps && (perhaps.Count == 0 || Targets is not { } of || perhaps.Except(of, StringComparer.Ordinal).Any()) ? "it only may be of what its compiler bound it to none of, or it says so of nothing"
-            : MakesNone && Kind != CodeEdgeKinds.References ? "it names only the type a declaration is of, and names no type"
+            : MakesNone && Kind is not (CodeEdgeKinds.References or CodeEdgeKinds.Uses) ? "it names only the type a declaration is of, and names no type"
             : MakesNone && Targets is not { Count: > 0 } ? "it names only the type a declaration is of, and its compiler bound it to none"
             : Implied && Kind != CodeEdgeKinds.Calls ? "it runs a constructor no word writes, and calls nothing"
             : Implied && Targets is { Count: 0 } ? "it runs a constructor no word writes, and its compiler bound it to none"
@@ -2772,7 +2780,8 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
 
 /// <summary>
 /// What a file shows the other files a compiler binds with it (<see cref="FileExtract.Surface"/>): each declaration of it by a
-/// digest of all of it but the code inside bodies - with what of that code a binding of another file reads -, and the
+/// digest of all of it but the code inside bodies - with what each name of it means to its compiler, and what of that code a
+/// binding of another file reads -, and the
 /// builds that compile it. Two readings of a file whose surfaces are alike are bound against alike by every other file, so a
 /// change inside a body binds that file alone.
 /// </summary>
@@ -2921,8 +2930,11 @@ public static class ExtractSurfaceKinds
     /// <summary>What each value of a structure holds: the types of its fields, of its properties with no code and of the parameters its code keeps, by which it is <c>unmanaged</c> or not.</summary>
     public const string Storage = "storage";
 
+    /// <summary>Which type parameters of a type or a method its code makes a value of what they are given of, or hands on to what does: none of one that makes of none. A file that names it says by that what it makes, and so does one that hands its own on to it. Its name is the declaration's, a space, and what it says.</summary>
+    public const string Makes = "makes";
+
     /// <summary>Every kind.</summary>
-    public static IReadOnlyList<string> All { get; } = [Project, Space, Type, Head, Member, Code, Storage];
+    public static IReadOnlyList<string> All { get; } = [Project, Space, Type, Head, Member, Code, Storage, Makes];
 }
 
 /// <summary>A build that compiles a file (<see cref="FileExtract.Builds"/>).</summary>

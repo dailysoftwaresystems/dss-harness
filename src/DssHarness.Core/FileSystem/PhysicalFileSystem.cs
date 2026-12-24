@@ -416,7 +416,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     public Task MoveDirectoryAsync(string source, string destination, CancellationToken cancellationToken)
-        => PutInPlaceAsync(destination, ReplaceWithAsync(source, destination, (from, to, _) => Directory.Move(from, to), _told, TimeProvider.System, cancellationToken));
+        => PutInPlaceAsync(destination, ReplaceWithAsync(source, destination, (from, to, _) => Renaming(() => Directory.Move(from, to)), _told, TimeProvider.System, cancellationToken));
 
     public Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         => PutInPlaceAsync(destination, ReplaceWithAsync(source, destination, cancellationToken));
@@ -1644,7 +1644,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// again while the refusal can change (<see cref="Retrying"/>): for as long as another program holds the file there,
     /// the file just written or an entry of the directory moved - a holder Windows reports by a sharing or a lock
     /// violation, or one a look at either file, or at each entry of the directory, finds - each wait told, the held entry
-    /// named; and once more after any other refusal, which is raised where it meets the same state again. A directory
+    /// named; for as long as Windows denies the rename (ERROR_ACCESS_DENIED) though this user lacks no right to it
+    /// (<see cref="WindowsHolds.RightMissing"/>), as it does over a file another program is deleting, and of a program that ran
+    /// from it, or a holder a move of Windows' own met, gone before the look; at once where a right is missing - a read-only
+    /// file, a file or a folder this user may not change - for no wait gives one; and once more after any other refusal,
+    /// which is raised where it meets the same state again. A directory
     /// standing at the destination is refused at once: no wait moves it. No count of tries ends it - an indexer holding a
     /// file for two minutes is waited out - and the last refusal is raised as it was raised where the tries end. The first
     /// rename is made whatever <paramref name="cancellationToken"/> says, so what is written of what already happened is put in
@@ -1742,8 +1746,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 return new RetryTry<bool>.Final(refused.Message);
             }
 
-            return HolderOf(refused, source, destination) is { } held
-                ? new RetryTry<bool>.Passing(held, After: null)
+            var ofTheRename = refused.Data.Contains(OfTheRename);
+
+            return WaitsOn(refused, source, destination, ofTheRename) is { } cause ? new RetryTry<bool>.Passing(cause, After: null)
+                : OperatingSystem.IsWindows() && ofTheRename ? new RetryTry<bool>.Final(refused.Message)
                 : new RetryTry<bool>.Failed(refused.Message, $"{refused.GetType().Name} {refused.HResult}: {refused.Message} - {StateOf(source)} - {StateOf(destination)}");
         }
     }
@@ -1768,6 +1774,35 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     /// <summary>
+    /// What a rename over <paramref name="destination"/> refused as <paramref name="refused"/> says waits on, as a line says it;
+    /// null where no wait changes it: the one rule of every whole write's put in place, by a path here and by a held
+    /// directory's handle (<see cref="HeldDirectory.Write"/>). Another program's hold (<see cref="HolderOf"/>), and a denial of
+    /// the rename itself where this user lacks no right to it (<see cref="WindowsHolds.RightMissing"/>).
+    /// </summary>
+    /// <param name="refused">What the rename raised.</param>
+    /// <param name="source">What was to be put in place; null where the caller holds it open itself, so nothing about it is asked.</param>
+    /// <param name="destination">Where it was to go.</param>
+    /// <param name="ofTheRename">Whether the rename itself raised it, never a look made in the same try.</param>
+    internal static string? WaitsOn(Exception refused, string? source, string destination, bool ofTheRename)
+    {
+        if (HolderOf(refused, source, destination) is { } held)
+        {
+            return held;
+        }
+
+        if (!OperatingSystem.IsWindows() || !ofTheRename || refused is not UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        var full = Path.GetFullPath(destination);
+
+        return WindowsHolds.RightMissing(source is null ? null : Path.GetFullPath(source), full, source is not null && Directory.Exists(source))
+            ? null
+            : $"another program runs, deletes or held '{full}'{(source is null ? string.Empty : ", or what goes there")}, for this user lacks no right to it ({refused.Message.TrimEnd('.')})";
+    }
+
+    /// <summary>
     /// What a wait says another program holds, where <paramref name="refused"/> - a refused rename of
     /// <paramref name="source"/> over <paramref name="destination"/> - was refused for one: on Windows, the entry a look finds
     /// held, with what holds it - at either file, or, for a directory moved whole, which Windows refuses while any entry in it
@@ -1777,18 +1812,18 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// rename itself was - and, where it names none, as the runtime's own move names none, the directory moved, or either of
     /// the two files. None elsewhere, where a rename is never refused for another program's hold.
     /// </summary>
-    private static string? HolderOf(Exception refused, string source, string destination)
+    private static string? HolderOf(Exception refused, string? source, string destination)
     {
         if (!OperatingSystem.IsWindows())
         {
             return null;
         }
 
-        var full = (Source: Path.GetFullPath(source), Destination: Path.GetFullPath(destination));
-        var directory = Directory.Exists(full.Source);
+        var full = (Source: source is null ? null : Path.GetFullPath(source), Destination: Path.GetFullPath(destination));
+        var directory = full.Source is not null && Directory.Exists(full.Source);
         var held = directory
-            ? HeldUnder(full.Source, CancellationToken.None).FirstOrDefault()
-            : WindowsHolds.Held(full.Source, isDirectory: false) ?? WindowsHolds.Held(full.Destination, isDirectory: false);
+            ? HeldUnder(full.Source!, CancellationToken.None).FirstOrDefault()
+            : (full.Source is null ? null : WindowsHolds.Held(full.Source, isDirectory: false)) ?? WindowsHolds.Held(full.Destination, isDirectory: false);
 
         if (held is { } found)
         {
@@ -1801,7 +1836,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
 
         return Holds(
-            Win32Files.RefusedPath(io) is { } named ? $"'{named}'" : directory ? $"'{full.Source}'" : $"'{full.Source}' or '{full.Destination}'",
+            Win32Files.RefusedPath(io) is { } named ? $"'{named}'" : directory ? $"'{full.Source}'" : full.Source is null ? $"'{full.Destination}'" : $"'{full.Source}' or '{full.Destination}'",
             io.Message);
 
         static string Holds(string held, string reason) => $"another program holds {held} ({reason.TrimEnd('.')})";
@@ -1838,6 +1873,30 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// <param name="destination">Where to put it.</param>
     /// <param name="stop">The caller's own stop, which alone makes the system's abort of the rename a stop.</param>
     internal static void Replace(string source, string destination, CancellationToken stop)
+        => Renaming(() => Replaced(source, destination, stop));
+
+    /// <summary>The key of a denial's data that says the rename itself was denied (<see cref="Renaming"/>), never a look made in the same try.</summary>
+    private const string OfTheRename = "ofTheRename";
+
+    /// <summary>
+    /// Runs <paramref name="rename"/>, marking a denial of it as the rename's own: what the wait reads this user's rights for
+    /// (<see cref="WindowsHolds.RightMissing"/>), for a look its caller makes in the same try needs others.
+    /// </summary>
+    internal static void Renaming(Action rename)
+    {
+        try
+        {
+            rename();
+        }
+        catch (UnauthorizedAccessException denied)
+        {
+            denied.Data[OfTheRename] = true;
+            throw;
+        }
+    }
+
+    /// <summary>The rename of <see cref="Replace"/>.</summary>
+    private static void Replaced(string source, string destination, CancellationToken stop)
     {
         if (OperatingSystem.IsWindows() && Win32Files.TryReplace(Path.GetFullPath(source), Path.GetFullPath(destination), stop))
         {

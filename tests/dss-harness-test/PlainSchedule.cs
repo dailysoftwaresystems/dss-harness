@@ -391,6 +391,12 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
                     break;
                 case { IsAlways: false } when always && run.Stopping && run.AlwaysPhase:
                     break;
+                case { State: FlowInstanceState.Done } stopped when stopped.StoppedByAnIssue:
+                    waits.Add(name);
+                    break;
+                case { Step.On: not null, RaisedBy: not null } handler when Redirects.Any(redirect => ReferenceEquals(redirect.SentBack, handler)):
+                    waits.Add(name);
+                    break;
                 case { State: FlowInstanceState.Done, Step.IsGroup: true } group when HeldScopes().Any(held => ReferenceEquals(held.OwnGroupInstance ?? held.LoopOf, group)):
                     waits.Add(name);
                     break;
@@ -423,7 +429,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         if (loop is not { State: FlowInstanceState.Running, WaitingQuestion: null, Step.Repeat.DecideAfter: { } after }
             || loop.Children.Count == 0
             || loop.Children[^1] is not { GroupInstance.State: FlowInstanceState.Running } body
-            || body.Members.GetValueOrDefault(after) is not { State: FlowInstanceState.Done }
+            || body.Members.GetValueOrDefault(after) is not { State: FlowInstanceState.Done, StoppedByAnIssue: false }
             || !ScopeDraws(body, declaration: null)
             || DecidesAnewFor(loop, body) is not null)
         {
@@ -717,9 +723,10 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
     private bool Over(FlowInstance member, Scope scope)
         => (member.State is FlowInstanceState.NotStarted && RunsAfterItsGroup(member.Step, scope))
             || (member.WaitingQuestion is null
+                && !member.StoppedByAnIssue
                 && !member.Left
                 && member.Failure is not (FlowFailure.EndedRun or FlowFailure.Owed)
-                && member.NotRunCause is not FlowNotRunCause.RunEnded);
+                && (member.NotRunCause is not FlowNotRunCause.RunEnded || scope.GroupInstance is { StoppedForAnUpdate: true } or { State: FlowInstanceState.Skipped }));
 
     /// <summary>Whether nothing of <paramref name="iteration"/> works, at any depth: what a plan update stopped, and the work items it keeps open, stand as they are.</summary>
     private bool AtRest(Scope iteration)
@@ -759,7 +766,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
 
     /// <summary>
     /// The redirect made next: the first the run owes, once nothing it resets runs and what its source did in the main tree
-    /// is taken in. One that asks holds all behind it, as one that waits does; one outside the scope a plan update is
+    /// is taken in. One that asks holds all behind it, as one that waits does; one that resets anything outside the scope a plan update is
     /// planned in waits for the update and holds none.
     /// </summary>
     private FlowCoordinator.Redirect? RedirectToMake()
@@ -771,7 +778,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
                 return null;
             }
 
-            if (run.HeldPlanner is { } planner && !ReferenceEquals(redirect.Handler, planner) && !InHeldScope(redirect.Handler.DeclaredScope))
+            if (run.HeldPlanner is { } planner && !ReferenceEquals(redirect.Handler, planner) && !redirect.Set.All(entry => InHeldScope(entry.Scope)))
             {
                 continue;
             }
@@ -828,7 +835,8 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             return [];
         }
 
-        if (run.HeldPlanner is { } planner && !run.Stopping && !InHeldScope(scope))
+        // A take-in stands by the step it is made for, which runs again once it has ended.
+        if (run.HeldPlanner is { } planner && !run.Stopping && !InHeldScope(step.Step.RaisedBySendBack ? step.RaisedBy!.DeclaredScope : scope))
         {
             return [FlowWaits.Hold(planner.Spelling)];
         }
@@ -858,7 +866,9 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         return WaitsOf(wired, scope, step.IsAlways) is { Count: > 0 } waits ? waits
             : run.WaitsForTheIssues(step) && run.IssuesUndecidedAnew ? [FlowWaits.IssuesDecided]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
-            : HeldByAFix(scope);
+            : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
+            : run.NeedsASeat(step) ? [FlowWaits.OpenAgents]
+            : [];
     }
 
     /// <summary>The step a planning step raised by an update goes on with, as what it waits on, until that one has ended - one in flight, or that the schedule is still to draw; null for every other step.</summary>
@@ -931,7 +941,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             _ => (null, default),
         };
 
-        if (word is null)
+        if (word is null || step.HasASeat)
         {
             left = int.MaxValue;
             return null;
@@ -945,7 +955,8 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
                 - running.Count(other => other.Step.Type == "reason" && IsOfItsPool(other)),
             FlowUseKey.MaxOpenAgents => (governing is null ? run.Limits.MaxOpenAgents : governing.Own.MaxOpenAgents!.Value)
                 - running.Count(other => other.Step.Type == "create-agent" && IsOfItsPool(other))
-                - run.AgentsOpen.Count(IsOfItsPool),
+                - run.Created.Count(other => other is { HasASeat: true, State: FlowInstanceState.NotStarted } && IsOfItsPool(other))
+                - run.AgentsOpen.Count(holder => holder.PausedFor is null && IsOfItsPool(holder)),
             _ => (governing is null ? run.Limits.MaxParallelProcesses : governing.Own.MaxParallelProcesses!.Value)
                 - running.Where(other => other.Step.Type is { } type && WorkflowStepTypes.LegSteps.Contains(type) && IsOfItsPool(other)).Sum(processes),
         };

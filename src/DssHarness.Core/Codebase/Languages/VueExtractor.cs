@@ -97,6 +97,9 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public bool NamesByPath => true;
 
     /// <inheritdoc/>
+    public bool ErasesTypes => true;
+
+    /// <inheritdoc/>
     public IEnumerable<CodeToken>? TokensOf(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);

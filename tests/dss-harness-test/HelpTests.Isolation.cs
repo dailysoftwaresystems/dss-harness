@@ -271,9 +271,9 @@ public sealed partial class HelpTests
                 + "$CARGO_HOME/credentials.toml, $CARGO_HOME/credentials), Maven's master password (~/.m2/settings-security.xml), "
                 + "Gradle's properties with their publishing and signing credentials (~/.gradle/gradle.properties, "
                 + "$GRADLE_USER_HOME/gradle.properties) - $NAME where this tool's own environment names one (on Windows a value by a "
-                + "device's prefix the place on a drive or a share it names), $XDG_CONFIG_HOME ~/.config where it names none (git "
-                + "and gh read the place it names, a relative one from wherever each starts), %APPDATA% ~/AppData/Roaming where it "
-                + "names none (gh reads the place it names, a relative one from wherever it starts, as Google Cloud's CLI may, and "
+                + "device's prefix the place on a drive or a share it names), $XDG_CONFIG_HOME ~/.config too, whatever it names, for a login of before it is there still (git "
+                + "and gh read the place it names, a relative one from wherever each starts), %APPDATA% ~/AppData/Roaming too, whatever it "
+                + "names, for a login of before it is there still (gh reads the place it names, a relative one from wherever it starts, as Google Cloud's CLI may, and "
                 + "GnuPG may take the folder the system keeps for it whatever it names, so that folder is hidden too). On every "
                 + "system a value that is no whole path, which each program reading it reads from wherever it starts - git and gh "
                 + "a relative $XDG_CONFIG_HOME so, gh a relative %APPDATA% too, and gh and Google Cloud's CLI one that is a drive's "
@@ -326,7 +326,7 @@ public sealed partial class HelpTests
                 + "one that holds more names than bubblewrap's command line takes, some 3000, is read as it stands: a place in it is "
                 + "hidden at its own spelling, and it is said that another spelling of a name on its way reads it. One of hundreds of "
                 + "names is laid name by name, which makes each start slower: the line says how many it holds and for which place, and "
-                + "a start is quick with no hidden place in it, or fewer names. The Windows user's "
+                + "a start is quick with no hidden place in it, or fewer names. A drive of some 200 names on the way to its hidden places adds about a second to each leg: the price of a place that opens by no spelling of its name. The Windows user's "
                 + "AppData\\Local\\Temp, and C:\\Windows\\Temp, is empty to the agents' work where a hidden place is in it, unless a "
                 + "directory of PATH or a root the work reads is there too, and that is said. Where a mount does "
                 + "not say what it mounts (virtiofs), it says that it may; and with no other mount no place is known, so none "
@@ -602,7 +602,9 @@ public sealed partial class HelpTests
                 + "later, or 26H2 build 26300.9550 or later), and followed by each of node, git and Git Bash's sh found on this machine "
                 + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.3.0 ends every "
                 + "program of Git Bash's with 0xC0000142, a library that would not start, so where Git Bash is installed Windows has "
-                + "none yet; from WSL 2, bubblewrap isolates.",
+                + "none yet; from WSL 2, bubblewrap isolates. In a session with no desktop - over ssh, or of a service - Windows ends each "
+                + "program that loads its user interface library so inside the container, node and git among them, so it has none there: "
+                + "the reason names the session, and one signed in at the machine's desktop mends it.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

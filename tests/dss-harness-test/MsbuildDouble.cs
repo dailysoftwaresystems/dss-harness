@@ -81,6 +81,37 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     private static readonly Lazy<byte[]> Regex = new(() => Emit("System.Text.RegularExpressions.Generator", Generating("System.Text.RegularExpressions.Generator", "RegexGenerator")));
 
+    /// <summary>The package of xUnit v3's own assemblies, those this suite runs with: no stand-in.</summary>
+    internal const string RealXunit = "xunit.v3.real";
+
+    /// <summary>The package of a stand-in of xUnit v2's fixtures and data classes, as xunit.core 2.9.3 declares them (<see cref="FormerSource"/>).</summary>
+    internal const string FormerXunit = "xunit.core.former";
+
+    private const string FormerSource = """
+        using System;
+        using System.Threading.Tasks;
+
+        namespace Xunit
+        {
+            public class FactAttribute : Attribute { }
+
+            public class TheoryAttribute : FactAttribute { }
+
+            public interface IClassFixture<TFixture> where TFixture : class { }
+
+            public interface ICollectionFixture<TFixture> where TFixture : class { }
+
+            public interface IAsyncLifetime { Task InitializeAsync(); Task DisposeAsync(); }
+
+            public sealed class CollectionAttribute(string name) : Attribute { public string Name { get; } = name; }
+
+            public sealed class CollectionDefinitionAttribute(string name) : Attribute { public string Name { get; } = name; }
+
+            public class ClassDataAttribute(Type @class) : Attribute { public Type Class { get; } = @class; }
+        }
+        """;
+
+    private static readonly Lazy<byte[]> Former = new(() => Emit("xunit.core", FormerSource));
     private static readonly Lazy<byte[]> Xunit = new(() => Emit("xunit.v3.core", XunitSource));
 
     private readonly TempDirectory _sdk = new();
@@ -241,7 +272,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     /// <summary>
     /// The environment of the machine the build tool's runs are started on, beneath what each run is started with: what NuGet
-    /// reads of it in a run (<c>NUGET_PACKAGES</c>). Empty by default, the tool's own never read.
+    /// reads of it in a run (<c>NUGET_PACKAGES</c>), what a property no file sets is, and what the tool is told a run sees
+    /// (<see cref="Sees"/>). Empty by default, the tool's own never read: so a row gives a machine a variable, and never the
+    /// process it runs in, which every row beside it runs in too.
     /// </summary>
     public Dictionary<string, string> Variables { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -320,6 +353,28 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// where it is given no release.
     /// </summary>
     public void Library(string package, string source, string? release = null, string? version = null) => _libraries[package] = (source, release, version);
+
+    /// <summary>What a run started with <paramref name="environment"/> sees: it, over the machine's own (<see cref="Variables"/>).</summary>
+    public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+
+        var sees = Variables.ToDictionary(variable => variable.Key, variable => (string?)variable.Value, Variables.Comparer);
+
+        foreach (var (name, value) in environment)
+        {
+            if (value is null)
+            {
+                sees.Remove(name);
+            }
+            else
+            {
+                sees[name] = value;
+            }
+        }
+
+        return sees;
+    }
 
     /// <inheritdoc/>
     public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
@@ -574,7 +629,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// The project file at <paramref name="path"/> as its build reads it, given the global properties <paramref name="globals"/>
     /// where a run is given any; or the build tool's failure where it is not there or does not load.
     /// </summary>
-    private static (Evaluation? Project, ProcessResult? Failed) Load(string path, IReadOnlyDictionary<string, string>? globals = null)
+    private (Evaluation? Project, ProcessResult? Failed) Load(string path, IReadOnlyDictionary<string, string>? globals = null)
     {
         var full = Path.GetFullPath(path);
 
@@ -585,7 +640,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         try
         {
-            return (Evaluation.Of(full, XDocument.Parse(File.ReadAllText(full)), globals), null);
+            return (Evaluation.Of(full, XDocument.Parse(File.ReadAllText(full)), globals, Variables), null);
         }
         catch (XmlException ex)
         {
@@ -1135,7 +1190,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <c>MSBuildProjectExtensionsPath</c>) and its documentation file, as it names it (empty where none); or the build tool's
     /// failure where it is not there or does not load.
     /// </summary>
-    private static ProcessResult WhereWritten(string path, string framework, string[] carried)
+    private ProcessResult WhereWritten(string path, string framework, string[] carried)
     {
         var (project, failed) = Load(path, Globals(carried));
 
@@ -1178,7 +1233,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// intermediate folder <paramref name="into"/> where the build that references it passes it one - MSBuild passes a global
     /// property on to a reference's evaluation - else below its own.
     /// </summary>
-    private static string Referenced(string reference, string framework, string? into)
+    private string Referenced(string reference, string framework, string? into)
     {
         var (other, _) = Load(reference);
         var name = Path.GetFileNameWithoutExtension(reference);
@@ -1199,7 +1254,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// where the build that references it passes it one - MSBuild passes a global property on to a reference's evaluation -
     /// else in its own.
     /// </summary>
-    private static string Built(string generator, string framework, string? outDir = null)
+    private string Built(string generator, string framework, string? outDir = null)
     {
         var (other, _) = Load(generator);
         var name = Path.GetFileNameWithoutExtension(generator);
@@ -1396,6 +1451,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     private IReadOnlyList<string>? Packaged(string name) => name switch
     {
         "xunit.v3" => [Placed(Path.Combine("packages", "xunit.v3", "lib", "net8.0", "xunit.v3.core.dll"), () => Xunit.Value)],
+        RealXunit => [.. new[] { "xunit.v3.core.dll", "xunit.v3.common.dll", "xunit.v3.assert.dll", "Microsoft.Bcl.AsyncInterfaces.dll" }.Select(file => Path.Combine(AppContext.BaseDirectory, file))],
+        FormerXunit => [Placed(Path.Combine("packages", FormerXunit, "lib", "netstandard1.1", "xunit.core.dll"), () => Former.Value)],
+        LibraryStandIns.NUnit => [Placed(Path.Combine("packages", LibraryStandIns.NUnit, "lib", "net8.0", LibraryStandIns.NUnit + ".dll"), LibraryStandIns.CompiledNUnit)],
         "Microsoft.Extensions.DependencyInjection" => [typeof(Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions).Assembly.Location, typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location],
         "System.CommandLine" => [typeof(System.CommandLine.Command).Assembly.Location],
         LibraryStandIns.Package =>
@@ -1774,7 +1832,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         // The value set so far of a property, else the environment variable so named, as the build tool reads one none sets.
         string Value(string name)
-            => values.TryGetValue(name, out var value) ? value : System.Environment.GetEnvironmentVariable(name) ?? string.Empty;
+            => values.TryGetValue(name, out var value) ? value : Variables.GetValueOrDefault(name, string.Empty);
     }
 
     /// <summary><paramref name="text"/> with each <c>$([MSBuild]::GetDirectoryNameOfFileAbove(start, 'name'))</c> its start's properties filled the folder it finds its name in (<see cref="Above"/>).</summary>
@@ -1935,8 +1993,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         /// <summary>The global properties it is evaluated with, which win over what its property groups set.</summary>
         private readonly IReadOnlyDictionary<string, string> _globals;
 
-        private Evaluation(string full, XDocument document, IReadOnlyDictionary<string, string>? globals)
+        /// <summary>The variables of the machine it is evaluated on (<see cref="Variables"/>), which a property none sets is read of.</summary>
+        private readonly IReadOnlyDictionary<string, string> _variables;
+
+        private Evaluation(string full, XDocument document, IReadOnlyDictionary<string, string>? globals, IReadOnlyDictionary<string, string>? variables)
         {
+            _variables = variables ?? new Dictionary<string, string>();
             Full = full;
             Folder = Path.GetDirectoryName(full)!;
             Name = Path.GetFileNameWithoutExtension(full);
@@ -1950,7 +2012,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         public string Name { get; }
 
-        public static Evaluation Of(string full, XDocument document, IReadOnlyDictionary<string, string>? globals = null) => new(full, document, globals);
+        public static Evaluation Of(string full, XDocument document, IReadOnlyDictionary<string, string>? globals = null, IReadOnlyDictionary<string, string>? variables = null) => new(full, document, globals, variables);
 
         /// <summary>The project file's element.</summary>
         public XElement Root => _document.Root!;
@@ -2007,7 +2069,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             {
                 "MSBuildProjectFullPath" => Full,
                 "MSBuildProjectDirectory" => Folder,
-                _ => (Targeted(name) ?? Declared(name)) is { } value ? Valued(value, Full) ?? value : System.Environment.GetEnvironmentVariable(name) ?? string.Empty,
+                _ => (Targeted(name) ?? Declared(name)) is { } value ? Valued(value, Full) ?? value : _variables.GetValueOrDefault(name, string.Empty),
             };
 
         /// <summary>The last value of the property <paramref name="name"/> a property group of a target of the project and the files it imports sets, in the order the build reads them; null where none sets it.</summary>

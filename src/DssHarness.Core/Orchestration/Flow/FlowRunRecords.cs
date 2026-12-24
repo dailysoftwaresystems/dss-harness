@@ -695,8 +695,13 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     /// </summary>
     private Exception? _stateFailed;
 
-    /// <summary>The handlers the last state written says owe a redirect, read once for each state, as a record first asks; null until one does (<see cref="SaysMoreOfARedirect"/>).</summary>
-    private HashSet<string>? _owing;
+    /// <summary>
+    /// How many redirects each handler owes by the last state written a record asked of (<see cref="SaysMoreOfARedirect"/>), and
+    /// those that state says are owed: brought on by what turned since as the next record asks.
+    /// </summary>
+    private readonly Dictionary<string, int> _owing = new(StringComparer.Ordinal);
+    private RecordEntries<FlowRedirectRecord> _owingOf = RecordEntries<FlowRedirectRecord>.None();
+    private FlowSnapshot? _owingIn;
 
     /// <summary>The question each step's own record on the disk holds, open, for the run's log of them may lack it (<see cref="FlowStepRecord.Asking"/>), by the step's instance id.</summary>
     private readonly Dictionary<string, string> _askedOnRecord = new(StringComparer.Ordinal);
@@ -720,11 +725,24 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     private FlowUpdatesFile? _updatesTried;
 
     /// <summary>
-    /// The question each redirect the run was last handed owing asked last, by what decided it: what the state says of it while the
-    /// answer to that question, or the question it asks after it, is on no disk (<see cref="RedirectsOf"/>). Forgotten as the
-    /// run owes that redirect no more, so one its handler decides after is never said under a question of the one before.
+    /// The question each redirect the run was last handed owing asked last that the disk was not without, by the redirect's id:
+    /// what the state says of it while the answer to that question, or the question it asks after it, is on no disk
+    /// (<see cref="RedirectsOf"/>). Forgotten as the run owes that redirect no more.
     /// </summary>
-    private Dictionary<(string Handler, string Target, string? SentBack), string> _redirectsAsked = [];
+    private readonly Dictionary<string, string> _redirectsAsked = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The redirects the state is not to say as the run holds them, or that ask a question no whole write holds, by id: the ones
+    /// alone the next write looks at beside those that turned (<see cref="RedirectsOf"/>).
+    /// </summary>
+    private readonly SortedSet<string> _redirectsWatched = new(StringComparer.Ordinal);
+
+    /// <summary>The redirects the run owed as the last write, whole or not, was handed them, and as that write was to say them.</summary>
+    private RecordEntries<FlowRedirectRecord> _redirectsHanded = RecordEntries<FlowRedirectRecord>.None();
+    private RecordEntries<FlowRedirectRecord> _redirectsSaying = RecordEntries<FlowRedirectRecord>.None();
+
+    /// <summary>The redirects the last whole write of the state said the run owes.</summary>
+    private RecordEntries<FlowRedirectRecord> _redirectsSaid = RecordEntries<FlowRedirectRecord>.None();
 
     /// <summary>Each step whose handoff a write that failed was to write, by instance id: the step's next write writes it, so a record never names a handoff whose file was not written.</summary>
     private readonly HashSet<string> _handoffsOwed = new(StringComparer.Ordinal);
@@ -1394,8 +1412,36 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             || (before is null && _written is not null)
             || step.Handlers?.Any(handler => handler.State == "done" && before?.Handlers?.Contains(handler) != true) == true
             || (step.LeftBy is not null && before?.LeftBy is null)
-            || (step.State is FlowInstanceState.Running && _written is { Snapshot.Redirects: { Count: > 0 } owed }
-                && (_owing ??= Work.Each(owed).Select(redirect => redirect.Handler).ToHashSet(StringComparer.Ordinal)).Contains(step.Instance));
+            || (step.State is FlowInstanceState.Running && _written is { } written && Owes(written.Snapshot, step.Instance));
+    }
+
+    /// <summary>Whether <paramref name="snapshot"/>, the last written, says <paramref name="handler"/> owes a redirect: one step for each redirect that turned since it was last asked of.</summary>
+    private bool Owes(FlowSnapshot snapshot, string handler)
+    {
+        if (ReferenceEquals(_owingIn, snapshot))
+        {
+            return _owing.ContainsKey(handler);
+        }
+
+        var owed = FlowRedirectRecord.Held(snapshot.Redirects);
+        var (settled, put) = owed.Since(_owingOf);
+        var gone = new HashSet<string>(settled, StringComparer.Ordinal);
+
+        foreach (var past in settled.Select(id => _owingOf.Of(id)!.Handler))
+        {
+            if (--_owing[past] == 0)
+            {
+                _ = _owing.Remove(past);
+            }
+        }
+
+        foreach (var redirect in put.Where(redirect => FlowRedirectRecord.IdOf(redirect.N!.Value) is var id && (gone.Contains(id) || _owingOf.Of(id) is null)))
+        {
+            _owing[redirect.Handler] = _owing.GetValueOrDefault(redirect.Handler) + 1;
+        }
+
+        (_owingOf, _owingIn) = (owed, snapshot);
+        return _owing.ContainsKey(handler);
     }
 
     /// <summary>Whether <paramref name="step"/>, a visit of the recovery, sends the run back to a step more than the last state written says (<see cref="FlowSnapshotStep.Reruns"/>); false before the session's first write, whose record says what the disk held.</summary>
@@ -1406,46 +1452,57 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             && reruns.Count > (written.Snapshot.StepOf(step.Instance)?.Reruns?.Count ?? 0);
 
     /// <summary>
-    /// The redirects the state is to say the run owes: <paramref name="redirects"/>, save that one which asks no more, its
+    /// The redirects the state is to say the run owes: those of <paramref name="snapshot"/>, save that one which asks no more, its
     /// question answered in a write of the questions that has not landed, still names that question, and one that asks again,
     /// its new question in no write that has landed, names the one it asked before, which the disk holds answered - so the
     /// state never holds a redirect asking nothing beside a question the disk holds open, and names one the disk lacks only
     /// where the redirect asked none before it that the disk holds answered (<see cref="HoldWhatTheyAsk"/>). A resume from it carries the answer out, or
-    /// waits on the question. One look at each redirect owed, and none while the questions are whole.
+    /// waits on the question. One look at each redirect that turned since the write before, and at each that write was not to
+    /// say as the run holds it, or that asks a question no whole write holds: none of the others, however many are owed.
     /// </summary>
-    /// <param name="redirects">The redirects the run owes.</param>
-    private IReadOnlyList<FlowRedirectRecord>? RedirectsOf(IReadOnlyList<FlowRedirectRecord>? redirects)
+    /// <param name="snapshot">The run whole.</param>
+    private RecordEntries<FlowRedirectRecord> RedirectsOf(FlowSnapshot snapshot)
     {
-        var asking = new Dictionary<(string Handler, string Target, string? SentBack), string>();
+        var owes = FlowRedirectRecord.Held(snapshot.Redirects);
+        var (settled, put) = owes.Since(_redirectsHanded);
 
-        foreach (var owed in redirects ?? [])
+        foreach (var id in settled)
         {
-            var decided = (owed.Handler, owed.Target, owed.SentBack);
-
-            if (owed.Question is { } asks && !_questionsUnwritten.ContainsKey(asks))
-            {
-                asking[decided] = asks;
-            }
-            else if (_redirectsAsked.TryGetValue(decided, out var before))
-            {
-                asking[decided] = before;
-            }
+            _ = _redirectsAsked.Remove(id);
+            _ = _redirectsWatched.Remove(id);
         }
 
-        _redirectsAsked = asking;
+        List<FlowRedirectRecord> said = [];
 
-        if (redirects is null or [])
+        foreach (var owed in put.Concat(_redirectsWatched.Select(id => owes.Of(id)!)).Distinct(ReferenceEqualityComparer.Instance).Cast<FlowRedirectRecord>().ToList())
         {
-            return redirects;
-        }
+            Work.Step();
+            var id = FlowRedirectRecord.IdOf(owed.N!.Value);
+            var asks = owed.Question;
+            var unwritten = asks is not null && _questionsUnwritten.ContainsKey(asks);
 
-        return !QuestionsOwed ? redirects
-            : [.. redirects.Select(owed => _redirectsAsked.TryGetValue((owed.Handler, owed.Target, owed.SentBack), out var asked)
-                && (owed.Question is { } asks
-                    ? _questionsUnwritten.ContainsKey(asks) && _questionsWhole?.Of(asked)?.State == "answered"
-                    : _answersUnwritten.TryGetValue(owed.Handler, out var unwritten) && unwritten.Contains(asked))
+            if (asks is not null && !unwritten)
+            {
+                _redirectsAsked[id] = asks;
+            }
+
+            var saying = QuestionsOwed && _redirectsAsked.TryGetValue(id, out var asked)
+                && (asks is not null
+                    ? unwritten && _questionsWhole?.Of(asked)?.State == "answered"
+                    : _answersUnwritten.TryGetValue(owed.Handler, out var answers) && answers.Contains(asked))
                     ? owed with { Question = asked }
-                    : owed)];
+                    : owed;
+
+            _ = unwritten || !ReferenceEquals(saying, owed) ? _redirectsWatched.Add(id) : _redirectsWatched.Remove(id);
+
+            if (_redirectsSaying.Of(id) is not { } before || !RecordEntries<FlowRedirectRecord>.IsWrittenAs(before, saying))
+            {
+                said.Add(saying);
+            }
+        }
+
+        _redirectsHanded = owes;
+        return _redirectsSaying = _redirectsSaying.With(settled, said);
     }
 
     /// <summary>
@@ -1454,18 +1511,18 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     /// (<see cref="FlowStepRecord.Asking"/>), said as it stands but for a rerun decided, which only the state's own write lets
     /// it say (<see cref="DecidesARerun"/>). Where that record cannot be written the state is not either: no state names a
     /// question the disk lacks, but one of a handler that waits on another, or whose record waits for the state itself, whose
-    /// redirect the resume asks again. One look at each redirect owed, and none while every question is on the disk.
+    /// redirect the resume asks again. One look at each redirect that asks such a question, and none while every question is on the disk.
     /// </summary>
-    /// <param name="redirects">The redirects the state is to say the run owes.</param>
+    /// <param name="redirects">The redirects the state is to say the run owes (<see cref="RedirectsOf"/>).</param>
     /// <param name="snapshot">The run whole.</param>
-    private void HoldWhatTheyAsk(IReadOnlyList<FlowRedirectRecord>? redirects, FlowSnapshot snapshot)
+    private void HoldWhatTheyAsk(RecordEntries<FlowRedirectRecord> redirects, FlowSnapshot snapshot)
     {
         if (_questionsUnwritten.Count == 0)
         {
             return;
         }
 
-        foreach (var owed in Work.Each(redirects ?? []))
+        foreach (var owed in Work.Each(_redirectsWatched.Select(id => redirects.Of(id)!)))
         {
             if (owed.Question is not { } asks
                 || !_questionsUnwritten.ContainsKey(asks)
@@ -1794,7 +1851,8 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         // counted acted on, or a session counted ended, that no file says.
         var ends = kind is FlowChangeKind.StartEnded or FlowChangeKind.SessionEnded;
         var wentOn = _wentOn || ends;
-        var made = FactsOf(snapshot) with { Redirects = RedirectsOf(snapshot.Redirects) };
+        var made = FactsOf(snapshot);
+        var redirects = RedirectsOf(snapshot);
         var held = made.With(wentOn ? _held.WentOn(snapshot) : _held).Requests.Ended();
 
         var at = _clock.GetUtcNow();
@@ -1840,9 +1898,9 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
                 KeepStep(own, snapshot.Ids, asks: null);
             }
 
-            HoldWhatTheyAsk(made.Redirects, snapshot);
+            HoldWhatTheyAsk(redirects, snapshot);
             _behindSaying = _behind;
-            (written, unread) = _store.WriteFlowChange(_layout, made.With(held), committed => LineOf(snapshot, committed), _steps, snapshot.Ids);
+            (written, unread) = _store.WriteFlowChange(_layout, made.With(held), committed => LineOf(snapshot, redirects, committed), _steps, snapshot.Ids);
         }
         catch (Exception failed)
         {
@@ -1861,7 +1919,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
 
         // The state says it: what it says is what the records hold from here on.
         _written = (snapshot, _steps.Committed);
-        _owing = null;
+        _redirectsSaid = redirects;
         _originsSaid.UnionWith(_originsSaying);
         _behind = _behindSaying;
         _held = held.Over(written.Requests);
@@ -1954,8 +2012,9 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     /// any more (<see cref="_behind"/>).
     /// </summary>
     /// <param name="snapshot">The run whole.</param>
+    /// <param name="redirects">The redirects the state is to say the run owes (<see cref="RedirectsOf"/>).</param>
     /// <param name="committed">How many bytes of the log are the run's; 0 where it holds no line yet.</param>
-    private FlowStepsLine? LineOf(FlowSnapshot snapshot, long committed)
+    private FlowStepsLine? LineOf(FlowSnapshot snapshot, RecordEntries<FlowRedirectRecord> redirects, long committed)
     {
         if (_written is not { } written || written.Through != committed)
         {
@@ -1966,7 +2025,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             // A step waiting on the questions is said as the log holds it.
             var held = committed == 0 ? null : _store.ReadFlowSteps(_layout, committed);
             var alone = snapshot.Recorded.Where(step => !waiting.Contains(step.Instance) && HeldAlone(step)).ToList();
-            var between = FlowStepsLine.Between(held, OwnOf(snapshot, alone, held, waiting), snapshot.At, snapshot.Waits, [.. alone.Select(step => step.Hold!)]);
+            var between = FlowStepsLine.Between(held, OwnOf(snapshot, redirects, alone, held, waiting), snapshot.At, snapshot.Waits, [.. alone.Select(step => step.Hold!)]);
             _originsSaying = [.. held?.Origins.Keys ?? [], .. (between?.Origins ?? []).Select(origin => origin.Number)];
             _behindSaying = waiting.ToImmutableDictionary(instance => instance, instance => AsHeld(snapshot.StepOf(instance)!, held?.Steps.Of(instance)), StringComparer.Ordinal);
             return between;
@@ -2018,7 +2077,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
 
         var origins = FlowOrigin.Said(OriginsOf(whole), _originsSaid);
         _originsSaying = [.. origins.Select(origin => origin.Number)];
-        return FlowStepsLine.Of(dropped, [.. whole.Select(step => RecordOf(step, snapshot.Ids))], snapshot.At, waits: snapshot.Waits.Since(written.Snapshot.Waits, snapshot.At), origins: origins, holds: holds);
+        return FlowStepsLine.Of(dropped, [.. whole.Select(step => RecordOf(step, snapshot.Ids))], snapshot.At, waits: snapshot.Waits.Since(written.Snapshot.Waits, snapshot.At), origins: origins, holds: holds, redirects: FlowRedirectsTurn.Since(redirects, _redirectsSaid));
     }
 
     /// <summary>
@@ -2080,11 +2139,11 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         IReadOnlyList<FlowStepRecord> steps = [.. snapshot.Recorded.Select(step => snapshot.Waits.Over(
             RecordOf(step, snapshot.Ids),
             () => step.WaitClass,
-            hold => hold.Covers(snapshot.Ids.MemberOf(step.Instance).Scope, snapshot.Ids),
+            hold => hold.CoversStep(step.Instance, step.Type, step.RaisedBy, snapshot.Ids),
             other => (order ??= FlowAdmissionOrder.Among([.. snapshot.Recorded.Select(said => (said.Instance, FlowAdmissionOrder.Of(said)))]))(step.Instance, other),
             () => step.Recorded,
             snapshot.At))];
-        return FlowFile.Of(FactsOf(snapshot), _context.Inputs, steps, FlowAdmissionOrder.Next(steps));
+        return FlowFile.Of(FactsOf(snapshot), _context.Inputs, steps, FlowAdmissionOrder.Next(steps), FlowRedirectRecord.Held(snapshot.Redirects));
     }
 
     /// <summary>
@@ -2095,10 +2154,11 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     /// where it says none.
     /// </summary>
     /// <param name="snapshot">The run whole.</param>
+    /// <param name="redirects">The redirects the state is to say the run owes.</param>
     /// <param name="alone">The steps held alone.</param>
     /// <param name="held">What the log holds; null where it holds no line.</param>
     /// <param name="waiting">The steps waiting on the questions, by instance id.</param>
-    private FlowFile OwnOf(FlowSnapshot snapshot, IReadOnlyCollection<FlowSnapshotStep> alone, FlowStepsHeld? held, ImmutableHashSet<string> waiting)
+    private FlowFile OwnOf(FlowSnapshot snapshot, RecordEntries<FlowRedirectRecord> redirects, IReadOnlyCollection<FlowSnapshotStep> alone, FlowStepsHeld? held, ImmutableHashSet<string> waiting)
     {
         var before = alone.Count == 0 ? null : new HashSet<FlowSnapshotStep>(alone, ReferenceEqualityComparer.Instance);
         IReadOnlyList<FlowStepRecord> steps = [.. snapshot.Recorded
@@ -2106,7 +2166,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
                 ? held?.Steps.Of(step.Instance)
                 : RecordOf(before?.Contains(step) == true ? _written!.Value.Snapshot.StepOf(step.Instance)! : step, snapshot.Ids))
             .OfType<FlowStepRecord>()];
-        return FlowFile.Of(FactsOf(snapshot), _context.Inputs, steps, FlowAdmissionOrder.Next(steps)) with { Origins = FlowOrigin.Said(OriginsOf(snapshot.Recorded), new HashSet<long>()).ToDictionary(origin => origin.Number) };
+        return FlowFile.Of(FactsOf(snapshot), _context.Inputs, steps, FlowAdmissionOrder.Next(steps), redirects) with { Origins = FlowOrigin.Said(OriginsOf(snapshot.Recorded), new HashSet<long>()).ToDictionary(origin => origin.Number) };
     }
 
     /// <summary>Where each value <paramref name="steps"/> carry on came from.</summary>
@@ -2127,7 +2187,6 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             _context.StartCommit,
             _context.Branch,
             snapshot.Pause,
-            snapshot.Redirects,
             snapshot.Hold,
             true,
             snapshot.StoppingSince,
@@ -2218,6 +2277,9 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             PastTheCap = step.PastTheCap,
             AdmissionOwed = step.AdmissionOwed,
             SkippedOverItsFailure = step.SkippedOverItsFailure,
+            LeavesItsIssue = step.LeavesItsIssue,
+            WaitsCut = step.WaitsCut,
+            OwnPool = step.OwnPool,
             TookOut = step.TookOut,
             Joined = step.Joined,
             FirstAttemptBegan = step.FirstAttemptBegan,

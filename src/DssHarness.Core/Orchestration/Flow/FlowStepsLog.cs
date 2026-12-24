@@ -66,6 +66,7 @@ internal sealed class FlowMomentConverter : JsonConverter<DateTimeOffset>
 /// last put it (<see cref="FlowStepHold"/>): the change alone, folded onto the step's record after <paramref name="Put"/>, so
 /// a step held and let go n times is written in bytes linear in n, never its record whole again at each.
 /// </param>
+/// <param name="Redirects">What turned of the redirects the run owes since the line before (<see cref="FlowRedirectsTurn"/>); null where nothing did.</param>
 internal sealed record FlowStepsLine(
     [property: JsonConverter(typeof(FlowMomentConverter))] DateTimeOffset At,
     IReadOnlyDictionary<string, string>? Inputs = null,
@@ -73,7 +74,8 @@ internal sealed record FlowStepsLine(
     IReadOnlyList<FlowStepRecord>? Put = null,
     IReadOnlyList<FlowWaitEntry>? Waits = null,
     IReadOnlyList<FlowOriginKept>? Origins = null,
-    IReadOnlyList<FlowStepHold>? Holds = null)
+    IReadOnlyList<FlowStepHold>? Holds = null,
+    FlowRedirectsTurn? Redirects = null)
 {
     /// <summary>The form of the log, which its first line says and no other: <see cref="FlowStepsLog.Schema"/>.</summary>
     [JsonPropertyOrder(-2)]
@@ -83,7 +85,7 @@ internal sealed record FlowStepsLine(
     [JsonPropertyOrder(-1)]
     public string? Run { get; init; }
 
-    /// <summary>The first line of the log of <paramref name="now"/>: whose it is, what the run was started with, every step of it, and what holds its steps as one where anything does (<paramref name="waits"/>, <see cref="FlowWaitEntry"/>).</summary>
+    /// <summary>The first line of the log of <paramref name="now"/>: whose it is, what the run was started with, every step of it, every redirect it owes, and what holds its steps as one where anything does (<paramref name="waits"/>, <see cref="FlowWaitEntry"/>).</summary>
     /// <param name="now">The run's state.</param>
     /// <param name="at">When it was taken.</param>
     /// <param name="waits">What holds its steps as one - classes, the hold, queues, trees' places, the quiet, take-backs; null where nothing does, every step's record saying all it waits on.</param>
@@ -93,11 +95,11 @@ internal sealed record FlowStepsLine(
 
         var origins = FlowOriginKept.Reached(NamedIn(now.Steps), now.Origins, _ => false);
 
-        return new(at, now.Inputs, Put: now.Steps is [_, ..] ? now.Steps : null, Waits: (waits ?? FlowWaitsStanding.None).Since(null, at) is [_, ..] said ? said : null, Origins: origins is [_, ..] ? origins : null) { Schema = FlowStepsLog.Schema, Run = now.Run };
+        return new(at, now.Inputs, Put: now.Steps is [_, ..] ? now.Steps : null, Waits: (waits ?? FlowWaitsStanding.None).Since(null, at) is [_, ..] said ? said : null, Origins: origins is [_, ..] ? origins : null, Redirects: FlowRedirectsTurn.Since(FlowRedirectRecord.Held(now.Redirects), before: null)) { Schema = FlowStepsLog.Schema, Run = now.Run };
     }
 
     /// <summary>
-    /// The line that makes <paramref name="said"/> the inputs and the steps of <paramref name="now"/>, and what holds them as
+    /// The line that makes <paramref name="said"/> the inputs, the steps and the redirects owed of <paramref name="now"/>, and what holds them as
     /// one <paramref name="waits"/> (<see cref="FlowWaitEntry"/>): the log's first where it holds nothing, and else what
     /// differs, by the one rule of it (<see cref="RecordEntries{T}.Since"/>, <see cref="FlowWaitsStanding.Since"/>). Null
     /// where nothing does. A state handed whole, whose every step's record says all it waits on, is given no
@@ -123,7 +125,7 @@ internal sealed record FlowStepsLine(
         var (dropped, put) = RecordEntries<FlowStepRecord>.Over(now.Steps).Since(said.Steps);
         var inputs = said.Inputs.Count == now.Inputs.Count && now.Inputs.All(input => said.Inputs.TryGetValue(input.Key, out var value) && string.Equals(value, input.Value, StringComparison.Ordinal));
 
-        return Of(dropped, put, at, inputs ? null : now.Inputs, (waits ?? FlowWaitsStanding.None).Since(said.Waits, at), FlowOriginKept.Reached(NamedIn(put), now.Origins, said.Origins.ContainsKey), holds);
+        return Of(dropped, put, at, inputs ? null : now.Inputs, (waits ?? FlowWaitsStanding.None).Since(said.Waits, at), FlowOriginKept.Reached(NamedIn(put), now.Origins, said.Origins.ContainsKey), holds, FlowRedirectsTurn.Since(FlowRedirectRecord.Held(now.Redirects), said.Redirects));
     }
 
     /// <summary>The numbers of the origins <paramref name="steps"/> name.</summary>
@@ -137,14 +139,15 @@ internal sealed record FlowStepsLine(
     /// <param name="waits">What turned of what holds whole classes of the steps; null or empty where nothing did.</param>
     /// <param name="origins">Each origin <paramref name="put"/> is the first to name, with those it read; null or empty where none is.</param>
     /// <param name="holds">Each hold or let-go that is all that changed of its step since it was last written (<see cref="Holds"/>); null or empty where none is.</param>
-    public static FlowStepsLine? Of(IReadOnlyList<string> dropped, IReadOnlyList<FlowStepRecord> put, DateTimeOffset at, IReadOnlyDictionary<string, string>? inputs = null, IReadOnlyList<FlowWaitEntry>? waits = null, IReadOnlyList<FlowOriginKept>? origins = null, IReadOnlyList<FlowStepHold>? holds = null)
+    /// <param name="redirects">What turned of the redirects the run owes; null where nothing did.</param>
+    public static FlowStepsLine? Of(IReadOnlyList<string> dropped, IReadOnlyList<FlowStepRecord> put, DateTimeOffset at, IReadOnlyDictionary<string, string>? inputs = null, IReadOnlyList<FlowWaitEntry>? waits = null, IReadOnlyList<FlowOriginKept>? origins = null, IReadOnlyList<FlowStepHold>? holds = null, FlowRedirectsTurn? redirects = null)
     {
         ArgumentNullException.ThrowIfNull(dropped);
         ArgumentNullException.ThrowIfNull(put);
 
-        return inputs is null && dropped.Count == 0 && put.Count == 0 && waits is not [_, ..] && holds is not [_, ..]
+        return inputs is null && dropped.Count == 0 && put.Count == 0 && waits is not [_, ..] && holds is not [_, ..] && redirects is null
             ? null
-            : new(at, inputs, dropped.Count == 0 ? null : dropped, put.Count == 0 ? null : put, waits is [_, ..] ? waits : null, origins is [_, ..] ? origins : null, holds is [_, ..] ? holds : null);
+            : new(at, inputs, dropped.Count == 0 ? null : dropped, put.Count == 0 ? null : put, waits is [_, ..] ? waits : null, origins is [_, ..] ? origins : null, holds is [_, ..] ? holds : null, redirects);
     }
 
     /// <summary>Why this line may not follow what <paramref name="held"/> holds; null where it may. What each record of it says is the whole state's to hold (<see cref="FlowFile.Problem"/>).</summary>
@@ -164,6 +167,7 @@ internal sealed record FlowStepsLine(
         return Put?.FirstOrDefault(step => !put.Add(step.Instance)) is { } twice ? $"it puts '{twice.Instance}' twice"
             : Waits?.Select(entry => entry.Problem()).FirstOrDefault(why => why is not null) is { } wait ? wait
             : HoldsProblem(held) is { } hold ? hold
+            : Redirects?.Problem(held?.Redirects) is { } redirect ? redirect
             : OriginsProblem(held);
     }
 
@@ -256,16 +260,120 @@ internal sealed record FlowStepsLine(
     }
 
     /// <summary>
-    /// What is wrong with the records it puts, as records of the run whose instances <paramref name="ids"/> holds
+    /// What is wrong with the redirects it says decided and with the records it puts, as records of the run whose instances <paramref name="ids"/> holds
     /// (<see cref="FlowStepRecord.Problem(FlowInstanceTree)"/>), then as a line of the run's log of steps puts them, which
     /// never says the question a step's attempt asks (<see cref="FlowStepRecord.AskingAmong"/>); null when nothing is.
     /// </summary>
     /// <param name="ids">The run's instances.</param>
     public string? Problem(FlowInstanceTree ids)
-        => Put is null ? null
+        => Redirects?.Decided?.Select(redirect => redirect.Problem(ids)).FirstOrDefault(problem => problem is not null) is { } redirect ? $"its redirects: {redirect}"
+            : Put is null ? null
             : Put.Select(step => step.Problem(ids)).FirstOrDefault(problem => problem is not null) is { } problem ? $"its steps hold one that is not a record: {problem}"
             : FlowStepRecord.AskingAmong(Put);
 }
+
+/// <summary>
+/// What turned of the redirects a run owes, as a line of its step log says it in the line of the steps' own change - so a
+/// redirect decided, and what its deciding changed of the run's steps, are the run's together or not at all: which are
+/// settled, each redirect decided since, whole, and what each asks now that asked another before. Every other one owed
+/// stands as the lines before left it, so a redirect decided costs what it resets, however many others are owed.
+/// </summary>
+/// <param name="Settled">The number of each redirect the run owes no more, made, given up or dropped, taken out first; one no line before holds is gone already.</param>
+/// <param name="Decided">Each redirect decided, in the order they were (<see cref="FlowRedirectRecord"/>).</param>
+/// <param name="Asks">What each redirect owed before asks before it goes, where that changed: all that ever changes of one.</param>
+internal sealed record FlowRedirectsTurn(IReadOnlyList<long>? Settled = null, IReadOnlyList<FlowRedirectRecord>? Decided = null, IReadOnlyList<FlowRedirectAsks>? Asks = null)
+{
+    /// <summary>What turns <paramref name="before"/> into <paramref name="now"/>, by the one rule of it (<see cref="RecordEntries{T}.Since"/>); null where nothing differs.</summary>
+    /// <param name="now">The redirects the run owes.</param>
+    /// <param name="before">Those the lines before say it owes; null for none.</param>
+    public static FlowRedirectsTurn? Since(RecordEntries<FlowRedirectRecord> now, RecordEntries<FlowRedirectRecord>? before)
+    {
+        ArgumentNullException.ThrowIfNull(now);
+
+        var (settled, put) = now.Since(before ?? RecordEntries<FlowRedirectRecord>.None());
+        var gone = new HashSet<string>(settled, StringComparer.Ordinal);
+        List<FlowRedirectRecord> decided = [];
+        List<FlowRedirectAsks> asks = [];
+
+        foreach (var redirect in put)
+        {
+            var id = FlowRedirectRecord.IdOf(redirect.N!.Value);
+
+            if (gone.Contains(id) || before?.Of(id) is not { } was || !was.SaysTheSameAs(redirect))
+            {
+                decided.Add(redirect);
+            }
+            else if (!string.Equals(was.Question, redirect.Question, StringComparison.Ordinal))
+            {
+                asks.Add(new FlowRedirectAsks(redirect.N.Value, redirect.Question));
+            }
+        }
+
+        return settled.Count + decided.Count + asks.Count == 0
+            ? null
+            : new(
+                settled is [_, ..] ? [.. settled.Select(id => long.Parse(id, CultureInfo.InvariantCulture))] : null,
+                decided is [_, ..] ? decided : null,
+                asks is [_, ..] ? asks : null);
+    }
+
+    /// <summary><paramref name="before"/> with this turn, which may follow it (<see cref="Problem"/>): at the cost of what it names.</summary>
+    /// <param name="before">Those the lines before say the run owes.</param>
+    public RecordEntries<FlowRedirectRecord> After(RecordEntries<FlowRedirectRecord> before)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+
+        return before.With(
+            (Settled ?? []).Select(FlowRedirectRecord.IdOf),
+            [.. Decided ?? [], .. (Asks ?? []).Select(asks => before.Of(FlowRedirectRecord.IdOf(asks.N))! with { Question = asks.Question })]);
+    }
+
+    /// <summary>What is wrong with it after the lines before; null when nothing is.</summary>
+    /// <param name="before">Those the lines before say the run owes; null where it is the first.</param>
+    public string? Problem(RecordEntries<FlowRedirectRecord>? before)
+    {
+        var settled = new HashSet<long>(Settled ?? []);
+        var named = new HashSet<long>();
+
+        foreach (var redirect in Decided ?? [])
+        {
+            if ((redirect.N is null ? "it says no number of its own" : redirect.Problem()) is { } problem)
+            {
+                return $"its redirects: {problem}";
+            }
+
+            if (!named.Add(redirect.N!.Value))
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"it says redirect {redirect.N} twice");
+            }
+        }
+
+        foreach (var asks in Asks ?? [])
+        {
+            if (!named.Add(asks.N))
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"it says redirect {asks.N} twice");
+            }
+
+            if (settled.Contains(asks.N) || before?.Of(FlowRedirectRecord.IdOf(asks.N)) is null)
+            {
+                return string.Create(CultureInfo.InvariantCulture, $"it says what redirect {asks.N} asks, which no line says is owed");
+            }
+
+            if (asks.Question is { } question && !FlowQuestionIds.IsWellFormed(question))
+            {
+                return $"its redirects: '{question}' is not a question's id";
+            }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>What a redirect the run owes asks before it goes, where that changed (<see cref="FlowRedirectsTurn.Asks"/>).</summary>
+/// <param name="N">The redirect's number (<see cref="FlowRedirectRecord.N"/>).</param>
+/// <param name="Question">The question it asks; null where it asks none any more.</param>
+internal sealed record FlowRedirectAsks(long N, string? Question = null);
 
 /// <summary>
 /// One hold or let-go of a running step's attempt by its machine (<see cref="IFlowRunEvents.Held"/>), as a line of the run's
@@ -387,7 +495,7 @@ internal sealed record FlowStepHold(
         => measure.Held(Attempt, held: On is not null, At, Ran).WaitingClosed(On ?? [], At, Ahead, Waited) with { Holds = N };
 }
 
-/// <summary>A run's inputs and its steps, as the lines of its step log come to them.</summary>
+/// <summary>A run's inputs, its steps and the redirects it owes, as the lines of its step log come to them.</summary>
 /// <param name="Run">The run's name.</param>
 /// <param name="Inputs">The values the run was started with, by input name.</param>
 /// <param name="Steps">Every step instance, in the order the run made them, each record saying its own words.</param>
@@ -398,6 +506,9 @@ internal sealed record FlowStepsHeld(string Run, IReadOnlyDictionary<string, str
     /// what a resume folds onto the step's own record, which none of them rewrote (<see cref="FlowStepHold.Onto"/>).
     /// </summary>
     public ImmutableDictionary<string, ImmutableList<FlowStepHold>> HoldsSincePut { get; init; } = ImmutableDictionary.Create<string, ImmutableList<FlowStepHold>>(StringComparer.Ordinal);
+
+    /// <summary>The redirects the run owes, in the order decided, as the lines said them (<see cref="FlowStepsLine.Redirects"/>).</summary>
+    public RecordEntries<FlowRedirectRecord> Redirects { get; init; } = RecordEntries<FlowRedirectRecord>.None();
 
     /// <summary>What holds whole classes of the steps, standing and as it turned, as the lines said it.</summary>
     public FlowWaitsStanding Waits { get; init; } = FlowWaitsStanding.None;
@@ -437,6 +548,7 @@ internal sealed record FlowStepsHeld(string Run, IReadOnlyDictionary<string, str
             Steps = steps,
             Waits = line.Waits is [_, ..] waits ? before.Waits.After(waits, line.At) : before.Waits,
             Origins = line.Origins is [_, ..] origins ? before.Origins.AddRange(origins.Select(origin => KeyValuePair.Create(origin.Number, origin))) : before.Origins,
+            Redirects = line.Redirects?.After(before.Redirects) ?? before.Redirects,
             At = line.At,
             HoldsSincePut = since,
         };
@@ -469,12 +581,13 @@ internal sealed record FlowStepsHeld(string Run, IReadOnlyDictionary<string, str
 internal sealed class FlowStepsLog(IFileSystem fileSystem, string file, Action<WaitTold>? told, TimeProvider clock) : IDisposable
 {
     /// <summary>
-    /// The form of the log this build writes and reads, as its first line says it: 2 since a step of a queue told per step is
+    /// The form of the log this build writes and reads, as its first line says it: 3 since its lines say the redirects the run
+    /// owes (<see cref="FlowStepsLine.Redirects"/>), which the run's facts held whole before; 2 since a step of a queue told per step is
     /// told by the place of its tree of its own, said once for every step past it (<see cref="FlowWaitTurn.OfTree"/>), where 1
-    /// said its word by its id. No release wrote the log's form 1 - the log is newer than 0.7.2, whose run's one document is
-    /// read still -, so nothing reads it: a log of another form is refused naming its form and the one this build reads.
+    /// said its word by its id. No release wrote the log's forms 1 and 2 - the log is newer than 0.7.2, whose run's one document is
+    /// read still -, so nothing reads them: a log of another form is refused naming its form and the one this build reads.
     /// </summary>
-    public const int Schema = 2;
+    public const int Schema = 3;
 
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
 

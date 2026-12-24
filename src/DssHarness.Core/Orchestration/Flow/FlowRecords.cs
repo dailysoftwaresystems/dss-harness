@@ -540,6 +540,29 @@ public sealed record FlowStepRecord(
     public bool? SkippedOverItsFailure { get; init; }
 
     /// <summary>
+    /// True for a triage given up - over its own failure, or that of the fix it had sent - whose issue is there still: nothing
+    /// built since that report was made has it fixed, whichever triage had it built. Of the triages of one issue the one that met
+    /// it last alone says so. What a person is told the run leaves them is read of it (<see cref="FlowGivenUp"/>). Null for
+    /// every other record.
+    /// </summary>
+    public bool? LeavesItsIssue { get; init; }
+
+    /// <summary>
+    /// The id of each triage of its own whose issue it waits for no more: the fix of each waited, round, for the visit of the
+    /// recovery this step is in, so the step was failed for it, and its next attempt goes on without that fix. Said in the write
+    /// that says it failed, so a person asked of that failure is asked once, wherever the engine's process ends. Null where
+    /// there is none.
+    /// </summary>
+    public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>
+    /// True for a create-agent step that made its agent within a used workflow whose use, or one around it, says a
+    /// <c>maxOpenAgents</c> of its own: its agent is counted there, and never against the run's, which the orchestrator's limit of
+    /// open agents is (<see cref="FlowStatus.CountsBeside"/>). Null for every other record.
+    /// </summary>
+    public bool? OwnPool { get; init; }
+
+    /// <summary>
     /// Where the visit's first attempt began in the run's own order, where a later attempt began since
     /// (<see cref="AttemptBegan"/> is the latest's): what a resume reads where a visit of the recovery's diagnosis began
     /// from, the first attempt any of its steps ever began, as the session before read it. Null where the latest attempt is
@@ -679,6 +702,11 @@ public sealed record FlowStepRecord(
             : Keeping?.FirstOrDefault(kept => kept.By != Instance) is { } others ? $"the affected tests it keeps under '{others.Key}' are of '{others.By}', another step's"
             : SkippedOverItsFailure == false ? "it says no answer to its failure skipped it, which a record says by saying nothing"
             : SkippedOverItsFailure is not null && State != nameof(FlowInstanceState.Skipped) ? "it says a person's answer to its failure skipped it, and only a skipped visit does"
+            : LeavesItsIssue == false ? "it says its issue is not left there, which a record says by saying nothing"
+            : LeavesItsIssue is not null && (State != nameof(FlowInstanceState.Skipped) || Issue is null) ? "it says its issue is there still, given up, and only a skipped triage's does"
+            : WaitsCut is not null && (Group || WaitsCut.Count == 0) ? "it says which issues it waits for no more, and names none, or is a group, which waits for none"
+            : OwnPool == false ? "it says its agent counts in no use's own pool, which a record says by saying nothing"
+            : OwnPool is not null && (Type != "create-agent" || Made is null) ? "it says its agent counts in a use's own pool, and only a create-agent step that made one does"
             : FirstAttemptBegan is not null && AttemptBegan is null ? "it says where its first attempt began, and says no attempt began"
             : FirstAttemptBegan == AttemptBegan && FirstAttemptBegan is not null ? "it says its first attempt began where its latest did, which a record says by saying nothing"
             : FirstAttemptBegan > AttemptBegan || FirstAttemptBegan < 1 ? $"it says its first attempt began at {FirstAttemptBegan.Value.ToString(CultureInfo.InvariantCulture)}, after its latest began, or before the run's order counts from 1"
@@ -1140,12 +1168,17 @@ public sealed record FlowHandlerState(string Handler, string State)
             : null;
 }
 
-/// <summary>A redirect the run owes and has not made yet, as <c>flow.json</c> holds it: written before the first reset, made once.</summary>
+/// <summary>
+/// A redirect the run owes and has not made yet, as a line of the run's step log says it (<see cref="FlowRedirectsTurn"/>) -
+/// and as <c>flow.json</c> holds it in a state of <see cref="FlowState.WholeSchema"/>: written before the first reset, made
+/// once, and never changed but in the question it asks.
+/// </summary>
 /// <param name="Handler">The handler that named it, by its instance id.</param>
 /// <param name="Target">The step the run goes to, by its name.</param>
 /// <param name="Steps">
-/// What the redirect resets, in the order it was computed: each by the id of its visit now - or, for one not drawn yet,
-/// by the id its first visit takes, which <see cref="Links"/> holds.
+/// What the redirect resets, in the order it was computed: each by the id of its first visit, drawn or not and whichever visit
+/// stands there now, so what a redirect names is fixed as it is decided and never said again. One a release up to 0.7.2 wrote
+/// names each by the visit that stood there then: either says the step of which scope.
 /// </param>
 /// <param name="Question">The question it asks before it goes, where it would leave an agent open and none answered yet; null otherwise.</param>
 /// <param name="SentBack">
@@ -1154,15 +1187,58 @@ public sealed record FlowHandlerState(string Handler, string State)
 /// one; null for every other redirect, and for one a record a release up to 0.7.2 wrote, which named none and is made as
 /// it was decided.
 /// </param>
-public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnlyList<string> Steps, string? Question = null, string? SentBack = null)
+public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnlyList<string> Steps, string? Question = null, string? SentBack = null) : IRecordEntry
 {
     /// <summary>
-    /// In a run this build began, whose instances are keys, the link of each step it resets that is not drawn yet, in the
-    /// order of <see cref="Steps"/>: no step record holds such a step, so nothing else of the run's state says which step of
-    /// which scope its key names (<see cref="FlowInstanceTree.Of"/>). Null where every step it resets has been drawn, and
-    /// in a run an earlier release began, whose ids are their spellings.
+    /// The number the run decided it by, from 1, one past the greatest of those it owed: which redirect a line of the run's
+    /// step log speaks of. Null in one a release up to 0.7.2 wrote, which is numbered by its place as it is read
+    /// (<see cref="Held"/>).
+    /// </summary>
+    public long? N { get; init; }
+
+    /// <summary>
+    /// In a run this build began, whose instances are keys, the link of each step it resets, in the order of
+    /// <see cref="Steps"/>: a step it resets may not be drawn, and no step record then says which step of which scope its key
+    /// names (<see cref="FlowInstanceTree.Of"/>). Null in a run an earlier release began, whose ids are their spellings.
     /// </summary>
     public IReadOnlyList<FlowInstanceLink>? Links { get; init; }
+
+    /// <inheritdoc/>
+    string IRecordEntry.Id => IdOf(N ?? 0);
+
+    /// <inheritdoc/>
+    bool IRecordEntry.IsWrittenAs(IRecordEntry other)
+        => other is FlowRedirectRecord redirect && string.Equals(Question, redirect.Question, StringComparison.Ordinal) && SaysTheSameAs(redirect);
+
+    /// <summary>Whether <paramref name="other"/> is this redirect in all but the question it asks, which is all that ever changes of one.</summary>
+    /// <param name="other">Another record.</param>
+    internal bool SaysTheSameAs(FlowRedirectRecord other)
+        => (N, Handler, Target, SentBack) == (other.N, other.Handler, other.Target, other.SentBack)
+            && (ReferenceEquals(Steps, other.Steps) || Work.Each(Steps).SequenceEqual(other.Steps, StringComparer.Ordinal))
+            && (ReferenceEquals(Links, other.Links) || Work.Each(Links ?? []).SequenceEqual(other.Links ?? []));
+
+    /// <summary>The id the redirect of number <paramref name="n"/> is held by among those a run owes.</summary>
+    internal static string IdOf(long n) => n.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// <paramref name="redirects"/> as they are held, each by its number, in the order they were decided: one that says none, as
+    /// a release up to 0.7.2 wrote it, is numbered one past the one before it.
+    /// </summary>
+    /// <param name="redirects">The redirects a run owes, in the order decided; null for none.</param>
+    internal static RecordEntries<FlowRedirectRecord> Held(IReadOnlyList<FlowRedirectRecord>? redirects)
+    {
+        if (redirects is RecordEntries<FlowRedirectRecord> held)
+        {
+            return held;
+        }
+
+        var last = 0L;
+        return RecordEntries<FlowRedirectRecord>.Over(Work.Each(redirects ?? []).Select(redirect =>
+        {
+            last = redirect.N ?? last + 1;
+            return redirect.N is null ? redirect with { N = last } : redirect;
+        }));
+    }
 
     /// <summary>
     /// For each step one of <paramref name="redirects"/> is owed by that names a question withdrawn, by the step's id: that
@@ -1249,7 +1325,7 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 
     /// <summary>
     /// What is wrong with this record as one of its run's (<see cref="Problem()"/>), then with the instances it names, which
-    /// only a reader that holds every record of the run can tell: each is one the run's records hold - a step not drawn yet
+    /// only a reader that holds every record of the run can tell: each is one the run's records hold - a step it resets
     /// by this record's own link of it (<see cref="Links"/>) - for a resume makes the redirect from what they name. Null
     /// when nothing is.
     /// </summary>
@@ -1269,6 +1345,7 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
     public string? Problem()
         => !FlowInstanceId.IsId(Handler) ? $"'{Handler}' is not an instance id"
             : string.IsNullOrWhiteSpace(Target) ? "it names no step to go to"
+            : N < 1 ? string.Create(CultureInfo.InvariantCulture, $"it is numbered {N}, and the first is 1")
             : Steps.Any(id => !FlowInstanceId.IsId(id)) ? "it resets an instance its id does not name"
             : Question is not null && !FlowQuestionIds.IsWellFormed(Question) ? $"'{Question}' is not a question's id"
             : SentBack is not null && !FlowInstanceId.IsId(SentBack) ? $"'{SentBack}', the step it sends back, is not an instance id"
@@ -1278,8 +1355,8 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 
 /// <summary>
 /// A run's few facts, as <c>flow.json</c> holds them: what the run is, how it stands, what it spent, what is asked of its
-/// engine, and how far its step log goes (<see cref="Log"/>) - everything of its state but its inputs, its steps and what
-/// starts next, which <see cref="FlowFile"/> adds. Read alone (<see cref="OrchestrationStore.ReadFlowState"/>) by what names no
+/// engine, and how far its step log goes (<see cref="Log"/>) - everything of its state but its inputs, its steps, the redirects
+/// it owes and what starts next, which <see cref="FlowFile"/> adds. Read alone (<see cref="OrchestrationStore.ReadFlowState"/>) by what names no
 /// step of the run - its claim, a pause and a stop, what is taken back of one, and the look whether it is unfinished - and by
 /// every write of the session's records, which says the steps that changed in a line of their log; changed alone
 /// (<see cref="OrchestrationStore.Rewrite"/>) by whatever changes no step.
@@ -1295,10 +1372,6 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 /// <param name="StartCommit">The commit the run started from; null where it started beside the tree's history.</param>
 /// <param name="Branch">The branch the run started on.</param>
 /// <param name="Pause">The safe pause the run is under or was ended by: cause, all, at, completedAt; null where none.</param>
-/// <param name="Redirects">
-/// Every redirect the run owes and has not made yet, in the order they were decided - each made in its turn - each
-/// written before its first reset; null where none is owed.
-/// </param>
 /// <param name="Hold">
 /// The plan update the run is held for, and when it was taken; null where none is under way, and where the step that plans
 /// the one that is is still to be raised. While it holds, nothing is started outside what it covers: the scope the update is
@@ -1397,7 +1470,6 @@ public record FlowState(
     string? StartCommit = null,
     string? Branch = null,
     FlowPauseRecord? Pause = null,
-    IReadOnlyList<FlowRedirectRecord>? Redirects = null,
     FlowHoldRecord? Hold = null,
     bool? InputCopies = null,
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset? StoppingSince = null,
@@ -1520,14 +1592,8 @@ public record FlowState(
             : Spent.ReserveMetAt is < 0 ? "its budget's reserve was met at a negative grant"
             : Spent.ReserveMetAt is { } met && met > BudgetGranted ? $"its budget's reserve was met at grant {met.ToString(CultureInfo.InvariantCulture)}, past the {BudgetGranted.ToString(CultureInfo.InvariantCulture)} it was granted"
             : Pause?.Problem() is { } pause ? $"its pause: {pause}"
-            : Redirects?.Select(redirect => redirect.Problem()).FirstOrDefault(problem => problem is not null) is { } redirect ? $"its redirects: {redirect}"
             : Hold?.Problem() is { } hold ? $"its hold: {hold}"
             : Requests.Problem();
-
-    /// <summary>What is wrong with the instances these facts name, which only a reader that holds the run's steps can tell: those each redirect it owes names (<see cref="FlowRedirectRecord.Problem(FlowInstanceTree)"/>). Null when nothing is.</summary>
-    /// <param name="ids">The run's instances.</param>
-    internal string? Problem(FlowInstanceTree ids)
-        => Redirects?.Select(redirect => redirect.Problem(ids)).FirstOrDefault(problem => problem is not null) is { } redirect ? $"its redirects: {redirect}" : null;
 }
 
 /// <summary>
@@ -1574,7 +1640,10 @@ public sealed record FlowStepsAt(string File, long Through)
 /// <param name="StartCommit">As <see cref="FlowState.StartCommit"/>.</param>
 /// <param name="Branch">As <see cref="FlowState.Branch"/>.</param>
 /// <param name="Pause">As <see cref="FlowState.Pause"/>.</param>
-/// <param name="Redirects">As <see cref="FlowState.Redirects"/>.</param>
+/// <param name="Redirects">
+/// Every redirect the run owes and has not made yet, in the order they were decided - each made in its turn - each
+/// written before its first reset; null where none is owed.
+/// </param>
 /// <param name="Hold">As <see cref="FlowState.Hold"/>.</param>
 /// <param name="InputCopies">As <see cref="FlowState.InputCopies"/>.</param>
 /// <param name="StoppingSince">As <see cref="FlowState.StoppingSince"/>.</param>
@@ -1609,7 +1678,7 @@ public sealed record FlowFile(
     FlowActed? Acted = null,
     FlowStopFile? TakenBack = null,
     FlowStepsAt? Log = null)
-    : FlowState(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Redirects, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log)
+    : FlowState(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log)
 {
     /// <summary>
     /// Where the values its records carry on came from, by the numbers they name them by (<see cref="FlowOrigin"/>), as the
@@ -1623,7 +1692,8 @@ public sealed record FlowFile(
     /// <param name="inputs">The values the run was started with, by input name.</param>
     /// <param name="steps">Every step instance, in the order the run made them.</param>
     /// <param name="next">The steps that would start now, in the order they would start.</param>
-    public static FlowFile Of(FlowState facts, IReadOnlyDictionary<string, string> inputs, IReadOnlyList<FlowStepRecord> steps, IReadOnlyList<string> next)
+    /// <param name="redirects">The redirects the run owes, in the order decided; null or empty where it owes none.</param>
+    public static FlowFile Of(FlowState facts, IReadOnlyDictionary<string, string> inputs, IReadOnlyList<FlowStepRecord> steps, IReadOnlyList<string> next, IReadOnlyList<FlowRedirectRecord>? redirects)
     {
         ArgumentNullException.ThrowIfNull(facts);
 
@@ -1642,7 +1712,7 @@ public sealed record FlowFile(
             facts.StartCommit,
             facts.Branch,
             facts.Pause,
-            facts.Redirects,
+            redirects is [_, ..] ? redirects : null,
             facts.Hold,
             facts.InputCopies,
             facts.StoppingSince,
@@ -1656,7 +1726,7 @@ public sealed record FlowFile(
 
     /// <summary>The facts of this state alone, as <c>flow.json</c> holds them.</summary>
     public FlowState Facts()
-        => new(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Redirects, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log);
+        => new(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log);
 
     /// <summary>
     /// The steps the file holds running that are no group's own record, each by its whole spelling as every listing
@@ -1685,15 +1755,20 @@ public sealed record FlowFile(
 
     /// <summary>
     /// What is wrong with this state; null when nothing is: its facts first, then its steps
-    /// (<see cref="StepsProblem(Lazy{FlowInstanceTree})"/>), then the instances its facts name
-    /// (<see cref="FlowState.Problem(FlowInstanceTree)"/>), the run's instances read once for both.
+    /// (<see cref="StepsProblem(Lazy{FlowInstanceTree})"/>), then the redirects it owes with the instances they name
+    /// (<see cref="RedirectsProblem"/>), the run's instances read once for both.
     /// </summary>
     public override string? Problem()
     {
         var ids = Instances();
 
-        return base.Problem() ?? StepsProblem(ids) ?? Problem(ids.Value);
+        return base.Problem() ?? StepsProblem(ids) ?? RedirectsProblem(ids);
     }
+
+    /// <summary>What is wrong with the redirects it owes (<see cref="FlowRedirectRecord.Problem(FlowInstanceTree)"/>); null when nothing is.</summary>
+    /// <param name="ids">The run's instances (<see cref="Instances"/>).</param>
+    internal string? RedirectsProblem(Lazy<FlowInstanceTree> ids)
+        => Redirects?.Select(redirect => redirect.Problem(ids.Value)).FirstOrDefault(problem => problem is not null) is { } redirect ? $"its redirects: {redirect}" : null;
 
     /// <summary>The run's instances, as the state holds them, read once for all that asks of them, and only where something does.</summary>
     internal Lazy<FlowInstanceTree> Instances() => new(() => FlowInstanceTree.Of(this), LazyThreadSafetyMode.None);
@@ -5235,7 +5310,7 @@ public enum FlowChangeKind
 /// said once in <see cref="Waits"/> - so a turn of its queue's word tells no step (<see cref="Steps"/> tells each its word).
 /// </param>
 /// <param name="WaitingOn">The questions the run holds open, in the order they were raised.</param>
-/// <param name="Redirects">Every redirect the run owes and has not made yet, in the order decided; null where none is owed.</param>
+/// <param name="Redirects">Every redirect the run owes and has not made yet, in the order decided, as the engine holds them, so what turned of them is told by the changes alone; null where the change says none.</param>
 /// <param name="Hold">The plan update the run is held for, and when it was taken; null where none is under way, and where the step that plans it is still to be raised.</param>
 /// <param name="PreExisting">The run's pre-existing issues by what became of them; null until it has one.</param>
 /// <param name="Issues">
@@ -5617,6 +5692,15 @@ public sealed record FlowSnapshotStep(
 
     /// <summary>A visit a person's answer to its failure skipped (<see cref="FlowStepRecord.SkippedOverItsFailure"/>); null for every other.</summary>
     public bool? SkippedOverItsFailure { get; init; }
+
+    /// <summary>A triage given up whose issue is there still (<see cref="FlowStepRecord.LeavesItsIssue"/>); null for every other.</summary>
+    public bool? LeavesItsIssue { get; init; }
+
+    /// <summary>The triages whose issues a step waits for no more (<see cref="FlowStepRecord.WaitsCut"/>); null where there is none.</summary>
+    public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>A create-agent step whose agent counts in a use's own pool (<see cref="FlowStepRecord.OwnPool"/>); null for every other.</summary>
+    public bool? OwnPool { get; init; }
 
     /// <summary>A visit of the check that opens the rounds updates owe work to: the owed work it was handed (<see cref="FlowStepRecord.Joined"/>); null for every other.</summary>
     public IReadOnlyList<FlowJoined>? Joined { get; init; }

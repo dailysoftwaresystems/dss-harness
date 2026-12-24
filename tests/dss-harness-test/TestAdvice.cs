@@ -204,6 +204,11 @@ internal static class TestAdvice
     {
         var named = Named(definition);
 
+        if (runner is IKeepsStarts starts && records is RecordsOver { Crashes: { } crashing })
+        {
+            runner = new RunnerOfAProcess(runner, starts, crashing);
+        }
+
         return Held(runner, (held, looks) => SaidKeys.Watch(new(
             named,
             SaidKeys.Held(held),
@@ -318,7 +323,8 @@ internal static class TestAdvice
                 Starts().SessionEnded(made!);
             },
             () => Starts().SessionBegan(made!, made!.LoopWaitsOn),
-            () => Starts().LoopTurned());
+            () => Starts().LoopTurned(),
+            KeptLooks.HoldTheAgents);
 
         // An engine is handed to its looks once its runner was: its one maker hands them the runner first (Held).
         StepStarts Starts() => starts ?? throw new InvalidOperationException("an engine is made with the runner its looks hold (TestAdvice.Held)");

@@ -188,6 +188,8 @@ public sealed partial class ArchitectureTests
                 // A 64 that is no digest's length: Windows' flag bits.
                 @"DssHarness.Core\FileSystem\WindowsHeld.cs|CaseInsensitive: = 0x40",
                 @"DssHarness.Core\FileSystem\WindowsHeld.cs|NonDirectoryFile: = 0x40",
+                // A 64 that is no digest's length: a right of Windows', FILE_DELETE_CHILD.
+                @"DssHarness.Core\FileSystem\WindowsHolds.cs|DeleteChild: = 0x00000040",
                 // Git's: the empty tree's SHA-256 name, as git names it.
                 @"DssHarness.Core\Git\GitClient.Reading.cs|EmptyTrees: ""6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321""",
                 // Git's: the start of an object's id, as a caller asks for the objects whose id begins with it.

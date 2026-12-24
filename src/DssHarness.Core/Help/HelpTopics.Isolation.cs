@@ -379,7 +379,9 @@ public static partial class HelpTopics
             + $"({WindowsContainerHost.Builds}), and followed by each of node, git and Git Bash's sh found on this machine "
             + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.3.0 ends "
             + "every program of Git Bash's with 0xC0000142, a library that would not start, so where Git Bash is "
-            + "installed Windows has none yet; from WSL 2, bubblewrap isolates. "
+            + "installed Windows has none yet; from WSL 2, bubblewrap isolates. In a session with no desktop - over ssh, or of a service - "
+            + "Windows ends each program that loads its user interface library so inside the container, node and git among them, so it has none there: "
+            + "the reason names the session, and one signed in at the machine's desktop mends it. "
             + MxcProcessContainer.EventsWritten
             + " agentPolicy.isolation says what happens where "
             + "this machine has none: "
@@ -444,7 +446,7 @@ public static partial class HelpTopics
 
         var declared = Agents.Isolation.UserCredentials.Declared.GroupBy(place => place.Holds, StringComparer.Ordinal).Select(group => $"{group.Key} ({string.Join(", ", group.Select(Said))})");
         var leftOut = Agents.Isolation.UserCredentials.LeftOut.GroupBy(place => place.Why, StringComparer.Ordinal).Select(group => $"{ReportText.Listed(group.Select(place => place.Spelled), "and")}, for {group.Key}");
-        var fallingBack = Agents.Isolation.UserCredentials.FallingBack.Select(variable => $"{variable.Head} ~/{string.Join('/', variable.InHome)} where it names none ({variable.Why})");
+        var fallingBack = Agents.Isolation.UserCredentials.FallingBack.Select(variable => $"{variable.Head} ~/{string.Join('/', variable.InHome)} too, whatever it names, for a login of before it is there still ({variable.Why})");
         var registry = Agents.Isolation.UserCredentials.RegistryHeld.Select(held
             => $"{held.Head} the registry value {held.Name} in {held.InUserHive}, else in {held.InMachineHive} and {held.InMachineHive32}, an empty one naming none ({held.Why})");
         var homeShorthand = Agents.Isolation.UserCredentials.HomeShorthandReaders.Select(variable
@@ -500,7 +502,8 @@ public static partial class HelpTopics
             + "one that holds more names than bubblewrap's command line takes, some 3000, is read as it stands: a place in it is "
             + "hidden at its own spelling, and it is said that another spelling of a name on its way reads it. One of hundreds of "
             + "names is laid name by name, which makes each start slower: the line says how many it holds and for which place, and "
-            + "a start is quick with no hidden place in it, or fewer names. The Windows user's "
+            + "a start is quick with no hidden place in it, or fewer names. A drive of some 200 names on the way to its hidden places "
+            + "adds about a second to each leg: the price of a place that opens by no spelling of its name. The Windows user's "
             + "AppData\\Local\\Temp, and C:\\Windows\\Temp, is empty to the agents' work where a hidden place is in it, unless a "
             + "directory of PATH or a root the work reads is there too, and that is said. Where a mount does "
             + "not say what it mounts (virtiofs), it says that it may; and with no other mount no place is known, so none "

@@ -19,7 +19,7 @@ public sealed partial class FlowCoordinatorTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step as its test scripted it, holding open the steps the test wants to time.</summary>
-    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<FlowStepRun, Task<string?>>> _handoffs = new(StringComparer.Ordinal);
@@ -27,6 +27,9 @@ public sealed partial class FlowCoordinatorTests
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Every run asked, with the scope it was given.</summary>
         public List<FlowStepRun> Runs { get; } = [];

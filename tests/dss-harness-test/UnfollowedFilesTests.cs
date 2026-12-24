@@ -225,7 +225,7 @@ public sealed class UnfollowedFilesTests
         var held = new List<string>();
         var harness = new HarnessFactory();
 
-        Assert.NotNull(new Core.Agents.Runtime.AgentFiles(harness.GitClient, new Holding(held)).Write(root.Path, Path.Combine(path, "a.txt"), stream => stream.Write("a"u8), _ => null));
+        Assert.NotNull(new Core.Agents.Runtime.AgentFiles(harness.GitClient, new Holding(held)).Write(root.Path, Path.Combine(path, "a.txt"), stream => stream.Write("a"u8), _ => null, HeldBaseline.AsFound, TestContext.Current.CancellationToken));
         Assert.Throws<LinkOnTheWayException>(() => UnfollowedFiles.Write(new Holding(held), root.Path, Path.Combine(path, "b.txt"), stream => stream.Write("b"u8)));
         Assert.Equal([path, path], held);
         Assert.False(File.Exists(elsewhere.Combine("a-directory-named-long", "x", "a.txt")));

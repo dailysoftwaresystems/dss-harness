@@ -74,7 +74,7 @@ public sealed partial class FlowCoordinator
     /// For each step issues it reported stop: those of them that may yet be fixed (<see cref="MayStillFix"/>), as each was
     /// last judged - judged again only where what it reads turned (<see cref="UnsettledOf"/>).
     /// </summary>
-    private readonly Dictionary<FlowInstance, HashSet<FlowInstance>> _unsettled = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<FlowInstance, FlowMadeOrder.Stored> _unsettled = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Told as anything a chain of names or a fix's standing reads turned - a triage, a visit of the recovery or the marks
@@ -480,8 +480,15 @@ public sealed partial class FlowCoordinator
     }
 
     /// <summary>
+    /// The triages each being given one of its own again now (<see cref="SettleNamedIssues"/>), all together: as any of those raised
+    /// turns, none of these is told by the name it gave (<see cref="NamedAround"/>), for its own is raised next, and tells it.
+    /// </summary>
+    private readonly HashSet<FlowInstance> _owedTogether = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
     /// Every triage whose reading of a name may turn as <paramref name="turned"/> did, each once: those triages themselves,
-    /// every triage that ended done naming one of them (<see cref="FlowRunKept.NamersOf"/>), and every earlier triage of
+    /// every triage that ended done naming one of them (<see cref="FlowRunKept.NamersOf"/>), save a repeat triaged again on its own
+    /// since, which reads nothing of it any more (<see cref="GivenUp"/>), and every earlier triage of
     /// the same issue, step and reporter that one may be the triage of its own again of (<see cref="AgainOf"/>) - and the
     /// same of each of those, and so on. Every chain of names (<see cref="NamedChains.EndFrom"/>), every walk to the
     /// triage that holds an issue now (<see cref="HolderFrom"/>) and every standing a name reads goes from a triage to
@@ -506,7 +513,8 @@ public sealed partial class FlowCoordinator
         {
             foreach (var namer in Work.Each(_kept.NamersOf(at.Id)))
             {
-                if (seen.Add(namer))
+                // A repeat triaged again on its own reads nothing any more of what it named: that triage says what becomes of it.
+                if (!(CourseOf(namer) == "duplicate" && (_owedTogether.Contains(namer) || GivenUp(namer))) && seen.Add(namer))
                 {
                     around.Push(namer);
                 }
@@ -550,10 +558,91 @@ public sealed partial class FlowCoordinator
     /// it, never every issue the step reported.
     /// </summary>
     /// <param name="reporter">A step issues it reported may stop.</param>
-    private IReadOnlyCollection<FlowInstance> UnsettledOf(FlowInstance reporter)
+    private FlowMadeOrder UnsettledOf(FlowInstance reporter)
     {
         JudgeWhatTurned();
-        return _unsettled.TryGetValue(reporter, out var left) ? left : [];
+        return _unsettled.TryGetValue(reporter, out var left) ? left : FlowMadeOrder.None;
+    }
+
+    /// <summary>
+    /// Keeps what <paramref name="step"/>, which issues it reported stop, waits for of them (<see cref="FlowInstance.WaitsForIssues"/>):
+    /// the first the run raised of those whose triage or fix is still to settle it (<see cref="UnsettledOf"/>), and how many more there
+    /// are, so what is said as each of many is settled costs one look; and once all are, its own rerun, from
+    /// the moment a visit that fixed one owes it (<see cref="FixedSince"/>) till it is made. Nothing for one that did not end done, for one that may
+    /// run again no more whatever becomes of the issue (<see cref="RunsAgainAs"/>), nor for one
+    /// <list type="bullet">
+    /// <item>of a visit of the recovery that is over: what it built stands as it built it, and nothing runs in it again. One at work
+    /// stays open while an issue stops a step of it, and that issue is fixed beside it (<see cref="FixWaitsFor"/>); where the
+    /// two wait for each other, the step that closes the circle fails (<see cref="CutTheCircles"/>);</item>
+    /// <item>in a scope the plan update under way is planned in, where that is not the flow's top: the hold keeps the fix from starting till that plan stands
+    /// (<see cref="HeldForThePlanning"/>), so the planning never waits for the fix - the step does again once the hold is over, save the one that made that plan, which is over with it.</item>
+    /// </list>
+    /// One an issue stopped stays stopped while something that turned of the issues is still to be settled (<see cref="SettlesFirst"/>),
+    /// for that may have an issue of it, only listed, fixed after all: it is looked at again once it is, in the round that comes or by
+    /// the session that takes the run up, and all that asks whether its work is over - what depends on it, the ending it answers, the
+    /// group it is in - reads that here.
+    /// </summary>
+    /// <param name="step">The step.</param>
+    /// <param name="takenUp">Whether the run, or the group the step is in, is taken up where it stood, so whether an issue stopped it till now is not known.</param>
+    /// <returns>Whether that is other than it was.</returns>
+    private bool WaitForItsIssues(FlowInstance step, bool takenUp = false)
+    {
+        var was = step.StoppedByAnIssue;
+        var unsettled = UnsettledOf(step);
+        var stays = (was || takenUp) && SettlesFirst;
+        step.WaitsForIssues = IssuesWaitedFor(step, unsettled, stays);
+
+        if (stays && unsettled.Count == 0 && step.WaitsForIssues is not null)
+        {
+            _ = _stoppedTurned.Add(step);
+        }
+
+        if (step is { State: FlowInstanceState.Done, WaitsForIssues: null } && (was || _kept.Stopping(step).Count > 0) && FailingAround(step))
+        {
+            LetItsEndingGo(step);
+        }
+
+        // What a person decided of its issues is kept once all that turned is settled.
+        _ = _goOnFor.Add(step);
+
+        if (was && !step.StoppedByAnIssue)
+        {
+            _nothingStops.Enqueue(step);
+        }
+
+        return was != step.StoppedByAnIssue;
+    }
+
+    /// <summary>What <paramref name="step"/> waits for of the issues that stop it, of which <paramref name="unsettled"/> may yet be fixed, and whether it <paramref name="stays"/> stopped by any (<see cref="WaitForItsIssues"/>).</summary>
+    private string? IssuesWaitedFor(FlowInstance step, FlowMadeOrder unsettled, bool stays = false)
+    {
+        if (step.State != FlowInstanceState.Done || RecoveryAround(step) is { Left: false } || (InHeldScope(step.DeclaredScope) && !InHeldScope(_top)) || RunsAgainAs(step) is null)
+        {
+            return null;
+        }
+
+        var waited = unsettled.Count > 0 ? unsettled : _redirects.SendsBack(step) || FixedSince(step) is not null ? _kept.Stopping(step) : FlowMadeOrder.None;
+
+        if (waited.Oldest is { } first)
+        {
+            return FlowWaits.Issue(TitleOf(first), first.Spelling, waited.Count - 1);
+        }
+
+        return IsToRunAgain(step) ? FlowWaits.NextAttempt
+            : stays && _kept.Stopping(step) is { Oldest: { } was } stopping ? FlowWaits.Settling(TitleOf(was), was.Spelling, stopping.Count - 1)
+            : null;
+    }
+
+    /// <summary>Keeps it of every step that may wait for an issue (<see cref="WaitForItsIssues"/>): as a session begins, and as the hold of a plan update turns.</summary>
+    /// <param name="takenUp">Whether a session begins.</param>
+    private void WaitForTheIssuesAnew(bool takenUp = false)
+    {
+        JudgeWhatTurned();
+
+        foreach (var step in Work.Each(_unsettled.Keys.Concat(_stoppedTurned).Concat(_redirects.Select(redirect => redirect.SentBack).OfType<FlowInstance>())).Distinct().OrderBy(step => step.MadeAt).ToList())
+        {
+            _ = WaitForItsIssues(step, takenUp);
+        }
     }
 
     /// <summary>The steps an issue of which was judged again since this was last asked (<see cref="JudgeWhatTurned"/>), each once, in the order the run made them: what <see cref="RunTheReportersAgain"/> looks at.</summary>
@@ -591,7 +680,8 @@ public sealed partial class FlowCoordinator
 
             var stops = _kept.Stopping(raiser).Holds(triage);
 
-            if (stops)
+            // One that stopped its step till now, and does no more for a person had decided on it, turns its step too: that one goes on.
+            if (stops || (_unsettled.TryGetValue(raiser, out var before) && before.Holds(triage)))
             {
                 _ = _stoppedTurned.Add(raiser);
             }
@@ -600,17 +690,70 @@ public sealed partial class FlowCoordinator
             {
                 if (!_unsettled.TryGetValue(raiser, out var unsettled))
                 {
-                    _unsettled[raiser] = unsettled = new(ReferenceEqualityComparer.Instance);
+                    _unsettled[raiser] = unsettled = new();
                 }
 
-                _ = unsettled.Add(triage);
+                unsettled.Put(triage);
             }
-            else if (_unsettled.TryGetValue(raiser, out var held) && held.Remove(triage) && held.Count == 0)
+            else if (_unsettled.TryGetValue(raiser, out var held))
             {
-                _ = _unsettled.Remove(raiser);
+                held.TakeOut(triage);
+
+                if (held.Count == 0)
+                {
+                    _ = _unsettled.Remove(raiser);
+                }
             }
+
+            CountWhoWaits(triage);
         }
     }
+
+    /// <summary>For each triage of an issue met beside a visit's way whose fix a stopped step of a visit waits for, those of that step's own triages that say so (<see cref="AVisitWaitsForTheFixOf"/>).</summary>
+    private readonly Dictionary<FlowInstance, HashSet<FlowInstance>> _waitedForInAVisit = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The same, by the stopped step's triage: which fix it waits for.</summary>
+    private readonly Dictionary<FlowInstance, FlowInstance> _waitsInAVisit = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Keeps which fix <paramref name="triage"/>, of an issue that stops a step of a visit of the recovery, waits for where that is
+    /// another triage's - its issue is the same, or has its cause - and, where that fix waits for the visit its own reporter is of,
+    /// has it asked again by itself: held back for that visit, it would be waited for by a visit at work. Told where that turns alone
+    /// (<see cref="CountWhoWaits"/>), so the two never differ.
+    /// </summary>
+    /// <param name="triage">A triage whose fix, or whose step's wait for it, turned.</param>
+    private void KeepWhichFixAVisitWaitsFor(FlowInstance triage)
+    {
+        if (_waitsInAVisit.Remove(triage, out var before) && _waitedForInAVisit[before] is var kept && kept.Remove(triage) && kept.Count == 0)
+        {
+            _ = _waitedForInAVisit.Remove(before);
+        }
+
+        // Which fix its reporter waits for is kept already, for the seats (CountWhoWaits).
+        if (RecoveryAround(triage.RaisedBy!) is null || _waitedFor.GetValueOrDefault(triage) is not { Issue.Blocks: false } source || ReferenceEquals(source, triage))
+        {
+            return;
+        }
+
+        _waitsInAVisit[triage] = source;
+        _ = (_waitedForInAVisit.TryGetValue(source, out var with) ? with : _waitedForInAVisit[source] = new(ReferenceEqualityComparer.Instance)).Add(triage);
+
+        if (AVisitWaitsForTheFixOf(source))
+        {
+            _pendingFixes.AskByItself(source);
+        }
+    }
+
+    /// <summary>
+    /// Whether a step an issue stopped, in a visit of the recovery at work, waits for the fix <paramref name="source"/> sent: such a
+    /// fix is made beside the visit whose step met it beside its way, never held for that visit's end (<see cref="FixWaitsFor"/>).
+    /// </summary>
+    /// <param name="source">A triage.</param>
+    private bool AVisitWaitsForTheFixOf(FlowInstance source)
+        => _waitedForInAVisit.TryGetValue(source, out var waiting)
+            && Work.Each(waiting).Any(triage => triage.RaisedBy is { StoppedByAnIssue: true } step
+                && RecoveryAround(step) is { } visit && FixAtWork(visit)
+                && _unsettled.TryGetValue(step, out var unsettled) && unsettled.Holds(triage));
 
     /// <summary>
     /// Where the issue a triage holds stands, as a join to it, a name of it and a look at it read it: where it stands
@@ -750,13 +893,17 @@ public sealed partial class FlowCoordinator
     /// turns beside a fix never has that fix's visits read again. A chain is walked once for every triage on it -
     /// each it passes kept with the end it leads to - so a look over k issues joined one to the next costs k steps, never
     /// k times the chain. While an issue's part of the holds is being made
-    /// (<see cref="FlowReadsKept{TAnswer}.Making"/>) that part says each thing it reads as it reads it: it reads every chain
-    /// whole, and is answered by what is kept of a standing only where that reads one triage, which is said then
+    /// (<see cref="FlowReadsKept{TAnswer}.Making"/>) that part says each thing it reads as it reads it: the chain from a triage as
+    /// one thing (<see cref="ChainOf"/>), and is answered by what is kept of a standing only where that reads one triage, which is said then
     /// (<see cref="ReadsItAlone"/>) - so k issues joined to one fix never have that fix's visits read once each.
     /// </summary>
     /// <param name="run">The run whose triages it reads.</param>
     private sealed class NamedChains(FlowCoordinator run)
     {
+        /// <summary>The chain of names from <paramref name="From"/>, as what an issue's part of the holds reads: told turned as anything of it does (<see cref="LetGo"/>).</summary>
+        /// <param name="From">The triage it starts at.</param>
+        private sealed record ChainOf(FlowInstance From);
+
         /// <summary>Where the chain of joins from each triage walked ends; null for one that leads to none, or round.</summary>
         private readonly Dictionary<FlowInstance, FlowInstance?> _joined = new(ReferenceEqualityComparer.Instance);
 
@@ -787,6 +934,7 @@ public sealed partial class FlowCoordinator
                 _ = _joined.Remove(triage);
                 _ = _repeated.Remove(triage);
                 _ = _standing.Remove(triage);
+                run._fixPartsKept?.Turned(new ChainOf(triage));
             }
         }
 
@@ -808,6 +956,15 @@ public sealed partial class FlowCoordinator
         {
             var ends = joining ? _joined : _repeated;
             var keeps = Keeps;
+
+            if (!keeps && !run._marksAfresh)
+            {
+                // An issue's part of the holds is being made: said as the one thing it reads, which is told turned as anything of the
+                // chain does (LetGo), so k issues that each name the one before are not each a walk of the chain.
+                run._fixPartsKept?.Read(new ChainOf(at));
+                keeps = true;
+            }
+
             List<FlowInstance> walked = [];
             var seen = new HashSet<FlowInstance>(ReferenceEqualityComparer.Instance);
             FlowInstance? end = null;

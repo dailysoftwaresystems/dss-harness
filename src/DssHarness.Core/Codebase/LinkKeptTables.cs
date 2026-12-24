@@ -19,6 +19,7 @@ internal sealed class LinkKeptEntries(Func<string, Func<string, int>, IEnumerabl
     {
         GraphLookupTables.Holds => Under(keeping.Holds.Select(file => (numberOf(file.Key), file.Value))),
         GraphLookupTables.Reads => Under(keeping.Reads.Files.Select(file => (numberOf(file.Key), file.Value))),
+        GraphLookupTables.Joins => Under(keeping.Reads.Joins.Select(file => (numberOf(file.Key), file.Value))),
         GraphLookupTables.Through => Under(keeping.Reads.Parts.Select(part => ((int)part.Key, part.Value))),
         _ => Given(keeping.Given.Select(given => KeyValuePair.Create(given.Of, (IReadOnlyList<int>?)given.Times))),
     });
@@ -28,6 +29,7 @@ internal sealed class LinkKeptEntries(Func<string, Func<string, int>, IEnumerabl
     {
         GraphLookupTables.Holds => Moved(patch.Holds, numberOf),
         GraphLookupTables.Reads => Moved(patch.Reads, numberOf),
+        GraphLookupTables.Joins => Moved(patch.Joins, numberOf),
         GraphLookupTables.Through => Moved(patch.Through, static part => (int)part),
         _ => Given(patch.Given),
     });
@@ -95,6 +97,9 @@ internal sealed class LinkKeptFile(GraphLookupsFile lookups) : ILinkKept
 
     /// <inheritdoc/>
     public IEnumerable<string> Reading(uint key) => _tables.EachNumber(GraphLookupTables.Reads, LinkKeptEntries.Key(key)).Select(lookups.PathAt);
+
+    /// <inheritdoc/>
+    public IEnumerable<string> Joining(uint key) => _tables.EachNumber(GraphLookupTables.Joins, LinkKeptEntries.Key(key)).Select(lookups.PathAt);
 
     /// <inheritdoc/>
     public IEnumerable<uint> ReadThrough(uint key) => _tables.EachNumber(GraphLookupTables.Through, LinkKeptEntries.Key(key)).Select(part => (uint)part);

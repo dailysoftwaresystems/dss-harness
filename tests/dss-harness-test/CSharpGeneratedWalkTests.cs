@@ -131,7 +131,7 @@ public sealed class CSharpGeneratedWalkTests
     /// <summary>
     /// A generated type made by code that never says it makes one - an activator, a container or a generic generated code
     /// gives the type, which names it - runs its base's constructor and its own: a change of what
-    /// that calls reaches the test that has one made so, though another test's code names the type, or makes one. Red where a type written
+    /// that calls reaches the test that has one made so, though another test's code names the type, which makes none, or makes one. Red where a type written
     /// code names is left to the code that names it, and the test that makes one otherwise is lost with nothing said.
     /// </summary>
     /// <param name="registers">What else the generator wrote, that is given the type.</param>
@@ -156,7 +156,7 @@ public sealed class CSharpGeneratedWalkTests
 
             foreach (var id in members.Length > 0 ? ["csharp:/Tree/Core.Do()", "csharp:/Tree/Core.More()"] : new[] { "csharp:/Tree/Core.Do()" })
             {
-                Assert.Equal(["csharp:/Tree/MadeTests.Names()", "csharp:/Tree/MadeTests.Runs()"], AffectedTree.Named(tree.Affected("src/Core.cs", id).Tests));
+                Assert.Equal(names.StartsWith("new", StringComparison.Ordinal) ? ["csharp:/Tree/MadeTests.Names()", "csharp:/Tree/MadeTests.Runs()"] : ["csharp:/Tree/MadeTests.Runs()"], AffectedTree.Named(tree.Affected("src/Core.cs", id).Tests));
             }
         }
     }

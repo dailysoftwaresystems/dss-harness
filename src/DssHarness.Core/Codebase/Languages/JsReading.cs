@@ -217,6 +217,12 @@ internal sealed class JsReading
     /// <summary>The namespaces of the program itself, which every file may add to (<see cref="IsShared"/>).</summary>
     private readonly HashSet<QualifiedName> _shared = [];
 
+    /// <summary>The keys of the classes a decorator marks, whose constructor's parameters its framework is given the types of as it runs (<see cref="Written"/>).</summary>
+    private readonly HashSet<QualifiedName> _decorated = [];
+
+    /// <summary>Whether the import or the export being read is one of types alone (<c>import type</c>), which no run makes (<see cref="ExtractImport.TypeOnly"/>).</summary>
+    private bool _typeClause;
+
     /// <summary>The keys of the classes that extend another: a member of one may override one of its bases'.</summary>
     private readonly HashSet<QualifiedName> _derived = [];
 
@@ -503,10 +509,12 @@ internal sealed class JsReading
             if (IsStatement(at, "import"))
             {
                 Import(at);
+                _typeClause = false;
             }
             else if (IsStatement(at, "export"))
             {
                 ExportFrom(at);
+                _typeClause = false;
             }
             else if (Declares(at))
             {
@@ -545,6 +553,8 @@ internal sealed class JsReading
             next = after;
             typeOnly = true;
         }
+
+        _typeClause = typeOnly;
 
         // TypeScript's import x = require('y') and import x = A.B.
         if (_scan.IsName(next) && _scan.Is(_scan.Next(next), "="))
@@ -708,6 +718,7 @@ internal sealed class JsReading
         if (_typescript && _scan.Is(next, "type") && (_scan.Is(_scan.Next(next), "{") || _scan.Is(_scan.Next(next), "*")))
         {
             next = _scan.Next(next);
+            _typeClause = true;
         }
 
         var star = _scan.Is(next, "*");
@@ -1012,7 +1023,7 @@ internal sealed class JsReading
             // Whose file another file says is read as this code's language reads what that one says.
             var said = through is not null || by is CodeImportForms.Mapped or CodeImportForms.Address or CodeImportForms.Own;
 
-            _extract.Import(new ExtractImport(by, target, line) { Prefix = prefix, Show = show, Hide = hide, Export = export, Reexports = reexports, Through = through, TypeScript = _typescript && said, Fallback = !first });
+            _extract.Import(new ExtractImport(by, target, line) { Prefix = prefix, Show = show, Hide = hide, Export = export, Reexports = reexports, Through = through, TypeScript = _typescript && said, TypeOnly = _typeClause, Fallback = !first });
             first = false;
         }
     }
@@ -3105,6 +3116,11 @@ internal sealed class JsReading
             _derived.Add(key);
         }
 
+        if (decorators.Count > 0)
+        {
+            _decorated.Add(key);
+        }
+
         // Its type parameters are its clauses' and its members', which are read once this reading is done.
         using (HoldingTypeParameters(typeParameters))
         {
@@ -3639,7 +3655,7 @@ internal sealed class JsReading
 
         if (typeStart >= 0)
         {
-            TypeReferences(key, typeStart, typeEnd);
+            TypeReferences(key, typeStart, typeEnd, runs: decorators.Count > 0 ? Written.Alone : Written.Erased);
         }
 
         Overriding(key, name, nameAt, modifiers, declared: false);
@@ -4114,17 +4130,18 @@ internal sealed class JsReading
         }
 
         var own = function.Own.Where(_typeParameters.Add).ToList();
+        var runs = decorators.Count > 0 || parameters.Decorators.Count > 0 || (subKind == "constructor" && frame.Parent is { } made && _decorated.Contains(made)) ? Written.Alone : Written.Erased;
 
         try
         {
             if (function.ReturnStart >= 0)
             {
-                TypeReferences(key, function.ReturnStart, function.ReturnEnd);
+                TypeReferences(key, function.ReturnStart, function.ReturnEnd, runs: runs);
             }
 
             foreach (var (spanStart, spanEnd) in parameters.TypeSpans)
             {
-                TypeReferences(key, spanStart, spanEnd);
+                TypeReferences(key, spanStart, spanEnd, runs: runs);
             }
         }
         finally
@@ -4440,6 +4457,26 @@ internal sealed class JsReading
         }
 
         return false;
+    }
+
+    /// <summary>The calls a component's compiler reads the type arguments of, and makes code that runs of: the props, what it emits and its models.</summary>
+    private static readonly IReadOnlySet<string> Compiled = new HashSet<string>(StringComparer.Ordinal) { "defineProps", "defineEmits", "defineModel" };
+
+    /// <summary>What of the types a run of tokens names is left as the code runs, where TypeScript erases every type else.</summary>
+    private enum Written
+    {
+        /// <summary>Nothing.</summary>
+        Erased,
+
+        /// <summary>
+        /// Each it names, and no type argument of one: what a decorator marks - a field, a method, a constructor's class or a
+        /// parameter - gives its framework the types it is written with (<c>emitDecoratorMetadata</c>, and Angular's own compiler).
+        /// Which setting a file is compiled by is another file's to say, so it is taken so of each.
+        /// </summary>
+        Alone,
+
+        /// <summary>Each it names, at any depth: what a component's compiler makes code of (<see cref="Compiled"/>).</summary>
+        Whole,
     }
 
     // ---- Parameters ----
@@ -5434,7 +5471,7 @@ internal sealed class JsReading
         {
             if (scan == _scan)
             {
-                TypeReferences(from(), less + 1, Math.Min(listed, to) - 1, locals.TypeParameters);
+                TypeReferences(from(), less + 1, Math.Min(listed, to) - 1, locals.TypeParameters, _component && Compiled.Contains(scan.Text(scan.Previous(less))) ? Written.Whole : Written.Erased);
             }
 
             return Math.Min(listed, to);
@@ -7136,8 +7173,15 @@ internal sealed class JsReading
     /// among them - and that is no member's or parameter's name of an object or a function type, nor a value <c>typeof</c>
     /// takes.
     /// </summary>
-    private void TypeReferences(QualifiedName key, int start, int end, IReadOnlySet<string>? scoped = null)
+    /// <param name="key">The node whose code writes them.</param>
+    /// <param name="start">The first token.</param>
+    /// <param name="end">Past the last.</param>
+    /// <param name="scoped">The type parameters a body has in force.</param>
+    /// <param name="runs">What of them the code still says as it runs: each such is a <c>uses</c> of the type too.</param>
+    private void TypeReferences(QualifiedName key, int start, int end, IReadOnlySet<string>? scoped = null, Written runs = Written.Erased)
     {
+        // Past the type arguments last met, which no decorator is given.
+        var arguments = start;
         var own = new HashSet<string>(scoped ?? new HashSet<string>(), StringComparer.Ordinal);
 
         for (var at = start; at < end && at < _scan.Count; at = _scan.Next(at))
@@ -7157,6 +7201,11 @@ internal sealed class JsReading
 
         for (var at = start; at < end && at < _scan.Count; at = _scan.Next(at))
         {
+            if (runs == Written.Alone && at >= arguments && _scan.Is(at, "<"))
+            {
+                arguments = Angle(_scan, at, end);
+            }
+
             if (!_scan.IsName(at) || TypeWords.Contains(_scan.Text(at)) || Builtins.Contains(_scan.Text(at)) || _typeParameters.Contains(_scan.Text(at))
                 || own.Contains(_scan.Text(at)) || IsMember(_scan, _scan.Previous(at)) || Reserved.Contains(_scan.Text(at)))
             {
@@ -7180,6 +7229,11 @@ internal sealed class JsReading
             if (chain is not null)
             {
                 Mention(key, CodeEdgeKinds.References, chain, _scan[at].Line);
+
+                if (runs == Written.Whole || (runs == Written.Alone && at >= arguments))
+                {
+                    Mention(key, CodeEdgeKinds.Uses, chain, _scan[at].Line);
+                }
             }
 
             at = Math.Max(at, _scan.Previous(past));

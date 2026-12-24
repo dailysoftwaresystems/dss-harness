@@ -47,8 +47,8 @@ public static class UserCredentials
 
     /// <summary>
     /// Every declared place, in the order help names them: where it is - <c>~/</c> the user's home, <c>$NAME</c> the place
-    /// this process's variable NAME names (none where it names none, but a variable of <see cref="FallingBack"/>'s, which
-    /// reads its place in the home instead; one that is no whole path a place no reader can tell), <c>%APPDATA%</c>
+    /// this process's variable NAME names (none where it names none, but a variable of <see cref="FallingBack"/>'s, whose
+    /// place in the home is hidden whatever it names; one that is no whole path a place no reader can tell), <c>%APPDATA%</c>
     /// Windows' roaming application data (one of <see cref="FallingBack"/>'s too, the folder the system keeps for it hidden
     /// beside it), <c>&lt;Name&gt;</c> the place the registry value Name names (<see cref="RegistryHeld"/>) - what it
     /// holds, and whether it is a directory.
@@ -98,7 +98,9 @@ public static class UserCredentials
 
     /// <summary>
     /// The variables the declared places begin with that read a place in the home where they name none - unset or empty -
-    /// each with which readers take which place: the one list of them. A value that is no whole path is never read as none,
+    /// each with which readers take which place: the one list of them. The place in the home is hidden whatever one names, as
+    /// every other variable's is by a declared place of its own under <c>~/</c>: a login of before the variable was set, or of a
+    /// shell or a program without it, is there still. A value that is no whole path is never read as none,
     /// theirs or any other variable's: git and gh read it from wherever each starts, the XDG Base Directory
     /// Specification's word to ignore one notwithstanding, so it is a place no reader can tell
     /// (<see cref="UnplacedPlace"/>), which refuses every launch, execution, pull and serving host that would hide it. Where the system
@@ -164,7 +166,7 @@ public static class UserCredentials
 
     /// <summary>
     /// Every place hidden on this machine, each once: each declared one of this system's - where its variable names one, the
-    /// place it names - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is. Each
+    /// place it names, never in place of the home's - then each <c>agentPolicy.hiddenPlaces</c> names: <c>~/</c> in the home, a whole path as it is. Each
     /// is made whole as the system <paramref name="platform"/> names makes it from its text (<see cref="PlatformPaths.MadeWhole"/>) - on Windows
     /// one by a device's prefix the place on a drive or a share it names, and a last part Windows trims trimmed - so every
     /// reader is handed that one place, the one <see cref="Problems"/> judges; a configured one spelt ending with a
@@ -378,7 +380,7 @@ public static class UserCredentials
     /// (<see cref="PlatformPaths.MadeWhole"/>) - a directory as every program reading what it holds reads it, its last name
     /// before the separator that program adds, so <c>GH_CONFIG_DIR=C:\x\gh </c> names the directory gh reads,
     /// <c>C:\x\gh \</c> - the files inside it that stay read with it: none where its variable names
-    /// none - its place in the home where it is one of <see cref="FallingBack"/>'s - and of a list each entry, split as this
+    /// none - but its place in the home, whatever it names, where it is one of <see cref="FallingBack"/>'s - and of a list each entry, split as this
     /// machine splits its PATH. A variable's place that is no whole path, on a device that is no drive and no share, or in a
     /// form Windows reads as another place (<see cref="PlatformPaths.ReadAsAnother"/>), is given as it is spelt, with why no
     /// reader can tell it (<see cref="UnplacedPlace"/>) - each by <see cref="PlaceOf"/>. A value GnuPG reads on Windows
@@ -393,8 +395,8 @@ public static class UserCredentials
         var head = cut < 0 ? credential.Spelled : credential.Spelled[..cut];
         string[] rest = cut < 0 ? [] : credential.Spelled[(cut + 1)..].Split('/');
 
-        // A value that is no whole path is handed on as it is spelt, a place no reader can tell (PlaceOf); only a variable
-        // that names none falls back, where it is one of FallingBack's. Each base with the names below it and what names it.
+        // A value that is no whole path is handed on as it is spelt, a place no reader can tell (PlaceOf), whatever other
+        // place is hidden beside it. Each base with the names below it and what names it.
         IEnumerable<Base> bases = head switch
         {
             "~" => [new(home, [], null, PlaceNamer.Home(windows))],
@@ -515,16 +517,19 @@ public static class UserCredentials
     }
 
     /// <summary>
-    /// Where <paramref name="falling"/>'s places begin: the place the variable names - its place in the home where it names
-    /// none - then the folder the system keeps for it, where it keeps one (<see cref="FallingBackVariable.Roaming"/>,
+    /// Where <paramref name="falling"/>'s places begin: the place the variable names, where it names one; its place in the home,
+    /// whatever it names, for a login of before it or of a shell without it is there still; then the folder the system keeps for it, where it keeps one (<see cref="FallingBackVariable.Roaming"/>,
     /// <see cref="SystemKept.RoamingApplicationData"/>), for a reader may take that one whatever the variable names, and
     /// hiding both is safe.
     /// </summary>
     private static IEnumerable<Base> FallingBackBases(FallingBackVariable falling, string home, bool windows, Func<string, string?> environment, SystemKept system)
     {
-        yield return environment(falling.Variable) is { Length: > 0 } at
-            ? new(at, [], falling.Variable, PlaceNamer.Variable(falling.Variable, listed: false, windows))
-            : new(home, falling.InHome, null, PlaceNamer.Home(windows));
+        if (environment(falling.Variable) is { Length: > 0 } at)
+        {
+            yield return new(at, [], falling.Variable, PlaceNamer.Variable(falling.Variable, listed: false, windows));
+        }
+
+        yield return new(home, falling.InHome, null, PlaceNamer.Home(windows));
 
         if (falling.Roaming && system.RoamingApplicationData is { Length: > 0 } kept)
         {

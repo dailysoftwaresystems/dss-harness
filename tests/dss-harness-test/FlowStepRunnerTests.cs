@@ -2216,6 +2216,25 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// The engine decides how many of its agents are at work, and one that is paused keeps its worktree beside them: a step's
+    /// agent is made past the orchestrator's limit, which holds whoever makes one by hand. Red where a paused agent's worktree
+    /// has the fix's agent refused.
+    /// </summary>
+    [Fact]
+    public async Task CreateAgent_MakesOneMoreThanTheOrchestratorsLimit_ForTheEngineCountsNoPausedAgent()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp, parallel: 1);
+        await kit.CreateAgentAsync("paused");
+        var runner = new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService);
+
+        var made = await runner.RunAsync(Run(CreateStep, kit.Main, made: new FlowMadeAgent("fixer", "model-b"), run: "o1"), Token);
+
+        Assert.True(made.Passed, made.Error);
+        Assert.True(Directory.Exists(kit.Worktree("fixer")));
+    }
+
+    /// <summary>
     /// A step handed what the workarounds a run built leave open files each as the made agent's own, its fold putting it in the
     /// registry with the solution as what remains, and says the id each is filed under; run again, it files none twice. One of
     /// a title a registry holds already is that one, with what the run knows added. Red where an issue is lost, filed twice, or
@@ -2323,7 +2342,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal(HarnessExit.Refused, typed.ExitCode);
         Assert.Equal(
             "Agent 'ag' of 'o1' exists, and making it did not finish: handing it the main tree's uncommitted state stopped part way, and its seed names only "
-                + "what it was handed; 'dssharness seed-agent o1 ag --force' hands it the rest.",
+                + "what it was handed; 'dssharness seed-agent o1 ag' hands it the rest.",
             typed.Message);
 
         var finished = await Create(kit.Harness).RunAsync(run, Token);

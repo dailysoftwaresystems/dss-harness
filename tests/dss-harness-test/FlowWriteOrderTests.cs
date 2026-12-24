@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
@@ -191,7 +192,7 @@ public sealed class FlowWriteOrderTests
             Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.Write(FlowChangeKind.Step, decided, "mend", "Done", "Done", detail: "sent back")));
         }
 
-        Assert.Equal("one", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).SentBack);
+        Assert.Equal("one", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).SentBack);
         Assert.Equal(["one"], Own(harness, layout, "mend").Reruns);
     }
 
@@ -227,7 +228,7 @@ public sealed class FlowWriteOrderTests
             if (recordToo)
             {
                 Assert.Contains(steps.Why, KnownCauses.EachKept(Assert.ThrowsAny<Exception>(() => told.Write(FlowChangeKind.Step, asks, "mend", "Done", "Done"))));
-                Assert.True(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects is null or []);
+                Assert.True(harness.OrchestrationStore.ReadFlow(layout)!.Redirects is null or []);
                 return;
             }
 
@@ -235,7 +236,7 @@ public sealed class FlowWriteOrderTests
         }
 
         Assert.Equal("q1, 0 rerun(s)", before);
-        Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+        Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
         Assert.Equal("q1", Own(harness, layout, "mend").Asking!.Id);
         Assert.Equal(["one"], Own(harness, layout, "mend").Reruns);
     }
@@ -265,12 +266,12 @@ public sealed class FlowWriteOrderTests
 
             var again = Snapshot([StepOf("back", FlowInstanceState.Done) with { Question = "q2" }]) with { Redirects = [owed with { Question = "q2" }] };
             told.Write(FlowChangeKind.Step, again, "back", "Done", "Done");
-            Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+            Assert.Equal("q1", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
 
             refused.On = false;
             told.WriteOwed();
             told.Write(FlowChangeKind.Answer, again);
-            Assert.Equal("q2", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+            Assert.Equal("q2", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
         }
     }
 
@@ -292,7 +293,7 @@ public sealed class FlowWriteOrderTests
             await AskingAsync(TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records));
         }
 
-        var named = Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question;
+        var named = Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question;
         Assert.Equal(named, harness.OrchestrationStore.ReadFlowQuestions(layout)!.Questions[^1].Id);
         File.Delete(layout.QuestionsFile);
         new OrchestrationStore(harness.FileSystem, harness.Output).WriteFlowQuestions(layout, new FlowQuestionsFile(1, "r1", At, [], null));
@@ -305,7 +306,7 @@ public sealed class FlowWriteOrderTests
             Assert.Equal(FlowRunStatus.Paused, (await resumed.EndsAsync(Token)).Status);
             var asked = Assert.Single(resumed.OpenQuestions);
             Assert.Equal(("openAgents", (string?)null), (asked.Kind, resumed.Instances["make"].LeftBy));
-            Assert.Equal(asked.Id, Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+            Assert.Equal(asked.Id, Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
             Assert.True(resumed.TryAnswer(asked.Id, "no", null, out var problem), problem);
             Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(Token)).Status);
             Assert.Null(resumed.Instances["make"].LeftBy);
@@ -428,14 +429,14 @@ public sealed class FlowWriteOrderTests
                 var refused = new Refused(new HarnessFactory().FileSystem, "flow.json");
                 var (_, _, records) = Records(temp, refused);
                 var steps = RecordEntries<FlowSnapshotStep>.Over(Enumerable.Range(1, count).SelectMany(at => new[] { StepOf($"back{at}", FlowInstanceState.Done), StepOf($"side{at}", FlowInstanceState.Running) }));
-                var owing = Snapshot(steps) with { Redirects = [.. Enumerable.Range(1, count).Select(at => new FlowRedirectRecord($"back{at}", "one", ["one"]))] };
+                var owing = Snapshot(steps) with { Redirects = FlowRedirectRecord.Held([.. Enumerable.Range(1, count).Select(at => new FlowRedirectRecord($"back{at}", "one", ["one"]))]) };
 
                 using (records)
                 {
                     IFlowRecords told = records;
                     told.Write(FlowChangeKind.SessionBegan, owing);
                     refused.On = true;
-                    var without = owing with { Redirects = null };
+                    var without = owing with { Redirects = FlowRedirectRecord.Held(owing.Redirects).Without(FlowRedirectRecord.IdOf(count)) };
                     Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.Write(FlowChangeKind.Answer, without)));
 
                     return DssHarness.Core.Work.Counted(() =>
@@ -449,6 +450,68 @@ public sealed class FlowWriteOrderTests
             },
             4,
             "the records written as the state is owed");
+
+    /// <summary>
+    /// k redirects decided one after another, each owed as the next is decided, are each said once in the log of the run's steps,
+    /// in the line of what its deciding changed, and by the run's facts never, in work linear in k. Red where a change says every
+    /// redirect owed again (FlowRedirectsTurn.Since), or where what one resets is named anew at each (FlowCoordinator.RecordOf).
+    /// </summary>
+    [Fact]
+    public async Task RedirectsDecidedOneByOne_AreEachSaidOnce_InWorkLinearInThem()
+    {
+        var opened = new List<IDisposable>();
+
+        try
+        {
+            _ = await LinearWork.HoldsMadeAsync(
+                async size =>
+                {
+                    var temp = new TempDirectory();
+                    opened.Add(temp);
+                    var definition = Parse(SentBackOverAnAgent(size) + "  - name: after\n    type: orient\n    dependsOn: [make]\n");
+                    var (harness, layout, records) = Records(temp, definition: definition);
+                    opened.Add(records);
+                    var runner = new FakeRunner();
+
+                    for (var side = 1; side <= size; side++)
+                    {
+                        _ = runner.On($"side{side}", Red);
+                    }
+
+                    var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+                    Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+                    Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var problem), problem);
+
+                    return async () =>
+                    {
+                        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+
+                        _ = DssHarness.Core.Work.Uncounted(() =>
+                        {
+                            // The session holds the log open: read beside it.
+                            using var log = new StreamReader(new FileStream(layout.StepsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                            var turns = log.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!["redirects"]).OfType<JsonNode>().ToList();
+                            Assert.Equal(Enumerable.Range(1, size), turns.SelectMany(turn => turn["decided"]?.AsArray() ?? []).Select(redirect => (int)redirect!["n"]!));
+                            Assert.All(turns, turn => Assert.True(turn["settled"] is null && turn["asks"] is null));
+                            Assert.DoesNotContain("redirects", File.ReadAllText(layout.FlowFile), StringComparison.Ordinal);
+                            var owed = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Redirects!;
+                            Assert.Equal(size, owed.Count);
+                            Assert.All(owed, redirect => Assert.Equal(["make", "after"], redirect.Steps));
+                            return true;
+                        });
+                    };
+                },
+
+                // Up to nine of them, so every name is of one length: what is counted of a text is its characters.
+                3,
+                operations: true);
+        }
+        finally
+        {
+            opened.Reverse();
+            opened.ForEach(one => one.Dispose());
+        }
+    }
 
     /// <summary>
     /// Redirects whose question each was asked again, the process ended before the state named the new one, are read back
@@ -480,7 +543,7 @@ public sealed class FlowWriteOrderTests
             {
                 var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
                 await AskingAsync(coordinator);
-                asked = harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!;
+                asked = harness.OrchestrationStore.ReadFlow(layout)!.Redirects!;
 
                 foreach (var question in coordinator.OpenQuestions.ToList())
                 {

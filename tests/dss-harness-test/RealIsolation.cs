@@ -68,7 +68,8 @@ internal static class RealIsolation
     /// <param name="platform">This machine's isolation, proved.</param>
     /// <param name="files">What the isolation is told of the machine's files, where a test stands a machine's in; the real ones where left out.</param>
     /// <param name="windowsProfile">The profile the Windows machine names as its user's, where a test stands a WSL distribution's files in.</param>
-    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null)
+    /// <param name="configHome">What XDG_CONFIG_HOME names to the isolation; nothing where left out.</param>
+    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null, string? configHome = null)
     {
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("a1");
@@ -86,9 +87,9 @@ internal static class RealIsolation
             new WorkflowStep { Name = "think", Type = "reason" },
             new AgentWorkspace(worktree, kit.Layout.WorkDirectory("a1"), kit.Main, [], worktree, kit.Layout.Directory),
             webSearchGiven: false,
-            HiddenGround.Of([new HiddenPlace(claude, Directory: true)], UserCredentials.Of(config, home.Path, new HostPlatform().Current, _ => null, new SystemKept(null))));
+            HiddenGround.Of([new HiddenPlace(claude, Directory: true)], UserCredentials.Of(config, home.Path, new HostPlatform().Current, name => name == UserCredentials.ConfigHomeVariable ? configHome : null, new SystemKept(null))));
         var told = files?.Invoke(kit.Harness.FileSystem) ?? kit.Harness.FileSystem;
-        var isolation = Isolation(platform, kit.Harness.GitClient, told, home.Path, windowsProfile);
+        var isolation = Isolation(platform, kit.Harness.GitClient, told, home.Path, windowsProfile, configHome);
 
         if (windowsProfile is not null)
         {
@@ -114,16 +115,22 @@ internal static class RealIsolation
     /// <summary>
     /// The isolation a test runs over <paramref name="platform"/>'s mechanism with <paramref name="home"/> as the user's
     /// home: its hidden places read by their one reader with this process's environment and no slot, which these tests
-    /// write none of.
+    /// write none of - but no variable of it that names a place credentials are kept in, which is another home's: a runner of
+    /// GitHub's names one in XDG_CONFIG_HOME.
     /// </summary>
-    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null)
+    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null, string? configHome = null)
     {
         var homed = new HomedPlatform(home);
 
         // As the tool's own: the file system that shows what is held, over the machine's.
         files = new IsolatedFiles(files);
 
-        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)));
+        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, Variable, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)));
+
+        string? Variable(string name)
+            => name == UserCredentials.ConfigHomeVariable ? configHome
+                : UserCredentials.Declared.Any(place => place.Spelled.StartsWith($"${name}", StringComparison.Ordinal) && place.Spelled[(name.Length + 1)..] is "" or ['/', ..]) ? null
+                : Environment.GetEnvironmentVariable(name);
     }
 
     /// <summary>
@@ -189,7 +196,7 @@ internal static class RealIsolation
     /// <summary>
     /// Every kind of hidden place asked for from inside by its own spelling - read, listed and written - and found empty or
     /// refused, and left as it was outside: each credential slot, git's mirror and its locks, this user's credentials, a file
-    /// of theirs that came to be only once the work had begun, two more behind links made since, at the place and on its way,
+    /// of theirs that came to be only once the work had begun, gh's login where XDG_CONFIG_HOME names it and in the home alike, two more behind links made since, at the place and on its way,
     /// beside one that leads round, and, where <paramref name="drive"/> stands the Windows machine's
     /// drive in, one of that machine's user's. By the tool's own execution of the work and a Claude Code launch's process.
     /// Red where each place's rule was asked of the work's own view, which has none of them, so every one was open.
@@ -209,7 +216,7 @@ internal static class RealIsolation
             await File.WriteAllTextAsync(theirs, "secret", Token);
         }
 
-        var launch = await StepLaunchAsync(temp, home, platform, drive is null ? null : files => new AgentIsolationTests.WindowsDrive(files, drive.Path), drive is null ? null : @"C:\Users\u");
+        var launch = await StepLaunchAsync(temp, home, platform, drive is null ? null : files => new AgentIsolationTests.WindowsDrive(files, drive.Path), drive is null ? null : @"C:\Users\u", home.Combine("moved"));
         var later = home.Combine(".kube", "config");
         Directory.CreateDirectory(Path.GetDirectoryName(later)!);
         await File.WriteAllTextAsync(later, "secret", Token);
@@ -242,6 +249,7 @@ internal static class RealIsolation
             Path.Combine(azure, "token"),
             home.Combine(".config", "gh", "hosts.yml"),
             Path.Combine(dots, "gh", "hosts.yml"),
+            home.Combine("moved", "gh", "hosts.yml"),
             .. theirs is null ? [] : new[] { theirs },
         ];
 

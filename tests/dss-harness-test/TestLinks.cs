@@ -1,11 +1,14 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
@@ -494,6 +497,15 @@ internal static class TestLinks
     /// alone. While a reader holds the pipe open, the thread's opens each pass at once: a reader that keeps it is counted
     /// over and over until it lets it go, never held.
     /// </summary>
+    /// <remarks>
+    /// Who opened it is asked before the write end is closed, so a reader that reads is still there to be named: a machine may
+    /// run a program that opens each file it meets - an indexer, a scanner - and that is no git's open. One is passed over
+    /// only where every process that holds the pipe is named and none is this process's, started below it or a git or a tool
+    /// of this suite's by its name; where none is named - gone since, another account's, or this process itself, whose write
+    /// end is always there - it is counted. One passed over is waited on until it lets the pipe go, which the write end's
+    /// close has it do, so its last moment is not met again with nobody left to name. <see cref="Release"/> tells each in the
+    /// test's output.
+    /// </remarks>
     [UnsupportedOSPlatform("windows")]
     public sealed class Witness
     {
@@ -502,6 +514,10 @@ internal static class TestLinks
         private int _opened;
         private int _releasing;
         private string? _failed;
+        private readonly List<string> _told = [];
+
+        /// <summary>Who opened the pipe, a line for each open let through; whole once <see cref="Release"/> has returned.</summary>
+        public IReadOnlyList<string> Told => _told;
 
         /// <summary>Starts the witness of the pipe at <paramref name="path"/>.</summary>
         /// <param name="path">The pipe.</param>
@@ -522,14 +538,14 @@ internal static class TestLinks
         /// Opens the pipe to read without waiting, which lets the thread's open through, and waits on the thread's end alone;
         /// the read end closed after.
         /// </summary>
-        /// <returns>How many times a reader opened the pipe before the release.</returns>
+        /// <returns>How many times a reader opened the pipe before the release, those named as no process of the suite's left out.</returns>
         /// <exception cref="IOException">The pipe could not be opened, by the release or by the thread.</exception>
         public int Release()
         {
             Volatile.Write(ref _releasing, 1);
 
             // O_RDONLY, with O_NONBLOCK as each system numbers it.
-            var reader = Open(_path, OperatingSystem.IsMacOS() ? 0x4 : 0x800, 0);
+            var reader = Open(_path, (OperatingSystem.IsMacOS() ? 0x4 : 0x800) | CloseOnExec, 0);
 
             if (reader < 0)
             {
@@ -545,6 +561,11 @@ internal static class TestLinks
                 _ = Close(reader);
             }
 
+            foreach (var opener in _told.GroupBy(line => line, StringComparer.Ordinal))
+            {
+                TestContext.Current.TestOutputHelper?.WriteLine($"the pipe '{Spelt}' was opened by {opener.Key}, {opener.Count().ToString(CultureInfo.InvariantCulture)} time(s)");
+            }
+
             return Volatile.Read(ref _failed) is { } failed ? throw new IOException(failed) : Volatile.Read(ref _opened);
         }
 
@@ -554,7 +575,7 @@ internal static class TestLinks
             while (Volatile.Read(ref _releasing) == 0)
             {
                 // O_WRONLY.
-                var writer = Open(_path, 0x1, 0);
+                var writer = Open(_path, 0x1 | CloseOnExec, 0);
 
                 if (writer < 0)
                 {
@@ -568,12 +589,120 @@ internal static class TestLinks
                     return;
                 }
 
-                if (Volatile.Read(ref _releasing) == 0)
+                int[] passedOver = [];
+
+                if (Volatile.Read(ref _releasing) == 0 && Counted(out passedOver))
                 {
                     Interlocked.Increment(ref _opened);
                 }
 
                 _ = Close(writer);
+
+                while (passedOver.Length > 0 && Volatile.Read(ref _releasing) == 0 && Holding().Intersect(passedOver).Any())
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+
+        /// <summary>O_CLOEXEC, as each system numbers it: no git started meanwhile is handed an end of the pipe.</summary>
+        private static int CloseOnExec => OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000;
+
+        /// <summary>The pipe's path, its bytes read as UTF-8.</summary>
+        private string Spelt => Encoding.UTF8.GetString(_path.AsSpan(..^1));
+
+        /// <summary>The processes that hold the pipe open, this one left out, whose write end is there.</summary>
+        private int[] Holding() => [.. (OperatingSystem.IsMacOS() ? HoldingOnMac() : HoldingOnLinux()).Where(id => id != Environment.ProcessId).Distinct()];
+
+        /// <summary>Whether the open just let through is counted, who made it told (<see cref="Told"/>); where it is not, by whom.</summary>
+        private bool Counted(out int[] passedOver)
+        {
+            passedOver = [];
+
+            try
+            {
+                var others = Holding();
+
+                if (others.Length == 0)
+                {
+                    _told.Add("this process, or one no longer there or not this account's");
+                    return true;
+                }
+
+                var platform = new HostPlatform();
+                var table = ProcessTableFactory.Create(platform, new ProcessRunner(platform, FilePermissionsFactory.Create())).ReadAsync().GetAwaiter().GetResult().Processes
+                    .GroupBy(process => process.Id).ToDictionary(group => group.Key, group => group.First());
+                var ours = others.Where(id => IsOurs(id, table)).ToHashSet();
+
+                _told.AddRange(others.Select(id => $"process {id.ToString(CultureInfo.InvariantCulture)} ({table.GetValueOrDefault(id)?.Name ?? "gone"}, {(ours.Contains(id) ? "of this suite" : "none of this suite's")})"));
+                passedOver = ours.Count > 0 ? [] : others;
+                return ours.Count > 0;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Who it was is not known, and an open is never passed over for that.
+                _told.Add($"a process that could not be asked for: {ex.Message}");
+                return true;
+            }
+        }
+
+        /// <summary>Whether <paramref name="id"/> is a process this one started, at any depth, or a git or a tool of the suite's by its name; one gone from the table is taken for one.</summary>
+        private static bool IsOurs(int id, Dictionary<int, SampledProcess> table)
+        {
+            if (!table.TryGetValue(id, out var process)
+                || new[] { "git", "dotnet", "dssharness", "dss-harness" }.Any(name => Path.GetFileName(process.Name).StartsWith(name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            var met = new HashSet<int>();
+
+            for (int? at = id; at is { } step && met.Add(step); at = table.GetValueOrDefault(step)?.ParentId)
+            {
+                if (step == Environment.ProcessId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>The processes libproc finds holding the pipe open, this account's alone.</summary>
+        private int[] HoldingOnMac()
+        {
+            // PROC_ALL_PIDS; asked with no buffer first, for how many bytes the answer may take.
+            var room = ProcListPidsPath(1, 0, _path, 0, null, 0);
+            var ids = new int[Math.Max(0, room) / sizeof(int)];
+            var written = ids.Length == 0 ? room : ProcListPidsPath(1, 0, _path, 0, ids, ids.Length * sizeof(int));
+
+            return written < 0
+                ? throw new IOException($"libproc would not say who holds the pipe: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}")
+                : ids[..Math.Min(ids.Length, written / sizeof(int))];
+        }
+
+        /// <summary>The processes whose open files, as <c>/proc</c> lists them, hold the pipe, this account's alone.</summary>
+        private IEnumerable<int> HoldingOnLinux()
+        {
+            foreach (var process in Directory.EnumerateDirectories("/proc"))
+            {
+                if (int.TryParse(Path.GetFileName(process), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && Holds(process))
+                {
+                    yield return id;
+                }
+            }
+
+            bool Holds(string process)
+            {
+                try
+                {
+                    return Directory.EnumerateFileSystemEntries(Path.Combine(process, "fd")).Any(open => new FileInfo(open).LinkTarget == Spelt);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Gone since, or another account's.
+                    return false;
+                }
             }
         }
     }
@@ -629,6 +758,11 @@ internal static class TestLinks
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int Open(byte[] path, int flags, uint mode);
+
+    /// <summary>The processes that hold a path open, by libproc: how many bytes of ids it wrote, or, with no buffer, how many it may write.</summary>
+    [DllImport("libc", EntryPoint = "proc_listpidspath", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int ProcListPidsPath(uint type, uint typeInfo, byte[] path, uint pathFlags, int[]? ids, int size);
 
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

@@ -93,7 +93,7 @@ public static partial class CodeGraphLinker
     /// revision that made it (<see cref="GraphLookupsMade.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 19;
+    public const int Revision = 21;
 
     /// <summary>
     /// The path of the Blazor component whose code-behind stands at <paramref name="path"/> - <c>Cart.razor</c> of
@@ -952,6 +952,15 @@ public static partial class CodeGraphLinker
 
         /// <summary>Of the files' join: the places below a directory.</summary>
         JoinBelow,
+
+        /// <summary>
+        /// Which ids the types and scopes of one qualified name that every file sees have: what an import of that name reads (<c>IdsNamed</c>). Altered where one comes to stand under the name or none of it is
+        /// left there, never by one more or fewer of the files that declare it (<see cref="GivenId"/>) - a namespace's are all the files in it, and those that import it as many.
+        /// </summary>
+        QualifiedIds,
+
+        /// <summary>The closed scopes at the top of a file, by its path, which everything it declares is written in: a finding goes through those of another file too, for what a member of it that extends a type extends.</summary>
+        Tops,
     }
 
     /// <summary>What reading the files' join by <paramref name="lookup"/> is read as (<see cref="Read.JoinAt"/> and those after it): the one place the two are paired.</summary>
@@ -4842,6 +4851,7 @@ public static partial class CodeGraphLinker
             _chainContainersFound.Clear();
             _extended.Clear();
             _constructs.Clear();
+            _unshown.Clear();
             _chains = NewChains();
             _aliases = NewAliases();
             _chainSteps.Clear();
@@ -4870,6 +4880,11 @@ public static partial class CodeGraphLinker
                     }
                 }
 
+                foreach (var path in ((IEnumerable<string>?)_part?.Joined ?? []).Where(path => IsJoinedAlone(path) && _byPath.ContainsKey(path)).Order(StringComparer.Ordinal))
+                {
+                    Pass(new OutputOwner(OutputOwner.Joins, path));
+                }
+
                 return;
             }
 
@@ -4880,6 +4895,7 @@ public static partial class CodeGraphLinker
                 owners.UnionWith(OutputOwner.FilePasses.Select(pass => new OutputOwner(pass, path)));
             }
 
+            owners.UnionWith(_touchedPaths.Where(IsJoinedAlone).Select(path => new OutputOwner(OutputOwner.Joins, path)));
             owners.UnionWith(SaidMoved().Where(IsFound).Select(path => new OutputOwner(OutputOwner.Said, path)));
 
             foreach (var owner in owners)
@@ -7323,11 +7339,13 @@ public static partial class CodeGraphLinker
         /// <summary>
         /// The closed scopes at the top of <paramref name="file"/>, by key: those no scope holds and that are no type's or
         /// namespace's own, nor a member's body (<see cref="IsBody"/>) - what the file keeps to itself throughout, as a C file's
-        /// <c>static</c> names. Read from the file's own extract alone, so a finding that reads them is found again whenever the
-        /// file changes.
+        /// <c>static</c> names. Read under a key of the file's own (<see cref="Read.Tops"/>): the finding may be of another file's
+        /// reference, which asks what a member of this file extends (<see cref="Extended"/>).
         /// </summary>
         private IReadOnlyList<ScopeKey> TopsOf(CodeGraphFile file)
         {
+            Touch(Read.Tops, file.Path);
+
             if (_tops.TryGetValue(file, out var tops))
             {
                 return tops;
@@ -7338,10 +7356,21 @@ public static partial class CodeGraphLinker
                 return _tops[file] = [];
             }
 
-            var closed = TablesOf(file).Closed;
-            var own = extract.Nodes.Where(node => IsContainer(node) || IsBody(node, closed)).Select(node => node.Qualified).ToHashSet();
+            return _tops[file] = [.. TopsIn(extract, TablesOf(file).Closed).Select(scope => ClosedKey(file.Path, scope))];
+        }
 
-            return _tops[file] = [.. extract.Scopes.Where(scope => !scope.Open && scope.Parent is null && !own.Contains(scope.Name)).Select(scope => ClosedKey(file.Path, scope.Name))];
+        /// <summary>The names of the closed scopes at the top of <paramref name="extract"/>, whose closed scopes are <paramref name="closed"/> (<see cref="TopsOf"/>).</summary>
+        private static List<QualifiedName> TopsIn(FileExtract extract, HashSet<QualifiedName> closed)
+        {
+            List<QualifiedName> tops = [.. Work.Each(extract.Scopes).Where(scope => !scope.Open && scope.Parent is null).Select(scope => scope.Name)];
+
+            if (tops.Count > 0)
+            {
+                var own = Work.Each(extract.Nodes).Where(node => IsContainer(node) || IsBody(node, closed)).Select(node => node.Qualified).ToHashSet();
+                tops.RemoveAll(own.Contains);
+            }
+
+            return tops;
         }
 
         /// <summary>What the scope <paramref name="key"/> declares named <paramref name="name"/>, and - where it is a type's, and <paramref name="withBases"/> - what its bases do.</summary>
@@ -8447,7 +8476,7 @@ public static partial class CodeGraphLinker
                 {
                     if (import.Form == CodeImportForms.Scope)
                     {
-                        foreach (var id in ContainersOf(import.Target).Where(container => Sees(file, container)).Select(container => container.Id).Distinct())
+                        foreach (var id in IdsNamed(file, import.Target))
                         {
                             _making!.Edge(new CodeEdge(from, IdOf(id), CodeEdgeKinds.Imports, import.Line, CodeConfidences.Exact));
                         }
@@ -9905,6 +9934,13 @@ public static partial class CodeGraphLinker
             return _tables.Containers[qualified];
         }
 
+        /// <summary>The ids, each once, of the types and scopes of the qualified name <paramref name="qualified"/> that <paramref name="file"/> sees: what is asked of them where nothing else they hold is, under a key of its own (<see cref="Read.QualifiedIds"/>).</summary>
+        private IEnumerable<QualifiedName> IdsNamed(CodeGraphFile file, QualifiedName qualified)
+        {
+            Touch(Read.QualifiedIds, qualified);
+            return _tables.Containers[qualified].Where(container => Sees(file, container)).Select(container => container.Id).Distinct();
+        }
+
         /// <summary>The declarations with a body of the qualified name <paramref name="qualified"/> (<see cref="LinkTables.Defined"/>).</summary>
         private IReadOnlyList<Declaration> DefinedAs(QualifiedName qualified)
         {
@@ -10686,12 +10722,13 @@ public static partial class CodeGraphLinker
         /// <summary>
         /// Every key a change altered since the link this is made from: of each file not given as the very object that link
         /// was given, each key whose part it holds there is not the part it held - a name's declarations, a type's bases'
-        /// way in, an import, a scope's parent - and, for a file come or gone, its path and its name. None for a whole link,
-        /// which finds every reference.
+        /// way in, an import, a scope's parent - and, for a file come or gone, its path and its name; but the ids of a qualified
+        /// name (<see cref="Read.QualifiedIds"/>) where one is another in the whole tree alone. None for a whole link, which finds every reference.
         /// </summary>
         private HashSet<int> Changed()
         {
             var changed = new HashSet<int>();
+            var given = new Dictionary<int, GivenIds>();
 
             if (_previous is not { } previous)
             {
@@ -10718,11 +10755,35 @@ public static partial class CodeGraphLinker
 
                 foreach (var key in before.Keys.Union(after.Keys))
                 {
-                    if (!(before.TryGetValue(key, out var held) ? held : []).SequenceEqual(after.TryGetValue(key, out var holds) ? holds : []))
+                    IReadOnlyList<object> held = before.TryGetValue(key, out var had) ? had : [];
+                    IReadOnlyList<object> holds = after.TryGetValue(key, out var has) ? has : [];
+
+                    if (!GivenIds.Take(given, key, held, holds) && !held.SequenceEqual(holds))
                     {
                         changed.Add(key);
                     }
                 }
+            }
+
+            // Whether an id the changed files give a name stands under it is told by every file, as each link's tables hold them.
+            changed.UnionWith(Work.Each(given).Where(name => name.Value.Ids.ToHashSet() is { Count: > 0 } moved && !Standing(previous.Tables, name.Value.Qualified, moved).SetEquals(Standing(_tables, name.Value.Qualified, moved))).Select(name => name.Key));
+
+            // Those of the ids asked that stand under the name: looked for until each is met, and the first file of a namespace gives its.
+            static HashSet<QualifiedName> Standing(LinkTables tables, QualifiedName qualified, HashSet<QualifiedName> asked)
+            {
+                var met = new HashSet<QualifiedName>();
+
+                foreach (var container in tables.Containers[qualified])
+                {
+                    Work.Step();
+
+                    if (!container.FileOnly && asked.Contains(container.Id) && met.Add(container.Id) && met.Count == asked.Count)
+                    {
+                        break;
+                    }
+                }
+
+                return met;
             }
 
             if (_rootMoved)
@@ -10895,6 +10956,12 @@ public static partial class CodeGraphLinker
                 Add(_keys.Of(KeyOf(file, scope.Name, closed)), scope.Parent is { } parent ? KeyOf(file, parent, closed) : None);
             }
 
+            // Held of a file with a closed scope no scope holds, though each be a declaration's own, for which of them are is told by its declarations: one cut to a few of them holds others.
+            if (extract.Scopes.Any(scope => !scope.Open && scope.Parent is null))
+            {
+                Named(Read.Tops, file.Path, string.Join(PartEnd, TopsIn(extract, closed).Select(scope => scope.Whole())));
+            }
+
             if (SuffixLengths(extract) is { Length: > 0 } suffixes)
             {
                 var lengths = string.Join(',', suffixes);
@@ -11058,6 +11125,13 @@ public static partial class CodeGraphLinker
                 if (own is { } scope)
                 {
                     Name(Read.Qualified, node.Qualified);
+
+                    // One its file keeps is seen by no import of another's.
+                    if (!fileOnly && (asked is null || Asked(Read.QualifiedIds, node.Qualified.Hash)))
+                    {
+                        Add(_keys.Of((int)Read.QualifiedIds, node.Qualified), new GivenId(node.Qualified, node.Id));
+                    }
+
                     Named(Read.Trailing, Trailing(node.Qualified.Whole()), node.Qualified);
                     Scope(scope, node.MembersByReceiver ? (scopeKey, node.MembersByReceiver) : (object?)scopeKey ?? None);
                 }

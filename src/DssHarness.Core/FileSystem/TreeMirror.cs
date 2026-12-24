@@ -490,7 +490,7 @@ internal sealed partial class TreeMirror : IDisposable
                 root.MakeLink(within.Length == 0 ? System.IO.Path.Join(place, GitRoot) : System.IO.Path.Join(place, GitRoot, within.Replace('/', System.IO.Path.DirectorySeparatorChar)), GitFile.Name);
             }
 
-            own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree + "\0" + common)));
+            own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree + "\0" + common)), waits: false);
         }
         catch (Exception ex) when (finished.Count > 0 && KnownCauses.FileFailure(ex))
         {
@@ -699,7 +699,7 @@ internal sealed partial class TreeMirror : IDisposable
 
         if (!same)
         {
-            own.Write(Index, stream => stream.Write(bytes));
+            own.Write(Index, stream => stream.Write(bytes), waits: false);
             _takenHash = hash;
         }
 
@@ -1681,7 +1681,7 @@ internal sealed partial class TreeMirror : IDisposable
             using var own = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);
             using var copies = own.Below(IncludedRoot, make: true);
             var name = _copied++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            copies.Write(name, stream => stream.Write(bytes));
+            copies.Write(name, stream => stream.Write(bytes), waits: false);
             var copy = System.IO.Path.Join(owner._place, IncludedRoot, name);
             _copies.Add(new(copy, path));
             _copies.Add(new(System.IO.Path.Join(copies.FinalPath(), name), path));
@@ -2055,7 +2055,7 @@ internal sealed partial class TreeMirror : IDisposable
             if (!same)
             {
                 Gone(mirror, name);
-                mirror.Write(name, stream => stream.Write(made));
+                mirror.Write(name, stream => stream.Write(made), waits: false);
             }
 
             level.Now.Made.Add(name);

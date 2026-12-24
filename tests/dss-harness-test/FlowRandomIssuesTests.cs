@@ -182,6 +182,131 @@ public sealed class FlowRandomIssuesTests
     [InlineData(1000031)]
     [InlineData(1000047)]
     [InlineData(1000119)]
+
+    // A step of the planning was to run again under the hold of a plan update, and each waited for the other.
+    [InlineData(2500179)]
+    [InlineData(2500360)]
+
+    // One ignored in an earlier run was fixed beside the fix that an urgent join of its issue had.
+    [InlineData(2500663)]
+
+    // A plan a person asked for was raised as another step's failure ended the run, and no session made it; and a step waited still
+    // for an issue a person had planned, once another's fix took it over.
+    [InlineData(2500010)]
+    [InlineData(2000160)]
+
+    // An issue fixed for another once the work item it had stopped was over; and one whose triage took the place of another's.
+    [InlineData(2000349)]
+    [InlineData(2500409)]
+
+    // A decided issue that an urgent repeat had fixed was given a second visit of its own.
+    [InlineData(2000239)]
+    [InlineData(2000307)]
+    [InlineData(2000371)]
+    [InlineData(2500167)]
+
+    // A person was asked, or told, of an issue whose fix, or triage, had ended the run and is taken up by the next session.
+    [InlineData(2000057)]
+
+    // What was given up and is there still was told to nobody, or what is fixed was told as there still; one whose triage gave a refused answer among them.
+    [InlineData(2000490)]
+    [InlineData(2000500)]
+    [InlineData(2000510)]
+    [InlineData(2000520)]
+    [InlineData(2000119)]
+    [InlineData(2000127)]
+    [InlineData(2000149)]
+    [InlineData(2500008)]
+    [InlineData(2500015)]
+    [InlineData(2500046)]
+    [InlineData(2500091)]
+    [InlineData(2500188)]
+    [InlineData(2500225)]
+    [InlineData(2500262)]
+    [InlineData(2500277)]
+    [InlineData(2500306)]
+    [InlineData(2500309)]
+    [InlineData(2500326)]
+    [InlineData(2500480)]
+
+    // The run went on past a step an issue stopped, or left it as it ended.
+    [InlineData(2000004)]
+    [InlineData(2000018)]
+    [InlineData(2000019)]
+    [InlineData(2000027)]
+    [InlineData(2000059)]
+    [InlineData(2000101)]
+    [InlineData(2000122)]
+    [InlineData(2000335)]
+    [InlineData(2000339)]
+    [InlineData(2000344)]
+    [InlineData(2000350)]
+    [InlineData(2000355)]
+    [InlineData(2500002)]
+    [InlineData(2500041)]
+    [InlineData(2500069)]
+    [InlineData(2500089)]
+    [InlineData(2500173)]
+    [InlineData(2500205)]
+    [InlineData(2500219)]
+    [InlineData(2500244)]
+
+    // The fix a stopped step waits for did not have the seat that was free first, or more agents held one than the run has.
+    [InlineData(2000021)]
+    [InlineData(2000031)]
+    [InlineData(2000075)]
+    [InlineData(2000078)]
+    [InlineData(2000086)]
+    [InlineData(2000155)]
+    [InlineData(2000382)]
+    [InlineData(2000393)]
+    [InlineData(2000396)]
+    [InlineData(2000399)]
+    [InlineData(2500004)]
+    [InlineData(2500070)]
+    [InlineData(2500130)]
+    [InlineData(2500193)]
+    [InlineData(2500233)]
+    [InlineData(2500251)]
+    [InlineData(2500353)]
+    [InlineData(2500431)]
+    [InlineData(2500500)]
+    [InlineData(2500570)]
+    [InlineData(2500597)]
+    [InlineData(2500751)]
+
+    // A step of a fix whose wait closed a circle: failed where none stands, or sent back by the fix of another issue it met.
+    [InlineData(2500020)]
+    [InlineData(2500063)]
+    [InlineData(2500137)]
+    [InlineData(2500156)]
+    [InlineData(3000195)]
+
+    // A step told to go on for what a person decided was stopped again; an urgent repeat of one only listed was triaged once more;
+    // a triage the end of the run caught before it started was taken for settled; a step the run took back was taken up again.
+    [InlineData(3000011)]
+    [InlineData(3000082)]
+    [InlineData(3000270)]
+    [InlineData(3000271)]
+    [InlineData(3000272)]
+
+    // A repeat triaged again on its own counted again once what it had named was being triaged anew: its step waited for that.
+    [InlineData(3000546)]
+
+    // A workaround was built, and its solution was still to come: the search took the issue for settled.
+    [InlineData(3000635)]
+
+    // A repeat of one that was triaged again on its own was led past that triage, to what could not be proved, and settled by it.
+    [InlineData(2001958)]
+
+    // A join given a fix of its own, which waited, went with the issue it had joined once another engine took the run up.
+    [InlineData(3001881)]
+
+    // A join of a join, both owed a fix of their own, went with the other's once another engine took the run up.
+    [InlineData(2502655)]
+
+    // What depends on a step that ended done began beside a handler of its success an issue stopped: the search took it for gone past.
+    [InlineData(3002247)]
     public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>
@@ -237,11 +362,11 @@ public sealed class FlowRandomIssuesTests
     /// <summary>
     /// The same of as many seeds as the environment names, from the first it names: <c>OLDER_ISSUE_SEED</c> and
     /// <c>OLDER_ISSUE_SEEDS</c>, a thousand from 40,000 on where it names none; asked for by name alone, for a machine that looks at
-    /// more than the thousands above.
+    /// more than the thousands above. Every seed is taken up by other engines too where <c>OLDER_ISSUE_TAKEN_UP</c> is 1; and those <c>OLDER_ISSUE_ONLY</c> names, a comma between, are driven in their place.
     /// </summary>
     [Fact(Explicit = true)]
     public Task TheSeedsTheEnvironmentNames_AreEachFixedAskedOrDecidedOnce()
-        => HoldAsync(Enumerable.Range(Told("OLDER_ISSUE_SEED") ?? 40_000, Told("OLDER_ISSUE_SEEDS") ?? 1000), takenUp: seed => seed % 10 == seed / 1000 % 10);
+        => HoldAsync(Environment.GetEnvironmentVariable("OLDER_ISSUE_ONLY") is { Length: > 0 } only ? only.Split(',').Select(seed => int.Parse(seed, System.Globalization.CultureInfo.InvariantCulture)) : Enumerable.Range(Told("OLDER_ISSUE_SEED") ?? 40_000, Told("OLDER_ISSUE_SEEDS") ?? 1000), takenUp: seed => Told("OLDER_ISSUE_TAKEN_UP") == 1 || seed % 10 == seed / 1000 % 10);
 
     private static int? Told(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var told) ? told : null;
 
@@ -258,7 +383,7 @@ public sealed class FlowRandomIssuesTests
                 if (takenUp(seed))
                 {
                     var resumed = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.ResumedAtEachPause);
-                    Assert.True(string.Equals(one, resumed, StringComparison.Ordinal), $"the issues of seed {seed} end otherwise where another engine takes the run up at every pause\n\nOne engine:\n{one}\n\nAnother at every pause:\n{resumed}");
+                    Assert.True(string.Equals(one.Ended, resumed.Ended, StringComparison.Ordinal), $"the issues of seed {seed} end otherwise where another engine takes the run up at every pause\n\nOne engine:\n{one.Ended}\n\nAnother at every pause:\n{resumed.Ended}\n\nWhat was done by one engine:\n{one.Done}\n\nWhat was done by another at every pause:\n{resumed.Done}");
                     _ = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.StoppedAfterTriages);
                     _ = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.CutAmongItsWrites);
                 }

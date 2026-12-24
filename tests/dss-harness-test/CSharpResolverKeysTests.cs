@@ -3071,18 +3071,11 @@ public sealed class CSharpResolverKeysTests
         tree.Build.SdkTargetsMore = Looking(name);
         var why = $"its build for net10.0 depends on what is at a path the tool cannot watch - its evaluation looks at '$([MSBuild]::NormalizePath($({name}), 'x.props'))': it is made by a property function, whose value the build tool's answer does not give - so what comes or goes there is not watched";
 
-        try
-        {
-            System.Environment.SetEnvironmentVariable(name, temp.Combine("build"));
-            var bound = await tree.BindAsync();
+        tree.Build.Variables[name] = temp.Combine("build");
+        var bound = await tree.BindAsync();
 
-            Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], bound["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
-            Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], bound["Other/Other.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
-        }
-        finally
-        {
-            System.Environment.SetEnvironmentVariable(name, null);
-        }
+        Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], bound["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
+        Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], bound["Other/Other.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
     }
 
     /// <summary>
@@ -3101,40 +3094,32 @@ public sealed class CSharpResolverKeysTests
         var secret = name + "_TOKEN";
         tree.Build.SdkTargetsMore = Looking(name) + Looking(secret);
 
-        try
-        {
-            System.Environment.SetEnvironmentVariable(name, outside.Path);
-            System.Environment.SetEnvironmentVariable(secret, outside.Path);
-            var bound = await tree.BindAsync();
+        tree.Build.Variables[name] = outside.Path;
+        tree.Build.Variables[secret] = outside.Path;
+        var bound = await tree.BindAsync();
 
-            Assert.DoesNotContain(bound["App/App.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
-            Assert.DoesNotContain(bound["Other/Other.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
+        Assert.DoesNotContain(bound["App/App.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
+        Assert.DoesNotContain(bound["Other/Other.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
 
-            tree.Put("App/notes.txt", "one\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Put("App/notes.txt", "one\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.DoesNotContain(tree.Build.Started, Preprocesses);
+        Assert.DoesNotContain(tree.Build.Started, Preprocesses);
 
-            System.Environment.SetEnvironmentVariable(secret, outside.Combine("moved"));
-            tree.Put("App/notes.txt", "two\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Build.Variables[secret] = outside.Combine("moved");
+        tree.Put("App/notes.txt", "two\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.DoesNotContain(tree.Build.Started, Preprocesses);
+        Assert.DoesNotContain(tree.Build.Started, Preprocesses);
 
-            System.Environment.SetEnvironmentVariable(name, outside.Combine("moved"));
-            tree.Put("App/notes.txt", "three\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Build.Variables[name] = outside.Combine("moved");
+        tree.Put("App/notes.txt", "three\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-        }
-        finally
-        {
-            System.Environment.SetEnvironmentVariable(name, null);
-            System.Environment.SetEnvironmentVariable(secret, null);
-        }
+        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3163,48 +3148,40 @@ public sealed class CSharpResolverKeysTests
         File.WriteAllText(Path.Combine(toolsets, "old.json"), "{}\n");
         string[] projects = [temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")];
 
-        try
-        {
-            System.Environment.SetEnvironmentVariable(chooser, "off");
-            System.Environment.SetEnvironmentVariable(gate, "off");
-            await tree.BindAsync();
+        tree.Build.Variables[chooser] = "off";
+        tree.Build.Variables[gate] = "off";
+        await tree.BindAsync();
 
-            Assert.NotEqual("old.json", Path.GetFileName(Assert.Single(Directory.GetFiles(toolsets))));
+        Assert.NotEqual("old.json", Path.GetFileName(Assert.Single(Directory.GetFiles(toolsets))));
 
-            tree.Put("App/notes.txt", "one\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Put("App/notes.txt", "one\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.DoesNotContain(tree.Build.Started, Preprocesses);
+        Assert.DoesNotContain(tree.Build.Started, Preprocesses);
 
-            var kept = Assert.Single(Directory.GetFiles(toolsets));
-            File.Delete(kept);
-            tree.Put("App/notes.txt", "gone\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        var kept = Assert.Single(Directory.GetFiles(toolsets));
+        File.Delete(kept);
+        tree.Put("App/notes.txt", "gone\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-            Assert.Equal([kept], Directory.GetFiles(toolsets));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal([kept], Directory.GetFiles(toolsets));
 
-            System.Environment.SetEnvironmentVariable(chooser, "on");
-            tree.Put("App/notes.txt", "two\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Build.Variables[chooser] = "on";
+        tree.Put("App/notes.txt", "two\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
 
-            System.Environment.SetEnvironmentVariable(gate, "on");
-            tree.Put("App/notes.txt", "three\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Build.Variables[gate] = "on";
+        tree.Put("App/notes.txt", "three\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-        }
-        finally
-        {
-            System.Environment.SetEnvironmentVariable(chooser, null);
-            System.Environment.SetEnvironmentVariable(gate, null);
-        }
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3226,25 +3203,18 @@ public sealed class CSharpResolverKeysTests
             : $"<Project>\n  <Target Name=\"Ship\">\n    <CreateItem Include=\"../Data/shipped.json\">\n      <Output TaskParameter=\"Include\" ItemName=\"$({named})\" />\n    </CreateItem>\n  </Target>\n</Project>\n");
         tree.Put("Data/shipped.json", "{}\n");
 
-        try
-        {
-            System.Environment.SetEnvironmentVariable(named, "Shipped");
-            await tree.BindAsync();
-            var asked = tree.Build.Started.Count;
+        tree.Build.Variables[named] = "Shipped";
+        await tree.BindAsync();
+        var asked = tree.Build.Started.Count;
 
-            await tree.BindAsync();
+        await tree.BindAsync();
 
-            Assert.Empty(Asked(tree, asked));
+        Assert.Empty(Asked(tree, asked));
 
-            System.Environment.SetEnvironmentVariable(named, "Kept");
-            await tree.BindAsync();
+        tree.Build.Variables[named] = "Kept";
+        await tree.BindAsync();
 
-            Assert.Equal([temp.Combine("App", "App.csproj")], Asked(tree, asked));
-        }
-        finally
-        {
-            System.Environment.SetEnvironmentVariable(named, null);
-        }
+        Assert.Equal([temp.Combine("App", "App.csproj")], Asked(tree, asked));
     }
 
     /// <summary>
@@ -3267,28 +3237,21 @@ public sealed class CSharpResolverKeysTests
             """;
         string[] projects = [temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")];
 
-        try
-        {
-            System.Environment.SetEnvironmentVariable(named, "off");
-            await tree.BindAsync();
+        tree.Build.Variables[named] = "off";
+        await tree.BindAsync();
 
-            tree.Put("App/notes.txt", "one\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Put("App/notes.txt", "one\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.DoesNotContain(tree.Build.Started, Preprocesses);
+        Assert.DoesNotContain(tree.Build.Started, Preprocesses);
 
-            System.Environment.SetEnvironmentVariable(named, "on");
-            tree.Put("App/notes.txt", "two\n");
-            tree.Build.Started.Clear();
-            await tree.BindAsync();
+        tree.Build.Variables[named] = "on";
+        tree.Put("App/notes.txt", "two\n");
+        tree.Build.Started.Clear();
+        await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-        }
-        finally
-        {
-            System.Environment.SetEnvironmentVariable(named, null);
-        }
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -7569,6 +7532,38 @@ public sealed class CSharpResolverKeysTests
         Assert.Contains("contracts/Order.cs", bound.Keys);
         Assert.Equal(["csharp:/App/App.Use.Go()"], Targets(bound["contracts/Order.cs"].Extract, "csharp:/App/App.Order.Go()", "Go"));
         Assert.All(bound, file => Assert.Same(file.Value.Extract, whole[file.Key].Extract));
+    }
+
+    /// <summary>
+    /// A C# file a project compiles from beside its folder, which its build names through the folder above, given another name leaves the key of the project what it was, as one below its folder does: which files a
+    /// build compiles is each file's own to say. So its own file, and that of a project that references it, are bound to nothing anew. Its generators, which may read a path, run again all the same: what
+    /// they write is the key's.
+    /// </summary>
+    [Fact]
+    public async Task ACFileCompiledFromBesideTheProject_GivenAnotherName_LeavesTheProjectsKeyWhatItWas()
+    {
+        using var temp = new TempDirectory();
+        const string Order = "namespace Lib;\npublic static class Order { public static int Go() => 1; }\n";
+        using var tree = new Tree(temp, [Project("Lib", Lib, shared: ["contracts/*.cs"], packages: ["Shop.Generators"]), Project("App", App, references: ["Lib"])]);
+        tree.Build.Generator("Shop.Generators", ("Made.g.cs", "namespace Lib;\npublic static class Made { }\n"));
+        tree.Edit("contracts/Order.cs", Order);
+
+        // As the build tool writes a glob's files: by the glob's own way to them.
+        tree.Build.Amends(temp.Combine("Lib", "Lib.csproj"), arguments => arguments.SelectMany(argument => argument != "../contracts/*.cs" ? [argument]
+            : Directory.EnumerateFiles(temp.Combine("contracts")).Select(file => Path.Combine(temp.Combine("Lib"), "..", "contracts", Path.GetFileName(file)))));
+        await tree.BindAsync();
+        var before = Keys();
+
+        tree.Remove("contracts/Order.cs");
+        tree.Edit("contracts/Placed.cs", Order);
+        var asked = tree.Build.Started.Count;
+        var bound = await tree.BindAsync();
+
+        Assert.Equal(["csharp:/Lib/Lib.Order", "csharp:/Lib/Lib.Order.Go()"], bound["contracts/Placed.cs"].Extract.Nodes.Select(node => node.Id.Whole()).Where(id => id.StartsWith("csharp:/Lib/Lib.Order", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+        Assert.Equal(before, Keys());
+        Assert.Equal([temp.Combine("Lib")], tree.Build.Started.Skip(asked).Where(request => request.Arguments[0] == "exec").Select(request => request.WorkingDirectory));
+
+        string Keys() => string.Join('\n', tree.Index().Projects.OrderBy(entry => entry.Project, StringComparer.Ordinal).Select(entry => $"{entry.Project} {entry.Bind.Key}"));
     }
 
     /// <summary>

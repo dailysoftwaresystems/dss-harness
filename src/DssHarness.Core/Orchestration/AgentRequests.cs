@@ -21,6 +21,13 @@ public sealed record AgentCreateRequest(string StartDirectory, string Orchestrat
     /// tree there, finds it brought already and brings it nowhere again; null where it is made for none the engine names.
     /// </summary>
     public AgentReadiedFor? ReadiedFor { get; init; }
+
+    /// <summary>
+    /// Whether the engine of a run asks it, which decides itself how many of its agents are at work at once - by the run's
+    /// <c>maxOpenAgents</c>, and a use's own - and keeps the worktree of one that is paused, which that does not count: so the
+    /// orchestrator's limit of open agents, which holds whoever makes an agent by hand, holds none it makes.
+    /// </summary>
+    public bool ByRun { get; init; }
 }
 
 /// <summary>

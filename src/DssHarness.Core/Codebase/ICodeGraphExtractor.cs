@@ -217,6 +217,13 @@ public interface ICodeGraphExtractor
     /// </summary>
     bool ImportsRun => false;
 
+    /// <summary>
+    /// Whether the types its code writes are gone as it runs, as TypeScript's are: a <c>references</c> edge from a file of it to a
+    /// type, and an <c>implements</c> one, run nothing of the type and choose no test, so where its code keeps one its reader
+    /// says a <c>uses</c> of it too.
+    /// </summary>
+    bool ErasesTypes => false;
+
     /// <summary>Whether a file of it is documentation: what a person reads, with no code of its own.</summary>
     bool Documents => false;
 

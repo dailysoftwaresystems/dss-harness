@@ -52,6 +52,14 @@ internal sealed record TwoChangePolicy(string? ArmRegistry, IReadOnlySet<string>
             context);
     }
 
+    /// <summary>
+    /// This policy with each path named to be merged under the one name its file is weighed under, where two of them differ in
+    /// case alone and are one file: either is taken.
+    /// </summary>
+    /// <param name="weighedAs">The name each such path is weighed under.</param>
+    public TwoChangePolicy Under(IReadOnlyDictionary<string, string> weighedAs)
+        => this with { Merge = Merge.Select(path => weighedAs.GetValueOrDefault(path, path)).ToHashSet(StringComparer.Ordinal) };
+
     /// <summary>How <paramref name="path"/> is resolved where both trees changed it.</summary>
     /// <param name="path">The path, as git names it.</param>
     public TwoChangeRule RuleFor(string path)

@@ -91,6 +91,7 @@ internal sealed class CSharpSurface
     private readonly HashSet<string> _usings = new(StringComparer.Ordinal);
     private readonly HashSet<string> _builders = new(StringComparer.Ordinal);
     private readonly SyntaxTree _tree;
+    private readonly CSharpMeaning? _meaning;
     private readonly HashSet<string> _texts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _tried = new(StringComparer.Ordinal);
     private readonly HashSet<string> _triedAlone = new(StringComparer.Ordinal);
@@ -100,11 +101,13 @@ internal sealed class CSharpSurface
 
     /// <summary>Reads what <paramref name="root"/> shows.</summary>
     /// <param name="root">The file as the compiler's parser read it for one build.</param>
-    public CSharpSurface(CompilationUnitSyntax root)
+    /// <param name="meaning">What its names mean to that build's compiler, by which each declaration is shown with that: so its rows are those a graph holds. Null where the names it writes are asked for alone.</param>
+    public CSharpSurface(CompilationUnitSyntax root, CSharpMeaning? meaning = null)
     {
         ArgumentNullException.ThrowIfNull(root);
 
         _tree = root.SyntaxTree;
+        _meaning = meaning;
         Whole(root);
 
         // Each namespace and type with what it is declared in, by a stack of its own: code nests as deep as it is written.
@@ -120,25 +123,30 @@ internal sealed class CSharpSurface
             switch (at.Node)
             {
                 case BaseNamespaceDeclarationSyntax space:
-                    Usings(space.Usings);
-
                     foreach (var name in space.Name.DescendantTokens().Where(token => token.IsKind(SyntaxKind.IdentifierToken)))
                     {
                         _declared.Add(new Declared(ExtractSurfaceKinds.Space, within, name.ValueText, space.SpanStart, Shown.Nothing));
                         within = Under(within, name.ValueText);
                     }
 
+                    Usings(space.Usings);
                     Push(space.Members, within);
                     break;
 
                 case ExtensionBlockDeclarationSyntax block:
                     // What the block says of its receiver is each of its members': each is named in it, so moves as it does, and as what it is written with does.
-                    var receiver = new Shown();
-                    receiver.Attributes(block.AttributeLists);
-                    receiver.Types(block.TypeParameterList);
-                    receiver.Parameters(block.ParameterList);
-                    receiver.Types(block.ConstraintClauses);
-                    Push(block.Members, Under(within, $"{Extension}{receiver.Digest})"), receiver);
+                    // It is named by its words alone, and what those mean is each member's to show.
+                    var (named, receiver) = (new Shown(), Says());
+
+                    foreach (var one in new[] { named, receiver })
+                    {
+                        one.Attributes(block.AttributeLists);
+                        one.Types(block.TypeParameterList);
+                        one.Parameters(block.ParameterList);
+                        one.Types(block.ConstraintClauses);
+                    }
+
+                    Push(block.Members, Under(within, $"{Extension}{named.Digest})"), receiver);
                     break;
 
                 case TypeDeclarationSyntax type:
@@ -151,7 +159,7 @@ internal sealed class CSharpSurface
                     break;
 
                 case DelegateDeclarationSyntax made:
-                    var says = new Shown();
+                    var says = Says();
                     says.Attributes(made.AttributeLists);
                     says.Tokens(made.Modifiers);
                     says.Token(made.DelegateKeyword);
@@ -316,7 +324,7 @@ internal sealed class CSharpSurface
             return;
         }
 
-        var says = new Shown();
+        var says = Says();
 
         foreach (var each in given)
         {
@@ -354,12 +362,13 @@ internal sealed class CSharpSurface
     private void Type(TypeDeclarationSyntax type, string within)
     {
         var name = NameOf(type.Identifier, type.TypeParameterList);
-        var says = new Shown();
+        var says = Says();
         says.Tokens(type.Modifiers.Where(modifier => !modifier.IsKind(SyntaxKind.PartialKeyword)));
         says.Token(type.Keyword);
         says.Token((type as RecordDeclarationSyntax)?.ClassOrStructKeyword ?? default);
         says.Types(type.TypeParameterList);
         _declared.Add(new Declared(ExtractSurfaceKinds.Type, within, name, type.SpanStart, says));
+        Makes(type, type.TypeParameterList, within, name);
 
         if (type.AttributeLists.Count > 0 || type.BaseList is not null || type.ConstraintClauses.Count > 0)
         {
@@ -372,7 +381,7 @@ internal sealed class CSharpSurface
                 }
             }
 
-            var head = new Shown();
+            var head = Says();
             head.Attributes(type.AttributeLists);
 
             foreach (var on in type.BaseList?.Types ?? [])
@@ -386,7 +395,7 @@ internal sealed class CSharpSurface
 
         if (type is { BaseList: not null } and (ClassDeclarationSyntax or RecordDeclarationSyntax))
         {
-            _declared.Add(new Declared(ExtractSurfaceKinds.Code, within, name, type.SpanStart, Shown.Of(FileContentHash.OfText(_tree.GetText().ToString(type.Span)))));
+            _declared.Add(new Declared(ExtractSurfaceKinds.Code, within, name, type.SpanStart, Coded(type)));
         }
 
         if (type is StructDeclarationSyntax or RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword })
@@ -402,7 +411,7 @@ internal sealed class CSharpSurface
             return;
         }
 
-        var made = new Shown();
+        var made = Says();
         made.Parameters(given);
         _declared.Add(new Declared(ExtractSurfaceKinds.Member, place, Constructor, type.SpanStart, made));
 
@@ -413,7 +422,7 @@ internal sealed class CSharpSurface
 
             foreach (var parameter in given.Parameters)
             {
-                var one = new Shown();
+                var one = Says();
                 one.Parameter(parameter);
                 _declared.Add(new Declared(ExtractSurfaceKinds.Member, place, parameter.Identifier.ValueText, parameter.SpanStart, one));
             }
@@ -434,7 +443,7 @@ internal sealed class CSharpSurface
                 continue;
             }
 
-            says ??= new Shown();
+            says ??= Says();
 
             foreach (var name in member switch
             {
@@ -453,10 +462,36 @@ internal sealed class CSharpSurface
         }
     }
 
-    /// <summary>What each value of the structure <paramref name="type"/> holds, as this part of it says: the type of each - a parameter's where it is a record's, whose property it is, or where the code writes its name, which keeps it.</summary>
-    private static Shown Stored(TypeDeclarationSyntax type)
+    private Shown Says() => new(_meaning);
+
+    /// <summary>Which of <paramref name="parameters"/>, the type parameters of <paramref name="declaration"/>, are made, where any is or it answers another: named with it, so each of several of one name is one.</summary>
+    private void Makes(MemberDeclarationSyntax declaration, TypeParameterListSyntax? parameters, string within, string name)
     {
-        var says = new Shown();
+        if ((parameters is not null || declaration is TypeDeclarationSyntax) && _meaning?.Makes(declaration) is { } made)
+        {
+            _declared.Add(new Declared(ExtractSurfaceKinds.Makes, within, $"{name} {made}", declaration.SpanStart, Shown.Of(FileContentHash.OfText(made))));
+        }
+    }
+
+    /// <summary>All the code of the class <paramref name="type"/>: with what its names mean where it is an attribute's, which alone is read by another file's binding.</summary>
+    private Shown Coded(TypeDeclarationSyntax type)
+    {
+        var code = FileContentHash.OfText(_tree.GetText().ToString(type.Span));
+
+        if (_meaning?.IsAttribute(type) != true)
+        {
+            return Shown.Of(code);
+        }
+
+        var meant = new StringBuilder(code);
+        _meaning.Say(type, meant);
+        return Shown.Of(FileContentHash.OfText(meant.ToString()));
+    }
+
+    /// <summary>What each value of the structure <paramref name="type"/> holds, as this part of it says: the type of each - a parameter's where it is a record's, whose property it is, or where the code writes its name, which keeps it.</summary>
+    private Shown Stored(TypeDeclarationSyntax type)
+    {
+        var says = Says();
 
         foreach (var member in type.Members)
         {
@@ -494,7 +529,7 @@ internal sealed class CSharpSurface
 
     private void Enum(EnumDeclarationSyntax values, string within)
     {
-        var says = new Shown();
+        var says = Says();
         says.Attributes(values.AttributeLists);
         says.Tokens(values.Modifiers);
         says.Token(values.EnumKeyword);
@@ -502,7 +537,7 @@ internal sealed class CSharpSurface
         _declared.Add(new Declared(ExtractSurfaceKinds.Type, within, values.Identifier.ValueText, values.SpanStart, says));
 
         // A member that says no value counts from those before it: each moves as any of them does.
-        var all = new Shown();
+        var all = Says();
         var place = Under(within, values.Identifier.ValueText);
 
         foreach (var member in values.Members)
@@ -520,8 +555,8 @@ internal sealed class CSharpSurface
 
     private void Member(MemberDeclarationSyntax member, string place, Shown? of)
     {
-        var says = new Shown();
-        says.Names(of);
+        var says = Says();
+        says.In(of);
         says.Attributes(member.AttributeLists);
         says.Tokens(member.Modifiers.Where(modifier => !modifier.IsKind(SyntaxKind.AsyncKeyword)));
 
@@ -535,6 +570,7 @@ internal sealed class CSharpSurface
                 says.Types(method.ConstraintClauses);
                 says.Mark(method.Body is not null || method.ExpressionBody is not null ? "code" : "none");
                 Add(method.Identifier.ValueText);
+                Makes(method, method.TypeParameterList, place, method.Identifier.ValueText);
                 break;
 
             case ConstructorDeclarationSyntax constructor:
@@ -834,11 +870,12 @@ internal sealed class CSharpSurface
     }
 
     /// <summary>
-    /// What a declaration shows: its digest, and the names it writes there - of types (<see cref="TypeNames"/>), and of what a
+    /// What a declaration shows: its digest - of its words and of what those mean -, and the names it writes there - of types (<see cref="TypeNames"/>), and of what a
     /// value it writes is made of (<see cref="ValueNames"/>), a constant or an attribute's argument - by which it moves as what
     /// it names does.
     /// </summary>
-    internal sealed class Shown
+    /// <param name="meaning">What the names mean, which the digest holds with the words; null where the words alone are said.</param>
+    internal sealed class Shown(CSharpMeaning? meaning = null)
     {
         private readonly StringBuilder _said = new();
         private readonly HashSet<string> _types = new(StringComparer.Ordinal);
@@ -863,18 +900,22 @@ internal sealed class CSharpSurface
         /// <summary>The same again, to say more of.</summary>
         public Shown Copy()
         {
-            var copy = new Shown();
+            var copy = new Shown(meaning);
             copy._said.Append(_said);
             copy._types.UnionWith(_types);
             copy._values.UnionWith(_values);
             return copy;
         }
 
-        /// <summary>Is written with each name <paramref name="other"/> is, and says nothing of it.</summary>
-        public void Names(Shown? other)
+        /// <summary>Is in what <paramref name="other"/> shows: written with each name it is, and otherwise where it is.</summary>
+        public void In(Shown? other)
         {
-            _types.UnionWith(other?._types ?? []);
-            _values.UnionWith(other?._values ?? []);
+            if (other is not null)
+            {
+                _types.UnionWith(other._types);
+                _values.UnionWith(other._values);
+                Mark(other.Digest);
+            }
         }
 
         /// <summary>Says <paramref name="word"/>, none of the code's.</summary>
@@ -996,6 +1037,8 @@ internal sealed class CSharpSurface
                         names.Add(token.ValueText);
                     }
                 }
+
+                meaning?.Say(node, _said);
             }
 
             _said.Append('\u0001');

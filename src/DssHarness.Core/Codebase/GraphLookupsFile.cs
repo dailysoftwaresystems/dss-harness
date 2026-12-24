@@ -973,6 +973,9 @@ internal static class GraphLookupTables
     /// <summary>The files that read one (<see cref="ILinkKept.Reading"/>).</summary>
     public const string Reads = "reads";
 
+    /// <summary>The files whose part of the files' join reads one (<see cref="ILinkKept.Joining"/>).</summary>
+    public const string Joins = "joins";
+
     /// <summary>The parts of reads that read one (<see cref="ILinkKept.ReadThrough"/>).</summary>
     public const string Through = "through";
 
@@ -980,20 +983,20 @@ internal static class GraphLookupTables
     public const string Given = "given";
 
     /// <summary>Whether <paramref name="table"/> is of what a change of the tree is linked from, which no answer reads.</summary>
-    public static bool IsKept(string table) => table is Holds or Reads or Through or Given;
+    public static bool IsKept(string table) => table is Holds or Reads or Joins or Through or Given;
 
     /// <summary>Every table, in the order they are written in.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
         Handles, Nodes, Kinds, Names, Paths, Path, Qualified, Simple, Loose, Words, Weights, Declarations, Holding, Literals, Said,
         Named, Naming, EdgesOfFile, EdgesOfNode, Reaching, Outside, OutsideNaming, OutsideAsked, Marks, Marking, Untold, Answers, Unsaid, Saying,
-        Holds, Reads, Through, Given,
+        Holds, Reads, Joins, Through, Given,
     ];
 
     /// <summary>How the entries of <paramref name="table"/> in the files that lie one over another make the one that is read.</summary>
     public static GraphLayered LayeredAs(string table) => table switch
     {
-        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or Reaching or OutsideNaming or OutsideAsked or Marking or Saying or Holds or Reads or Through => GraphLayered.Numbers,
+        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or Reaching or OutsideNaming or OutsideAsked or Marking or Saying or Holds or Reads or Joins or Through => GraphLayered.Numbers,
         Weights => GraphLayered.Count,
         _ => GraphLayered.Newest,
     };

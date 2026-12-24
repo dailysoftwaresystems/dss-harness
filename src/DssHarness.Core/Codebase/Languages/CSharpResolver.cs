@@ -1576,14 +1576,19 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var compiled = compiling.Compile(owners).Where(build => owners.Contains(build.Project)).ToList();
             var shown = new Dictionary<string, List<CSharpSurface>>(StringComparer.Ordinal);
             var moved = binding.Moved.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+            var attributes = new CSharpAttributeClasses();
 
-            foreach (var tree in compiled.SelectMany(build => build.Compilation?.SyntaxTrees ?? []))
+            // What a file that moved shows is read with what it means to the compiler, as its last bind read it: each other's names alone are asked for.
+            foreach (var compilation in compiled.Select(build => build.Compilation).OfType<CSharpCompilation>())
             {
-                Work.Step();
-
-                if (PathOf(tree) is { } path && moved.Contains(path))
+                foreach (var tree in compilation.SyntaxTrees)
                 {
-                    (shown.TryGetValue(path, out var held) ? held : shown[path] = []).Add(SurfaceOf(tree));
+                    Work.Step();
+
+                    if (PathOf(tree) is { } path && moved.Contains(path))
+                    {
+                        (shown.TryGetValue(path, out var held) ? held : shown[path] = []).Add(surfaces[tree] = new CSharpSurface(((CSharpSyntaxTree)tree).GetCompilationUnitRoot(cancellationToken), new CSharpMeaning(compilation.GetSemanticModel(tree), attributes)));
+                    }
                 }
             }
 
@@ -1604,7 +1609,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var meeting = shows.Contains(null) ? files
                 : every.Where(build => build.Compilation is { } one && (shows.Contains(one) || one.References.OfType<CompilationReference>().Any(given => shows.Contains(given.Compilation))))
                     .SelectMany(build => build.Compilation!.SyntaxTrees).Select(PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            asked = reach.Files(every, seen, files, meeting, known);
+            asked = reach.Files(every, seen, files, meeting, known, cancellationToken);
         }
 
         binding.Files.UnionWith(asked is null ? files : asked.Where(files.Contains));
@@ -4946,10 +4951,10 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         char Linked(string file) => CSharpBinder.PathOf(root, repository, file, paths) is not null ? '1' : state.Listing.Holds(file) ? '2' : '0';
 
         // A build's command line but the files of the repository's it compiles: which those are, and what each holds, is each
-        // file's own to say (Reach), never its whole project's.
+        // file's own to say (Reach), never its whole project's. One written through a folder above is told by where it leads.
         IEnumerable<string> Options(CSharpBuild build, CSharpCommandLineArguments line, string directory)
         {
-            var sources = line.SourceFiles.Select(source => source.Path).Where(source => Linked(source) == '1').ToHashSet(paths);
+            var sources = line.SourceFiles.Select(source => source.Path).Where(source => Linked(source) == '1').Select(Path.GetFullPath).ToHashSet(paths);
             return build.Arguments.Where(argument => argument.Length == 0 || !sources.Contains(Path.GetFullPath(argument.Trim('"'), directory)));
         }
 

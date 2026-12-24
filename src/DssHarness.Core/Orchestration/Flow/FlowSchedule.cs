@@ -455,6 +455,15 @@ public sealed partial class FlowCoordinator
                 ToDraw(at, step);
             }
 
+            if (scope.GroupInstance is { TakenOutByAnUpdate: true })
+            {
+                // What a stop had left of the item is no session's to draw any more, so its work is over.
+                foreach (var name in Core.Work.Each(at.AtWork.ToList()))
+                {
+                    Work(at, name);
+                }
+            }
+
             OwnLook(scope);
             GroupsOf(scope);
             Drawing(at);
@@ -543,7 +552,7 @@ public sealed partial class FlowCoordinator
 
             foreach (var (scope, _) in Core.Work.Each(redirect.Set))
             {
-                GroupsOf(scope);
+                GroupsOverIn(scope);
             }
         }
 
@@ -728,14 +737,22 @@ public sealed partial class FlowCoordinator
 
             if (at.AtWork.Count == 0)
             {
-                // A loop is looked at once the work of every item or iteration of it is over, never as each is: its look
-                // asks each of them, so one a look for each would cost the items times over.
-                foreach (var group in GroupsIn(scope))
+                GroupsOverIn(scope);
+            }
+        }
+
+        /// <summary>
+        /// Has each open group <paramref name="scope"/> is of looked at, for something that may have held it open no longer does: a loop
+        /// once the work of every item or iteration of it is over, never as each is, for its look asks each of them, so one a
+        /// look for each would cost the items times over.
+        /// </summary>
+        private void GroupsOverIn(Scope scope)
+        {
+            foreach (var group in GroupsIn(scope))
+            {
+                if (!ReferenceEquals(group, scope.LoopOf) || _itemsAtWork.GetValueOrDefault(group) == 0)
                 {
-                    if (!ReferenceEquals(group, scope.LoopOf) || _itemsAtWork.GetValueOrDefault(group) == 0)
-                    {
-                        ToEnd(group);
-                    }
+                    ToEnd(group);
                 }
             }
         }
@@ -913,6 +930,7 @@ public sealed partial class FlowCoordinator
         /// <param name="WorksIn">The agent it works in; null for none stored.</param>
         /// <param name="Triages">Whether it holds the issue it triages: given as it is raised, after the run has taken it (<c>FlowCoordinator.IsTriage</c>).</param>
         /// <param name="LeftBy">The handler whose redirect left it; null where none did: a done check a redirect left stands in its visit no more.</param>
+        /// <param name="Stopped">Whether an issue stops it still, so its work is not over though it ended done (<see cref="FlowInstance.StoppedByAnIssue"/>).</param>
         /// <param name="Source">
         /// What raised it - for a visit of the recovery, the triage or the failed step whose fix it is; null for one nothing
         /// raised: given as it is raised, after the run has taken it, and read by what the issues being fixed hold
@@ -934,6 +952,7 @@ public sealed partial class FlowCoordinator
             string? WorksIn,
             bool Triages,
             string? LeftBy,
+            bool Stopped,
             FlowInstance? Source)
         {
             /// <summary><paramref name="instance"/> as it stands now.</summary>
@@ -955,6 +974,7 @@ public sealed partial class FlowCoordinator
                     instance.WorksIn,
                     instance.Issue is not null,
                     instance.LeftBy,
+                    instance.StoppedByAnIssue,
                     instance.RaisedBy);
         }
 
@@ -1071,8 +1091,8 @@ public sealed partial class FlowCoordinator
         /// <summary>Every one, in the order decided.</summary>
         private readonly LinkedList<PendingRedirect> _all = new();
 
-        /// <summary>Those that keep each scope from being drawn, by its id, in the order decided.</summary>
-        private readonly Dictionary<string, LinkedList<PendingRedirect>> _freezing = new(StringComparer.Ordinal);
+        /// <summary>Those that keep each member of a scope from being drawn, by the scope's id and the member's name - or every member, by no name - in the order decided.</summary>
+        private readonly Dictionary<(string Scope, string? Name), LinkedList<PendingRedirect>> _freezing = [];
         private readonly Dictionary<Scope, int> _resetting = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>Those each instance decided, in the order it did.</summary>
@@ -1090,8 +1110,21 @@ public sealed partial class FlowCoordinator
         /// <summary>Where each owed one stands: in turn, or passed over; and in each list of them, so taking one out looks for it in none.</summary>
         private readonly Dictionary<PendingRedirect, (LinkedListNode<(long Decided, PendingRedirect Redirect)> Turn, IReadOnlyList<LinkedListNode<PendingRedirect>> Listed)> _placed = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>How many were ever decided: the number the next is decided by.</summary>
+        /// <summary>The number the last was decided by, going on from the greatest a session before left owed.</summary>
         private long _decided;
+
+        /// <summary>
+        /// Every one, in the order decided, as the run's records say it: put as it is decided and as what it asks turns, so a
+        /// record of them costs what turned (<see cref="RecordEntries{T}.Since"/>).
+        /// </summary>
+        public RecordEntries<FlowRedirectRecord> Records { get; private set; } = RecordEntries<FlowRedirectRecord>.None();
+
+        /// <summary>Says in its record what <paramref name="redirect"/> asks now.</summary>
+        private void Say(PendingRedirect redirect)
+        {
+            redirect.Record = redirect.Record! with { Question = redirect.Asking };
+            Records = Records.Put(redirect.Record);
+        }
 
         /// <summary>
         /// Those in turn to be made, in the order they were decided - each a step (<see cref="Core.Work.Step"/>) as it is reached,
@@ -1152,15 +1185,17 @@ public sealed partial class FlowCoordinator
             }
         }
 
-        /// <summary>The first of them that keeps <paramref name="name"/> in <paramref name="scope"/> from being drawn; null where none does.</summary>
+        /// <summary>The first of them that keeps <paramref name="name"/> in <paramref name="scope"/> from being drawn; null where none does: one look, however many others are owed.</summary>
         /// <param name="scope">A scope of the run.</param>
         /// <param name="name">A member's name.</param>
         public PendingRedirect? Freezing(Scope scope, string name)
         {
             Core.Work.Step();
-            return _freezing.TryGetValue(scope.Id, out var redirects)
-                ? Core.Work.Each(redirects).FirstOrDefault(redirect => redirect.Frozen[scope.Id] is not { } held || held.Contains(name))
-                : null;
+            var named = _freezing.GetValueOrDefault((scope.Id, name))?.First;
+            var whole = _freezing.GetValueOrDefault((scope.Id, null))?.First;
+            return named is null || (whole is not null && Decided(whole.Value) < Decided(named.Value)) ? whole?.Value : named.Value;
+
+            long Decided(PendingRedirect redirect) => _placed[redirect].Turn.Value.Decided;
         }
 
         /// <summary>Those <paramref name="handler"/> decided, in the order it did: one look, however many others are owed.</summary>
@@ -1186,6 +1221,26 @@ public sealed partial class FlowCoordinator
         {
             redirect.Asking = question;
             _asking[question] = redirect;
+            Say(redirect);
+        }
+
+        /// <summary>The steps those that a visit of the recovery decided are to send back (<see cref="PendingRedirect.SentBack"/>), each with how many are.</summary>
+        private readonly Dictionary<FlowInstance, int> _sendingBack = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Whether one of them is to send <paramref name="step"/> back, for what stopped it was put right.</summary>
+        /// <param name="step">A visit of a step.</param>
+        public bool SendsBack(FlowInstance step) => _sendingBack.ContainsKey(step);
+
+        /// <summary>How many of them are to reset each member of each scope.</summary>
+        private readonly Dictionary<(Scope Scope, string Name), int> _resettingMember = [];
+
+        /// <summary>Whether one of them is to reset the member of <paramref name="scope"/> declared as <paramref name="name"/>.</summary>
+        /// <param name="scope">A scope of the run.</param>
+        /// <param name="name">The name of a step it declares.</param>
+        public bool Resets(Scope scope, string name)
+        {
+            Core.Work.Step();
+            return _resettingMember.ContainsKey((scope, name));
         }
 
         /// <summary>Whether one of them is to reset a step of <paramref name="scope"/>.</summary>
@@ -1215,7 +1270,15 @@ public sealed partial class FlowCoordinator
             }
 
             List<LinkedListNode<PendingRedirect>> listed = [_all.AddLast(item), decided.AddLast(item)];
-            _placed.Add(item, (_inTurn.AddLast((++_decided, item)), listed));
+            _decided = item.Record?.N ?? _decided + 1;
+            _placed.Add(item, (_inTurn.AddLast((_decided, item)), listed));
+            item.Record = (item.Record ?? run.RecordOf(item)) with { N = _decided };
+            Say(item);
+
+            if (item.SentBack is { } sentBack)
+            {
+                _sendingBack[sentBack] = _sendingBack.GetValueOrDefault(sentBack) + 1;
+            }
 
             if (item.Asking is { } asks)
             {
@@ -1224,12 +1287,15 @@ public sealed partial class FlowCoordinator
 
             foreach (var (scope, names) in item.Frozen)
             {
-                if (!_freezing.TryGetValue(scope, out var redirects))
+                foreach (var name in names ?? (IEnumerable<string?>)[null])
                 {
-                    _freezing[scope] = redirects = [];
-                }
+                    if (!_freezing.TryGetValue((scope, name), out var redirects))
+                    {
+                        _freezing[(scope, name)] = redirects = [];
+                    }
 
-                listed.Add(redirects.AddLast(item));
+                    listed.Add(redirects.AddLast(item));
+                }
 
                 // A step held for a later cause there may be held by this redirect now: one of the names it keeps from
                 // starting, or any step of a scope it keeps whole - never every step of a scope it keeps a few names of, so
@@ -1244,9 +1310,15 @@ public sealed partial class FlowCoordinator
                 }
             }
 
-            foreach (var (scope, _) in item.Set)
+            foreach (var (scope, declaration) in item.Set)
             {
                 _resetting[scope] = _resetting.GetValueOrDefault(scope) + 1;
+                _resettingMember[(scope, declaration.Name)] = _resettingMember.GetValueOrDefault((scope, declaration.Name)) + 1;
+
+                if (scope.Parent is null && run._tree.SiblingOf(declaration.Name, null) is { } reset)
+                {
+                    run.MayComeAgain(reset);
+                }
             }
 
             Tell(item);
@@ -1266,6 +1338,7 @@ public sealed partial class FlowCoordinator
             }
 
             redirect.Asking = null;
+            Say(redirect);
             Tell(redirect);
         }
 
@@ -1297,6 +1370,7 @@ public sealed partial class FlowCoordinator
                 return false;
             }
 
+            Records = Records.Without(FlowRedirectRecord.IdOf(gone.Record!.N!.Value));
             placed.Turn.List!.Remove(placed.Turn);
 
             foreach (var node in placed.Listed)
@@ -1314,9 +1388,30 @@ public sealed partial class FlowCoordinator
                 _ = _asking.Remove(asked);
             }
 
-            foreach (var (scope, _) in gone.Set)
+            foreach (var (scope, declaration) in gone.Set)
             {
                 _resetting[scope]--;
+
+                if (--_resettingMember[(scope, declaration.Name)] == 0)
+                {
+                    _ = _resettingMember.Remove((scope, declaration.Name));
+
+                    if (scope.Parent is null && run._tree.SiblingOf(declaration.Name, null) is { } reset)
+                    {
+                        run.KeepsNoMore(reset);
+                    }
+                }
+            }
+
+            if (gone.SentBack is { } sentBack && --_sendingBack[sentBack] == 0)
+            {
+                _ = _sendingBack.Remove(sentBack);
+
+                if (IsRaisedHandler(sentBack))
+                {
+                    // What depends on the handler waited for this (Means).
+                    run._schedule.Turned(sentBack.DeclaredScope!, sentBack.HeldAs);
+                }
             }
 
             run._schedule.NoLongerOwed(gone);

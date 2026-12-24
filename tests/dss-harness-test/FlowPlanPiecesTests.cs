@@ -145,7 +145,7 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>A runner that answers each step as its test scripted it, holds one open where the test asks, and tells the test each start.</summary>
-    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _slow = new(StringComparer.Ordinal);
@@ -154,6 +154,9 @@ public sealed class FlowPlanPiecesTests
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         private readonly Dictionary<string, FlowStepRun> _asked = new(StringComparer.Ordinal);
 
@@ -565,6 +568,82 @@ public sealed class FlowPlanPiecesTests
             var steps = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.ToDictionary(step => step.Instance, StringComparer.Ordinal);
             Assert.Equal(nameof(FlowInstanceState.Skipped), steps["rounds.items[1]"].State);
             Assert.Equal("withdrawn by update u1 before it began", steps["rounds.items[1]"].SkippedBecause);
+        }
+    }
+
+    /// <summary>
+    /// A waiting instance withdrawn as a failure ends the run is over, though that failure left its steps NotRun first: the session
+    /// that takes the run up draws nothing in it, its group ends, and so does the run. Red where those steps are waited for: no
+    /// session ever does them, and each ends failed over a group that never ends.
+    /// </summary>
+    [Fact]
+    public async Task AWaitingInstanceWithdrawnAsAFailureEndsTheRun_IsOver_AndItsGroupEndsInTheNextSession()
+    {
+        using var temp = new TempDirectory();
+        const string Built = "          - name: build\n            type: reason\n";
+        Assert.Contains(Built, Flow, StringComparison.Ordinal);
+        var parsed = Parse(Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal));
+
+        // No then: the plan stands as the planning step ends, in the session the failure is ending.
+        // Two agents open at a time, so the third item waits; both builds and the planning step at work together.
+        var definition = parsed with { Amend = parsed.Amend! with { Then = null }, MaxReasoningAgents = 3, MaxOpenAgents = 2 };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var builds = 0;
+        var runner = Planning(null).On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"), Item("three"))));
+        var built = new StepStarts.Gate<FlowStepResult>(runner.Starts, inline: true);
+        var held = new StepStarts.Gate<FlowStepResult>(runner.Starts, inline: true);
+        var planned = new StepStarts.Gate<FlowStepResult>(runner.Starts, inline: true);
+        _ = runner
+            .OnAsync("build", (run, token) => Interlocked.Increment(ref builds) > 2 ? Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success))
+                : run.Spelling == "rounds.items[0].build" ? built.Hand(token) : held.Hand(token))
+            .OnAsync("planupdate", (_, token) => planned.Hand(token));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            _ = await counting.EndedAsync(coordinator, 0);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var refused), refused);
+            counting.WorkIs(8);
+            var session = coordinator.RunAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[0].build").WaitAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[1].build").WaitAsync(counting.Token);
+            Assert.Equal(FlowHandedOver.Taken, (await coordinator.Weighed(coordinator.OfferAmendmentAsync("leave the third item out")).WaitAsync(counting.Token)).How);
+            await runner.StartedAsync("planning.planupdate").WaitAsync(counting.Token);
+
+            // The failure leaves the waiting item's steps NotRun, and the update withdraws it after.
+            built.SetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the one item did not build"));
+            await coordinator.SettledAsync(counting);
+            held.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            planned.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(new JsonArray(Piece("removed", Item("three"), "the third item is withdrawn")), Item("one"), Item("two"))));
+            var end = await counting.Ended(session);
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+            Assert.Equal(
+                (FlowInstanceState.Skipped, FlowNotRunCause.RunEnded),
+                (coordinator.Instances["rounds.items[2]"].State, coordinator.Instances["rounds.items[2].make"].NotRunCause));
+        }
+
+        var (_, _, again) = Records("r1", temp.Path, definition);
+
+        using (again)
+        {
+            var resumed = CoordinatorOf(definition, runner, again, harness, layout, ResumeOf(harness, layout, definition));
+            var end = await resumed.EndsAsync(Token);
+
+            while (end.Status == FlowRunStatus.Paused)
+            {
+                foreach (var question in resumed.OpenQuestions.ToList())
+                {
+                    Assert.True(resumed.TryAnswer(question.Id, "go", null, out var refused), refused);
+                }
+
+                end = await resumed.EndsAsync(Token);
+            }
+
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            Assert.Equal(
+                (FlowInstanceState.Done, FlowInstanceState.Skipped, FlowInstanceState.NotRun),
+                (resumed.Instances["rounds.items"].State, resumed.Instances["rounds.items[2]"].State, resumed.Instances["rounds.items[2].make"].State));
         }
     }
 
@@ -1846,6 +1925,77 @@ public sealed class FlowPlanPiecesTests
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
             var end = await coordinator.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+    }
+
+    /// <summary>
+    /// A visit of the recovery in a work item, open while an issue stops a step in it, waits for that issue no more once a plan update
+    /// brings the item to rest: the visit is over with it, the item is visited anew beside that issue's fix, which is made to its end,
+    /// and the stopped step is run again by nothing. Red where the item waits for the fix to come to rest, or where the fix's end
+    /// goes on with the visit in the item that is over.
+    /// </summary>
+    [Fact]
+    public async Task AVisitAnIssueHoldsOpenInAWorkItemBroughtToRest_IsOverWithTheItem_AndTheFixBesideItIsMadeStill()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(WithARecoveryThatMeetsAnIssue());
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = ChangingOne();
+        var mended = new StepStarts.Gate(runner.Starts);
+        _ = runner
+            .On("lint", run => run.Spelling == "rounds.items[0].lint"
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the lint met a hole")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("diagnose", run => run.Spelling == "rounds.items[0].recover.diagnose"
+                ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [new FlowPreExistingReport("a hole the diagnosis met", "what it is", "src/Parser.cs", "read the file and saw it", true)])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("triage", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["course"] = "fix",
+                ["title"] = run.Issue!.Title,
+                ["description"] = "what it is",
+                ["why"] = "it is in the work's way",
+                ["where"] = new JsonArray("src/Parser.cs"),
+            }))
+            .OnAsync("mend", async (run, token) =>
+            {
+                await mended.Hand(token);
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            // The item's lint fails and a visit of the recovery inside the item takes it; its diagnosis meets an issue that stops
+            // it, whose fix is made beside that visit, which stands open.
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("recover.mend");
+            await coordinator.SettledAsync(Token);
+            Assert.Equal((FlowInstanceState.Running, true), (coordinator.Instances["rounds.items[0].recover"].State, coordinator.Instances["rounds.items[0].recover.diagnose"].StoppedByAnIssue));
+
+            // The amendment brings the item to rest and it is visited anew, the fix at work still.
+            Assert.Equal(FlowHandedOver.Taken, (await coordinator.Weighed(coordinator.OfferAmendmentAsync("the one item is different"))).How);
+            _ = await UntilAsync(harness, layout, flow => flow.Steps.Any(step => step.Instance == "rounds.items[1].lint" && step.State == nameof(FlowInstanceState.Done)));
+            await coordinator.SettledAsync(Token);
+            Assert.Equal(FlowInstanceState.Running, coordinator.Instances["recover.mend"].State);
+            Assert.Equal((FlowInstanceState.Stopped, "u1"), (coordinator.Instances["rounds.items[0].recover"].State, coordinator.Instances["rounds.items[0].recover"].EndedFor));
+            Assert.Null(coordinator.Instances["rounds.items[0].recover.diagnose"].WaitsForIssues);
+
+            mended.TrySetResult();
+            _ = await coordinator.Ends(session);
+
+            // The fix is done, and nothing goes on with the visit that is over.
+            Assert.Equal((FlowInstanceState.Done, "triage"), (coordinator.Instances["recover"].State, coordinator.Instances["recover"].RaisedBy!.Spelling));
+            Assert.Equal("rounds.items[1].probe", coordinator.OpenQuestions.Single().AskedBy(coordinator));
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            var end = await coordinator.EndsAsync(Token);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            Assert.Equal(["rounds.items[0].recover.diagnose"], runner.Started.Where(started => started.StartsWith("rounds.items[0].recover", StringComparison.Ordinal)));
+            Assert.Null(coordinator.Instances["rounds.items[0].recover.diagnose"].LeftBy);
         }
     }
 
@@ -7239,19 +7389,21 @@ public sealed class FlowPlanPiecesTests
 
     /// <summary>
     /// The steps of <see cref="PlaceSteps"/> with <paramref name="rebuild"/> said of the rebuild, and <c>remake</c>, raised
-    /// where a changed item's carrier first ends done, which sends the run back to the item's make: a redirect of the
+    /// where a changed item's carrier - or <c>quick</c>, a step beside it, where <paramref name="quick"/> says so - first ends done, which sends the run back to the item's make: a redirect of the
     /// item's own scope, which resets the carrier - with a <c>slow</c> step that waits on the place where
     /// <paramref name="slow"/> says so, which a test holds to hold that redirect back.
     /// </summary>
     /// <param name="rebuild">What the rebuild says beyond its declaration, a line of its own each.</param>
-    /// <param name="slow">Whether a <c>slow</c> step waits on the place.</param>
-    private static string SentBackToTheMake(string rebuild, bool slow)
+    /// <param name="slow">Whether a <c>slow</c> step runs beside the place, once the agent is made.</param>
+    /// <param name="quick">Whether a <c>quick</c> step beside the place raises it, for a carrier an issue stops raises nothing till that is settled.</param>
+    private static string SentBackToTheMake(string rebuild, bool slow, bool quick = false)
     {
         const string Rebuilt = "            prompt: rebuild.md\n            outputs: out.json\n";
         Assert.Contains(Rebuilt, PlaceSteps, StringComparison.Ordinal);
         return PlaceSteps.Replace(Rebuilt, Rebuilt + rebuild, StringComparison.Ordinal)
-            + (slow ? "          - name: slow\n            type: orient\n            dependsOn: [build]\n" : string.Empty)
-            + "          - name: remake\n            type: orient\n            on: {step: build, outcome: success}\n"
+            + (slow ? "          - name: slow\n            type: orient\n            dependsOn: [make]\n" : string.Empty)
+            + (quick ? "          - name: quick\n            type: orient\n            dependsOn: [make]\n" : string.Empty)
+            + $"          - name: remake\n            type: orient\n            on: {{step: {(quick ? "quick" : "build")}, outcome: success}}\n"
             + "            when: piece.kind == 'changed' && source.n == 1\n            then: make\n";
     }
 
@@ -7276,7 +7428,7 @@ public sealed class FlowPlanPiecesTests
         using var temp = new TempDirectory();
         const string Named = "name: flow\ninputs:\n";
         Assert.Contains(Named, Flow, StringComparison.Ordinal);
-        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onPreExisting: triage\n", slow: true))
+        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onPreExisting: triage\n", slow: true, quick: true))
             .Replace(Named, "name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\ninputs:\n", StringComparison.Ordinal)
             + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
         var (harness, layout, records) = Records("r1", temp.Path, definition);
@@ -7292,6 +7444,7 @@ public sealed class FlowPlanPiecesTests
                 ? FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["n"] = run.Visit }, preExisting: [new FlowPreExistingReport("a hole in the parser", "what it is", "src/Parser.cs", "read the file and saw it", true)])
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["n"] = run.Visit }))
             .On("triage", run => Fixing(run.Issue!.Title))
+            .On("quick", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["n"] = run.Visit }))
             .OnAsync("slow", (run, _) =>
             {
                 if (run.Spelling != "rounds.items[2].slow")
@@ -7322,15 +7475,15 @@ public sealed class FlowPlanPiecesTests
             // The pause asks the runner for nothing: nothing runs before it is answered.
             _ = await counting.EndedAsync(coordinator, 0);
 
-            // Each item is made and built, and its slow step runs; the first ends, and the second waits at its probe.
-            _ = await GoAsync(coordinator, counting, "ask", 9);
+            // Each item is made and built, and its slow and its quick step run; the first ends, and the second waits at its probe.
+            _ = await GoAsync(coordinator, counting, "ask", 11);
             _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
 
             // The update, its check and the make of the visit again, and the rebuild that carries it, which reports the
-            // issue; then the slow step after it, remake, the issue's triage and the recovery's mend; then, once remake's
-            // redirect is made, the rebuild again and the slow step after it.
+            // issue, the slow step and the quick one beside it; then remake, the issue's triage and the recovery's mend; then, once
+            // remake's redirect is made, the rebuild again and the two beside it.
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("do the one item differently", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            counting.WorkIs(10);
+            counting.WorkIs(12);
             var session = coordinator.RunAsync(counting.Token);
 
             // remake ends while the slow step is held: its redirect back to the make is decided, and waits for the slow step.
@@ -7374,11 +7527,11 @@ public sealed class FlowPlanPiecesTests
 
                 if (crash == "this build's records")
                 {
-                    _ = await counting.EndedAsync(resumed, "rounds.items[2].build+2", "rounds.items[2].slow+2");
+                    _ = await counting.EndedAsync(resumed, "rounds.items[2].build+2", "rounds.items[2].slow+2", "rounds.items[2].quick+2");
                 }
                 else
                 {
-                    _ = await counting.EndedAsync(resumed, 2);
+                    _ = await counting.EndedAsync(resumed, 3);
                 }
             }
         }

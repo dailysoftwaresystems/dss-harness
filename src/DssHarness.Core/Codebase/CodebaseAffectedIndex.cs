@@ -366,6 +366,19 @@ internal sealed class CodebaseAffectedIndex
     public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) FilesUnder(string language, string folder)
         => _byLanguage.GetOrAdd(language, of => new Folders(Work.Each(_queries.Files).Where(file => file.Value.Language == of).Select(file => file.Key))).In(folder);
 
+    /// <summary>
+    /// Whether the node <paramref name="id"/> names, or the file, is of a language whose types are gone as it runs
+    /// (<see cref="ICodeGraphExtractor.ErasesTypes"/>), in every file that declares it.
+    /// </summary>
+    /// <param name="id">A node's id, or a file's.</param>
+    public bool ErasesTypes(string id)
+    {
+        var paths = CodeGraphIds.PathOf(id) is { } file ? [file] : _queries.PartsOf(id).Select(part => part.Path).ToList();
+        return paths.Count > 0 && paths.All(path => _erases.GetOrAdd(path, of => ReadersOf(of) is { Count: > 0 } readers && readers.All(reader => reader.ErasesTypes)));
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _erases = new(StringComparer.Ordinal);
+
     /// <summary>The implementation that read the file at <paramref name="path"/>; of one the view does not hold, or holds unread, each that may read its name.</summary>
     private IReadOnlyList<ICodeGraphExtractor> ReadersOf(string path)
         => _queries.Files.GetValueOrDefault(path)?.Language is { } language
@@ -759,8 +772,8 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>
     /// Whether the code of the node <paramref name="from"/> names, which names the type <paramref name="type"/>, names it only as
     /// the type a declaration is of, as its compiler binds it (<see cref="ExtractReference.MakesNone"/>) - a parameter's, a
-    /// return's, a field's, a variable's, a cast's, a pattern's - and so makes no value of it by naming it: false where a place
-    /// names it otherwise - a type argument, a <c>typeof</c> - and of a file no compiler binds.
+    /// return's, a field's, a variable's, a cast's, a pattern's -, or otherwise where none is made, and so makes no value of it by naming it: false where a
+    /// place gives it where one is made - a container's type argument - and of a file no compiler binds.
     /// </summary>
     /// <param name="from">The id of the node whose code names it.</param>
     /// <param name="type">The type's id.</param>

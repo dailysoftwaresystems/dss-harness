@@ -194,7 +194,7 @@ internal sealed class ItemFollowing
         else
         {
             (_held, _place) = FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, held: null, from: default, run.Log!.Through, each: null);
-            flow = FlowFile.Of(run, _held!.Inputs, _held.Steps, []);
+            flow = FlowFile.Of(run, _held!.Inputs, _held.Steps, [], _held.Redirects);
         }
 
         Run = run;

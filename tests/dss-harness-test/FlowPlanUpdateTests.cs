@@ -188,7 +188,7 @@ public sealed class FlowPlanUpdateTests
     }
 
     /// <summary>A runner that answers each step as its test scripted it, holds one open where the test asks, and tells the test each start.</summary>
-    internal sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    internal sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, StepStarts.Gate<FlowStepResult>> _gates = new(StringComparer.Ordinal);
@@ -196,6 +196,9 @@ public sealed class FlowPlanUpdateTests
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Waits until the coordinator has asked for <paramref name="instance"/> once, failing as soon as the session it waits in ended without it (<see cref="StepStarts"/>).</summary>
         public RunWait<string> StartedAsync(string instance)
@@ -1280,7 +1283,7 @@ public sealed class FlowPlanUpdateTests
         using var temp = new TempDirectory();
         var definition = Parse(Lean);
         var (harness, layout, records) = Records("r1", temp.Path, definition);
-        var files = WritesHeld.State(harness.FileSystem, redirects => redirects.Count > 0);
+        var files = RedirectsHeld.State(harness.FileSystem, redirects => redirects.Count > 0);
         var fails = crashAt == "the redirect, never written";
 
         if (fails)
@@ -2266,6 +2269,286 @@ public sealed class FlowPlanUpdateTests
         Assert.Equal(FlowUpdateStates.Done, StateOfTheUpdate(harness, layout));
     }
 
+    /// <summary>
+    /// A step of the planning an older issue stopped is run again under the hold of an update, once the issue is fixed: the visit
+    /// of the recovery that sends it back stands outside the planning, and what it resets inside it, which is what the hold goes
+    /// by; and where the step works in an open agent, so is what has that agent take the main tree in first, though that stands in the
+    /// recovery. Red where the hold keeps either waiting: the updated plan waits for it, and it for that plan, for ever.
+    /// </summary>
+    /// <param name="inAnAgent">Whether the step works in an open agent, which takes the main tree in before the step runs again.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepOfThePlanningAnIssueStopped_RunsAgainUnderTheHoldOfAnUpdate_OnceTheIssueIsFixed(bool inAnAgent)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Lean
+            .Replace("steps:\n  - name: ask\n", $"recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\n{(inAnAgent ? "    - name: take-in\n      type: refresh\n      of: source\n      all: true\n" : string.Empty)}steps:\n{(inAnAgent ? "  - name: one\n    type: create-agent\n    agent: worker.md\n" : string.Empty)}  - name: ask\n{(inAnAgent ? "    dependsOn: [one]\n" : string.Empty)}", StringComparison.Ordinal)
+            .Replace("      - name: planupdate\n", $"      - name: survey\n        type: reason\n{(inAnAgent ? "        in: one\n" : string.Empty)}        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n      - name: planupdate\n", StringComparison.Ordinal)
+            + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner()
+            .On("survey", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Spelling == "planning.survey" ? [FlowPreExistingTests.Issue("a hole in the parser", blocks: true)] : null))
+            .On("triage", run => FlowPreExistingTests.Course("fix", run.Issue!.Title));
+        var mend = runner.Hold("mend");
+        var planned = runner.Hold("planupdate");
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("recover.mend");
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+            await runner.StartedAsync("planning.planupdate");
+            mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            var plan = FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}"""));
+
+            if (inAnAgent)
+            {
+                // The take-in reads the main tree, which the planning step holds till it ends.
+                planned.TrySetResult(plan);
+            }
+
+            await runner.StartedAsync("planning.survey+2");
+            planned.TrySetResult(plan);
+
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
+        }
+
+        Assert.Equal(FlowUpdateStates.Done, StateOfTheUpdate(harness, layout));
+        Assert.Equal(
+            ["planning.survey", "planning.planupdate", .. inAnAgent ? ["recover.take-in"] : Array.Empty<string>(), "planning.survey+2"],
+            runner.Started.Where(started => started.StartsWith("planning.survey", StringComparison.Ordinal) || started is "planning.planupdate" or "recover.take-in"));
+    }
+
+    /// <summary>
+    /// What a person decided of one of two issues that stopped a step of the planning is not kept while the fix of the other owes the step
+    /// its rerun under the hold of an update: it has not gone on. Red where the hold, under which it waits for none, has it kept.
+    /// </summary>
+    [Fact]
+    public async Task WhatAPersonDecided_OfAStepOfThePlanningThatIsToRunAgain_IsNotKeptUnderTheHoldOfAnUpdate()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Lean
+            .Replace("steps:\n  - name: ask\n", "recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\n    - name: take-in\n      type: refresh\n      of: source\n      all: true\nsteps:\n  - name: one\n    type: create-agent\n    agent: worker.md\n  - name: ask\n    dependsOn: [one]\n", StringComparison.Ordinal)
+            .Replace("      - name: planupdate\n", "      - name: survey\n        type: reason\n        in: one\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n      - name: planupdate\n", StringComparison.Ordinal)
+            + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner()
+            .On("survey", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Spelling == "planning.survey" ? [FlowPreExistingTests.Issue("a hole in the parser", blocks: true), FlowPreExistingTests.Issue("a slow reader", blocks: true)] : null))
+            .On("triage", run => run.Issue!.Title == "a slow reader" ? FlowPreExistingTests.Course("fix", run.Issue.Title) : FlowPreExistingTests.AsksAbout(run.Issue.Title));
+        var mend = runner.Hold("mend");
+        var planned = runner.Hold("planupdate");
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("recover.mend");
+            await UntilAsync(() => coordinator.OpenQuestions.Any(question => question.Kind == FlowQuestions.OlderIssue));
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == FlowQuestions.OlderIssue).Id, "ignore", null, out var refused), refused);
+            await coordinator.SettledAsync(Token);
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+            await runner.StartedAsync("planning.planupdate");
+            mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            await UntilItIsAsync(harness, layout, "recover.mend", FlowInstanceState.Done);
+            await coordinator.SettledAsync(Token);
+
+            // The take-in waits for the main tree, which the planning step holds, and the step runs again only after it.
+            Assert.DoesNotContain("planning.survey+2", runner.Started);
+            var ignored = coordinator.Instances["triage"].Output!;
+            Assert.Equal(("ignore", null), (ignored["course"]!.GetValue<string>(), ignored["decidedFor"]?.GetValue<string>()));
+
+            planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
+        }
+
+        Assert.Contains("planning.survey+2", runner.Started);
+    }
+
+    /// <summary>
+    /// What a person decided of an issue that stopped a step of the planning is kept as nothing of the step's issues is left to settle, and
+    /// not as the hold of an update has the step wait for none. One whose only issue they ignored under the hold went on for that, and is
+    /// not run again as the issue is fixed for another after all: red where that is kept as a step stops waiting alone, which the hold
+    /// had made it do before. One a second issue stops still waits for that fix: red where the hold's start has it kept.
+    /// </summary>
+    /// <param name="second">Whether the second issue, open till the updated plan stands, stops the step too, and the first is decided on before the hold; else it stops another step of the planning.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAPersonDecided_OfAnIssueThatStoppedAStepOfThePlanning_IsKeptByItsIssues_NotByTheHoldOfAnUpdate(bool second)
+    {
+        using var temp = new TempDirectory();
+        const string Reason = "    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n";
+        var inside = Reason.Replace("    ", "        ", StringComparison.Ordinal);
+        var definition = Parse(Lean
+            .Replace("steps:\n  - name: ask\n", $"recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\nsteps:\n  - name: late\n    dependsOn: [ask]\n{Reason}  - name: ask\n", StringComparison.Ordinal)
+            .Replace("      - name: planupdate\n", $"      - name: survey\n{inside}      - name: other\n{inside}      - name: planupdate\n", StringComparison.Ordinal)
+            + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        static FlowStepResult Stopped(params string[] by) => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [.. by.Select(title => FlowPreExistingTests.Issue(title, blocks: true))]);
+        var urgent = FlowPreExistingTests.Course("duplicate", "a line dropped");
+        urgent.Output!["duplicates"] = "triage";
+        urgent.Output["blocks"] = true;
+        urgent.Output["solution"] = "Read each line whole";
+        urgent.Output["days"] = 1;
+        var dropped = 0;
+        var runner = new FakeRunner()
+            .On("survey", run => run.Spelling != "planning.survey" ? Stopped() : second ? Stopped("a hole in the parser", "a slow reader") : Stopped("a hole in the parser"))
+            .On("other", _ => second ? Stopped() : Stopped("a slow reader"))
+            .On("triage", run => run.Issue!.Title == "a line dropped" ? dropped++ == 0 ? urgent : FlowPreExistingTests.Course("unproven", run.Issue.Title) : FlowPreExistingTests.AsksAbout(run.Issue.Title));
+        var late = runner.Hold("late");
+        var planned = runner.Hold("planupdate");
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            async Task IgnoredAsync(string title)
+            {
+                bool AsksOfIt(FlowQuestion question) => question.Kind == FlowQuestions.OlderIssue && coordinator.Instances.Values.Any(step => step.Spelling == question.AskedBy(coordinator) && step.Issue?.Title == title);
+                await UntilAsync(() => coordinator.OpenQuestions.Any(AsksOfIt));
+                Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(AsksOfIt).Id, "ignore", null, out var refused), refused);
+                await coordinator.SettledAsync(Token);
+            }
+
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("late");
+
+            if (second)
+            {
+                await IgnoredAsync("a hole in the parser");
+            }
+
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+            await runner.StartedAsync("planning.planupdate");
+
+            if (!second)
+            {
+                await IgnoredAsync("a hole in the parser");
+            }
+
+            late.TrySetResult(Stopped("a line dropped"));
+            planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")));
+
+            // The second issue keeps the planning open till the first is fixed after all, once the updated plan stands.
+            await runner.StartedAsync("recover.mend");
+            await IgnoredAsync("a slow reader");
+
+            var end = await coordinator.Ends(session);
+            Assert.True(end.Status == FlowRunStatus.Paused, OlderIssueRules.Standing(coordinator));
+            Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
+        }
+
+        // The two that the fix sends back start in either order.
+        var started = runner.Started.Where(started => started is "recover.mend" or "late+2" or "planning.survey+2").ToList();
+        Assert.Equal("recover.mend", started[0]);
+        Assert.Equal(second ? ["late+2", "planning.survey+2"] : ["late+2"], started.Skip(1).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A step of a fix that a circle failed, told to run again while a plan update holds the run, waits for the plan to stand and runs then
+    /// for what else was fixed of what stopped it, once. Red where it starts under the hold, or is taken as over while it lasts.
+    /// </summary>
+    [Fact]
+    public async Task AStepACircleFailed_ToldToRunAgainUnderTheHoldOfAnUpdate_RunsOnceThePlanStands()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Lean
+            .Replace("steps:\n  - name: ask\n", "recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: reason\n      prompt: work.md\n      outputs: work.json\n      onFailure: pause\n      onPreExisting: triage\n    - name: folded\n      type: orient\n      dependsOn: [mend]\nsteps:\n  - name: long\n    type: orient\n    dependsOn: [ask]\n  - name: think\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n  - name: ask\n", StringComparison.Ordinal)
+            + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        static FlowStepResult Stopped(params string[] by) => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [.. by.Select(title => FlowPreExistingTests.Issue(title, blocks: true))]);
+        var again = FlowPreExistingTests.Course("duplicate", "a line dropped");
+        again.Output!["duplicates"] = "triage";
+        var runner = new FakeRunner()
+            .On("think", run => run.Spelling == "think" ? Stopped("a hole in the parser") : Stopped())
+            .On("mend", run => run.Spelling == "recover.mend" ? Stopped("a line dropped", "a word split") : Stopped())
+            .On("triage", run => run.Issue!.Title == "a line dropped" ? again : FlowPreExistingTests.Course("fix", run.Issue.Title));
+        var longer = runner.Hold("long");
+        var planned = runner.Hold("planupdate");
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "pause").Id, "go", null, out _));
+
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("long");
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+            await runner.StartedAsync("planning.planupdate");
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry", null, out var refused), refused);
+            await coordinator.SettledAsync(Token);
+            Assert.DoesNotContain(runner.Started, started => started is "recover.mend+2" or "recover.folded");
+
+            planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")));
+            await runner.StartedAsync("recover.mend+2");
+            longer.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
+            Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover"].State);
+        }
+
+        Assert.Equal(["recover.mend", "planning.planupdate", "recover.mend+2", "recover.folded"], runner.Started.Where(started => started is "recover.mend" or "recover.mend+2" or "recover.folded" or "planning.planupdate"));
+    }
+
+    /// <summary>
+    /// A planning that failed holding a step an issue stopped is in progress again for an update: that step runs again once its issue is
+    /// fixed, and only then is what its success raises raised, and the planning ends. Red where the half-made work is gone on from,
+    /// or the planning stays open.
+    /// </summary>
+    [Fact]
+    public async Task AFailedPlanningAnUpdateReopens_EndsOverTheStepAnIssueStoppedInIt_OnceThatRanAgain()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Lean
+            .Replace("steps:\n  - name: ask\n", "recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\nsteps:\n  - name: ask\n", StringComparison.Ordinal)
+            .Replace("    gather: [scope]\n", "    gather: [scope]\n    onFailure: continue\n", StringComparison.Ordinal)
+            .Replace("      - name: planupdate\n", "      - name: survey\n        type: reason\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n      - name: told\n        type: orient\n        on: {step: survey, outcome: success}\n      - name: breaks\n        type: orient\n      - name: planupdate\n", StringComparison.Ordinal)
+            + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner()
+            .On("survey", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Spelling == "planning.survey" ? [FlowPreExistingTests.Issue("a hole in the parser", blocks: true)] : null))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")))
+            .On("triage", run => FlowPreExistingTests.Course("fix", run.Issue!.Title));
+        var mend = runner.Hold("mend");
+        var breaks = runner.Hold("breaks");
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            var session = coordinator.RunAsync(Token);
+            await runner.StartedAsync("recover.mend");
+            await runner.StartedAsync("planning.breaks");
+            breaks.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke"));
+            await UntilItIsAsync(harness, layout, "planning", FlowInstanceState.Failed);
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+            await UntilItIsAsync(harness, layout, "planning.planupdate", FlowInstanceState.Done);
+            mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+            var end = await coordinator.Ends(session);
+            Assert.True(end.Status == FlowRunStatus.Paused && coordinator.Instances["planning"].State == FlowInstanceState.Done, OlderIssueRules.Standing(coordinator));
+            var told = coordinator.Instances.Values.Single(step => step.Step.Name == "told" && step.State == FlowInstanceState.Done);
+            Assert.Equal("planning.survey+2", told.RaisedBy!.Spelling);
+        }
+
+        Assert.Equal(FlowUpdateStates.Done, StateOfTheUpdate(harness, layout));
+    }
+
     /// <summary>Waits, within the test's bound, until the run's records on disk say <paramref name="instance"/> stands as <paramref name="state"/>.</summary>
     private static Task UntilItIsAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, FlowInstanceState state)
         => UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow && flow.Steps.Any(step => step.Instance == instance && step.State == state.ToString()));
@@ -3033,7 +3316,7 @@ public sealed class FlowPlanUpdateTests
                 var coordinator = Begun(definition, records, harness, layout, runner);
                 Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
                 Assert.Equal((FlowFailure?)FlowFailure.TakenByGroup, coordinator.Instances[$"{path}.planning"].Failure);
-                Assert.Equal(depth, harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!.Count);
+                Assert.Equal(depth, harness.OrchestrationStore.ReadFlow(layout)!.Redirects!.Count);
 
                 counted[depth] = DssHarness.Core.Work.Counted(() =>
                     Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("in fact, build only the parser", "amend-orchestrator-request", out var problem), problem ?? "taken"));
@@ -3181,14 +3464,16 @@ public sealed class FlowPlanUpdateTests
             {
                 "name: flow", "inputs:", "  - name: request", "steps:",
                 "  - name: make", "    steps:", "      - name: worker", "        type: create-agent", "        agent: maker",
-                "  - name: side0", "    type: pause", "    question: go on?", "    options: [stay, go]",
+                "  - name: side00", "    type: pause", "    question: go on?", "    options: [stay, go]",
             };
 
-            // One side after another, so the steps a session takes are the same however its threads run.
-            for (var side = 1; side <= 3 * Size; side++)
+            // One side after another, so the steps a session takes are the same however its threads run; and one more than may fail,
+            // so each that fails has one that waits for it, their names of one width: the place of each is read by its characters.
+            for (var at = 1; at <= (3 * Size) + 1; at++)
             {
+                var (side, before) = (Side(at), Side(at - 1));
                 lines.AddRange([
-                    $"  - name: side{side}", "    type: orient", $"    dependsOn: [side{side - 1}]",
+                    $"  - name: side{side}", "    type: orient", $"    dependsOn: [side{before}]",
                     $"  - name: back{side}", "    type: orient", $"    on: {{step: side{side}, outcome: failure}}", "    then: make",
                 ]);
             }
@@ -3199,7 +3484,7 @@ public sealed class FlowPlanUpdateTests
 
             for (var side = 1; side <= owed; side++)
             {
-                _ = runner.On($"side{side}", Red);
+                _ = runner.On($"side{Side(side)}", Red);
             }
 
             using (records)
@@ -3239,6 +3524,8 @@ public sealed class FlowPlanUpdateTests
         Assert.True(uneven < Size * Size / 2, $"the session that decides the redirects grows past their number: {string.Join(", ", decided.Values)}");
         _ = LinearWork.Grows(owed => readBack[owed], Size, "the resume that reads the redirects back");
         _ = LinearWork.Grows(owed => answered[owed], Size, "the answers to the redirects' questions");
+
+        static string Side(int at) => at.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -3308,7 +3595,7 @@ public sealed class FlowPlanUpdateTests
         }
 
         Assert.Equal([("q1", "withdrawn")], Asked());
-        Assert.Equal("q2", Assert.Single(harness.OrchestrationStore.ReadFlowState(layout)!.Redirects!).Question);
+        Assert.Equal("q2", Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!).Question);
 
         var (_, _, again) = Records("r1", temp.Path, definition);
 
@@ -3358,7 +3645,7 @@ public sealed class FlowPlanUpdateTests
         var runner = Runner();
         var crashes = where.StartsWith("the process ends", StringComparison.Ordinal);
         var fails = where == "the state's write fails from there";
-        var files = WritesHeld.OnceNoneAsks(harness.FileSystem);
+        var files = RedirectsHeld.OnceNoneAsks(harness.FileSystem);
 
         if (fails)
         {

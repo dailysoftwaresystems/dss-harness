@@ -4017,6 +4017,82 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
+        /// A remedy whose builder an older issue stops is folded once, whole: that issue's own remedy is built, folded and committed
+        /// beside it, and then the first builder goes on in its agent, told what became of the issue - before anything of its half-made
+        /// work is tested, folded or committed. Red where the pipeline goes on past the stopped builder: the half is folded, and never finished.
+        /// </summary>
+        [Fact]
+        public async Task ARemedyWhoseBuilderAnOlderIssueStops_IsFoldedOnlyOnceItWentOn_AfterThatIssuesOwnRemedy()
+        {
+            const string Hole = "The frame is decided twice in the parser";
+
+            using var temp = new TempDirectory();
+            var stopped = Implement();
+            stopped["preExisting"] = new JsonArray(new JsonObject
+            {
+                ["title"] = Hole,
+                ["description"] = "what it is",
+                ["where"] = new JsonArray("src/parser/parser.cs"),
+                ["evidence"] = "read the file and saw it",
+                ["blocks"] = true,
+            });
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue(
+                        "diagnostician",
+                        Completed(Diagnosis(course: "fix", items: [Remedy("frame", "src/frame/**")])),
+                        Completed(Diagnosis(course: "fix", items: [Remedy("parser", "src/parser/**")])));
+                    agents.Queue("implementer", Completed(stopped), Completed(Implement()), Completed(Implement()));
+                    agents.Queue("pre-existing-triage", Completed(new JsonObject
+                    {
+                        ["course"] = "fix",
+                        ["title"] = Hole,
+                        ["description"] = "Two methods decide where a frame ends, and one is wrong at the last line.",
+                        ["where"] = new JsonArray("src/parser/parser.cs"),
+                        ["proof"] = new JsonObject
+                        {
+                            ["call"] = new JsonObject { ["call"] = 1, ["tool"] = "read_file", ["asked"] = "src/parser/parser.cs", ["found"] = "the file" },
+                            ["shows"] = "the frame, twice",
+                        },
+                        ["solution"] = "Decide it in one method that both call.",
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["priority"] = "",
+                        ["days"] = 1.5,
+                        ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
+                        ["blocks"] = true,
+                        ["related"] = false,
+                        ["critical"] = false,
+                        ["why"] = "the frame cannot be named while two methods decide it",
+                        ["duplicates"] = "",
+                        ["joins"] = "",
+                    }));
+                },
+                machine: steps => steps.Queue("build", MachineSteps.Red(HarnessExit.CommandFailed, "the build is red: Tool.Frame is not defined")));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(
+                [
+                    "recover+2.remedies[0].verify", "recover+2.remedies[0].fold", "recover+2.remedies[0].checkpoint",
+                    "recover.remedies[0].verify", "recover.remedies[0].fold", "recover.remedies[0].checkpoint",
+                ],
+                kit.Steps.Runs.Select(run => run.Instance).Where(ran => ran.StartsWith("recover", StringComparison.Ordinal) && ran.Split('.')[^1] is "verify" or "fold" or "checkpoint"));
+
+            // The builder that was stopped goes on, in its own agent, before the build runs again.
+            var builders = kit.Agents.Of("implementer");
+            Assert.Contains($"The issue that stopped it, '{Hole}' (src/parser/parser.cs), is fixed now: Decide it in one method that both call.", builders[2].Prompt, StringComparison.Ordinal);
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
+            Assert.Equal(
+                [nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done)],
+                flow.Where(step => step.Step == "recover.remedies.implement" && step.Instance.StartsWith("recover.", StringComparison.Ordinal)).Select(step => step.State));
+            Assert.Single(flow.Where(step => step.Step == "recover.remedies.implement" && step.Instance.StartsWith("recover.", StringComparison.Ordinal)).Select(step => step.Agent).Distinct());
+        }
+
+        /// <summary>
         /// The remedy items a person's answer leads to are checked before any is built, and what the check refuses goes
         /// back to the diagnostician within its own step: the diagnosis puts the failure to a person, the person answers
         /// continue, the diagnosis said again on their answer sets out an item the plan check refuses - it declares no

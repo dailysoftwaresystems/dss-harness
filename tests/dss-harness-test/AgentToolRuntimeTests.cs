@@ -662,6 +662,85 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
+    /// On Windows, an edit of a file another program holds waits for it and lands once it is let go; one the other program
+    /// wrote meanwhile is answered as a file changed since it was viewed, what it wrote kept. Red where the write is tried
+    /// once, or lands over what was written during the wait.
+    /// </summary>
+    /// <param name="written">Whether the other program writes the file before it lets it go.</param>
+    /// <param name="before">Whether it does so before the edit's first try, once the edit has read the file, rather than while the edit waits.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AnEditOfAFileAnotherProgramHolds_WaitsForIt_AndNeverLandsOverWhatItWrote(bool written, bool before)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a file another program holds.");
+
+        Write("a.txt", "one\ntwo\n");
+        FileStream? writer = null;
+        var runtime = Open(fileSystem: new WrittenOnceCopied(_harness.FileSystem, () =>
+        {
+            if (before)
+            {
+                writer?.Write("another's\n"u8);
+                writer?.Flush();
+            }
+        }));
+        Assert.True((await View(runtime, "a.txt")).Ok);
+        using var holder = new FileStream(Path.Combine(_worktree, "a.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        writer = holder;
+        var told = 0;
+        AgentToolCallResult answered;
+
+        using (DssHarness.Core.Waiting.Waits.TellingTo(_ =>
+        {
+            if (++told == 2)
+            {
+                if (written && !before)
+                {
+                    holder.Write("another's\n"u8);
+                }
+
+                holder.Dispose();
+            }
+        }))
+        {
+            answered = await Replace(runtime, "a.txt", "two", "2");
+        }
+
+        // Written before its first try, the edit is told so by its second, the holder there still.
+        holder.Dispose();
+        Assert.Equal(before ? 1 : 2, told);
+        Assert.Equal(!written, answered.Ok);
+        Assert.Equal(written ? AgentToolRuntime.ChangedSinceViewed : answered.Text, answered.Text);
+        Assert.Equal(written ? "another's\n" : "one\n2\n", Read("a.txt"));
+    }
+
+    /// <summary>The real file system, except that <paramref name="copied"/> is called as a held directory first puts a file in place: the edit has read what it replaces, and tries nothing yet.</summary>
+    private sealed class WrittenOnceCopied(IFileSystem inner, Action copied) : PassThroughFileSystem(inner)
+    {
+        private readonly Putting _native = new(copied);
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => HeldDirectory.Hold(_native, anchor, directory, make, asked);
+
+        private sealed class Putting(Action first) : PassThroughNative
+        {
+            private bool _put;
+
+            public override void Replace(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string temporary, Microsoft.Win32.SafeHandles.SafeFileHandle written, string name, string path)
+            {
+                if (!_put)
+                {
+                    _put = true;
+                    first();
+                }
+
+                base.Replace(parent, temporary, written, name, path);
+            }
+        }
+    }
+
+    /// <summary>
     /// An edit whose write ends before its file is in place by a place the harness cannot look into - met as the write
     /// opens the file again to copy it through - and whose file begun then cannot be removed, is no fault of a tool's told
     /// the model: the call raises, carrying the place, to end the command 13 naming it, the file begun said after it -

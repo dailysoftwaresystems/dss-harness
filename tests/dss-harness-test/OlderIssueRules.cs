@@ -39,17 +39,43 @@ internal sealed class OlderIssueRules(int seed)
     /// <summary>When each visit of a fix was first seen.</summary>
     private readonly Dictionary<string, int> _fixedAt = new(StringComparer.Ordinal);
 
+    /// <summary>For each step, the last of its attempts seen to begin.</summary>
+    private readonly Dictionary<string, long> _begun = new(StringComparer.Ordinal);
+
+    /// <summary>The most triages one report of an issue may be given: twice what the kit's reports raise.</summary>
+    private const int MostAgain = 12;
+
+    /// <summary>The handlers seen raised.</summary>
+    private readonly HashSet<string> _raised = new(StringComparer.Ordinal);
+
+    /// <summary>The groups seen to have ended done.</summary>
+    private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
+
+    /// <summary>The steps seen to have failed for a circle of fixes.</summary>
+    private readonly HashSet<string> _cut = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The steps an issue stopped that was settled with nothing built of it - listed, planned, given up - as the group they are in ended
+    /// done: a work item is folded and its agent closed then, so none runs again, though its issue is fixed for another since. One whose
+    /// group ended while its issue was open, or its rerun was owed, is none of them. And the handlers one so settled had stopped: the
+    /// ending each answers was over then.
+    /// </summary>
+    private readonly HashSet<string> _overSettled = new(StringComparer.Ordinal);
+
+    /// <summary>What first went on past a step an issue stopped; null while nothing did.</summary>
+    private string? _wentPast;
+
     /// <summary>How often the run was looked at.</summary>
     private int _now;
 
     /// <summary>What a triage answered, and the triage it named, with the title of its issue, for that one may be answering still.</summary>
     private sealed record Said(string Title, bool Stops, string Course, string? By, string? Named, bool Urgent);
 
-    /// <summary>How a triage stands: its state, and what its record says became of its issue.</summary>
-    private sealed record Stood(FlowInstanceState State, string? Course, bool Workaround)
+    /// <summary>How a triage stands: its state, what its record says became of its issue, and whether what it answered was refused - a person is asked of that, or gave it up for that -, so it said nothing of its issue.</summary>
+    private sealed record Stood(FlowInstanceState State, string? Course, bool Workaround, bool Earlier, bool Refused)
     {
         /// <summary>Whether a person's decision stands on it that has nothing fixed by its solution.</summary>
-        public bool Decided => State == FlowInstanceState.Done && (Course is "ignore" or "plan" || Workaround);
+        public bool Decided => State == FlowInstanceState.Done && (Course is "ignore" or "plan" || Workaround || Earlier);
 
         /// <summary>Whether it ended without saying what becomes of its issue, or its fix was given up.</summary>
         public bool Undecided => State is FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun or FlowInstanceState.Stopped;
@@ -67,7 +93,7 @@ internal sealed class OlderIssueRules(int seed)
 
         foreach (var triage in TriagesOf(run))
         {
-            var how = new Stood(triage.State, Text(triage, "course"), Text(triage, "course") == "fix" && Text(triage, "chosen") == "workaround");
+            var how = new Stood(triage.State, Text(triage, "course"), Text(triage, "course") == "fix" && Text(triage, "chosen") == "workaround", Text(triage, "course") == "duplicate" && Text(triage, "duplicates")?.StartsWith("r0/", StringComparison.Ordinal) == true, triage is { State: FlowInstanceState.Paused or FlowInstanceState.Skipped, Error: not null });
             var held = _stood.TryGetValue(triage.Spelling, out var kept) ? kept : _stood[triage.Spelling] = [];
 
             if (held.Count == 0 || held[^1].How != how)
@@ -75,6 +101,10 @@ internal sealed class OlderIssueRules(int seed)
                 held.Add((_now, how));
             }
         }
+
+        // Each triage raised again comes of another issue that ended without what its answer needed: more than there are issues to name is a circle.
+        var often = TriagesOf(run).GroupBy(triage => (triage.RaisedBy, triage.ReportedIn, triage.Issue!.Title)).FirstOrDefault(same => same.Count() > MostAgain);
+        Hold(often is null, $"'{often?.Key.Title}', which {often?.Key.RaisedBy?.Spelling} met once, is triaged again and again");
 
         foreach (var asked in run.OpenQuestions)
         {
@@ -152,8 +182,12 @@ internal sealed class OlderIssueRules(int seed)
     }
 
     /// <summary>What holds once the run is done.</summary>
-    public void AtTheEnd(FlowCoordinator run)
+    /// <param name="run">The run.</param>
+    /// <param name="definition">What it runs.</param>
+    public void AtTheEnd(FlowCoordinator run, WorkflowDefinition definition)
     {
+        EachHandlerWasRaised(run, definition);
+
         var triages = TriagesOf(run).ToList();
 
         foreach (var triage in triages.Where(triage => _said.ContainsKey(triage.Spelling) && triage.State is FlowInstanceState.Done or FlowInstanceState.Skipped))
@@ -184,14 +218,16 @@ internal sealed class OlderIssueRules(int seed)
             // A step whose own triage found nothing in its way, or put it off, was told to go on: what others have fixed since is not what it waits for.
             // Nor does one whose own fix a person gave up, nor one whose issue a person had decided on as its triage ended, where
             // nothing made it urgent.
-            var answeredAt = _stood[triage.Spelling].First(stood => stood.How.State != FlowInstanceState.Running && stood.How.State != FlowInstanceState.NotStarted).At;
+            // As it ended last: an attempt of it that failed before said nothing.
+            var stands = _stood[triage.Spelling];
+            var answeredAt = stands[Math.Min(stands.FindLastIndex(stood => stood.How.State is FlowInstanceState.Running or FlowInstanceState.NotStarted or FlowInstanceState.Failed or FlowInstanceState.Stopped) + 1, stands.Count - 1)].At;
             var before = OneIssue(said.Title, answeredAt);
-            var toldToGoOn = !said.Urgent && here.Any(other => other != triage && before.Contains(_said[other.Spelling].Title) && How(other.Spelling, answeredAt) is { Decided: true });
+            var toldToGoOn = WasDecided(triage) || !said.Urgent && here.Any(other => other != triage && before.Contains(_said[other.Spelling].Title) && How(other.Spelling, answeredAt) is { Decided: true, Workaround: true });
 
-            if (!again && !toldToGoOn && triage.State == FlowInstanceState.Done && said is { Stops: true, Course: not ("unproven" or "next") } && (said.Urgent || said.Course == "fix") && triage.RaisedBy is { } reporter && fixes.Count > 0)
+            if (!again && !toldToGoOn && !TakenBack(run, triage) && !_overSettled.Contains(triage.RaisedBy?.Id ?? string.Empty) && triage.State == FlowInstanceState.Done && said is { Stops: true, Course: not ("unproven" or "next") } && (said.Urgent || said.Course == "fix") && !FlowCoordinator.WaitIsCut(triage) && triage.RaisedBy is { RaisedByUpdate: null } reporter && !FailedForACircle(reporter) && fixes.Any(fix => VisitAround(run, reporter) is not { } around || fix.EndedIn < around.EndedIn))
             {
                 Hold(
-                    run.Instances.Values.Any(step => step.Step.Name == reporter.Step.Name && step.MadeAt > reporter.MadeAt) || reporter.AttemptBegan > fixes.Max(visit => visit.EndedIn),
+                    run.Instances.Values.Any(step => Named(step) == Named(reporter) && step.MadeAt > reporter.MadeAt) || reporter.AttemptBegan > fixes.Max(visit => visit.EndedIn),
                     $"{reporter.Spelling}, stopped by the issue of {triage.Spelling}, did not run again though {fixes[0].Spelling} fixed it");
             }
         }
@@ -200,6 +236,10 @@ internal sealed class OlderIssueRules(int seed)
         {
             var workarounds = by.Count(visit => ByAWorkaround(run, visit));
             Hold(workarounds <= 1 && by.Count() - workarounds <= 1, $"the issue of {by.Key.Spelling} was fixed more than once: {string.Join(", ", by.Select(visit => visit.Spelling))}");
+
+            // What an issue repeats or joins is fixed for it where it cannot wait: then that is its fix, and it is given none beside.
+            var beside = run.Instances.Values.FirstOrDefault(visit => IsAFix(visit) && visit.State == FlowInstanceState.Done && !ByAWorkaround(run, visit) && Text(visit.RaisedBy!, "fixedFor") == by.Key.Spelling);
+            Hold(beside is null || by.Count() == workarounds, $"the issue of {by.Key.Spelling} was fixed twice: by {string.Join(", ", by.Select(visit => visit.Spelling))}, and by {beside?.Spelling}, for {beside?.RaisedBy?.Spelling}, made for it");
         }
 
         foreach (var visit in run.Instances.Values.Where(step => IsAFix(step) && !ByAWorkaround(run, step) && _said.ContainsKey(step.RaisedBy!.Spelling)).OrderBy(visit => visit.MadeAt))
@@ -226,19 +266,440 @@ internal sealed class OlderIssueRules(int seed)
             Hold(twice is null || _said[source.Spelling] is { Course: "join" } or { Stops: true }, $"{visit.Spelling}, for {source.Spelling}, fixes again what {twice?.Spelling}, for {twice?.RaisedBy?.Spelling}, fixed, though nothing makes it urgent");
         }
 
+        Hold(_wentPast is null, _wentPast ?? string.Empty);
+        var stuck = run.Instances.Values.FirstOrDefault(step => step.Step.Name == "fixer" && step.Error?.StartsWith("it could not start", StringComparison.Ordinal) == true);
+        Hold(stuck is null, $"{stuck?.Spelling} never began: {stuck?.Error}");
         Hold(run.OpenQuestions.Count == 0, "the run is done with a question open");
     }
 
+    /// <summary>
+    /// Nothing goes on past a step an issue stopped, looked at as each thing begins or ends: no step that depends on one starts, and
+    /// no group one is in ends done, while <see cref="IsOpen"/> says of an issue of it that it may yet be fixed, or while its rerun
+    /// is owed. Read of what the triages, their fixes and the redirects say then, by no word of the engine's own rule. Kept, for
+    /// the first there is; said at the run's end.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="view">Its schedule, live.</param>
+    /// <param name="last">What was done last.</param>
+    public void NothingGoesPastAStoppedStep(FlowCoordinator run, FlowCoordinator.ScheduleView view, string last)
+    {
+        // Circles that share a visit are cut in one pass: the visit of a step cut there stood open for each of them, though it failed with that step since.
+        var cutNow = run.Instances.Values.Where(step => !step.Step.IsGroup && FailedForACircle(step) && _cut.Add($"{step.Id} {step.Attempt.ToString(CultureInfo.InvariantCulture)}")).ToHashSet();
+
+        foreach (var step in cutNow)
+        {
+            _wentPast ??= WaitsRound(run, step, cutNow) ? null : $"{step.Spelling} was failed for a circle of fixes ({step.Error}) that is none, once {last}";
+        }
+
+        foreach (var redirect in view.Redirects)
+        {
+            // A handler's own is over only once no issue stops it; and a step told to go on by what a person decided is never sent back for what is fixed since.
+            _wentPast ??= StoppedBy(run, view, redirect.Handler) is { } why ? $"the run is sent to '{redirect.SentBack?.Spelling ?? redirect.Set[0].Declaration.Name}' by {why}, once {last}"
+                : redirect.SentBack is { } back && SentBackFor(run, back, redirect.Handler) is { Count: > 0 } stopped && stopped.All(WasDecided)
+                    ? $"{back.Spelling} is to run again by {redirect.Handler.Spelling}, though it went on for what a person had decided of each issue that fixed, once {last}" : null;
+        }
+
+        foreach (var step in run.Instances.Values)
+        {
+            var began = step.State is FlowInstanceState.Running && _begun.GetValueOrDefault(step.Id) < step.AttemptBegan;
+            _begun[step.Id] = Math.Max(_begun.GetValueOrDefault(step.Id), step.AttemptBegan);
+
+            if (began && step is { Attempt: 1, IsAlways: false, DeclaredScope: { } scope })
+            {
+                foreach (var name in step.Step.DependsOn ?? [])
+                {
+                    // Past what it depends on, and past what that one's failure raised: what depends on a step that ended done starts beside its handlers.
+                    var before = scope.Members.GetValueOrDefault(name);
+                    _wentPast ??= new[] { before }.Concat(run.Instances.Values.Where(handler => handler.Step.On is not null && before is { State: not FlowInstanceState.Done } && handler.RaisedBy == before)).Select(waited => StoppedBy(run, view, waited)).FirstOrDefault(why => why is not null) is { } why
+                        ? $"{step.Spelling} began past {why}, once {last}" : null;
+                }
+
+            }
+
+            // Looked at as it is raised: one raised before its source was stopped anew, by what became of its issue since, goes on.
+            if (step.Step.On is not null && step.RaisedBy is not null && _raised.Add(step.Id))
+            {
+                _wentPast ??= StoppedBy(run, view, step.RaisedBy) is { } why ? $"{step.Spelling} was raised by {why}, once {last}" : null;
+            }
+
+            if (step.Step.On is not null && step is { State: FlowInstanceState.Done, RaisedBy: not null } && IsSettled(run, view, step))
+            {
+                // The ending a handler answers is over with it: it is never raised again for that one.
+                _ = _overSettled.Add(step.Id);
+            }
+
+            if (step is { Step.IsGroup: true, State: not FlowInstanceState.Done })
+            {
+                // One a process cut at a write saw end is open for the next: that end is looked at as it comes.
+                _ = _ended.Remove(step.Id);
+            }
+
+            if (step is { Step.IsGroup: true, State: FlowInstanceState.Done } && _ended.Add(step.Id))
+            {
+                foreach (var member in new[] { step.OwnScope, step.ScopeOf }.OfType<Scope>().Concat(step.Children).Where(inside => inside.GroupInstance?.EndedFor is null).SelectMany(inside => inside.Members.Values))
+                {
+                    _wentPast ??= StoppedBy(run, view, member) is { } why ? $"{step.Spelling} ended done over {why}, once {last}" : null;
+
+                    _ = IsSettled(run, view, member) ? _overSettled.Add(member.Id) : _overSettled.Remove(member.Id);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// From the pass an issue is settled in, no step waits for it: one that waited for it alone is over, or is to run again, and what
+    /// depends on it is ready where nothing else holds it. Read of what the triages, their fixes and the redirects say then; kept,
+    /// for the first there is, and said at the run's end.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="view">Its schedule, live.</param>
+    /// <param name="last">What was done last.</param>
+    public void NobodyWaitsForWhatIsSettled(FlowCoordinator run, FlowCoordinator.ScheduleView view, string last)
+    {
+        // One whose issue is still to be given a triage waits for that, and one a person has a plan made of waits for the plan.
+        _wentPast ??= run.Instances.Values.FirstOrDefault(step => step.StoppedByAnIssue && !step.IssuesOwed.Any(issue => issue.Blocks) && StoppedBy(run, view, step) is null
+            && !TriagesOf(run).Any(triage => triage.RaisedBy == step && Text(triage, "course") == "plan" && triage.Output!["plan"] is null)) is { } waits
+            ? $"{waits.Spelling} waits still for {waits.WaitsForIssues}, though every issue that stopped it is settled, once {last}" : null;
+    }
+
+    /// <summary>
+    /// The agents that hold a seat never pass the run's limit, and one a step works in holds one, save where a deletion closes it or
+    /// a take-in brings its tree up to date; and one that is paused says what it waits for.
+    /// </summary>
+    public void NoMoreSeatsThanTheLimit(FlowCoordinator run, FlowCoordinator.ScheduleView view)
+    {
+        var seated = view.AgentsOpen.Count(holder => holder.PausedFor is null) + run.Instances.Values.Count(step => step is { Step.Type: "create-agent", State: FlowInstanceState.Running } or { HasASeat: true, State: FlowInstanceState.NotStarted });
+        var worked = run.Instances.Values.FirstOrDefault(step => step is { State: FlowInstanceState.Running, Step: { IsGroup: false, Type: not ("delete-agent" or "refresh") }, WorksIn: not null }
+            && view.AgentsOpen.Any(holder => holder.PausedFor is not null && holder.Made == step.WorksIn));
+        _wentPast ??= seated > view.Limits.MaxOpenAgents ? $"{seated} agents hold a seat, of {view.Limits.MaxOpenAgents} the run has: {string.Join(", ", view.AgentsOpen.Where(holder => holder.PausedFor is null).Concat(run.Instances.Values.Where(step => step is { Step.Type: "create-agent", State: FlowInstanceState.Running or FlowInstanceState.NotStarted })).Select(holder => $"{holder.Spelling} {holder.State}{(holder.HasASeat ? " given one" : string.Empty)}"))}"
+            : worked is not null ? $"{worked.Spelling} runs in an agent that is paused" : null;
+    }
+
+    /// <summary>The triages of the issues that stopped <paramref name="back"/> which <paramref name="visit"/>, the visit that sends it back, fixed; all of them where it fixed none by any of their names.</summary>
+    private List<FlowInstance> SentBackFor(FlowCoordinator run, FlowInstance back, FlowInstance visit)
+    {
+        var stopped = TriagesOf(run).Where(triage => triage.RaisedBy == back && triage.Issue!.Blocks).ToList();
+        var fixedByIt = stopped.Where(triage => _said.TryGetValue(triage.Spelling, out var said) && FixesOf(run, OneIssue(said.Title, _now), triage, workarounds: true).Contains(visit)).ToList();
+
+        return fixedByIt.Count > 0 ? fixedByIt : stopped;
+    }
+
+    /// <summary>What nothing may go past of <paramref name="step"/>: itself, with the issue that stops it still; null for none. Two are gone past: one of a visit of the recovery that is over, and one planned beside the hold of an update, whose planning step is over with its plan. Nor does an issue stop it whose wait closed a circle of fixes, and was cut (<see cref="WaitsRound"/>).</summary>
+    private string? StoppedBy(FlowCoordinator run, FlowCoordinator.ScheduleView view, FlowInstance? step)
+    {
+        if (step is not { State: FlowInstanceState.Done, LeftBy: null, RaisedByUpdate: null } || VisitAround(run, step) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun } || (view.HeldPlanner is not null && step.Spelling.StartsWith("planning.", StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        // A handler raised again since for the ending it answers is over: the visit that came after it goes on with it.
+        if (step.Step.On is not null && step.RaisedBy is not null && run.Instances.Values.Any(other => other.RaisedBy == step.RaisedBy && other.RaisedByAttempt == step.RaisedByAttempt && other.Step.Name == step.Step.Name && other.MadeAt > step.MadeAt))
+        {
+            return null;
+        }
+
+        // The last triage of each says what became of it, whether its wait was cut among that: one it took the place of says nothing more.
+        foreach (var triage in TriagesOf(run).Where(triage => triage.RaisedBy == step && triage.Issue!.Blocks).GroupBy(triage => triage.Issue!.Title).Select(same => same.Last()).Where(triage => !FlowCoordinator.WaitIsCut(triage)))
+        {
+            if (!WasDecided(triage) && IsOpen(run, triage, []))
+            {
+                return $"{step.Spelling}, which the issue of {triage.Spelling} stops";
+            }
+        }
+
+        return view.Redirects.Any(redirect => redirect.SentBack == step) ? $"{step.Spelling}, which is to run again" : null;
+    }
+
+    /// <summary>The visit of the recovery <paramref name="step"/> is a step of, by where each stands; null for none.</summary>
+    private static FlowInstance? VisitAround(FlowCoordinator run, FlowInstance step)
+        => run.Instances.Values.Where(visit => visit.Step.Name == FlowScope.Recovery && step.Spelling.StartsWith($"{visit.Spelling}.", StringComparison.Ordinal)).MaxBy(visit => visit.Spelling.Length);
+
+    /// <summary>Whether the last attempt of <paramref name="step"/> was failed for a circle of fixes: what becomes of it is that failure's to say, never the fix of another issue it met.</summary>
+    private static bool FailedForACircle(FlowInstance step) => step.Error?.EndsWith(" would ever end", StringComparison.Ordinal) == true;
+
+    /// <summary>
+    /// Whether the visit <paramref name="failed"/> is a step of would have waited for itself: from the fixes of the issues whose wait
+    /// it gave up, over each visit at work, the open issues that stop its steps, and the fixes of those, back to that visit. Read of
+    /// what the triages and their fixes say, by no word of the engine's own walk.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="failed">The step.</param>
+    /// <param name="cutNow">The steps failed for a circle since the run was last looked at, it among them: each stood stopped, in a visit at work, as the circles were found.</param>
+    private bool WaitsRound(FlowCoordinator run, FlowInstance failed, HashSet<FlowInstance> cutNow)
+    {
+        var from = VisitAround(run, failed);
+        var open = cutNow.Select(step => VisitAround(run, step)).OfType<FlowInstance>().ToHashSet();
+        var seen = new HashSet<FlowInstance>();
+        var next = new Stack<FlowInstance>(TriagesOf(run).Where(triage => triage.RaisedBy == failed && FlowCoordinator.WaitIsCut(triage)).SelectMany(triage => WaitedFor(run, triage, open)));
+
+        while (from is not null && next.TryPop(out var visit))
+        {
+            if (visit == from)
+            {
+                return true;
+            }
+
+            if (seen.Add(visit))
+            {
+                foreach (var triage in TriagesOf(run).Where(triage => triage.Issue!.Blocks && AgainOf(run, triage) is null && !FlowCoordinator.WaitIsCut(triage) && triage.RaisedBy is { LeftBy: null } by && (by.State == FlowInstanceState.Done || cutNow.Contains(by)) && VisitAround(run, by) == visit && IsOpen(run, triage, [])))
+                {
+                    foreach (var on in WaitedFor(run, triage, open))
+                    {
+                        next.Push(on);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The visits at work that are to end before the issue of <paramref name="triage"/> is fixed: those that fix it, by any of its names or by what it joined. A fix that has no visit yet is waited for by nothing of a visit: it is made beside the one it was met in.</summary>
+    /// <param name="run">The run.</param>
+    /// <param name="triage">The triage.</param>
+    /// <param name="open">The visits a step of which was failed for a circle just now: each was at work then, and may have failed with that step since.</param>
+    private IEnumerable<FlowInstance> WaitedFor(FlowCoordinator run, FlowInstance triage, HashSet<FlowInstance> open)
+    {
+        var one = OneIssue(triage.Issue!.Title, _now);
+        var causes = one.Concat(Joined(run, one).Select(joined => joined.Issue!.Title)).ToHashSet(StringComparer.Ordinal);
+        var triages = TriagesOf(run).Where(other => causes.Contains(other.Issue!.Title)).ToList();
+
+        return run.Instances.Values.Where(visit => IsAFix(visit) && triages.Contains(visit.RaisedBy!))
+            .Where(visit => open.Contains(visit) || visit.State is FlowInstanceState.Running or FlowInstanceState.Paused);
+    }
+
+    /// <summary>The triages whose step was seen to go on for what a person had decided of their issue (<see cref="WentOn"/>).</summary>
+    private readonly HashSet<string> _wentOn = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether the step that met the issue of <paramref name="triage"/> went on for what a person had decided of it, whatever became of the
+    /// issue since: seen as it did (<see cref="WentOn"/>), for a decision overruled before that, while the step waited for another
+    /// issue or as it came to stand for this one, told the step nothing.
+    /// </summary>
+    private bool WasDecided(FlowInstance triage) => _wentOn.Contains(triage.Spelling);
+
+    /// <summary>
+    /// Keeps, of each step whose issues stop it no more as a pass ends - each triaged, none that may yet be fixed, and no rerun of it
+    /// owed for one that was fixed or on its way (<see cref="OwedARerun"/>) -, those a person
+    /// ignored or had a plan made of, by the triage itself or, for one that is not urgent, by the one it repeats: the step goes on
+    /// for that. Never asked of a session that is to stop, or that a failure ends: it settles nothing.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="view">Its schedule, live.</param>
+    public void WentOn(FlowCoordinator run, FlowCoordinator.ScheduleView view)
+    {
+        foreach (var met in TriagesOf(run).Where(triage => triage.Issue!.Blocks && triage.RaisedBy is { State: FlowInstanceState.Done, LeftBy: null }).GroupBy(triage => triage.RaisedBy!))
+        {
+            var last = met.GroupBy(triage => triage.Issue!.Title).Select(same => same.Last()).ToList();
+
+            if (!met.Key.IssuesOwed.Any(issue => issue.Blocks) && last.All(triage => WasDecided(triage) || !IsOpen(run, triage, []))
+                && !view.Redirects.Any(redirect => redirect.SentBack == met.Key) && !last.Any(triage => OwedARerun(run, triage)))
+            {
+                _wentOn.UnionWith(last.Where(triage => StandsDecided(run, triage)).Select(triage => triage.Spelling));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the step that met the issue of <paramref name="triage"/> is to run again for what was built of it since, its solution or a
+    /// workaround: it did not go on for a decision on that issue, and the run had not gone past it as that ended, the group it is in over.
+    /// </summary>
+    private bool OwedARerun(FlowCoordinator run, FlowInstance triage)
+        => !WasDecided(triage) && triage.RaisedBy is { } step && _said.TryGetValue(triage.Spelling, out var said)
+            && FixesOf(run, OneIssue(said.Title, _now), triage, workarounds: true).Any(visit => visit.State == FlowInstanceState.Done && visit.EndedIn > triage.ReportedIn
+                && !run.Instances.Values.Any(group => group is { Step.IsGroup: true, State: FlowInstanceState.Done } && group.EndedIn < visit.EndedIn && step.Spelling.StartsWith($"{group.Spelling}.", StringComparison.Ordinal)));
+
+    /// <summary>Whether a person's word to ignore it, or a plan of it, is what stands now for the issue of <paramref name="triage"/>: its own, or, where that is not urgent, the one it repeats.</summary>
+    private static bool StandsDecided(FlowCoordinator run, FlowInstance triage)
+    {
+        var walked = new HashSet<FlowInstance>();
+
+        for (FlowInstance? at = triage; at is { State: FlowInstanceState.Done } && walked.Add(at);)
+        {
+            if (Text(at, "course") is "ignore" or "plan")
+            {
+                return true;
+            }
+
+            if (Text(at, "course") != "duplicate" || (at == triage && (FlowBlocker.In(at.Output) || at.Output!["critical"]?.GetValue<bool>() == true)))
+            {
+                return false;
+            }
+
+            if (Text(at, "duplicates")?.StartsWith("r0/", StringComparison.Ordinal) == true)
+            {
+                return true;
+            }
+
+            at = run.Instances.GetValueOrDefault(Text(at, "duplicates") ?? string.Empty);
+
+            while (at is not null && AgainOf(run, at) is { } again)
+            {
+                at = again;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the issue of <paramref name="triage"/> may yet be fixed, by what the triages and their fixes say, each followed to the
+    /// one it names: it is triaged, or being fixed, or a visit of its fix is still to come; or what it named ended without what it
+    /// needs, so it is to be triaged again on its own, or given a fix.
+    /// </summary>
+    private bool IsOpen(FlowCoordinator run, FlowInstance triage, HashSet<FlowInstance> seen)
+    {
+        if (!seen.Add(triage))
+        {
+            return false;
+        }
+
+        // One triaged again on its own since says nothing more of the issue: the triage that took its place does.
+        if (AgainOf(run, triage) is { } again && !seen.Contains(again))
+        {
+            return IsOpen(run, again, seen);
+        }
+
+        if (AtWork(triage))
+        {
+            return true;
+        }
+
+        if (triage.State != FlowInstanceState.Done)
+        {
+            return false;
+        }
+
+        var visits = VisitsOf(triage);
+
+        if (visits.Any(AtWork))
+        {
+            return true;
+        }
+
+        var course = Text(triage, "course");
+
+        if (course == "plan")
+        {
+            return triage.Output!["plan"] is null;
+        }
+
+        if (course == "fix" || (course == "join" && visits.Count > 0))
+        {
+            // Its next visit is still to come where its last failed: one that was given up has its triage skipped, never done. One given
+            // a workaround before, and to be fixed by its solution since for another, has that visit still to come, whatever the workaround's did.
+            var solving = Text(triage, "chosen") == "workaround" ? visits : [.. visits.Where(visit => !ByAWorkaround(run, visit))];
+            return solving.Count == 0 || solving[^1].State == FlowInstanceState.Failed;
+        }
+
+        if (course is not ("join" or "duplicate"))
+        {
+            return false;
+        }
+
+        var root = triage;
+        var chain = new HashSet<FlowInstance>();
+
+        while (chain.Add(root))
+        {
+            var instead = course == "duplicate" && root != triage && AgainOf(run, root) is { } since && !chain.Contains(since) ? since : null;
+            var next = instead ?? (root.State == FlowInstanceState.Done && Text(root, "course") == course && !(course == "join" && VisitsOf(root).Count > 0)
+                ? run.Instances.GetValueOrDefault(Text(root, course == "join" ? "joins" : "duplicates") ?? string.Empty) : null);
+
+            if (next is null)
+            {
+                break;
+            }
+
+            root = next;
+        }
+
+        if (root == triage || IsOpen(run, root, seen))
+        {
+            return root != triage;
+        }
+
+        var urgent = FlowBlocker.In(triage.Output) || triage.Output!["critical"]?.GetValue<bool>() == true;
+        var built = VisitsOf(root).Where(visit => visit.State == FlowInstanceState.Done).ToList();
+
+        // A workaround is not enough for one that cannot wait: its solution is built after it.
+        if (urgent && built.Count > 0 && built.All(visit => ByAWorkaround(run, visit)))
+        {
+            return true;
+        }
+
+        if (course == "join")
+        {
+            // It goes with a visit that began after it, and has a fix of its own, or is triaged again, where there is none.
+            return !built.Any(visit => BeganWith(visit) > triage.EndedIn);
+        }
+
+        // One that ended without a word on its issue has whatever named it triaged again, and so has one whose fix did not hold for
+        // what was met after it, save a workaround, which a person chose for the issue; one decided on is fixed for one that cannot wait; and one only listed, or not proved, settles nothing
+        // for one that was proved.
+        return root.State != FlowInstanceState.Done
+            || (triage.ReportedIn > 0 && built.Any(visit => visit.EndedIn < triage.ReportedIn && !ByAWorkaround(run, visit)))
+            || (urgent && Text(root, "course") is not ("fix" or "join"))
+            || (_said.TryGetValue(triage.Spelling, out var said) && said.Course is "fix" or "ask" && Text(root, "course") is "list" or "next" or "unproven");
+
+        List<FlowInstance> VisitsOf(FlowInstance of) => [.. run.Instances.Values.Where(visit => IsAFix(visit) && visit.RaisedBy == of).OrderBy(visit => visit.MadeAt)];
+
+        // Where the first step of the visit began; past everything while none did.
+        static long BeganWith(FlowInstance visit)
+            => new[] { visit.OwnScope, visit.ScopeOf }.OfType<Scope>().Concat(visit.Children).SelectMany(inside => inside.Members.Values).Select(step => step.FirstAttemptBegan).Where(began => began > 0).DefaultIfEmpty(long.MaxValue).Min();
+
+        static bool AtWork(FlowInstance step)
+            => step.State is FlowInstanceState.NotStarted or FlowInstanceState.Running or FlowInstanceState.Paused || (step.State == FlowInstanceState.Stopped && step.EndedFor is null)
+                || (step.WaitingQuestion is not null && (step.State != FlowInstanceState.Done || !step.IsRecoveryVisit)) || step.Failure is FlowFailure.Owed || (step.Failure is FlowFailure.EndedRun && step.EndedByQuestion is null)
+                || step is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.RunEnded };
+    }
+
+    /// <summary>
+    /// What a person reads as left for them of the issues: each whose fix, or whose triage, was given up, once, and none that a
+    /// visit has fixed since it was met last, for whichever triage of it, or of one it shares its cause with.
+    /// </summary>
+    /// <param name="run">The run, done.</param>
+    /// <param name="said">The lines.</param>
+    public void LeftForAPerson(FlowCoordinator run, IReadOnlyList<string> said)
+    {
+        var left = new List<string>();
+        var told = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var triage in TriagesOf(run).Where(triage => triage.State == FlowInstanceState.Skipped).OrderByDescending(triage => triage.ReportedIn).ThenByDescending(triage => triage.MadeAt))
+        {
+            var one = OneIssue(triage.Issue!.Title, _now);
+
+            if (one.Overlaps(told))
+            {
+                continue;
+            }
+
+            told.UnionWith(one);
+
+            // By what it met: a join of the issue whose own fix was done before this one met it again says no more of its cause.
+            if (!FixesOf(run, one, triage).Any(visit => visit.State == FlowInstanceState.Done && visit.EndedIn > triage.ReportedIn))
+            {
+                left.Add(string.Join(", ", one.Order(StringComparer.Ordinal)));
+            }
+        }
+
+        var read = said.Select(line => string.Join(", ", OneIssue(run.Instances[line.Split("Its triage is '")[1].TrimEnd('\'')].Issue!.Title, _now).Order(StringComparer.Ordinal)));
+        Hold(left.Order(StringComparer.Ordinal).SequenceEqual(read.Order(StringComparer.Ordinal)), $"a person is told that [{string.Join("; ", said)}], and what is there still of what was given up is [{string.Join("; ", left)}]");
+    }
+
     /// <summary>Whether the same report of <paramref name="triage"/>'s issue was triaged again since.</summary>
-    private static bool TriagedAgain(FlowCoordinator run, FlowInstance triage)
-        => TriagesOf(run).Any(other => other.MadeAt > triage.MadeAt && other.RaisedBy == triage.RaisedBy && other.ReportedIn == triage.ReportedIn && other.Issue!.Title == triage.Issue!.Title);
+    private static bool TriagedAgain(FlowCoordinator run, FlowInstance triage) => AgainOf(run, triage) is not null;
+
+    /// <summary>The first triage of the same report made after <paramref name="triage"/>; null where there is none.</summary>
+    private static FlowInstance? AgainOf(FlowCoordinator run, FlowInstance triage)
+        => TriagesOf(run).FirstOrDefault(other => other.MadeAt > triage.MadeAt && other.RaisedBy == triage.RaisedBy && other.ReportedIn == triage.ReportedIn && other.Issue!.Title == triage.Issue!.Title);
 
     /// <summary>When the first visit that builds the solution of <paramref name="source"/>'s issue was made, <paramref name="visit"/> among them: until then nothing was built, and what a person decided stands before it.</summary>
     private int BeganAt(FlowCoordinator run, FlowInstance source, FlowInstance visit)
         => run.Instances.Values.Where(step => IsAFix(step) && ReferenceEquals(step.RaisedBy, source) && !ByAWorkaround(run, step)).Select(step => _fixedAt.GetValueOrDefault(step.Spelling, _now)).DefaultIfEmpty(_fixedAt.GetValueOrDefault(visit.Spelling, _now)).Min();
 
     /// <summary>How the run ended, in words: what another engine that takes it up at every pause ends as too.</summary>
-    public static string Outcome(FlowCoordinator run) => Standing(run);
+    public static string Outcome(FlowCoordinator run) => string.Join('\n', Standing(run).Split('\n').Where(line => !line.Contains($" {FlowInstanceState.NotRun}", StringComparison.Ordinal)));
 
     /// <summary>How each triage, fix and question of the run stands.</summary>
     public static string Standing(FlowCoordinator run)
@@ -269,7 +730,7 @@ internal sealed class OlderIssueRules(int seed)
             foreach (var (who, said) in _said)
             {
                 if (said is { Course: not "join", Named: { } named }
-                    && How(who, at) is { State: FlowInstanceState.Done or FlowInstanceState.Paused or FlowInstanceState.Skipped }
+                    && How(who, at) is { State: FlowInstanceState.Done or FlowInstanceState.Paused or FlowInstanceState.Skipped, Refused: false }
                     && (one.Contains(said.Title) != one.Contains(named)))
                 {
                     _ = one.Add(said.Title);
@@ -285,11 +746,11 @@ internal sealed class OlderIssueRules(int seed)
     private Stood? How(string who, int at) => _stood.TryGetValue(who, out var kept) ? kept.LastOrDefault(stood => stood.At <= at).How : null;
 
     /// <summary>The visits of the recovery that build a solution of the issue <paramref name="one"/> names: for its own triages, and for those a triage of it joined, as <paramref name="met"/> met it (<see cref="Joined"/>).</summary>
-    private IEnumerable<FlowInstance> FixesOf(FlowCoordinator run, HashSet<string> one, FlowInstance? met = null)
+    private IEnumerable<FlowInstance> FixesOf(FlowCoordinator run, HashSet<string> one, FlowInstance? met = null, bool workarounds = false)
     {
         var joined = Joined(run, one, met).Select(triage => triage.Spelling).ToHashSet(StringComparer.Ordinal);
 
-        return run.Instances.Values.Where(IsAFix).Where(visit => !ByAWorkaround(run, visit)
+        return run.Instances.Values.Where(IsAFix).Where(visit => (workarounds || !ByAWorkaround(run, visit))
             && ((_said.TryGetValue(visit.RaisedBy!.Spelling, out var said) && one.Contains(said.Title)) || joined.Contains(visit.RaisedBy!.Spelling)));
     }
 
@@ -322,6 +783,53 @@ internal sealed class OlderIssueRules(int seed)
             return at;
         }
     }
+
+    /// <summary>
+    /// Whether the record of the work item the step that reported the issue of <paramref name="triage"/> stood in says that an update
+    /// of the plan took that item back (<see cref="FlowInstance.EndedFor"/>): its work is done again, or not, in the item that came in
+    /// its place. Asked of that record alone: that no later visit of the step is found says nothing of it, for that is what is looked for.
+    /// </summary>
+    private static bool TakenBack(FlowCoordinator run, FlowInstance triage)
+        => triage.RaisedBy is { } reporter && run.Instances.Values.Any(item => item.EndedFor is not null && (item == reporter || reporter.Spelling.StartsWith($"{item.Spelling}.", StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Each ending that stands had each handler that answers it raised, by the steps the definition declares beside it and the visits
+    /// the run made: one the step's own record says nothing of is asked of too, for that is how one is lost. Not asked: a handler the
+    /// record says was passed by, or left; a step the run went back past; and one of a work item an update took back.
+    /// </summary>
+    private void EachHandlerWasRaised(FlowCoordinator run, WorkflowDefinition definition)
+    {
+        var raised = run.Instances.Values.Where(step => step.RaisedBy is not null).Select(step => (step.RaisedBy!.Id, step.Step.Name)).ToHashSet();
+        var takenBack = run.Instances.Values.Where(item => item.EndedFor is not null).Select(item => item.Spelling).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var step in run.Instances.Values.Where(step => step is { State: FlowInstanceState.Done or FlowInstanceState.Failed, LeftBy: null, DeclaredScope: not null }))
+        {
+            foreach (var handler in (step.DeclaredScope!.Group?.Steps ?? definition.Steps).Where(declared => declared.On is { } on && on.Step == step.Step.Name && (on.Outcome == "end" || on.Outcome == (step.State == FlowInstanceState.Done ? "success" : "failure"))))
+            {
+                var said = step.Handlers.FirstOrDefault(kept => kept.Handler == handler.Name)?.State;
+                Hold(
+                    said is "passed" or "left" || raised.Contains((step.Id, handler.Name)) || Around(step).Any(takenBack.Contains),
+                    $"{step.Spelling} ended {step.State}, and {handler.Name}, which answers that, was never raised by it: its record says {said ?? "nothing"} of it");
+            }
+        }
+
+        static IEnumerable<string> Around(FlowInstance step)
+            => step.Spelling.Select((letter, at) => (letter, at)).Where(dot => dot.letter == '.').Select(dot => step.Spelling[..dot.at]).Append(step.Spelling);
+    }
+
+    /// <summary>
+    /// Whether every issue that stopped <paramref name="step"/> is settled now with nothing built of it since the step met it, by what
+    /// the triages say: each triaged, and none that may yet be fixed or for whose fix the step is still to run again.
+    /// </summary>
+    private bool IsSettled(FlowCoordinator run, FlowCoordinator.ScheduleView view, FlowInstance step)
+        => step.IssuesOwed.Count == 0
+            && !view.Redirects.Any(redirect => redirect.SentBack == step)
+            && TriagesOf(run).Where(triage => triage.RaisedBy == step && triage.Issue!.Blocks).ToList() is { Count: > 0 } stopped
+            && stopped.All(triage => WasDecided(triage) || (!IsOpen(run, triage, []) && _said.TryGetValue(triage.Spelling, out var said)
+                && !FixesOf(run, OneIssue(said.Title, _now), triage).Any(visit => visit.State == FlowInstanceState.Done && visit.EndedIn > triage.ReportedIn)));
+
+    /// <summary>The step <paramref name="visit"/> is a visit of, where it stands: its spelling, whichever visit it is.</summary>
+    private static string Named(FlowInstance visit) => visit.Spelling.LastIndexOf('+') is > 0 and var at && at > visit.Spelling.LastIndexOf('.') ? visit.Spelling[..at] : visit.Spelling;
 
     /// <summary>Whether <paramref name="visit"/> was made for the workaround a person chose, as its triage's record says.</summary>
     private static bool ByAWorkaround(FlowCoordinator run, FlowInstance visit)

@@ -107,7 +107,7 @@ internal sealed partial class TreeMirror
                 stream.Write(path);
                 stream.WriteByte(0);
             }
-        });
+        }, waits: false);
 
         return System.IO.Path.Join(_place, PathspecFile);
     }
@@ -386,7 +386,7 @@ internal sealed partial class TreeMirror
                 using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
                 {
                     // Durable before the first step: a machine that stops part way finds the journal of what it began.
-                    own.Write(Journal, stream => Journaled(stream, steps), durable: true);
+                    own.Write(Journal, stream => Journaled(stream, steps), durable: true, waits: false);
                 }
 
                 left.AddRange(AppliedAll(_native, Roots, steps));

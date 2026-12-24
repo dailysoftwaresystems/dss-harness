@@ -1890,7 +1890,7 @@ public sealed partial class CodebaseGraphTool(
             return Said("edit is not run here: it needs the step's view, which this tool cannot check again");
         }
 
-        var (reading, why) = await ReadFileAsync(card.Path, cancellationToken).ConfigureAwait(false);
+        var (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken).ConfigureAwait(false);
 
         if (reading is null)
         {
@@ -1908,7 +1908,7 @@ public sealed partial class CodebaseGraphTool(
             }
 
             card = found;
-            (reading, why) = await ReadFileAsync(card.Path, cancellationToken).ConfigureAwait(false);
+            (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken).ConfigureAwait(false);
 
             if (reading is null)
             {
@@ -1931,7 +1931,7 @@ public sealed partial class CodebaseGraphTool(
         var bytes = edited.Bytes();
 
         // Where it lands decided again before a byte is written, as the runtime's own writes are (AgentFiles.Write).
-        if (_files.Write(_places.Paths.WritableRootOf(FullOf(card.Path)), FullOf(card.Path), bytes, landing => _places.Opened(landing, write: true).Denied) is { } landed)
+        if (_files.Write(_places.Paths.WritableRootOf(FullOf(card.Path)), FullOf(card.Path), bytes, landing => _places.Opened(landing, write: true).Denied, HeldBaseline.Of(digest), cancellationToken) is { } landed)
         {
             return new GraphToolAnswer(landed.Reason, GraphToolOutcome.Refused, card.Path, landed);
         }

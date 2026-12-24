@@ -354,7 +354,7 @@ public sealed partial class FlowCoordinator
         var worked = IsWorkaround(taken);
         var visits = worked ? RecoveriesOf(taken).ToList() : [];
 
-        if (visits.Any(visit => FixAtWork(visit) || visit.Failure is FlowFailure.Owed))
+        if (visits.Any(MayStillGoOn))
         {
             // Its end has this asked again: the solution is diagnosed on the tree the workaround left.
             return false;
@@ -394,7 +394,7 @@ public sealed partial class FlowCoordinator
             taken.Output!,
             ("course", "fix"),
             (FixedFor, named.Spelling),
-            (WasCourse, worked ? FlowQuestions.Workaround : CourseOf(taken)),
+            (WasCourse, worked ? FlowQuestions.Workaround : DecidedCourseOf(taken)),
             ("chosen", null),
             ("approved", false),
             (WorkaroundVisit, given ? null : visits.LastOrDefault()?.Id),
@@ -431,6 +431,74 @@ public sealed partial class FlowCoordinator
 
     /// <summary>The member of such a triage's output that says the course it ended with first.</summary>
     private const string WasCourse = "was";
+
+    /// <summary>The member of a triage's output that keeps what a person decided of its issue, or of the one it repeats - to ignore it, or a plan of it - once the step that met it went on for that (<see cref="KeepWhatTheyGoOnFor"/>).</summary>
+    private const string DecidedFor = "decidedFor";
+
+    /// <summary>
+    /// Whether the step that reported the issue of <paramref name="triage"/> went on for what a person decided of it, or of the one it
+    /// repeats: it is not run again for a fix another has made of it after all. Read of what is kept as the step goes on alone,
+    /// never of what the triage had ended with (<see cref="WasCourse"/>): that is said as the decision is overruled, whether the step had
+    /// gone on or waited for another issue still.
+    /// </summary>
+    /// <param name="triage">A triage of the run.</param>
+    internal static bool WasDecidedByAPerson(FlowInstance triage) => triage.Output?[DecidedFor] is not null;
+
+    /// <summary>The steps whose issues were looked at (<see cref="WaitForItsIssues"/>) since what a person decided of them was last kept (<see cref="KeepWhatTheyGoOnFor"/>).</summary>
+    private readonly HashSet<FlowInstance> _goOnFor = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Has the record of each triage of an issue that stopped a step, and which a person ignored or had a plan made of - that issue, or the
+    /// one it repeats without being urgent itself -, keep what they decided, for each step looked at since this was last asked of whose
+    /// issues nothing is left to settle and which is not to run again (<see cref="NothingIsLeftOfItsIssues"/>): it goes on for that decision, or
+    /// had gone on before the decision came to stand for the issue. Should the issue be fixed for another after all, the step is not run
+    /// again. Kept then and never as the fix is made, for a decision may be overruled before the step went on for it: in the very moment it
+    /// comes to stand for an issue, by the triage of its own that finds it to be the one decided on, and urgent; or while the step waits
+    /// for another issue. The step waits for the fix then. Nothing where a triage alone had listed the issue, or a person had its
+    /// workaround built.
+    /// <para>
+    /// Never before what turned of the issues is settled (<see cref="SettlesFirst"/>): the steps are kept till it is, so whichever engine is
+    /// at work keeps the same. Written before the run goes on past any of them (<see cref="GoOnPastTheSettled"/>). It turns nothing of the
+    /// issues itself: each stands as it did.
+    /// </para>
+    /// </summary>
+    private void KeepWhatTheyGoOnFor()
+    {
+        if (_goOnFor.Count == 0 || SettlesFirst || EndsHere)
+        {
+            return;
+        }
+
+        foreach (var step in Work.Each(_goOnFor).Where(NothingIsLeftOfItsIssues).OrderBy(step => step.MadeAt).ToList())
+        {
+            foreach (var triage in Work.Each(_kept.Stopping(step)).Where(triage => triage.State == FlowInstanceState.Done).ToList())
+            {
+                var decided = CourseOf(triage) != "duplicate" || RepeatsNothingHeld(triage) ? triage : Urgent(triage) ? null : RepeatSettledBy(triage);
+
+                if (decided is { State: FlowInstanceState.Done } && !IsWorkaround(decided) && DecidedCourseOf(decided) is (IgnoreCourse or FlowQuestions.Plan) and { } course)
+                {
+                    triage.Output = With(triage.Output!, (DecidedFor, course));
+                    WriteStepRecordOf(triage);
+                }
+            }
+        }
+
+        _goOnFor.Clear();
+    }
+
+    /// <summary>
+    /// Whether nothing of the issues that stopped <paramref name="step"/>, done, is left to settle, and the step is not to run again: for a
+    /// fix made of one, for a redirect that sends it back, or as a person had it after its wait was cut. Read of those, and not of
+    /// whether it waits (<see cref="FlowInstance.WaitsForIssues"/>), for the hold of a plan update has a step of the planning wait for none
+    /// while any of these stands.
+    /// </summary>
+    /// <param name="step">A step.</param>
+    private bool NothingIsLeftOfItsIssues(FlowInstance step)
+        => step is { State: FlowInstanceState.Done, StoppedByAnIssue: false } && _kept.Stopping(step).Count > 0 && UnsettledOf(step).Count == 0
+            && !_redirects.SendsBack(step) && !IsToRunAgain(step) && RerunOwedFor(step) is null;
+
+    /// <summary>The course <paramref name="triage"/> ended with, as it is kept once a fix settles its issue after all: one that named an issue ignored in an earlier run was ignored, and told its step to go on as any is.</summary>
+    private static string? DecidedCourseOf(FlowInstance triage) => DuplicateOf(triage) is { } earlier && FlowEarlierIssue.IsId(earlier) ? IgnoreCourse : CourseOf(triage);
 
     /// <summary>The member of such a triage's output that names the last visit of the workaround built before its solution.</summary>
     private const string WorkaroundVisit = "workaroundVisit";

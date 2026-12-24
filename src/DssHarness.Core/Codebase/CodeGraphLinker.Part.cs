@@ -19,7 +19,10 @@ public static partial class CodeGraphLinker
     /// <param name="Keys">The numbers of its keys, which another link of the change numbers alike.</param>
     internal sealed record LinkedPart(IReadOnlySet<string> Found, IReadOnlySet<string> Bases, IReadOnlySet<string> Ids, IReadOnlySet<string> Names, LinkKeys Keys)
     {
-        /// <summary>The files of <see cref="Found"/> and <see cref="Bases"/> come to either since the link it is made from.</summary>
+        /// <summary>The files whose part of the files' join (<see cref="OutputOwner.Joins"/>) is made, and of those not among <see cref="Found"/> nothing else.</summary>
+        public IReadOnlySet<string> Joined { get; init; } = new HashSet<string>();
+
+        /// <summary>The files of <see cref="Found"/>, <see cref="Bases"/> and <see cref="Joined"/> come to one of them since the link it is made from.</summary>
         public IReadOnlyCollection<string> Again { get; init; } = [];
 
         /// <summary>The nodes of <see cref="Ids"/> come since the link it is made from.</summary>
@@ -77,6 +80,42 @@ public static partial class CodeGraphLinker
     {
         var nothing = new HashSet<string>();
         return new Linking(memory: null, [], [], [], root, new LinkedPart(nothing, nothing, nothing, nothing, keys)).PartsOfEach(files);
+    }
+
+    /// <summary>The part a file holds of the key of the ids of a qualified name (<see cref="Read.QualifiedIds"/>): that a type or scope of it every file sees has an id. Every file that says so of one holds an equal part.</summary>
+    /// <param name="Qualified">The qualified name.</param>
+    /// <param name="Id">The id.</param>
+    internal sealed record GivenId(QualifiedName Qualified, QualifiedName Id);
+
+    /// <summary>The ids the files a change touched give one qualified name (<see cref="GivenId"/>), as they were and as they are.</summary>
+    /// <param name="qualified">The qualified name.</param>
+    internal sealed class GivenIds(QualifiedName qualified)
+    {
+        /// <summary>The qualified name.</summary>
+        public QualifiedName Qualified { get; } = qualified;
+
+        /// <summary>The ids they gave it.</summary>
+        public HashSet<QualifiedName> Was { get; } = [];
+
+        /// <summary>The ids they give it.</summary>
+        public HashSet<QualifiedName> Now { get; } = [];
+
+        /// <summary>Those they gave and give no more, and those they give and did not: every other stands under the name as it did.</summary>
+        public IEnumerable<QualifiedName> Ids => Work.Each(Was).Where(id => !Now.Contains(id)).Concat(Work.Each(Now).Where(id => !Was.Contains(id)));
+
+        /// <summary>Puts what one file held and holds of <paramref name="key"/> with what the others did in <paramref name="names"/>: false, and nothing is put, where it is a key of another kind.</summary>
+        public static bool Take(Dictionary<int, GivenIds> names, int key, IReadOnlyList<object> held, IReadOnlyList<object> holds)
+        {
+            if ((held.Count > 0 ? held : holds) is not [GivenId { Qualified: var qualified }, ..])
+            {
+                return false;
+            }
+
+            var ids = names.TryGetValue(key, out var known) ? known : names[key] = new GivenIds(qualified);
+            ids.Was.UnionWith(Work.Each(held).Cast<GivenId>().Select(part => part.Id));
+            ids.Now.UnionWith(Work.Each(holds).Cast<GivenId>().Select(part => part.Id));
+            return true;
+        }
     }
 
     /// <summary>What one file holds of the keys a finding may read (<see cref="PartsHeld"/>), by their hashes, with the places in its extract of the nodes that hold each.</summary>
@@ -193,6 +232,9 @@ public static partial class CodeGraphLinker
 
         /// <summary>Whether the references and the passes of the file at <paramref name="path"/> are found: every file's of a whole link, those of its part.</summary>
         private bool IsFound(string path) => _part is null || _part.Found.Contains(path);
+
+        /// <summary>Whether of the file at <paramref name="path"/> its part of the files' join is made, and neither its references nor another pass.</summary>
+        private bool IsJoinedAlone(string path) => _part is { } part && part.Joined.Contains(path) && !part.Found.Contains(path);
 
         /// <summary>Whether the bases of the types of the file at <paramref name="path"/> are found.</summary>
         private bool IsBased(string path) => IsFound(path) || _part!.Bases.Contains(path);

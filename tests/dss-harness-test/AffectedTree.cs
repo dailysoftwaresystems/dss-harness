@@ -41,6 +41,9 @@ internal sealed class AffectedTree
     /// </summary>
     public static AffectedTree Bound(params (string Path, string Text)[] files) => new(Settled(BoundFiles(files, inError: false)), previous: null);
 
+    /// <summary>The tree of <paramref name="files"/> bound as <see cref="Bound"/> binds them, with the package <paramref name="xunit"/> in place of xUnit v3's stand-in.</summary>
+    public static AffectedTree BoundUnder(string xunit, params (string Path, string Text)[] files) => new(Settled(BoundFiles(files, inError: false, xunit: xunit)), previous: null);
+
     /// <summary>
     /// The tree of <paramref name="files"/> bound as <see cref="Bound"/> binds them, of which code the compiler cannot bind is
     /// what the row is of: the one bound tree a file in error is taken into.
@@ -91,13 +94,13 @@ internal sealed class AffectedTree
     /// each project that compiled them whose own code says anything - generated code the graph keeps out, what a generator wrote -
     /// by its path and its text: what that code reaches is on its extract, as a sync keeps it.
     /// </summary>
-    private static (IReadOnlyDictionary<string, FileExtract> Extracts, IReadOnlyList<(string Path, string Text, ExtractBuilt Built)> Projects) BoundTree(IReadOnlyList<(string Path, string Text)> files, bool inError, bool byProjects, string? language)
+    private static (IReadOnlyDictionary<string, FileExtract> Extracts, IReadOnlyList<(string Path, string Text, ExtractBuilt Built)> Projects) BoundTree(IReadOnlyList<(string Path, string Text)> files, bool inError, bool byProjects, string? language, string xunit = "xunit.v3")
     {
         var sources = files.Where(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)).ToList();
         var program = sources.Any(file => CSharpSyntaxTree.ParseText(file.Text).GetCompilationUnitRoot().Members.Any(member => member is GlobalStatementSyntax));
         using var temp = new TempDirectory();
         using var build = new MsbuildDouble();
-        (string Path, string Text)[] projects = byProjects ? [.. files.Where(file => file.Path.EndsWith(".csproj", StringComparison.Ordinal))] : [(TreeProject, Tree(program, language).Text)];
+        (string Path, string Text)[] projects = byProjects ? [.. files.Where(file => file.Path.EndsWith(".csproj", StringComparison.Ordinal))] : [(TreeProject, Tree(program, language, xunit).Text)];
         var text = projects.ToDictionary(project => project.Path, project => project.Text, StringComparer.Ordinal);
         var binding = CSharpTrees.BindingAsync(build, temp, CSharpTrees.Write(temp, [.. projects, .. sources]), path => text.TryGetValue(path, out var project) ? Made(path, project).Extract : null).GetAwaiter().GetResult();
         var bound = binding.Files;
@@ -127,8 +130,8 @@ internal sealed class AffectedTree
     /// scanners C#'s resolver models (<see cref="LibraryStandIns"/>); in the C# <paramref name="language"/> names, its framework's
     /// default where null.
     /// </summary>
-    private static MsbuildProject Tree(bool program, string? language = null)
-        => new() { Exe = program, LangVersion = language, Packages = ["xunit.v3", "Microsoft.Extensions.DependencyInjection", "System.CommandLine", LibraryStandIns.Package] };
+    private static MsbuildProject Tree(bool program, string? language = null, string xunit = "xunit.v3")
+        => new() { Exe = program, LangVersion = language, Packages = [xunit, "Microsoft.Extensions.DependencyInjection", "System.CommandLine", LibraryStandIns.Package] };
 
     /// <summary>The bound tree with each of <paramref name="files"/> added, or its text changed, every C# file bound again.</summary>
     public AffectedTree BoundWith(params (string Path, string Text)[] files)
@@ -287,9 +290,9 @@ internal sealed class AffectedTree
     /// whose own code says anything with what that code reaches on its file's extract: the one that compiles every bound tree
     /// (<see cref="TreeProject"/>) a file of the tree where it does.
     /// </summary>
-    private static Dictionary<string, File> BoundFiles(IReadOnlyList<(string Path, string Text)> files, bool inError, bool byProjects = false)
+    private static Dictionary<string, File> BoundFiles(IReadOnlyList<(string Path, string Text)> files, bool inError, bool byProjects = false, string xunit = "xunit.v3")
     {
-        var (bound, projects) = BoundTree(files, inError, byProjects, language: null);
+        var (bound, projects) = BoundTree(files, inError, byProjects, language: null, xunit);
         var tree = files.Where(file => !projects.Any(project => project.Path == file.Path)).ToDictionary(
             file => file.Path,
             file => bound.TryGetValue(file.Path, out var extract)

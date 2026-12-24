@@ -63,15 +63,16 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-method-times-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-method-times-
+          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-shard-times-
 
       - name: Deal
         # The classes are dealt out heaviest first, each to the shard lightest so far, so a runner's
         # shards together run every class once. A class runs its tests one after another, so one heavier
         # than a fourth of an even shard - a runner runs some four classes at once - is cut into pieces no heavier: its methods, in the
         # order the suite lists them, each piece dealt as a class is, so no class makes its shard longer
-        # than the rest. A method is never cut, with all its cases.
+        # than the rest - and no shard takes a second piece of a class while another has none, for one shard would
+        # run the two one after the other. A method is never cut, with all its cases.
         # A class that runs alone in its process, none beside it, holds its shard four times as long, and
         # weighs so: those are named in .github/tests-alone.txt. A class weighs the seconds its tests took when that
         # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
@@ -93,9 +94,10 @@ jobs:
         shell: bash
         env:
           # Shards per runner, from what the last whole run took there: some 35 minutes a shard are
-          # aimed at, setup and build among them, and 40 to 45 on macOS. GitHub runs only so many of the organisation's jobs
+          # aimed at, setup and build among them, and 45 at most anywhere, for a runner's machines are not alike: in one
+          # run some took a third longer than the middle one over everything they ran, and some stood still for minutes. GitHub runs only so many of the organisation's jobs
           # at once, and far fewer on macOS - 50 on the Enterprise plan, 5 on the plans below it - and
-          # queues the rest: at most 40 are asked for here, both macOS runners together, which leaves the organisation's other
+          # queues the rest: at most 44 are asked for here, both macOS runners together, which leaves the organisation's other
           # repositories theirs. See docs/releasing.md.
           #
           # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
@@ -105,8 +107,8 @@ jobs:
             ubuntu-latest 4           # Linux x86_64
             ubuntu-24.04-arm 5        # Linux arm64
             windows-latest 5          # Windows x86_64
-            windows-11-vs2026-arm 8   # Windows arm64
-            macos-26-intel 26         # macOS x86_64
+            windows-11-vs2026-arm 9   # Windows arm64
+            macos-26-intel 30         # macOS x86_64
             macos-latest 14           # macOS arm64
         run: |
           set -eo pipefail
@@ -225,9 +227,11 @@ jobs:
               | SHARDS="$shards" DEALT="$deal/shards/$os" LC_ALL=C awk '
                   BEGIN { n = ENVIRON["SHARDS"] + 0 }
                   {
+                    class = $2; sub(/\.[^.]*$/, "", class)
                     least = 1
-                    for (s = 2; s <= n; s++) if (load[s] < load[least]) least = s
+                    for (s = 2; s <= n; s++) if (held[class, s] + 0 < held[class, least] + 0 || (held[class, s] + 0 == held[class, least] + 0 && load[s] < load[least])) least = s
                     load[least] += $1
+                    held[class, least]++
                     for (f = 2; f <= NF; f++) print $f > (ENVIRON["DEALT"] "/" least ".txt")
                   }'
 
@@ -448,8 +452,10 @@ jobs:
     # file a runner, written over the times this run was dealt by - each class a shard of this run
     # timed as its report says, the rest as the deal read them - and saved as one entry, which the
     # next run's deal restores whole. A class is the sum of its methods: each by what this run took
-    # of it, one no shard reported - its shard handed on no report, or the suite's own bound cut it
-    # off - by the time it had, and one never timed by what the class's others took a test. A file that is there and cannot be read fails the job. And what no shard can
+    # of it and what it had, half and half, one no shard reported - its shard handed on no report, or the suite's own bound cut it
+    # off - by the time it had, and one never timed by what the class's others took a test. A class that had a time and none of
+    # its methods one is half of that and half of their sum, so where its methods are kept for the first time their sum is not
+    # yet its own: the next run, which has them, makes it so. A file that is there and cannot be read fails the job. And what no shard can
     # say of itself: that together they ran every test the suite lists, once, but for the explicit.
     name: test times
     needs: [deal, test]
@@ -483,7 +489,9 @@ jobs:
             os=$(basename "$dealt")
 
             # Each report is one line of XML: each test case's method and seconds, summed by method. A method that
-            # ran fewer cases than it lists is taken for as long as all of them would have. A class's methods are kept
+            # ran fewer cases than it lists is taken for as long as all of them would have.
+            # Half of what a test took now and half of the time it had: the machines of one runner are not alike, and a
+            # time taken from one run alone would be its machine's as much as the test's. A class's methods are kept
             # where it weighs half as much as one the deal cuts, or more, weighed as the deal weighs it: no lighter
             # one is near it. The files reach awk as operands, as the deal's do, and the reports last, on its input.
             for shard in "$dealt"*.txt; do
@@ -504,10 +512,16 @@ jobs:
                 reported[of[method]] = 1
               }
               END {
-                for (method in fresh) took[method] = held[method] > ran[method] ? fresh[method] * held[method] / ran[method] : fresh[method]
+                for (method in fresh) {
+                  now = held[method] > ran[method] ? fresh[method] * held[method] / ran[method] : fresh[method]
+                  if (method in took) { took[method] = (took[method] + now) / 2; halved[of[method]] = 1 } else took[method] = now
+                }
                 for (method in held) if (method in took) { known[of[method]] += took[method]; tests[of[method]] += held[method] }
                 for (method in held) if (!(method in took)) untold[of[method]] += held[method]
-                for (class in reported) took[class] = known[class] * (1 + untold[class] / tests[class])
+                for (class in reported) {
+                  now = known[class] * (1 + untold[class] / tests[class])
+                  took[class] = class in took && !(class in halved) ? (took[class] + now) / 2 : now
+                }
                 for (class in classes) { if (!(class in times)) times[class] = 1; whole += times[class] * took[class] }
                 near = whole / ENVIRON["SHARDS"] / 8
                 for (class in classes) if (class in took) printf "%.3f %s\n", took[class], class
@@ -530,7 +544,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-method-times-${{ github.run_id }}-${{ github.run_attempt }}
+          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Every test ran once
         # What the suite lists, held to what the shards reported, on each runner: each method by one shard

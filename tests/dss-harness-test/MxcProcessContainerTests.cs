@@ -418,10 +418,14 @@ public sealed class MxcProcessContainerTests
     /// <summary>
     /// On Windows a tool found here that does not answer inside the container - Git Bash's sh ending with the status
     /// Windows gives a program whose libraries would not start, as MXC 1.3.0's container ends it - is no mechanism, naming
-    /// the tool, where it is and how it ended; a tool not on the machine is not asked.
+    /// the tool, where it is and how it ended; a tool not on the machine is not asked. In a session with no desktop it is the
+    /// session that is named, with what mends it. Red where a session over ssh was told to update Windows.
     /// </summary>
-    [Fact]
-    public async Task OnWindows_AToolThatDoesNotAnswerInside_IsNoMechanism_NamingIt_AndOneNotHereIsNotAsked()
+    /// <param name="desktop">Whether the session has a desktop.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnWindows_AToolThatDoesNotAnswerInside_IsNoMechanism_NamingIt_AndOneNotHereIsNotAsked(bool desktop)
     {
         using var tools = new TempDirectory();
         var (_, node, git, sh) = Tools(tools.Path);
@@ -430,12 +434,13 @@ public sealed class MxcProcessContainerTests
 
         using var tree = new TempDirectory();
 
-        var found = await Windows(runner, withoutNode).ProbeAsync(tree.Path, Token);
+        var found = await Windows(runner, withoutNode, desktop).ProbeAsync(tree.Path, Token);
 
         Assert.Equal(
             ((IIsolationMechanism?)null,
-                $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') on this Windows: inside it, Git Bash's sh ended 0xC0000142 saying nothing",
-                "update Windows and this tool, for a later MXC or Windows may run it, or run the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
+                desktop ? $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') on this Windows: inside it, Git Bash's sh ended 0xC0000142 saying nothing"
+                    : $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') in this session, which has no desktop, as one over ssh or of a service: inside it, Git Bash's sh ended 0xC0000142 saying nothing, as Windows ends each program there that loads its user interface library",
+                (desktop ? "update Windows and this tool, for a later MXC or Windows may run it, or run" : "run this tool from a session signed in at this Windows' own desktop, or run") + " the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
             (found.Mechanism, found.Unavailable, found.Remedy));
         Assert.Equal([git, sh], runner.Asked.Skip(6).Select(asked => asked.FileName));
         Assert.DoesNotContain(runner.Asked, asked => asked.FileName == node);
@@ -509,12 +514,14 @@ public sealed class MxcProcessContainerTests
 
     /// <summary>
     /// A program inside MXC's container for real that is asked for its output in UTF-8 writes it so, as one outside does:
-    /// the console the container gives it, which is its own, is made UTF-8 by the step that starts it inside.
+    /// the console the container gives it, which is its own, is made UTF-8 by the step that starts it inside. Not in a session
+    /// with no desktop, where Windows starts the step in no container (<see cref="WindowsContainerHost.HasDesktop"/>).
     /// </summary>
     [Fact]
     public async Task OnWindows_AProgramInside_AskedForIt_WritesItsOutputInUtf8_ForReal()
     {
         var version = Supported();
+        Assert.SkipUnless(WindowsContainerHost.ThisMachine.HasDesktop(), "This session has no desktop, so no program that loads Windows' user interface library starts inside the container.");
         using var temp = new TempDirectory();
 
         var result = await RealIsolation.Runner().RunAsync(
@@ -768,12 +775,12 @@ public sealed class MxcProcessContainerTests
     private static (string Program, IReadOnlyList<string> Prefix) Self() => (@"C:\tools\dssharness.exe", []);
 
     /// <summary>A Windows machine as a test gives it: MXC 1.0.1's container there, the tools on <paramref name="path"/>.</summary>
-    private static IsolationPlatform Windows(WindowsRunner runner, string path)
+    private static IsolationPlatform Windows(WindowsRunner runner, string path, bool desktop = true)
         => new(
             new SaidPlatform(PlatformId.Windows),
             runner,
             path: () => path,
-            windows: new WindowsContainerHost(() => new WindowsContainerSupport("1.0.1", null)),
+            windows: new WindowsContainerHost(() => new WindowsContainerSupport("1.0.1", null)) { HasDesktop = () => desktop },
             self: Self,
             isExecutable: File.Exists);
 

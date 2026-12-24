@@ -6,7 +6,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// Stand-ins of the libraries whose scanners C#'s resolver models (<see cref="CSharpLibraries.Scanners"/>) - FluentValidation's,
-/// MediatR's, AutoMapper's and Scrutor's - which no build of the suite may fetch, and of MSTest 3.1.1's attributes whose rules it
+/// MediatR's, AutoMapper's and Scrutor's - which no build of the suite may fetch, of what Moq makes and matches, of ASP.NET Core's filters, binders and features, of the few members of NSubstitute's, Polly's, YamlDotNet's and Newtonsoft.Json's that tell what one makes from what stood, and of MSTest 3.1.1's attributes whose rules it
 /// reads (<see cref="CSharpLibraries.DataSources"/>), a framework's own code, in an assembly of their own (<see cref="TestFramework"/>;
 /// xUnit v3's are the double's own package of it, <see cref="MsbuildDouble"/>): each member and each kind it registers declared
 /// as its library declares it, by namespace, type, name, parameters, what it is built on and where it may be written, so the
@@ -32,6 +32,113 @@ internal static class LibraryStandIns
         using System.Collections.Generic;
         using System.Reflection;
         using Microsoft.Extensions.DependencyInjection;
+
+        namespace Moq
+        {
+            public static class It
+            {
+                public static TValue IsAny<TValue>() => default!;
+
+                public static TValue Is<TValue>(System.Linq.Expressions.Expression<Func<TValue, bool>> match) => default!;
+            }
+
+            public class Mock<T> where T : class { }
+
+            public class MockFactory { public Mock<T> Create<T>() where T : class => new(); }
+
+            public class MockRepository : MockFactory { }
+
+            public static class Match
+            {
+                public static T Create<T>(Predicate<T> condition) => default!;
+            }
+
+            public static class Mock
+            {
+                public static T Of<T>() where T : class => default!;
+            }
+        }
+
+        namespace NSubstitute.Core
+        {
+            public class CallInfo { public T Arg<T>() => default!; }
+        }
+
+        namespace Polly
+        {
+            public class Policy { public static Policy Handle<TException>(Func<TException, bool> predicate) where TException : Exception => new(); }
+        }
+
+        namespace Newtonsoft.Json
+        {
+            public static class JsonConvert { public static T DeserializeObject<T>(string value) => default!; }
+
+            [AttributeUsage(AttributeTargets.All)]
+            public sealed class JsonPropertyAttribute : Attribute { public Type? ItemConverterType { get; set; } }
+        }
+
+        namespace Newtonsoft.Json.Linq
+        {
+            public abstract class JToken { public T? ToObject<T>() => default; }
+        }
+
+        namespace YamlDotNet.Serialization
+        {
+            public interface IDeserializer { T Deserialize<T>(string input); }
+
+            public sealed class Deserializer : IDeserializer
+            {
+                public T Deserialize<T>(string input) => default!;
+
+                public object? Deserialize(string input, Type type) => null;
+            }
+        }
+
+        namespace Microsoft.AspNetCore.Http.Features
+        {
+            public interface IFeatureCollection { TFeature? Get<TFeature>(); }
+        }
+
+        namespace Microsoft.AspNetCore.Mvc.Filters
+        {
+            public class FilterCollection
+            {
+                public object Add<TFilterType>() => this;
+
+                public object Add(Type filterType) => this;
+            }
+        }
+
+        namespace Microsoft.AspNetCore.Mvc
+        {
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+            public class MiddlewareFilterAttribute(Type configurationType) : Attribute { public Type ConfigurationType { get; } = configurationType; }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+            public class ServiceFilterAttribute(Type type) : Attribute { public Type ServiceType { get; } = type; }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+            public class ServiceFilterAttribute<TFilter>() : ServiceFilterAttribute(typeof(TFilter)) { }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+            public class TypeFilterAttribute(Type type) : Attribute { public Type ImplementationType { get; } = type; }
+
+            [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+            public class TypeFilterAttribute<TFilter>() : TypeFilterAttribute(typeof(TFilter)) { }
+
+            [AttributeUsage(AttributeTargets.All)]
+            public class ModelBinderAttribute : Attribute
+            {
+                public ModelBinderAttribute() { }
+
+                public ModelBinderAttribute(Type binderType) => BinderType = binderType;
+
+                public Type? BinderType { get; set; }
+            }
+
+            [AttributeUsage(AttributeTargets.All)]
+            public class ModelBinderAttribute<TBinder>() : ModelBinderAttribute(typeof(TBinder)) { }
+        }
 
         namespace FluentValidation
         {
@@ -76,6 +183,8 @@ internal static class LibraryStandIns
         namespace AutoMapper
         {
             public class Profile { }
+
+            public interface IMapperBase { TDestination Map<TDestination>(object source); }
 
             public interface IMapperConfigurationExpression
             {
@@ -199,7 +308,7 @@ internal static class LibraryStandIns
     /// <summary>
     /// NUnit's attributes whose rules C#'s resolver reads - of a generic class, its fixture attribute, by the constructors it is
     /// made by and the <c>TypeArgs</c> it is given; its test, its case and its set-up attributes - in an assembly of its own as
-    /// NUnit's framework declares them: what a row compiles against as code outside the repository, never served as a package.
+    /// NUnit's framework declares them: what a row compiles against as code outside the repository, by its own name as a package.
     /// </summary>
     private const string NUnitSource = """
         using System;

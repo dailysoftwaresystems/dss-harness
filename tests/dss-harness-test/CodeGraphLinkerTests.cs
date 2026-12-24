@@ -5693,7 +5693,8 @@ public sealed class CodeGraphLinkerTests
             Imports = RandomImports(random),
             AddressRoots = Chance(random, 5) ? [RandomRoot(random)] : [],
             PathMappings = Chance(random, 4) ? RandomMappings(random) : null,
-            Literals = nodes.Count > 0 && Chance(random, 3) ? LiteralRow.Table(new LiteralRow(Pick(random, RandomData), 1)) : [],
+            Literals = nodes.Count > 0 && Chance(random, 3) ? LiteralRow.Table(new LiteralRow(Pick(random, Chance(random, 3) ? RandomPaths : RandomData), 1)) : [],
+            Paths = Chance(random, 3) ? RandomReads(random, nodes, references.Count) : null,
             BoundWithin = Chance(random, 4),
             KindsApart = Chance(random, 4),
             WrittenWhole = Chance(random, 4),
@@ -5756,6 +5757,20 @@ public sealed class CodeGraphLinkerTests
         => Pick(random, RandomScopes) is var scope && Chance(random, 2) ? $"t:{scope}.{Pick(random, RandomNames)}"
             : Chance(random, 2) ? $"t:{Pick(random, RandomNames)}"
             : $"t:{(Chance(random, 2) ? $"{scope}." : null)}{Pick(random, RandomNames)}.{Pick(random, RandomNames)}({random.Next(0, 2)})";
+
+    /// <summary>
+    /// What the code of a file made at random reads by a path it makes: a file, or those below a directory or the whole tree, by the file's own code or by one of <paramref name="nodes"/>; some
+    /// beside it, some from a place not seen, and some bound to the type one of its <paramref name="references"/> references names.
+    /// </summary>
+    private static IReadOnlyList<ExtractPath> RandomReads(Random random, IReadOnlyList<ExtractNode> nodes, int references)
+        => [.. Enumerable.Range(0, random.Next(1, 3)).Select(_ => new ExtractPath(Pick(random, ["lib", "app", ".", "lib/in", "x.t", "app/m.t"]), 1)
+        {
+            Node = nodes.Count > 0 && !Chance(random, 3) ? Pick(random, nodes).Id : null,
+            Within = Chance(random, 3) ? "*" : "**",
+            Beside = Chance(random, 4),
+            Open = Chance(random, 5),
+            Binds = references > 0 && Chance(random, 4) ? new ExtractBinding(random.Next(references)) : null,
+        })];
 
     /// <summary>What a file made at random gives the names of a package's own, as its manifest: none, or one or both of two, each a file beside it, below it or above, or another package's name.</summary>
     private static IReadOnlyList<ExtractExport> RandomOwnNames(Random random)
@@ -5986,14 +6001,19 @@ public sealed class CodeGraphLinkerTests
     /// <summary>
     /// <paramref name="tree"/> with one small change of one file made at random: a value's type, what a member extends and
     /// its modifiers, a scope's parent or whether it is closed, an import, an address root, a base, a declaration come or gone, what holds
-    /// one, the kind of data one is, lines moved, a language - or a file come, gone or made anew.
+    /// one, the kind of data one is, lines moved, a language - or a file come, gone, given another path or made anew.
     /// </summary>
     internal static CodeGraphFile[] Changed(Random random, CodeGraphFile[] tree)
     {
         var file = Pick(random, tree);
 
-        switch (random.Next(16))
+        switch (random.Next(17))
         {
+            // The file given another path, or another's.
+            case 16:
+                var moved = Pick(random, RandomPaths);
+                return Replaced([.. tree.Where(other => other.Path != file.Path)], moved, file with { Path = moved });
+
             // What tests, compilers, projects and directories say of one alone.
             case 14 or 15 when file.Extract is not null:
                 return Replaced(tree, file.Path, Marked(random, file));
@@ -6213,10 +6233,13 @@ public sealed class CodeGraphLinkerTests
                 break;
         }
 
+        // What the file reads by the code of a node it holds no more, or binds by a reference it makes no more, goes with that: an extract of any other no sync links.
+        IReadOnlyList<ExtractPath>? paths = extract.Paths?.Where(path => (path.Node is not { } by || nodes.Any(node => node.Id == by)) && (path.Binds is not { } binds || binds.Reference < references.Count)).ToList() is { Count: > 0 } left ? left : null;
+
         return Replaced(tree, file.Path, file with
         {
             Language = language,
-            Extract = Told(random, extract with { Nodes = nodes, References = references, Scopes = scopes, Imports = imports, AddressRoots = roots }),
+            Extract = Told(random, extract with { Nodes = nodes, References = references, Scopes = scopes, Imports = imports, AddressRoots = roots, Paths = paths }),
         });
     }
 
@@ -7767,6 +7790,37 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// What a type may hold unseen is asked anew once its bases are found: a base written as a type nested in it asks that while no base is known, and what overrides a member of a type of no file's, declared
+    /// two types down from it, is found all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("class Built : Log.Part { }")]
+    public void WhatATypeMayHoldUnseen_IsAskedAnewOnceItsBasesAreFound(string asking)
+    {
+        var text = $$"""
+            using System.IO;
+
+            namespace app;
+
+            {{asking}}
+
+            class Middle : Stream { }
+
+            class Log : Middle { public override long Length => 0; }
+
+            class Use
+            {
+                void Go(Stream stream) { _ = stream.Length; }
+            }
+            """;
+
+        Assert.Contains(
+            NpmExtractorTests.Link(("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"), ("src/App/Use.cs", text)).Edges,
+            edge => edge is { From: "csharp:app.Use.Go(Stream)", To: "csharp:app.Log.Length" });
+    }
+
+    /// <summary>
     /// A member of a value of a type none of the repository's files declares, in a file whose reader does not bind a value's
     /// members as C# does - TypeScript's - is found by its name: the reader vouches for no type of what such a value holds,
     /// which may be any of the repository's, so it is never nothing.
@@ -8263,7 +8317,7 @@ public sealed class CodeGraphLinkerTests
     public void ASetOfCandidates_StandsInAReferencesKindOrATestsAlone()
     {
         Assert.Equal(
-            [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn, CodeEdgeKinds.Overrides, CodeEdgeKinds.Calls, CodeEdgeKinds.Instantiates, CodeEdgeKinds.References, CodeEdgeKinds.Uses, CodeEdgeKinds.Tests, CodeEdgeKinds.ProjectReference],
+            [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn, CodeEdgeKinds.Overrides, CodeEdgeKinds.Calls, CodeEdgeKinds.Instantiates, CodeEdgeKinds.References, CodeEdgeKinds.Uses, CodeEdgeKinds.Spells, CodeEdgeKinds.Tests, CodeEdgeKinds.ProjectReference],
             CodeEdgeKinds.All.Where(CodeCandidateSet.MayStandIn));
         Assert.Equal(
             "A set of candidates stands in no edge of 'declares': only in one a reference may ask for, or a test's. (Parameter 'kind')",

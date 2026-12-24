@@ -277,7 +277,7 @@ public sealed partial class FlowCoordinator
     /// under the visit it goes with or waits for (<see cref="JoiningOf"/>); one joined to an issue still being triaged holds
     /// no file, under that triage; and a join whose issue ended without a fix is followed to the triage that holds it now
     /// (<see cref="HolderNow"/>), whose hold it is also met by. Null for every other. What it reads of the run it says as it
-    /// reads it - its triage, each triage it is led to, each visit's source - so the engine makes it again as one turns.
+    /// reads it - its triage, each triage it is led to, the report one triaged again is of, each visit's source - so the engine makes it again as one turns.
     /// </summary>
     /// <param name="at">The issue's place in the tally.</param>
     private FixPart? FixPartOf(int at)
@@ -389,6 +389,9 @@ public sealed partial class FlowCoordinator
     {
         var items = new HashSet<Scope>();
         var turned = new HashSet<FlowInstance>();
+
+        // The chains of names that turned are let go first, and tell the parts that read them.
+        _ = Chains;
         var made = FixParts.Refresh();
 
         // Every part that went away is taken before any is put, and each opened hold no longer its holder's first join's: a
@@ -486,7 +489,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Told as anything of <paramref name="instance"/> the schedule reads turned (<see cref="HeldStepTurned"/>), or as the run
-    /// took it back: what an issue's part reads of it turned - a triage, the issue it holds (a triage raised for it again),
+    /// took it back: what an issue's part reads of it turned - a triage, the report it is of (a triage raised for that again),
     /// or a visit of the recovery, whose source is the triage it fixes for; a <c>validate-plan</c> check at any depth in a
     /// visit changes the visit's marks (<see cref="VisitMarks"/>) where it ended done or no longer stands so, which tells that
     /// source too, and no other step in a visit tells anything - and, where it is the group instance of an item of the work-item group, whether the item is still among those the holds
@@ -529,9 +532,9 @@ public sealed partial class FlowCoordinator
         {
             parts.Turned(instance);
 
-            if (instance.Issue is { } issue)
+            if (FlowRunKept.ReportOf(instance) is { } report)
             {
-                parts.Turned(issue.Key());
+                parts.Turned(report);
             }
         }
 

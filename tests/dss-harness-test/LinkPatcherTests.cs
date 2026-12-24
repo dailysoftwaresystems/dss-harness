@@ -72,6 +72,275 @@ public sealed class LinkPatcherTests
     }
 
     /// <summary>
+    /// A file come to a namespace many files import, gone from it or given another path in it finds that file alone, in a link made again from the one before as in a patch: the namespace stands as it did.
+    /// The first file of one, and its last gone, finds each that imports it.
+    /// </summary>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(100)]
+    public void AFileComeToANamespace_FindsNoneOfThoseThatImportIt_ButWhereItIsTheFirst(int size)
+    {
+        CodeGraphFile[] importing = [.. Enumerable.Range(0, size).Select(at => File($"i{at:D3}.t", []) is var file ? file with { Extract = file.Extract! with { Imports = [new(CodeImportForms.Scope, "N", 1)] } } : null!)];
+        CodeGraphFile[] tree = [.. importing, In("f.t"), In("g.t")];
+        CodeGraphFile[] with = [.. tree, In("n.t")];
+
+        Assert.Equal((1, 0), Asked(tree, with));
+        Assert.Equal((1, 0), Asked(with, tree));
+
+        // By the path it had and the one it has.
+        Assert.Equal((2, 0), Asked(with, [.. tree, In("a.t")]));
+        Assert.Equal((size + 1, size), Asked(importing, [.. importing, In("f.t")]));
+        Assert.Equal((size + 1, size), Asked([.. importing, In("f.t")], importing));
+        Assert.Equal((2, 0), Asked([.. importing, In("f.t")], [.. importing, In("h.t")]));
+
+        static CodeGraphFile In(string path) => File(path, [new ExtractNode("t:N", CodeNodeKinds.Namespace, "N", "N", 1, 1, "N")]);
+
+        // The files a patch finds, and the passes a link made again makes beside those of each file that changed.
+        static (int Found, int Passed) Asked(CodeGraphFile[] was, CodeGraphFile[] now)
+        {
+            var linked = CodeGraphLinker.Link(was, TreeRoots.Any);
+            var changed = was.Select(file => file.Path).Except(now.Select(file => file.Path)).Count() + now.Select(file => file.Path).Except(was.Select(file => file.Path)).Count();
+
+            return (Patched(new LinkKeptHeld(linked), was, now, "a file of a namespace")!.Reached.Found, CodeGraphLinker.Relink(linked, now, TreeRoots.Any).Passed - (changed * OutputOwner.FilePasses.Count));
+        }
+    }
+
+    /// <summary>What a link made again goes through to tell that a namespace stands as it did, one file come to it, is the same however many files are of it.</summary>
+    [Fact]
+    public void AFileComeToANamespace_CostsTheSame_HoweverManyFilesAreOfIt()
+    {
+        long[] steps = [.. new[] { 20, 400 }.Select(size =>
+        {
+            var linked = CodeGraphLinker.Link([.. Enumerable.Range(0, size).Select(at => In($"f{at:D3}.t"))], TreeRoots.Any);
+            return Core.Work.Counted(() => CodeGraphLinker.RelinkChange(linked, [In("n.t")], [], TreeRoots.Any));
+        })];
+
+        // What is ordered is looked up in steps of its depth.
+        Assert.InRange(steps[1] - steps[0], 0, 200);
+
+        static CodeGraphFile In(string path) => File(path, [new ExtractNode("t:N", CodeNodeKinds.Namespace, "N", "N", 1, 1, "N")]);
+    }
+
+    /// <summary>
+    /// A file come below a directory many files read whole, or gone from it, is joined to each that reads it, and no reference of theirs is found again, however many they make: but of one that binds what it
+    /// reads to a type, which what its reference found tells.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileComeBelowADirectoryReadWhole_IsJoinedToWhatReadsIt_AndFindsNoReferenceOfIt(bool binds)
+    {
+        const int Readers = 20;
+        CodeGraphFile[] tree = [Data("d/a.t"), .. Enumerable.Range(0, Readers).Select(at => Reading(at, binds && at == 0))];
+        CodeGraphFile[] with = [.. tree, Data("d/b.t")];
+        var kept = new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any));
+
+        // Each step is held to leave what the whole link does, so what was joined at one is asked again at the next.
+        foreach (var (was, now) in new[] { (tree, with), (with, tree), (tree, with) })
+        {
+            var patch = Patched(kept, was, now, "a file read whole")!;
+            Assert.Equal(binds ? 2 : 1, patch.Reached.Found);
+            Assert.Equal(binds ? 5 : 0, patch.Resolved);
+        }
+
+        static CodeGraphFile Data(string path) => File(path, []);
+
+        static CodeGraphFile Reading(int at, bool binds)
+        {
+            var held = Holding($"r{at}.t", $"R{at}", 5);
+            return held with { Extract = held.Extract! with { Paths = [new ExtractPath("d", 1) { Within = "**", Node = $"t:R{at}", Binds = binds ? new ExtractBinding(0) : null }] } };
+        }
+    }
+
+    /// <summary>What the parts of a type read is kept as read by the first file of them: where that one goes, or one comes before it, another is said to read it, though nothing of what is read moved.</summary>
+    [Fact]
+    public void TheFirstFileOfATypeGoneOrCome_HasTheNextReadWhatItsPassesDo()
+    {
+        CodeGraphFile[] later = [Part("b.t"), Part("c.t", "S"), File("s.t", [Type("S"), Of("S", "Run")])];
+        CodeGraphFile[] tree = [Part("a.t"), .. later];
+        var kept = new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any));
+
+        Assert.NotNull(Patched(kept, tree, later, "the first gone"));
+        Assert.NotNull(Patched(kept, later, tree, "one come before the first"));
+
+        // The last of them alone says what it is built on, so the first reads nothing of its own.
+        static CodeGraphFile Part(string path, string? built = null) => File(path, [Type("T"), Of("T", "Run")], built is null ? [] : [new ExtractReference("t:T", CodeEdgeKinds.Inherits, built, 1)]);
+        static ExtractNode Type(string name) => new($"t:{name}", CodeNodeKinds.Type, name, name, 1, 1, name);
+        static ExtractNode Of(string type, string name) => new($"t:{type}.{name}(0)", CodeNodeKinds.Member, name, $"{type}.{name}", 1, 1, name) { Scope = type, Parent = $"t:{type}", MinArity = 0, MaxArity = 0 };
+    }
+
+    /// <summary>
+    /// Which passes of a type are made is told by every file that declares it, not by the one a change touched alone: a base another gives it has its members answer that base's where they stand now, and one
+    /// another says tests are in keeps being read as that.
+    /// </summary>
+    [Fact]
+    public void ATypeOneOfItsFilesChanged_IsPassedAsEachOfItsFilesSays()
+    {
+        CodeGraphFile[] answering = [File("b.t", [Type("T")], [new ExtractReference("t:T", CodeEdgeKinds.Implements, "S", 1)]), File("s.t", [Type("S"), Of("S", "Run", 1)])];
+        CodeGraphFile[] tree = [File("a.t", [Type("T"), Of("T", "Run", 1)]), .. answering];
+        CodeGraphFile[] lower = [File("a.t", [Type("T"), Of("T", "Run", 3)]), .. answering];
+        Assert.Contains(CodeGraphLinker.Link(lower, TreeRoots.Any).Edges, edge => edge is { Kind: CodeEdgeKinds.Dispatches, Line: 3 });
+        Assert.NotNull(Patched(new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any)), tree, lower, "a member moved down"));
+
+        var testing = File("b.t", [Type("T") with { TestByType = true }]);
+        CodeGraphFile[] tested = [File("a.t", [Type("T"), Of("T", "Run", 1) with { TestByMacro = true }]), testing];
+        CodeGraphFile[] less = [File("a.t", [Type("T")]), testing];
+        Assert.NotNull(Patched(new LinkKeptHeld(CodeGraphLinker.Link(tested, TreeRoots.Any)), tested, less, "a test gone"));
+
+        static ExtractNode Type(string name) => new($"t:{name}", CodeNodeKinds.Type, name, name, 1, 1, name);
+        static ExtractNode Of(string type, string name, int line) => new($"t:{type}.{name}(0)", CodeNodeKinds.Member, name, $"{type}.{name}", line, line, name) { Scope = type, Parent = $"t:{type}", MinArity = 0, MaxArity = 0 };
+    }
+
+    /// <summary>A document a type reads is joined anew where it holds a key more, though the file whose code reads it is not the first that declares the type.</summary>
+    [Fact]
+    public void ADocumentATypeReads_IsJoinedAnew_WhicheverOfTheTypesFilesReadsIt()
+    {
+        CodeGraphFile[] rest = [Part("a.t"), Part("b.t") is var reading ? reading with { Extract = reading.Extract! with { Paths = [new ExtractPath("d.t", 1) { Node = "t:T" }] } } : null!];
+        CodeGraphFile[] tree = [Data(CodeSubKinds.Rule), .. rest];
+        CodeGraphFile[] keyed = [Data(CodeSubKinds.Key), .. rest];
+
+        Assert.Contains(CodeGraphLinker.Link(keyed, TreeRoots.Any).Edges, edge => edge is { From: "t:T", To: "t:d.t#key", Kind: CodeEdgeKinds.Uses });
+        Assert.NotNull(Patched(new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any)), tree, keyed, "a key come to a document"));
+
+        static CodeGraphFile Part(string path) => File(path, [new ExtractNode("t:T", CodeNodeKinds.Type, "T", "T", 1, 1, "T")]);
+        static CodeGraphFile Data(string kind) => File("d.t", [new ExtractNode("t:d.t#key", CodeNodeKinds.Member, "key", "key", 1, 1, "key") { SubKind = kind }]);
+    }
+
+    /// <summary>
+    /// What a member that extends a type extends is looked for in the closed scopes at the top of the member's own file: one come to stand at its top, or no more, has each call that asks what the member
+    /// extends found again, whatever file makes it.
+    /// </summary>
+    [Fact]
+    public void AClosedScopeComeToTheTopOfAnExtensionsFile_HasWhatAsksWhatItExtendsFoundAgain()
+    {
+        CodeGraphFile calling = File("r.t", [new ExtractNode("t:R", CodeNodeKinds.Member, "R", "R", 1, 1, "R"), new ExtractNode("t:Q", CodeNodeKinds.Type, "Q", "Q", 1, 1, "Q")],
+            [new ExtractReference("t:R", CodeEdgeKinds.Calls, "Go", 1) { Arity = 0, Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Q") }]);
+        CodeGraphFile[] tree = [Extending("outer"), calling];
+        CodeGraphFile[] top = [Extending(null), calling];
+        var kept = new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any));
+
+        // The member extends the type its own file's closed scope declares once that stands at the top, and the other file's before.
+        Assert.Equal([true, false], new[] { tree, top }.Select(files => CodeGraphLinker.Link(files, TreeRoots.Any).Edges.Any(edge => edge is { From: "t:R", To: "t:Go(0)", Kind: CodeEdgeKinds.Calls })));
+
+        Assert.NotNull(Patched(kept, tree, top, "a scope come to the top"));
+        Assert.NotNull(Patched(kept, top, tree, "a scope gone from the top"));
+
+        static CodeGraphFile Extending(string? above)
+        {
+            var file = File("m.t",
+            [
+                new ExtractNode("t:inner.Q", CodeNodeKinds.Type, "Q", "inner.Q", 1, 1, "Q") { Scope = "inner" },
+                new ExtractNode("t:Go(0)", CodeNodeKinds.Member, "Go", "Go", 1, 1, "Go") { MinArity = 0, MaxArity = 0, Extends = "Q", Joined = true },
+            ]);
+            return file with { Extract = file.Extract! with { Scopes = [new ExtractScope("inner", Open: false) { Parent = above is null ? null : QualifiedName.Of(above) }] } };
+        }
+    }
+
+    /// <summary>What a link's findings and passes read is kept in as many steps, and is the same, whatever order they come in: they stand in dictionaries by texts, whose order each process has its own.</summary>
+    [Fact]
+    public void WhatALinkRead_IsKeptInTheSameSteps_WhateverOrderItComesIn()
+    {
+        var random = new Random(20_241);
+
+        for (var round = 0; round < 20; round++)
+        {
+            var linked = CodeGraphLinker.Link([.. Enumerable.Range(0, 12).Select(_ => CodeGraphLinkerTests.RandomFile(random)).DistinctBy(file => file.Path)], TreeRoots.Any);
+            var hashes = new LinkKeyHashes(linked.Memory!.Keys, linked.Join!);
+            var read = LinkReads.Read(linked).ToList();
+            var (one, other) = (Kept(read), Kept(read.AsEnumerable().Reverse()));
+
+            Assert.Equal(one.Steps, other.Steps);
+            Assert.Equal(one.Kept, other.Kept);
+
+            (long Steps, string Kept) Kept(IEnumerable<(string Path, CodeGraphLinker.KeptReads Read, bool Joins)> all)
+            {
+                LinkReads? kept = null;
+                var steps = Core.Work.Counted(() => kept = LinkReads.Of(all, hashes));
+                return (steps, $"{Written(kept!.Files)} / {Written(kept.Joins)} / {Written(kept.Parts.ToDictionary(part => $"{part.Key}", part => part.Value))}");
+            }
+        }
+
+        static string Written(Dictionary<string, HashSet<uint>> keys) => string.Join("; ", keys.OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => $"{one.Key}: {string.Join(' ', one.Value.Order())}"));
+    }
+
+    /// <summary>
+    /// What a file's joins read no more is taken from the record of them alone: of a file whose reference reads another key of the same hash, the file is found still when that key alters. Red where one entry
+    /// stands for both.
+    /// </summary>
+    [Fact]
+    public void AKeyTheJoinsReadNoMore_NeverTakesAReferencesOfTheSameHash()
+    {
+        // Two keys of one hash, of the many there are: a file below the directory, and a name.
+        var paths = Enumerable.Range(0, 200_000).Select(at => $"d/x{at}.t").ToLookup(path => LinkKeyHash.Of(CodeGraphLinker.Read.JoinNames, path));
+        var name = Enumerable.Range(0, 200_000).Select(at => $"Name{at}").First(name => paths[LinkKeyHash.Of(CodeGraphLinker.Read.Name, name)].Any());
+        var path = paths[LinkKeyHash.Of(CodeGraphLinker.Read.Name, name)].First();
+
+        var file = File("r.t", [new ExtractNode("t:R", CodeNodeKinds.Member, "R", "R", 1, 1, "R")], [new ExtractReference("t:R", CodeEdgeKinds.Calls, name, 1) { Arity = 0 }]);
+        var reading = file with { Extract = file.Extract! with { Paths = [new ExtractPath("d", 1) { Within = "**", Node = "t:R" }] } };
+        CodeGraphFile[] tree = [File("d/a.t", []), reading];
+        CodeGraphFile[] with = [.. tree, File(path, [])];
+        var linked = CodeGraphLinker.Link(with, TreeRoots.Any);
+        var kept = new LinkKeptHeld(linked);
+        var hash = LinkKeyHash.Of(CodeGraphLinker.Read.Name, name);
+        Assert.Contains("r.t", kept.Readers[hash]);
+        Assert.Contains("r.t", kept.Joiners[hash]);
+
+        Assert.Equal(1, Patched(kept, with, tree, "the file gone")!.Reached.Found);
+        Assert.Contains("r.t", kept.Readers[hash]);
+
+        CodeGraphFile[] named = [.. tree, File("n.t", [new ExtractNode($"t:{name}", CodeNodeKinds.Member, name, name, 1, 1, name) { MinArity = 0, MaxArity = 0 }])];
+        Assert.NotNull(Patched(kept, tree, named, "the name come"));
+        Assert.Contains(kept.Edges, edge => edge is { From: "t:R", Kind: CodeEdgeKinds.Calls });
+    }
+
+    /// <summary>What a patch goes through to keep what the joins and the references read grows with the files of a directory read whole and the references found beside them, each once and never the one times the other.</summary>
+    [Fact]
+    public void WhatAPatchKeeps_IsLinearInTheFilesOfADirectoryReadWhole_AndTheReferencesFound()
+        => LinearWork.Grows(size => Core.Work.Counted(ReadWhole(size)), 40, "a directory read whole and references found");
+
+    private static Action ReadWhole(int size)
+    {
+        // Each reference is of a name of its own, looked for in every file the one imported exports: a part of reads each.
+        static ExtractImport Import(string target) => new(CodeImportForms.Relative, target, 1);
+
+        CodeGraphFile Calling(int line) => File("many.t",
+            [.. Enumerable.Range(0, size).Select(at => new ExtractNode($"t:M{at}", CodeNodeKinds.Member, $"M{at}", $"M{at}", 1, 1, $"M{at}"))],
+            [.. Enumerable.Range(0, size).Select(at => new ExtractReference($"t:M{at}", CodeEdgeKinds.Calls, $"Of{at}", line + at) { Arity = 0 })]) is var many
+            ? many with { Extract = many.Extract! with { Imports = [Import("hub.t")] } }
+            : null!;
+
+        var (file, hub) = (Holding("r.t", "R", 1), File("hub.t", []));
+        CodeGraphFile[] rest =
+        [
+            file with { Extract = file.Extract! with { Paths = [new ExtractPath("d", 1) { Within = "**", Node = "t:R" }] } },
+            hub with { Extract = hub.Extract! with { Imports = [.. Enumerable.Range(0, 6).Select(at => Import($"shown{at}.t") with { Export = true })] } },
+            .. Enumerable.Range(0, 6).Select(at => File($"shown{at}.t", [])),
+            .. Enumerable.Range(0, size).Select(at => File($"d/x{at:D4}.t", [])),
+        ];
+        CodeGraphFile[] tree = [Calling(1), .. rest];
+        var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        Assert.InRange(LinkReads.Of(linked, new LinkKeyHashes(linked.Memory!.Keys, linked.Join!)).Parts.Count, size, int.MaxValue);
+
+        return Patching(tree, [Calling(2), .. rest, File("d/come.t", [])], patch => Assert.Equal(2, patch.Reached.Found));
+    }
+
+    /// <summary>A reader of a key left out of the record is told by what each patch is held to: each file that a later change would never ask.</summary>
+    [Fact]
+    public void AReaderDroppedOfTheRecord_IsToldLeftOut()
+    {
+        CodeGraphFile[] tree = [File("d/a.t", []), Holding("r.t", "R", 1) is var file ? file with { Extract = file.Extract! with { Paths = [new ExtractPath("d", 1) { Within = "**" }] } } : null!];
+        var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        var kept = new LinkKeptHeld(linked);
+        Assert.Empty(LeftOut(linked, kept));
+
+        var dropping = new LinkPatch();
+        dropping.Joins.Go(LinkKeyHash.Of(CodeGraphLinker.Read.JoinBelow, "d"), "r.t");
+        kept.Take(dropping);
+
+        Assert.Equal(["JoinBelow 'd': r.t by its joins"], LeftOut(linked, kept));
+    }
+
+    /// <summary>
     /// A tree that stands elsewhere than the one its record is of, no file of it changed: each import by the machine's path is found again, alone.
     /// </summary>
     [Fact]
@@ -335,7 +604,18 @@ public sealed class LinkPatcherTests
 
     private static LinkPatchTree TreeOf(Dictionary<string, CodeGraphFile> files, CodeGraphTreeRoot? root) => new([.. files.Select(file => KeyValuePair.Create(file.Key, file.Value.Language))], path => files.GetValueOrDefault(path), root ?? TreeRoots.Any);
 
-    private static CodeGraphFile File(string path, IReadOnlyList<ExtractNode> nodes) => new(path, "t", new FileExtract(nodes));
+    private static CodeGraphFile File(string path, IReadOnlyList<ExtractNode> nodes, IReadOnlyList<ExtractReference>? references = null) => new(path, "t", new FileExtract(nodes) { References = references ?? [] });
+
+    /// <summary>Each file that reads a key in <paramref name="linked"/>, the whole link, and by <paramref name="kept"/> does not, with the key.</summary>
+    private static IEnumerable<string> LeftOut(CodeGraphLinked linked, LinkKeptHeld kept)
+    {
+        var (hashes, whole) = (new LinkKeyHashes(linked.Memory!.Keys, linked.Join!), new LinkKeptHeld(linked));
+
+        return Of(whole.Readers, kept.Readers, string.Empty).Concat(Of(whole.Joiners, kept.Joiners, " by its joins"));
+
+        IEnumerable<string> Of(Dictionary<uint, HashSet<string>> of, Dictionary<uint, HashSet<string>> readers, string how) => linked.Memory!.Keys.Every()
+            .SelectMany(key => (of.GetValueOrDefault(hashes[key.Number]) ?? []).Where(path => readers.GetValueOrDefault(hashes[key.Number])?.Contains(path) != true).Select(path => $"{(CodeGraphLinker.Read)key.Table} '{key.Text?.Invoke()}': {path}{how}"));
+    }
 
     /// <summary>
     /// The patch of <paramref name="kept"/>, of <paramref name="before"/>, for <paramref name="after"/>, made of it and held to leave
@@ -367,9 +647,7 @@ public sealed class LinkPatcherTests
 
         // More readers of a key than there are pick more files than need be; one fewer is a file never found again. A part of reads is no key: what is read
         // through one is told by the keys, whatever parts the reads of a cycle are cut in.
-        var (hashes, readers, of) = (new LinkKeyHashes(linked.Memory!.Keys, linked.Join!), kept.Readers, whole.Readers);
-        Alike("readers left out", [], linked.Memory!.Keys.Every()
-            .SelectMany(key => (of.GetValueOrDefault(hashes[key.Number]) ?? []).Where(path => readers.GetValueOrDefault(hashes[key.Number])?.Contains(path) != true).Select(path => $"{(CodeGraphLinker.Read)key.Table} '{key.Text?.Invoke()}': {path}")));
+        Alike("readers left out", [], LeftOut(linked, kept));
         return patch;
 
         void Alike(string what, IEnumerable<string> one, IEnumerable<string> other)

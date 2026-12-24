@@ -1,3 +1,5 @@
+using DssHarness.Core.Output;
+
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
@@ -50,6 +52,48 @@ public static class FlowWaits
     /// step that takes the run's issues starts after.
     /// </summary>
     public const string IssuesDecided = "each older issue to be decided, and its fix to end";
+
+    /// <summary>An issue that stops the step, which ended done, its triage or its fix still to come, or the step's own rerun after it.</summary>
+    /// <param name="title">The issue, in one line.</param>
+    /// <param name="triage">The spelling of its triage, as every line a person reads names it.</param>
+    /// <param name="others">How many more issues it waits for so.</param>
+    public static string Issue(string title, string triage, int others)
+        => $"the issue '{title}' ({triage}), which stops it{(others > 0 ? $", and {ReportText.Counted(others, "more issue")} that stop it" : string.Empty)}";
+
+    /// <summary>
+    /// What a step an issue stopped waits for once that issue is settled by itself, while another that names it may still have it
+    /// fixed: the run looks at that as it goes on, in this session or, where this one gives nothing more, in the next.
+    /// </summary>
+    /// <param name="title">The issue, in one line.</param>
+    /// <param name="triage">The spelling of its triage.</param>
+    /// <param name="others">How many more issues it waits for so.</param>
+    public static string Settling(string title, string triage, int others)
+        => $"the run to go on past the issue '{title}' ({triage}){(others > 0 ? $", and {ReportText.Counted(others, "more issue")}" : string.Empty)}, which stopped it";
+
+    /// <summary>What a step a person had run again waits for once all that stopped it is settled: the attempt that answer gave it.</summary>
+    public const string NextAttempt = "its next attempt, which the answer to its failure gave it";
+
+    /// <summary>What a paused agent waits for where an issue stops a step: that step going on.</summary>
+    /// <param name="step">The spelling of the step the issue stops.</param>
+    /// <param name="waits">What that step waits for (<see cref="Issue"/>); null while its issues are still to be triaged.</param>
+    public static string GoOn(string step, string? waits) => $"'{step}' to go on, which waits for {waits ?? "the older issues it met to be triaged"}";
+
+    /// <summary>
+    /// What a paused agent waits for that no stopped step works in, paused as an issue stopped a step of the work item, or the group, it
+    /// was made in: as true while the step is stopped as once it goes on, so it is said once however many steps are stopped there in turn.
+    /// </summary>
+    /// <param name="group">The spelling of the work item, the round or the group.</param>
+    public static string StepOf(string group) => $"a step of '{group}' to run in it, paused as an older issue stopped a step there";
+
+    /// <summary>What a paused agent of a fix that is over waits for: nothing of the run's.</summary>
+    /// <param name="visit">The spelling of the visit of the recovery it was made in.</param>
+    public static string FixOver(string visit) => $"nothing, for the fix it was made for, '{visit}', is over: it is there to be looked at";
+
+    /// <summary>What a paused agent waits for once nothing keeps its work standing still.</summary>
+    public const string ASeat = "a seat of maxOpenAgents, as a step in it is to run";
+
+    /// <summary>What an idle agent waits for that gave its seat up, as nothing in the run ran and a fix or an agent whose issue is settled waited for one.</summary>
+    public const string SeatGivenUp = "a seat of maxOpenAgents, which it gave up while nothing ran, for work that was to go on first";
 
     /// <summary>An advice of the step's own question that was ended, or that weighs a person's words to change its answer, until the loop has read its end (<c>Advising.Ended</c>), or let go of it at the drain's bound.</summary>
     public const string Advice = "an advice to end";

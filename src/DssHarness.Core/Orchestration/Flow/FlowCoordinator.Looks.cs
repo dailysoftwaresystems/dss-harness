@@ -74,6 +74,15 @@ public sealed partial class FlowCoordinator
         /// <param name="id">The id.</param>
         public void FoundBy(FlowInstance triage, string id) => _ = _byId.TryAdd(id, _byTriage[triage]);
 
+        /// <summary>Takes <paramref name="issue"/>, which the run's list keeps again since the fix <paramref name="triage"/> sent was given up: no triage tells it, and it is found by that one still, by which each repeat of it is told.</summary>
+        /// <param name="issue">The issue, as the list keeps it.</param>
+        /// <param name="triage">The triage.</param>
+        public void AddGivenUp(PreExistingTally issue, FlowInstance triage)
+        {
+            Add(issue);
+            _ = _byTriage.TryAdd(triage, Count - 1);
+        }
+
         /// <summary>Takes each of <paramref name="issues"/> after those held.</summary>
         /// <param name="issues">The issues.</param>
         public void AddRange(IEnumerable<PreExistingTally> issues)
@@ -124,7 +133,7 @@ public sealed partial class FlowCoordinator
         /// <summary>The steps whose agent is open.</summary>
         public IReadOnlyCollection<FlowInstance> Values => _byId.Values;
 
-        /// <summary>Told of each step that comes to hold its agent open (one) and of each that no longer does (minus one): the run's kept room, which counts each against its pool's open agents. Set once, as the engine is made.</summary>
+        /// <summary>Told of each step that comes to hold its agent open (one) and of each that no longer does (minus one), and as it is paused and takes a seat again (<see cref="FlowInstance.PausedFor"/>): the run's kept room, which counts each against its pool's open agents. Set once, as the engine is made.</summary>
         public Action<FlowInstance, int>? Counted { get; set; }
 
         /// <summary>
@@ -133,6 +142,17 @@ public sealed partial class FlowCoordinator
         /// again (<see cref="FlowCoordinator"/>'s <c>AgentOpenTurned</c>). Set once, as the engine is made.
         /// </summary>
         public Action<string, bool>? Turned { get; set; }
+
+        /// <summary>Told of each step that comes to hold its agent open (true) and of each that no longer does (false), after it is counted. Set once, as the engine is made.</summary>
+        public Action<FlowInstance, bool>? Opened { get; set; }
+
+        /// <summary>The step that holds <paramref name="agent"/> open; null where none does.</summary>
+        /// <param name="agent">The agent's name.</param>
+        public FlowInstance? HolderOf(string agent)
+        {
+            Core.Work.Step();
+            return _byName.TryGetValue(agent, out var holders) ? holders.First() : null;
+        }
 
         /// <summary>The name of each open agent, once.</summary>
         public IEnumerable<string> Names => Core.Work.Each(_byName.Keys);
@@ -175,6 +195,8 @@ public sealed partial class FlowCoordinator
 
                 _ = holders.Add(holder);
             }
+
+            Opened?.Invoke(holder, true);
         }
 
         /// <summary>Lets go of <paramref name="holder"/>: its slot passes to another visit, or its agent was closed.</summary>
@@ -186,7 +208,12 @@ public sealed partial class FlowCoordinator
                 return;
             }
 
-            Counted?.Invoke(held, -1);
+            if (held.PausedFor is null)
+            {
+                Counted?.Invoke(held, -1);
+            }
+
+            Opened?.Invoke(held, false);
 
             if (held.Made is { } agent && _byName.TryGetValue(agent, out var holders) && holders.Remove(held) && holders.Count == 0)
             {
@@ -205,7 +232,12 @@ public sealed partial class FlowCoordinator
                 {
                     if (_byId.Remove(holder.Id, out var held))
                     {
-                        Counted?.Invoke(held, -1);
+                        if (held.PausedFor is null)
+                        {
+                            Counted?.Invoke(held, -1);
+                        }
+
+                        Opened?.Invoke(held, false);
                     }
                 }
 
@@ -555,6 +587,21 @@ public sealed partial class FlowCoordinator
             TakeOut(triage);
             Put(triage, at, wait);
             return false;
+        }
+
+        /// <summary>
+        /// Takes <paramref name="triage"/> out of the queue of the visit whose step reported it, where it waits in one, to be asked by
+        /// itself at the next drain, at its place still: a stopped step of a visit waits for its fix, which so waits for that visit
+        /// no more, whatever the others of the queue do.
+        /// </summary>
+        /// <param name="triage">A triage.</param>
+        public void AskByItself(FlowInstance triage)
+        {
+            if (_held.TryGetValue(triage, out var held) && held.Queue.Visit is not null)
+            {
+                TakeOut(triage);
+                Put(triage, held.At, null);
+            }
         }
 
         /// <summary>Puts <paramref name="triage"/> in the queue of what it waits for, which waits for that too.</summary>

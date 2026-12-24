@@ -125,7 +125,7 @@ internal sealed class AgentEvidence(IFileSystem fileSystem, IHostPlatform platfo
                 // Read relative to the worktree, held, and written relative to the keeping, held: a process of the agent's
                 // still running cannot lead either through a link it puts on the way while the copy runs.
                 _fileSystem.CreateDirectory(destination);
-                kept[relative] = (await VerifiedFileCopy.CopyUnfollowedAsync(_fileSystem, worktree, Path.Combine(worktree, relative), destination, Path.Combine(destination, relative), cancellationToken: cancellationToken).ConfigureAwait(false)).Content;
+                kept[relative] = (await VerifiedFileCopy.CopyUnfollowedAsync(_fileSystem, worktree, Path.Combine(worktree, relative), destination, Path.Combine(destination, relative), HeldBaseline.AsFound, cancellationToken: cancellationToken).ConfigureAwait(false)).Content;
             }
 
             var moved = (measured ?? new Dictionary<string, string>())

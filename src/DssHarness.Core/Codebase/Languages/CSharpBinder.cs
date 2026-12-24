@@ -113,6 +113,7 @@ public static partial class CSharpBinder
         var inheriting = new CSharpInheritedAttributes(CSharpLibraries.CollectionAttributes);
         var fixturing = new CSharpInheritedAttributes(CSharpLibraries.FixtureAttributes);
         var bases = new CSharpBases([.. compiled.Select(build => build.Compilation?.Assembly).OfType<IAssemblySymbol>()]);
+        var attributes = new CSharpAttributeClasses();
         var models = new TreeModels(compiled);
         var arguments = new CSharpFixtureArguments(models.Of, bases);
 
@@ -411,7 +412,7 @@ public static partial class CSharpBinder
             return extract with
             {
                 Nodes = [.. extract.Nodes.Select(node => at.TryGetValue(node.Id, out var start) ? node with { At = start } : node)],
-                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot()).Rows) { Also = also.Count == 0 ? null : also },
+                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot(), new CSharpMeaning(sites.Model, attributes)).Rows) { Also = also.Count == 0 ? null : also },
             };
         }
 
@@ -1098,6 +1099,7 @@ public static partial class CSharpBinder
         private readonly Dictionary<ISymbol, (IReadOnlyList<string> Nodes, bool ItsTypes)> _across = new(SymbolEqualityComparer.Default);
 
         private readonly SemanticModel _model = read.Sites.Model;
+        private readonly CSharpMakers _makers = CSharpMakers.Of(read.Sites.Model.Compilation);
         private readonly Dictionary<SyntaxKey, QualifiedName> _declarations = Keyed(read.Sites.Declarations);
 
         /// <summary>The node whose code each syntax met is (<see cref="FromOf"/>), by the syntax: each told once.</summary>
@@ -1438,7 +1440,7 @@ public static partial class CSharpBinder
         {
             var own = target.StartsWith(_ownTypes ??= CodeGraphGeneratedMember.Of(read.Sites.Units.Of(_model.Compilation.Assembly), "T:"), StringComparison.Ordinal);
 
-            if (kind == CodeEdgeKinds.Overrides || (own && !hands && kind is not (CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements)))
+            if (kind is CodeEdgeKinds.Overrides or CodeEdgeKinds.Spells || (own && !hands && kind is not (CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements)))
             {
                 return;
             }
@@ -1666,7 +1668,13 @@ public static partial class CSharpBinder
 
                 _references[index] = reference = perhaps.Count > 0 ? reference with { Perhaps = perhaps } : reference;
 
-                foreach (var target in reference.SureTargets())
+                if (reference is { Kind: CodeEdgeKinds.References, MakesNone: false } or { Kind: CodeEdgeKinds.Instantiates })
+                {
+                    _makes.UnionWith(reference.SureTargets().Select(target => (reference.From.Whole(), target)));
+                }
+
+                // What only a nameof names is reached by none of it.
+                foreach (var target in reference.Kind == CodeEdgeKinds.Spells ? [] : reference.SureTargets())
                 {
                     _reached.Add((reference.From.Whole(), target));
                 }
@@ -1723,7 +1731,7 @@ public static partial class CSharpBinder
                 symbols = Unwritten(made.ContainingType) ? [making] : [.. symbols.Where(symbol => !SymbolEqualityComparer.Default.Equals(symbol, making)), making];
             }
 
-            foreach (var symbol in symbols)
+            foreach (var symbol in Spelt(site) ? [] : symbols)
             {
                 Initializes(reference.From, symbol, reference.Line, site);
             }
@@ -1735,71 +1743,29 @@ public static partial class CSharpBinder
                 Doubt(site, $"the compiler binds '{reference.Name}' to a declaration of {unplaced} the graph holds no node of", CodeGraphResolverMarks.Unplaced);
             }
 
-            // A pattern that is a name alone reads as a value until its compiler binds it to a type.
-            var typed = targets.Count > 0 && symbols.All(symbol => symbol is ITypeSymbol) && IsADeclarationsType(site);
+            // A name a nameof writes is a text its compiler makes: it runs nothing and makes nothing.
+            if (Spelt(site))
+            {
+                return reference with { Kind = CodeEdgeKinds.Spells, Targets = targets };
+            }
+
+            // A pattern that is a name alone reads as a value until its compiler binds it to a type; what a static member is
+            // named on is used, and no value of it made.
+            var typed = targets.Count > 0 && symbols.All(symbol => symbol is ITypeSymbol) && !_makers.Makes(_model, site);
+
+            // A structure's value comes to be without a constructor in an array and by a default, and by no other than that of no parameter where it is handed to what makes one.
+            if (targets.Count > 0 && KindOf(reference.Kind, symbols) == CodeEdgeKinds.References && symbols is [INamedTypeSymbol { TypeKind: TypeKind.Struct } structure] && (!typed || CSharpMakers.Holds(site)))
+            {
+                var come = MadeOf(reference with { Targets = targets }, structure);
+                return CSharpMakers.Holds(site) ? come with { Constructor = [targets[0]] } : come;
+            }
 
             return reference with
             {
-                Kind = typed ? CodeEdgeKinds.References : KindOf(reference.Kind, symbols),
+                Kind = typed && !CSharpMakers.NamedOn(site) ? CodeEdgeKinds.References : KindOf(reference.Kind, symbols),
                 Targets = targets,
                 Constructor = owning ? null : ConstructorAt(site),
                 MakesNone = typed,
-            };
-        }
-
-        /// <summary>
-        /// Whether <paramref name="site"/>, a name the compiler binds to a type, stands where it says only the type a declaration
-        /// is of, which makes no value of it (<see cref="ExtractReference.MakesNone"/>): a parameter's, a return's, a field's, a
-        /// property's, an event's or a variable's type - a local's, a loop's, a catch's, an <c>out</c> one's, a query's range
-        /// variable's - or the type a cast, an <c>as</c>, an <c>is</c> or a pattern gives or tests a value as; itself, or what a
-        /// nullable, an array, a pointer, a reference or a tuple is of - never a type argument, which code it is given
-        /// to may make a value of.
-        /// </summary>
-        private static bool IsADeclarationsType(SyntaxNode site)
-        {
-            var type = site;
-
-            while (type.Parent is { } around && around switch
-            {
-                QualifiedNameSyntax qualified => qualified.Right == type,
-                MemberAccessExpressionSyntax access => access.Name == type,
-                AliasQualifiedNameSyntax alias => alias.Name == type,
-                NullableTypeSyntax nullable => nullable.ElementType == type,
-                ArrayTypeSyntax array => array.ElementType == type,
-                PointerTypeSyntax pointer => pointer.ElementType == type,
-                RefTypeSyntax reference => reference.Type == type,
-                ScopedTypeSyntax scoped => scoped.Type == type,
-                TupleElementSyntax part => part.Type == type,
-                TupleTypeSyntax => true,
-                _ => false,
-            })
-            {
-                type = around;
-            }
-
-            return type.Parent switch
-            {
-                ParameterSyntax parameter => parameter.Type == type,
-                VariableDeclarationSyntax declaration => declaration.Type == type,
-                MethodDeclarationSyntax method => method.ReturnType == type,
-                LocalFunctionStatementSyntax function => function.ReturnType == type,
-                DelegateDeclarationSyntax declared => declared.ReturnType == type,
-                OperatorDeclarationSyntax operation => operation.ReturnType == type,
-                ConversionOperatorDeclarationSyntax conversion => conversion.Type == type,
-                ParenthesizedLambdaExpressionSyntax lambda => lambda.ReturnType == type,
-                BasePropertyDeclarationSyntax property => property.Type == type,
-                ForEachStatementSyntax loop => loop.Type == type,
-                CatchDeclarationSyntax caught => caught.Type == type,
-                DeclarationExpressionSyntax declared => declared.Type == type,
-                FromClauseSyntax clause => clause.Type == type,
-                JoinClauseSyntax clause => clause.Type == type,
-                CastExpressionSyntax cast => cast.Type == type,
-                BinaryExpressionSyntax binary => binary.Right == type && (binary.IsKind(SyntaxKind.AsExpression) || binary.IsKind(SyntaxKind.IsExpression)),
-                DeclarationPatternSyntax pattern => pattern.Type == type,
-                TypePatternSyntax pattern => pattern.Type == type,
-                ConstantPatternSyntax pattern => pattern.Expression == type,
-                RecursivePatternSyntax pattern => pattern.Type == type,
-                _ => false,
             };
         }
 
@@ -1877,7 +1843,8 @@ public static partial class CSharpBinder
             if (targets.Count > 0)
             {
                 _madeAt[_references.Count] = site;
-                _references.Add(new ExtractReference(from, CodeEdgeKinds.Uses, holder.Name, line) { Targets = targets });
+                // It runs what the type's first use does, and makes no value of it.
+                _references.Add(new ExtractReference(from, CodeEdgeKinds.Uses, holder.Name, line) { Targets = targets, MakesNone = targets.All(target => !CodeGraphGeneratedMember.Is(target)) });
             }
         }
 
@@ -2072,9 +2039,23 @@ public static partial class CSharpBinder
                 _disposals = null;
                 _initializer = syntax is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax or PropertyDeclarationSyntax } ? FromOf(syntax) : null;
 
+                Microsoft.CodeAnalysis.Text.TextSpan? spelt = null;
+
                 foreach (var operation in body.DescendantsAndSelf())
                 {
                     Work.Step();
+
+                    // What stands in a nameof is a text its compiler makes, and none of it runs.
+                    if (operation is INameOfOperation)
+                    {
+                        spelt = operation.Syntax.Span;
+                    }
+
+                    if (spelt?.Contains(operation.Syntax.Span) == true)
+                    {
+                        continue;
+                    }
+
                     Ran(operation);
                 }
             }
@@ -2108,7 +2089,7 @@ public static partial class CSharpBinder
                 case IInvocationOperation invocation:
                     Reaches(operation, CodeEdgeKinds.Calls, invocation.TargetMethod, CopiedBy(invocation.TargetMethod));
                     Raised(invocation);
-                    Handed(invocation, invocation.TargetMethod, invocation.TargetMethod.TypeArguments, invocation.Arguments);
+                    Handed(invocation, invocation.TargetMethod, invocation.TargetMethod, invocation.Arguments);
                     Finds(invocation, invocation.TargetMethod, invocation.Instance, invocation.Arguments);
                     break;
 
@@ -2129,7 +2110,7 @@ public static partial class CSharpBinder
                     }
 
                     Reaches(operation, CodeEdgeKinds.Calls, CopiedBy(constructor));
-                    Handed(created, constructor, [], created.Arguments);
+                    Handed(created, constructor, constructor.ContainingType, created.Arguments);
                     Finds(created, constructor, null, created.Arguments);
                     break;
 
@@ -2400,60 +2381,60 @@ public static partial class CSharpBinder
         }
 
         /// <summary>
-        /// A call of code outside the repository given types of the repository's as its type arguments - a container's
-        /// registration, a factory's - or by a description, where it, or its <c>new</c>, makes a value of a type so described
-        /// (<see cref="Described"/>), as a call of each of their constructors: the code it hands them to may make them. Each
-        /// at any depth of what it is given - a type argument of a type argument (<c>Lazy&lt;Order&gt;</c>), an array's
-        /// items, a type the given one is nested in's - read by a stack of its own, each once. Not a library's scanner
-        /// (<see cref="CSharpLibraries.Scanners"/>), which takes a type argument for the assembly it scans.
+        /// Says the types of the repository's <paramref name="operation"/>, a call or a <c>new</c>, makes a value of with no word that
+        /// says so where it stands (<see cref="CSharpMakers.MadeWith"/>) - what a container is given to register, what a
+        /// deserializer fills, what a <c>new()</c> takes from the type it is given to, a type argument the compiler infers - or by a
+        /// description (<see cref="Described"/>): of code outside the repository, which may run any of them, as a call of each
+        /// constructor too, and of a structure, as one of its constructor of no parameter. One given to any other - a list's, a task's, a function's - is named and no more. Not a library's
+        /// scanner (<see cref="CSharpLibraries.Scanners"/>), which takes a type argument for the assembly it scans.
         /// </summary>
-        private void Handed(IOperation operation, IMethodSymbol member, ImmutableArray<ITypeSymbol> arguments, ImmutableArray<IArgumentOperation> values)
+        private void Handed(IOperation operation, IMethodSymbol member, ISymbol made, ImmutableArray<IArgumentOperation> values)
         {
-            if (!Outside(member.ContainingType) || CSharpLibraries.ScannerOf(member) is not null)
+            if (CSharpLibraries.ScannerOf(member) is not null)
             {
                 return;
             }
 
-            // A type the given one is nested in is not handed itself: the type arguments it is given are.
-            var open = new Stack<(ITypeSymbol Type, bool Given)>(arguments.Concat(Described(member, values)).Select(type => (type, true)));
-            var given = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-            var nesting = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            var outside = Outside(member.ContainingType);
 
-            while (open.TryPop(out var at))
+            foreach (var type in _makers.MadeWith(made).Concat(Described(member, values).OfType<INamedTypeSymbol>()).Where(type => !Outside(type)).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default))
             {
                 Work.Step();
 
-                if (!(at.Given ? given : nesting).Add(at.Type))
+                if (outside && !type.IsAbstract)
                 {
-                    continue;
+                    Reaches(operation, CodeEdgeKinds.Calls, [.. type.InstanceConstructors]);
+                }
+                else if (type.TypeKind == TypeKind.Struct)
+                {
+                    Reaches(operation, CodeEdgeKinds.Calls, [.. type.InstanceConstructors.Where(constructor => constructor.Parameters.IsEmpty && !constructor.IsImplicitlyDeclared)]);
                 }
 
-                switch (at.Type)
+                if (FromOf(operation.Syntax) is { } from)
                 {
-                    case INamedTypeSymbol type:
-                        if (at.Given && !Outside(type) && !type.IsAbstract)
-                        {
-                            Reaches(operation, CodeEdgeKinds.Calls, [.. type.InstanceConstructors]);
-                        }
+                    var targets = OwnTargetsOf(type).Where(target => target != from.Whole() && _makes.Add((from.Whole(), target))).ToList();
 
-                        foreach (var argument in type.TypeArguments)
-                        {
-                            open.Push((argument, true));
-                        }
-
-                        if (type.ContainingType is { } outer)
-                        {
-                            open.Push((outer, false));
-                        }
-
-                        break;
-
-                    case IArrayTypeSymbol array:
-                        open.Push((array.ElementType, true));
-                        break;
+                    if (targets.Count > 0)
+                    {
+                        _madeAt[_references.Count] = operation.Syntax;
+                        _references.Add(MadeOf(new ExtractReference(from, CodeEdgeKinds.References, type.Name, LineOf(operation.Syntax)) { Targets = targets }, type));
+                    }
                 }
             }
         }
+
+        /// <summary>
+        /// <paramref name="reference"/>, which names <paramref name="type"/> where a value of it is made by code that names no constructor: of a
+        /// structure, a making of it by its constructor of no parameter, or by none where it writes none, for no other can be
+        /// run so; of any other as it is, which any constructor of it may be run by.
+        /// </summary>
+        private ExtractReference MadeOf(ExtractReference reference, ITypeSymbol type)
+            => type is INamedTypeSymbol { TypeKind: TypeKind.Struct } structure
+                ? reference with { Kind = CodeEdgeKinds.Instantiates, Constructor = [.. structure.InstanceConstructors.Where(constructor => constructor.Parameters.IsEmpty).SelectMany(OwnTargetsOf).DefaultIfEmpty(reference.Targets![0]).Distinct(StringComparer.Ordinal)] }
+                : reference;
+
+        /// <summary>Each node and type whose value its code makes with no constructor said, so it is said once (<see cref="Handed"/>).</summary>
+        private readonly HashSet<(string From, string Target)> _makes = [];
 
         /// <summary>
         /// What a constructor runs that no word of it says: where it chains to no constructor of its own type, each instance

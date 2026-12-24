@@ -267,13 +267,14 @@ directory every build writes to and git ignores.
 
 ### How the suite is dealt
 
-- **By seconds, heaviest first.** Each class goes to the shard of its runner that is lightest so far, by the seconds it took
-  when that runner last ran it. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
+- **By seconds, heaviest first.** Each class goes to the shard of its runner that is lightest so far, by the seconds it takes
+  on that runner: half of what each run took and half of the time it had before, for a runner's machines are not alike and
+  one run's times are its machines' as much as the tests'. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
   class timed in neither weighs its tests at what a timed test took on average, and with no times at all the tests are
   counted. A shard lost with its report leaves the times of what it was dealt as they were.
 - **A class too heavy for one shard is dealt by its methods.** A class runs its tests one after another, so one heavier than
   a fourth of an even shard would hold its shard back: its methods are packed into pieces no heavier, in the order the suite
-  lists them, and each piece is dealt as a class is. A method is never cut, whatever its cases: one that takes longer than a
+  lists them, and each piece is dealt as a class is, no shard taking a second of one class while another has none. A method is never cut, whatever its cases: one that takes longer than a
   shard is to take is made several methods, and tests that share a costly start are kept in one.
 - **A class nothing runs beside weighs four times its seconds**, for it holds its shard's other tests back as long as it runs:
   one of a collection that does not run in parallel, as every class that takes gigabytes is made
@@ -291,8 +292,8 @@ directory every build writes to and git ignores.
 - **The repository's own times** are a run's `test-times` artifact, committed:
   `gh run download <run> --name test-times --dir .github/test-times`. A deal reads them only where the cache is empty, as
   it is once no run read it for a week.
-- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for some 35 minutes, 40 to
-  45 on macOS, its build among them. When one nears its limit there are too few: add shards, never a longer limit.
+- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for 45 minutes at most, its
+  build among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
 - **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
-  given 40 shards at most between them, which leaves the organisation's other repositories theirs.
+  given 44 shards at most between them, which leaves the organisation's other repositories theirs.

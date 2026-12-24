@@ -306,7 +306,8 @@ public static class UnfollowedFiles
     /// <see cref="Write(IFileSystem, string, string, Action{Stream})"/>, the file given what <paramref name="mode"/> answers
     /// on Linux and macOS where it is given, in place of the mode of the file it replaces, and read back by
     /// <paramref name="check"/> before it is put in place where that is given; and, where <paramref name="executable"/> is
-    /// given, made one that can be run, or one that cannot, on a file system that keeps it (<see cref="HeldDirectory.Write"/>).
+    /// given, made one that can be run, or one that cannot, on a file system that keeps it (<see cref="HeldDirectory.Write"/>),
+    /// which says what <paramref name="stop"/> and <paramref name="over"/> do too.
     /// </summary>
     internal static void Written(
         IFileSystem fileSystem,
@@ -315,7 +316,9 @@ public static class UnfollowedFiles
         Action<Stream> write,
         Func<UnixFileMode, UnixFileMode>? mode,
         Action<Stream>? check = null,
-        bool? executable = null)
+        bool? executable = null,
+        CancellationToken? stop = null,
+        HeldBaseline? over = null)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -323,7 +326,7 @@ public static class UnfollowedFiles
 
         using var held = Held(fileSystem, root, directory, make: true, path);
 
-        held.Write(name, write, mode, check, executable: executable);
+        held.Write(name, write, mode, check, executable: executable, stop: stop, over: over);
     }
 
     /// <summary>

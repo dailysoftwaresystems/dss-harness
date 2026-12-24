@@ -153,6 +153,9 @@ public sealed class FlowOlderIssuesServiceTests
             status["facts"]!.GetValue<string>().Split('\n')[1]);
         Assert.Equal(typed, (await ListedAsync(repository))[told]!.ToJsonString());
 
+        // The step it stopped ended done, and is said to wait for it all the same: nothing goes on past it.
+        Assert.Equal(blocks, status["facts"]!.GetValue<string>().Contains("first waits for the issue 'a hole in the parser' (triage), which stops it", StringComparison.Ordinal));
+
         mended = true;
         var ended = await service.AnswerAsync(repository.Path, "r1", "ok", question: null, text: null, textFile: null, again: false, json: true, cancellationToken: Token).WaitAsync(FlowServiceTests.Bound, Token);
 

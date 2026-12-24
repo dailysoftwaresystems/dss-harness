@@ -240,6 +240,17 @@ public sealed class CSharpReachTests
                 public static bool Is(object what) => what is House { Kept.Size: 1, Held: { } held };
             }
             """),
+        ("Base/Yards.cs", """
+            ? using Sized = Base.Rooms.Room;
+            ? using Sized = Base.Room;
+            namespace Base.Yards;
+            ? using Base.Rooms;
+            public static class Yard { public static Room Make() => null!; public static Sized Held => null!; }
+            """),
+        ("App/Yards.cs", """
+            namespace App;
+            public static class Yards { public static int Go() => Base.Yards.Yard.Make().Size + Base.Yards.Yard.Held.Size; }
+            """),
         ("App/Halls.cs", """
             namespace App;
             public static class Held { public static int Size => 1; }
@@ -513,6 +524,30 @@ public sealed class CSharpReachTests
     }
 
     /// <summary>
+    /// A namespace the project file alone imports, by a source its build writes and the repository holds none of, is told too: taken out and put back, the graph taken up is the whole one's, where a file of another
+    /// project hands on a value of a type one brings.
+    /// </summary>
+    [Fact]
+    public async Task ANamespaceTheProjectFileImports_IsTold_WhereNoFileOfTheRepositoryChanged()
+    {
+        using var tree = await TreeAsync();
+        tree.Write("Base/Works.cs", "namespace Base;\npublic static class Works { public static Random Make() => null!; }\n");
+        tree.Write("Base/Takes.cs", "namespace Base;\npublic static class Takes { public static void Take(System.Random one) { } public static void Take(object one, int more = 0) { } }\n");
+        tree.Write("App/Uses.cs", "namespace App;\npublic static class Uses { public static void Go() => Base.Takes.Take(Base.Works.Make()); }\n");
+        await tree.CommitAsync();
+        await tree.ForRun("one").Restarted().SyncAsync();
+        var bound = Graph(tree)["extract App/Uses.cs"];
+
+        tree.Project("Base/Base.csproj", new MsbuildProject { LangVersion = "preview", BuildWrites = false });
+        await SameAsync(tree, "with no namespace the project imports");
+        Assert.NotEqual(bound, Graph(tree)["extract App/Uses.cs"]);
+
+        tree.Project("Base/Base.csproj", new MsbuildProject { LangVersion = "preview" });
+        await SameAsync(tree, "with them again");
+        Assert.Equal(bound, Graph(tree)["extract App/Uses.cs"]);
+    }
+
+    /// <summary>
     /// A property or a field that is of another type now is found wherever it was, so the files bound to it are asked, and one a text of an attribute may name
     /// and one that writes its name in a lambda whose parameters say no type, which the compiler tries for several - never each that writes its name of something else, before a dot on no value among them, nor what calls a member written with its name. All that write it are asked where what a member is of may decide which is found: one that may be
     /// called now, one C# looks up where no code writes it, one of its type's own name, one that is more than of another type.
@@ -558,13 +593,64 @@ public sealed class CSharpReachTests
         var uses = new FileExtract([]) { References = [new ExtractReference("t:Uses.Go", CodeEdgeKinds.Uses, "Of", 1) { Targets = ["t:House.Of"] }] };
 
         var asked = new CSharpReach([new("House.cs", was, Untold: false, [seen[0].Surface], ["House.csproj|net10.0"])])
-            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), path => path == "Uses.cs" ? uses : new FileExtract([]));
+            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), path => path == "Uses.cs" ? uses : new FileExtract([]), TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
         Assert.Equal(every
             ? ["Alone.cs", "Calls.cs", "Names.cs", "Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"]
             : ["Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"], asked.Except(["House.cs", "Rooms.cs"]).Order(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// A generic that makes otherwise of what it is given, by its code alone, has every file asked: one that hands its own type
+    /// parameter on to it makes as it does, and no word of that one changed. One whose code changed and makes as it did has
+    /// none asked, and so has one that came.
+    /// </summary>
+    [Theory]
+    [InlineData("public static object Go<T>() => null!;", "public static object Go<T>() => System.Activator.CreateInstance<T>()!;", true)]
+    [InlineData("public static object Go<T>() => System.Activator.CreateInstance<T>()!;", "public static object Go<T>() => null!;", true)]
+    [InlineData("public static object Go<T>() => null!;", "public static object Go<T>() => typeof(T).Name;", false)]
+    [InlineData("public static object Go<T>() => System.Activator.CreateInstance<T>()!;", "public static object Go<T>() { return System.Activator.CreateInstance<T>()!; }", false)]
+    [InlineData("", "public static object Go<T>() => System.Activator.CreateInstance<T>()!;", false)]
+    [InlineData("public static object Go<T>() => System.Activator.CreateInstance<T>()!; public static object Go<T>(int n) => n;", "public static object Go<T>() => System.Activator.CreateInstance<T>()!; public static object Go<T>(int n) => System.Activator.CreateInstance<T>()!;", true)]
+    [InlineData("public static object Go<T>() => System.Activator.CreateInstance<T>()!; public static object Go<T>(int n) => n;", "public static object Go<T>() => 1; public static object Go<T>(int n) => System.Activator.CreateInstance<T>()!;", true)]
+    [InlineData("public interface IGo { object Go<T>(); }", "public interface IGo { object Go<T>(); } public class Gone : IGo { public object Go<T>() => System.Activator.CreateInstance<T>()!; }", true)]
+    [InlineData("public interface IGo { object Go<T>(); } public class A { public object Go<T>() => System.Activator.CreateInstance<T>()!; }", "public interface IGo { object Go<T>(); } public class A { public object Go<T>() => System.Activator.CreateInstance<T>()!; } public class B : A, IGo { }", true)]
+    public void AGenericThatMakesOtherwiseOfWhatItIsGiven_HasEveryFileAsked(string before, string after, bool every)
+    {
+        static Microsoft.CodeAnalysis.CSharp.CSharpCompilation Compiled(string code) => Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "Made",
+            [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText($"public static class Made {{ {code} }}", path: "Made.cs"), Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("class Other { }", path: "Other.cs")],
+            [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+        static CSharpSurface Shown(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation, int at)
+            => new((Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax)compilation.SyntaxTrees[at].GetRoot(TestContext.Current.CancellationToken), new CSharpMeaning(compilation.GetSemanticModel(compilation.SyntaxTrees[at]), new CSharpAttributeClasses()));
+        var now = Compiled(after);
+        var was = new FileExtract([]) { Surface = new ExtractSurface(["Made.csproj|net10.0"], Shown(Compiled(before), 0).Rows) };
+
+        var asked = new CSharpReach([new("Made.cs", was, Untold: false, [Shown(now, 0)], ["Made.csproj|net10.0"])])
+            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], [new("Made.cs", Shown(now, 0)), new("Other.cs", Shown(now, 1))], ["Made.cs", "Other.cs"], new HashSet<string>(StringComparer.Ordinal) { "Made.cs", "Other.cs" }, _ => new FileExtract([]), TestContext.Current.CancellationToken);
+
+        Assert.Equal(every, asked is null);
+        Assert.DoesNotContain("Other.cs", asked ?? []);
+    }
+
+    /// <summary>What each generic method of a type answers is told in work linear in them, and in the members of the interface they answer.</summary>
+    [Fact]
+    public void WhatATypesGenericsAnswer_IsShownInWorkLinearInThem()
+        => LinearWork.Holds(
+            size =>
+            {
+                var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                    "Answers",
+                    [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText($"interface IGo {{ {string.Concat(Enumerable.Range(0, size).Select(at => $"void Go{at}<T>(); "))} }} class Go : IGo {{ {string.Concat(Enumerable.Range(0, size).Select(at => $"public void Go{at}<T>() {{ }} "))} }}")],
+                    [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+                var methods = compilation.GetTypeByMetadataName("Go")!.GetMembers().OfType<Microsoft.CodeAnalysis.IMethodSymbol>().Where(method => method.IsGenericMethod).ToList();
+                var makers = CSharpMakers.Of(compilation);
+
+                return () => Assert.All(methods, method => Assert.Contains(CSharpMakers.Answering, makers.Shown(method, method.TypeParameters)!, StringComparison.Ordinal));
+            },
+            50,
+            "what a type's generics answer");
 
     /// <summary>
     /// What a structure holds decides whether it is <c>unmanaged</c>, and so which method a call given one takes: where that may be otherwise, each file that writes the name of
@@ -600,7 +686,7 @@ public sealed class CSharpReachTests
         var was = new FileExtract([]) { Surface = new ExtractSurface(["Inner.csproj|net10.0"], Rows(before)) };
 
         var asked = new CSharpReach([new("Inner.cs", was, Untold: false, [seen[0].Surface], ["Inner.csproj|net10.0"])])
-            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]));
+            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
         Assert.Equal(every ? ["Calls.cs", "Makes.cs", "Outer.cs", "Raises.cs"] : [], asked.Except(["Inner.cs"]).Order(StringComparer.Ordinal));
@@ -665,7 +751,7 @@ public sealed class CSharpReachTests
         var paths = Tree(after).Select(file => file.Path).ToList();
 
         var asked = new CSharpReach([new("Moved.cs", was, Untold: false, [seen[0].Surface], ["Moved.csproj|net10.0"])])
-            .Files([new CSharpCompiled("Moved.csproj", "net10.0", now, [], [], null)], seen, paths, paths.ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]));
+            .Files([new CSharpCompiled("Moved.csproj", "net10.0", now, [], [], null)], seen, paths, paths.ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
         Assert.Contains("Uses.cs", asked);
@@ -690,7 +776,7 @@ public sealed class CSharpReachTests
                 var was = new FileExtract([]) { Surface = new ExtractSurface(["Inner.csproj|net10.0"], Rows(Inner("int"))) };
                 _ = compiled.Compilation!.GlobalNamespace.GetTypeMembers("Outer").Single().GetMembers();
                 return () => Assert.Contains("Outer.cs", new CSharpReach([new("Inner.cs", was, Untold: false, [seen[0].Surface], ["Inner.csproj|net10.0"])])
-                    .Files([compiled], seen, ["Inner.cs", "Outer.cs"], new HashSet<string>(["Inner.cs", "Outer.cs"], StringComparer.Ordinal), _ => new FileExtract([]))!);
+                    .Files([compiled], seen, ["Inner.cs", "Outer.cs"], new HashSet<string>(["Inner.cs", "Outer.cs"], StringComparer.Ordinal), _ => new FileExtract([]), CancellationToken.None)!);
             },
             100);
     }
@@ -724,7 +810,7 @@ public sealed class CSharpReachTests
                 {
                     IReadOnlyList<CSharpReach.Seen> seen = [.. trees.Select(file => new CSharpReach.Seen(file.FilePath, new CSharpSurface((Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax)file.GetRoot())))];
                     Assert.Contains("Uses.cs", new CSharpReach([new("Moved.cs", was, Untold: false, [seen[0].Surface], ["Types.csproj|net10.0"])])
-                        .Files([compiled], seen, [.. paths], paths, _ => new FileExtract([]))!);
+                        .Files([compiled], seen, [.. paths], paths, _ => new FileExtract([]), CancellationToken.None)!);
                 };
             },
             100);

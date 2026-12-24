@@ -22,12 +22,15 @@ public sealed class FlowHandlerTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step as its test scripted it.</summary>
-    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Answers <paramref name="step"/> with one result, every time it is asked.</summary>
         public FakeRunner On(string step, FlowStepResult result)
@@ -2969,7 +2972,7 @@ public sealed class FlowHandlerTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "`failed-step`, the step that gave it its failure, which runs again from where it stopped, a handler (a step that says `on`) as a new visit raised by the ending it answers, which waits on it - once: the visit's own record says what it sent the run back to, whatever became of that since, and nothing is sent back into a work item a plan update is bringing to rest -",
+            "`failed-step`, the step that gave it its failure, which runs again from where it stopped, a handler (a step that says `on`) as a new visit raised by the ending it answers, which waits on it, once its agent has taken in what was put right - once: the visit's own record says what it sent the run back to, whatever became of that since, and nothing is sent back into a work item a plan update is bringing to rest -",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -3139,7 +3142,7 @@ public sealed class FlowHandlerRecordsTests
     }
 
     /// <summary>A runner that answers each step as its test scripted it, holding open the steps the test wants to time.</summary>
-    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, StepStarts.Gate<FlowStepResult>> _gates = new(StringComparer.Ordinal);
@@ -3149,6 +3152,9 @@ public sealed class FlowHandlerRecordsTests
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Answers <paramref name="step"/> with one result, every time it is asked.</summary>
         public Runner On(string step, FlowStepResult result)
@@ -5455,7 +5461,7 @@ public sealed class FlowHandlerRecordsTests
         runner.Hold("fix");
         var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
         records.Dispose();
-        var files = WritesHeld.OnceNoneAsks(harness.FileSystem);
+        var files = RedirectsHeld.OnceNoneAsks(harness.FileSystem);
 
         using (var failing = new FlowRunRecords(files, new OrchestrationStore(files, harness.Output), layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock))
         {
@@ -6221,7 +6227,7 @@ public sealed class FlowHandlerRecordsTests
 
             var owed = Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Redirects!);
             Assert.Equal([SpeltRun.KeyOf("round"), SpeltRun.KeyOf("after")], owed.Steps);
-            Assert.Equal<FlowInstanceLink>([new FlowInstanceLink(SpeltRun.KeyOf("after"), null, "after")], owed.Links!);
+            Assert.Equal<FlowInstanceLink>([new FlowInstanceLink(SpeltRun.KeyOf("round"), null, "round"), new FlowInstanceLink(SpeltRun.KeyOf("after"), null, "after")], owed.Links!);
             Assert.DoesNotContain(coordinator.Instances.Keys, id => id == "after");
 
             // The answer reaches the questions file; the process ends at the first write of the change it makes.

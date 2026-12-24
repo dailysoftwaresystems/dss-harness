@@ -128,8 +128,8 @@ public static partial class HelpTopics
                 ($"  {HarnessLayout.OrchestratorArtifactsDirectoryName}/", "the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory"),
                 ($"  {HarnessLayout.OrchestratorInputsDirectoryName}/<input>/", "the file one of the run's own file inputs named, copied as the run starts - committed or not - and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory"),
                 ($"  <step>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}", "in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up command apart - its keepAwake command or what carries a leg to a host leads while anything is in it"),
-                ($"  {OrchestratorLayout.FlowFileName}", $"a run's facts - its status, what it spent, what is asked of its engine, what it owes - written whole at each change, with how many bytes of {OrchestratorLayout.StepsFileName} are the run's: the two are the truth a resume goes on from (a run a release up to 0.7.2 began keeps its inputs and its steps here too, until a session of this one first writes them)"),
-                ($"  {OrchestratorLayout.StepsFileName}", $"a run's inputs and its steps, and a line for each change of them: the steps it takes back, by name, and each it makes or changes, whole - save one whose machine's hold or let-go is all that changed of it, which the line says by that hold alone (`holds`); a line is on the disk before {OrchestratorLayout.FlowFileName} names it, and what the log holds past that is no part of the run"),
+                ($"  {OrchestratorLayout.FlowFileName}", $"a run's facts - its status, what it spent, what is asked of its engine - written whole at each change, with how many bytes of {OrchestratorLayout.StepsFileName} are the run's: the two are the truth a resume goes on from (a run a release up to 0.7.2 began keeps its inputs and its steps here too, until a session of this one first writes them)"),
+                ($"  {OrchestratorLayout.StepsFileName}", $"a run's inputs, its steps and the redirects it owes - where a handler is still to send the run back -, and a line for each change of them: the steps it takes back, by name, and each it makes or changes, whole - save one whose machine's hold or let-go is all that changed of it, which the line says by that hold alone (`holds`) - and each redirect decided, made or given up, or asking another question (`redirects`); a line is on the disk before {OrchestratorLayout.FlowFileName} names it, and what the log holds past that is no part of the run"),
                 ($"  {OrchestratorLayout.WorkflowStatusFileName}", "a run's status for a person: how it stands, its progress and what it waits on, of one size whatever the run; written whole as each pass of the engine ends, where it changed"),
                 ($"  {OrchestratorLayout.WorkflowPlanFileName}", "a run's plan for a person: every step of its definition, numbered as its records name the steps (place), with its status, its first start and last finish, its seconds so far and how many of its instances stand in each state, never one of them (list-orchestrator <run> --steps lists those); a log - a line that says whose it is, one that puts every step as the run is made, then, as each pass of the engine ends, a line that puts again, whole, each step whose counts that pass turned and no other, so a reader takes each step's last entry; one that does not read as a plan is made again whole the next time it is written - by a pass that turned a step, or a session's first write - a warning saying why"),
                 ($"  {OrchestratorLayout.DefinitionFileName}", "the workflow's definition as the run began with it, every step an entry of its own beside where its parent stands, so it grows with the steps alone however deep they nest, and its digest is taken over that text with the path the definition was read from left out and without the file's last line end; one a release up to 0.7.2 froze, each step inside its parent, is read as it was written"),
@@ -772,7 +772,9 @@ public static partial class HelpTopics
             + "directory of it, is no work of the main tree's, ignored by git or not, and is neither handed nor named; nor is anything on a volume mounted "
             + "in the main tree, which is passed over as a link is, named where refresh-agent was asked for a path on it; --empty hands it nothing. A symbolic link among it is refused before the "
             + "worktree is made, so nothing is left behind. seed-agent does it again, refused over changes of the agent's own - a "
-            + "copy it was handed and left alone is not one - unless --force; --empty hands it nothing more, keeping what it was "
+            + "copy it was handed and left alone is not one, and a file git ignores that it changed or made where one is to be "
+            + "handed is, though never a path to be handed that both trees already hold alike - unless --force, each named with whether it changed or made it, and with the fold or the refresh that keeps it, "
+            + "or, for an agent whose making stopped part way, which neither takes, the seed that finishes it with them kept, nothing of the rest of the main tree's uncommitted state handed, or written over; --empty hands it nothing more, keeping what it was "
             + "handed before. Seeding again hands besides every path the main tree holds otherwise than the agent shares it, "
             + "committed or not. refresh-agent hands a live agent every such path under the paths given - the anchor registries' "
             + $"directory where none are, and anywhere in the tree with {RefreshRequest.AllOption}, which takes no path beside it: one "
@@ -801,7 +803,7 @@ public static partial class HelpTopics
             + "the refusal says beside it what a three-way merge of the two gives - from what the agent last shared, or its base - "
             + "shows the conflicts, and names the arguments that take the clean ones. Two such paths that differ in case alone, one "
             + "file in the agent's worktree, are weighed once: under the name the main tree's git gives the file, from the base's "
-            + "file found in any case, whatever core.ignorecase says. "
+            + "file found in any case, whatever core.ignorecase says. A fold weighs the two once too, and its --merge and --settled, and a refresh's --merge, take either name. "
             + $"{FoldAllowances.MergeOption} <path>, once for each, takes a clean merge: written into the agent's worktree as its "
             + "change, for its fold to write, and the path recorded as handed the main tree's copy, which the merge descends from. "
             + "It is never taken unasked, and a clean textual merge proves nothing about the program; one naming no path under the "
@@ -815,7 +817,7 @@ public static partial class HelpTopics
             + "files of its own in a directory a file replaces - refuses the hand-over, forced or not, naming each: copied, it "
             + "would write over them, or through the link out of its worktree. A file of the agent's written after it was weighed "
             + $"is never written over or removed by either, forced or not: the hand-over stops there, exit {HarnessExit.Incomplete}, "
-            + "naming it, and run again weighs it anew. A place the harness cannot look into stops a hand-over or a merge "
+            + "naming it, and run again weighs it anew - seed-agent without --force, which would write over the file that stopped it. A place the harness cannot look into stops a hand-over or a merge "
             + $"there too, what it handed and merged recorded in the seed, exit {HarnessExit.Refused}, naming the place. "
             + "Neither hands anything while a move of the agent's "
             + "base stands stopped part way, or its HEAD is off its base. Both say when the agent's base is not the main tree's "
@@ -856,7 +858,8 @@ public static partial class HelpTopics
             + "stopped part way removed it, as its record says, which running it again finishes. A file of the agent's written "
             + "after it was "
             + $"weighed is never written over or removed: the move stops there, exit {HarnessExit.Incomplete}, before git writes "
-            + "anything, naming it. Its record names where the move goes before anything is written, then the new base's "
+            + "anything, naming it; a file the agent's session saves after its path was asked and before git reaches it is written "
+            + "over with no word, so move no base under an agent at work. Its record names where the move goes before anything is written, then the new base's "
             + "paths are written, HEAD and the index move, and its record names the new base: a move that stopped part way, exit "
             + $"{HarnessExit.Incomplete}, is finished where it was going by running it again - the command its last words name, "
             + "with every option the move was given - what it wrote held as the new base holds it, and every other command refuses "
@@ -999,8 +1002,7 @@ public static partial class HelpTopics
             + "and for an anchor registry the agent changed as a file: its rows go in through its rows directory only. "
             + "A rename of case alone the agent made, where both trees find a name in any case and the main tree's git index names "
             + "the file as before, is refused by name: a fold writes files, and the main tree's git would go on naming the file as "
-            + "before - git mv -f there makes the rename, of a file in a directory renamed in case too, and the fold run again "
-            + "finds the old name absent from both. The renamed file is weighed against the base's under its old name, found in "
+            + "before - git mv -f there makes the rename, of a file in a directory renamed in case too, and the fold run again weighs the one file, under its new name. The renamed file is weighed against the base's under its old name, found in "
             + "any case whatever core.ignorecase says: an edit made with the rename merges with the main tree's, and the main "
             + "tree's removal of the file refuses it, never undone. A file a tree spells on disk otherwise than its git index, "
             + "where the tree finds a name in any case, is one file whatever core.ignorecase says, weighed under the index's name - "
@@ -1090,7 +1092,9 @@ public static partial class HelpTopics
             + "the removal - and removes the worktree and its copies on hosts through delete-worktree - never forced, and its "
             + "evidence check kept, so a file written late stops it. It says "
             + "deleted only once the directory, git's record of it and every recorded copy are gone. --discard-uncommitted "
-            + "abandons an agent: nothing folded and no rows applied, its evidence and transcripts still kept.");
+            + "abandons an agent: nothing folded and no rows applied, its evidence and transcripts still kept. Its dry run lists "
+            + "every changed path that is lost, a file git ignores that it was handed and changed among them; the ignored files it "
+            + "was never handed, a build's outputs among them, are deleted with the worktree too, and are not listed.");
         builder.AppendLine();
         AppendWrapped(
             builder,

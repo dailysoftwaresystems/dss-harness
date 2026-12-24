@@ -10,8 +10,9 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The files a change has the compiler asked about again (<see cref="CSharpReach"/>) held to the compiler's own word: small projects made at random - types with their constructors, what they hold and require,
-/// overloads told apart by constraints, functions, collections and extensions, and files that call them - one line of one file changed, and each other file bound before and after. One bound otherwise and not
-/// asked is a miss, whatever C# rule brought it, so the next one is found by the machine and not by a reader.
+/// overloads told apart by constraints, functions, collections and extensions, using directives and aliases of a file and of the project, and files that call them - one line of one file changed, and each other file bound before and after. One bound otherwise and not
+/// asked is a miss, whatever C# rule brought it, so the next one is found by the machine and not by a reader. And one asked for nothing is told too: of a using directive that leaves each declaration of its
+/// file what it was, and of a file given another name.
 /// </summary>
 public sealed class CSharpReachSearchTests
 {
@@ -59,7 +60,8 @@ public sealed class CSharpReachSearchTests
     /// <summary>What the project of <paramref name="seed"/> shows: its first file bound otherwise and not asked, said whole - null where none is -, and how many others its change bound otherwise.</summary>
     internal static (string? Miss, int Moved) Look(int seed)
     {
-        var project = new Project(new Random(seed));
+        var directives = new Random(seed ^ 0x3C6EF37);
+        var project = new Project(new Random(seed), directives.Next(2) == 0 ? null : directives);
         var before = project.Texts();
         var path = project.Change();
         var after = project.Texts();
@@ -71,13 +73,71 @@ public sealed class CSharpReachSearchTests
 
         var (otherwise, asked) = Judged(before, after, path, out var was, out var now);
 
+        if (project.Redirected && Needless(before, after, path) is { } needless)
+        {
+            return (Said($"a using directive changed in '{path}' {needless}"), otherwise.Count);
+        }
+
+        if (Renamed(after, after.Keys.ElementAt(new Random(seed ^ 0x5A1D).Next(after.Count))) is { } renamed)
+        {
+            return (Said(renamed), otherwise.Count);
+        }
+
         return asked is null || otherwise.Find(file => !asked.Contains(file)) is not { } missed ? (null, otherwise.Count)
-            : (string.Join('\n', [
-                $"'{missed}' is bound otherwise and is not asked, seed {seed.ToString(CultureInfo.InvariantCulture)}; it was: {string.Join(" | ", was[missed].Said.Except(now[missed].Said, StringComparer.Ordinal))}; it is: {string.Join(" | ", now[missed].Said.Except(was[missed].Said, StringComparer.Ordinal))}",
-                $"{path} was: {before.GetValueOrDefault(path)}",
-                $"{path} is: {after.GetValueOrDefault(path)}",
-                .. after.Where(file => file.Key != path).Select(file => $"{file.Key}: {file.Value}")]), otherwise.Count);
+            : (Said($"'{missed}' is bound otherwise and is not asked; it was: {string.Join(" | ", was[missed].Said.Except(now[missed].Said, StringComparer.Ordinal))}; it is: {string.Join(" | ", now[missed].Said.Except(was[missed].Said, StringComparer.Ordinal))}"), otherwise.Count);
+
+        string Said(string what) => string.Join('\n', [
+            $"{what}, seed {seed.ToString(CultureInfo.InvariantCulture)}",
+            $"{path} was: {before.GetValueOrDefault(path)}",
+            $"{path} is: {after.GetValueOrDefault(path)}",
+            .. after.Where(file => file.Key != path).Select(file => $"{file.Key}: {file.Value}")]);
     }
+
+    /// <summary>
+    /// What is wrong of a change of the using directives of the file at <paramref name="path"/> that leaves each declaration of it what it was - as the compiler writes each out, with every type whole -: that
+    /// another file is asked. Null where none is, and where a declaration is another, or is in error, or the change is the whole project's.
+    /// </summary>
+    private static string? Needless(IReadOnlyDictionary<string, string> before, IReadOnlyDictionary<string, string> after, string path)
+    {
+        var (one, two) = (Compiled(before), Compiled(after));
+        var (was, now) = (one.SyntaxTrees.Single(tree => tree.FilePath == path), two.SyntaxTrees.Single(tree => tree.FilePath == path));
+
+        return !Global(was).SequenceEqual(Global(now), StringComparer.Ordinal) || new[] { (one, was), (two, now) }.Any(each => each.Item1.GetSemanticModel(each.Item2).GetDeclarationDiagnostics().Any(told => told.Severity == DiagnosticSeverity.Error))
+            || !Written(one, was).SequenceEqual(Written(two, now), StringComparer.Ordinal)
+            || new CSharpReach([new(path, Bound(one, was).Extract, Untold: false, [Surface(two, now)], [Build])]).Alone([new CSharpCompiled("Made.csproj", "net10.0", two, [], [], null)], tree => tree.FilePath)
+            ? null : "leaves each declaration what it was, and asks other files";
+
+        static IEnumerable<string> Global(SyntaxTree tree) => ((CompilationUnitSyntax)tree.GetRoot()).Usings.Where(given => given.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)).Select(given => given.ToString());
+
+        static IEnumerable<string> Written(CSharpCompilation compilation, SyntaxTree tree)
+        {
+            var model = compilation.GetSemanticModel(tree);
+            return [.. tree.GetRoot().DescendantNodes().Where(node => node is MemberDeclarationSyntax or VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax })
+                .Select(node => model.GetDeclaredSymbol(node)).OfType<ISymbol>().Select(symbol => $"{symbol.ToDisplayString(Whole)} {(symbol as IFieldSymbol)?.ConstantValue} {string.Join(',', (symbol as INamedTypeSymbol)?.Interfaces.Append(symbol is INamedTypeSymbol { BaseType: { } on } ? on : null).Select(each => each?.ToDisplayString(Whole)) ?? [])}")];
+        }
+    }
+
+    /// <summary>What is wrong of the file at <paramref name="path"/> given another name, its text the same: that a file bound to nothing of it is asked, or one bound to it is not. Null where neither.</summary>
+    private static string? Renamed(IReadOnlyDictionary<string, string> texts, string path)
+    {
+        const string Name = "Renamed.cs";
+        var after = texts.ToDictionary(file => file.Key == path ? Name : file.Key, file => file.Value, StringComparer.Ordinal);
+        var (one, two) = (Compiled(texts), Compiled(after));
+        var held = one.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => Bound(one, tree).Extract, StringComparer.Ordinal);
+        var (asked, partly) = (Asked(two, held, after.Keys, path, Name), one.SyntaxTrees.Where(tree => tree.FilePath != path && Parts(tree).Intersect(Parts(one.SyntaxTrees.Single(each => each.FilePath == path)), StringComparer.Ordinal).Any()).Select(tree => tree.FilePath).ToList());
+        var bound = held.Where(file => file.Key != path && file.Value.References.Any(reference => reference.Targets!.Any(target => target.StartsWith(path + "@", StringComparison.Ordinal)))).Select(file => file.Key).ToList();
+
+        return asked is null ? $"'{path}' given another name asks every file"
+            : bound.Find(file => !asked.Contains(file)) is { } missed ? $"'{missed}' is bound to '{path}', given another name, and is not asked"
+            : asked.FirstOrDefault(file => file != Name && !bound.Contains(file) && !partly.Contains(file) && held[file].Dynamic.Count == 0) is { } needless ? $"'{needless}' is bound to nothing of '{path}', given another name, and is asked"
+            : null;
+
+        static IEnumerable<string> Parts(SyntaxTree tree) => tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().Where(type => type.Modifiers.Any(SyntaxKind.PartialKeyword)).Select(type => type.Identifier.ValueText);
+    }
+
+    private static readonly SymbolDisplayFormat Whole = SymbolDisplayFormat.FullyQualifiedFormat.WithMemberOptions(SymbolDisplayMemberOptions.IncludeAccessibility | SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeModifiers | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef | SymbolDisplayMemberOptions.IncludeType)
+        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeParamsRefOut | SymbolDisplayParameterOptions.IncludeDefaultValue)
+        .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints);
 
     /// <summary>How many files <see cref="Judged"/> was given beside those that moved, and how many of them were asked: what a search that asks every file would show.</summary>
     internal static (long Files, long Asked) Wide;
@@ -98,13 +158,20 @@ public sealed class CSharpReachSearchTests
             return (otherwise, null);
         }
 
-        IReadOnlyList<CSharpReach.Seen> seen = [.. two.SyntaxTrees.Select(tree => new CSharpReach.Seen(tree.FilePath, Surface(tree)))];
-        var paths = after.Keys.ToHashSet(StringComparer.Ordinal);
-        var asked = new CSharpReach([new(path, was.GetValueOrDefault(path)?.Extract, Untold: false, [.. seen.Where(file => file.Path == path).Select(file => file.Surface)], after.ContainsKey(path) ? [Build] : [])])
-            .Files([new CSharpCompiled("Made.csproj", "net10.0", two, [], [], null)], seen, paths, paths, file => held.GetValueOrDefault(file)?.Extract);
+        var paths = after.Keys;
+        var asked = Asked(two, held.ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal), paths, path);
         Interlocked.Add(ref Wide.Files, paths.Count(file => file != path));
         Interlocked.Add(ref Wide.Asked, asked?.Count(file => file != path) ?? paths.Count(file => file != path));
         return (otherwise, asked);
+    }
+
+    /// <summary>The files asked again of <paramref name="now"/>, where those at <paramref name="moved"/> changed since <paramref name="held"/> was bound; null where every one is.</summary>
+    private static HashSet<string>? Asked(CSharpCompilation now, Dictionary<string, FileExtract> held, IEnumerable<string> files, params string[] moved)
+    {
+        var paths = files.ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<CSharpReach.Seen> seen = [.. now.SyntaxTrees.Select(tree => new CSharpReach.Seen(tree.FilePath, moved.Contains(tree.FilePath) ? Surface(now, tree) : Surface(tree)))];
+        return new CSharpReach([.. moved.Select(path => new CSharpReach.Moved(path, held.GetValueOrDefault(path), Untold: false, [.. seen.Where(file => file.Path == path).Select(file => file.Surface)], paths.Contains(path) ? [Build] : []))])
+            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], seen, paths, paths, file => held.GetValueOrDefault(file), TestContext.Current.CancellationToken);
     }
 
     /// <summary>
@@ -128,6 +195,106 @@ public sealed class CSharpReachSearchTests
         "public class One { }", "public class One { public required int Size { get; set; } }",
         "public class Two : One { } static class Takes { public static void Take(object one) { } public static void Take(int one) { } public static int Make<T>() where T : new() => 1; public static object Make<T>(int more = 0) => null; }",
         "Takes.Take(Takes.Make<Two>());")]
+    [InlineData("a structure held no more by one it holds, which holds what is of a class as it did",
+        "public struct One { public string Text; private Two _held; }", "public struct One { public string Text; }",
+        "public struct Two { public One Of { get; set; } } static class Makes { public static Two Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("a structure held now by one it holds, by the same",
+        "public record struct One { public string Text; }", "public record struct One { public string Text; public Two Held { get; set; } }",
+        "public struct Two { public One Of { get; set; } } static class Makes { public static Two Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("one that held itself, by one that holds it",
+        "public struct One { public string Text; private One? _held; }", "public struct One { public string Text; }",
+        "public struct Two { public One Of { get; set; } } static class Makes { public static Two Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("one of two that hold each other gone, by one that holds the other",
+        "public struct Three { private One _held; }", "",
+        "public struct One { public string Text; private Three _held; } public struct Two { public One Of { get; set; } } static class Makes { public static Two Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("one that held itself through what it is made with",
+        "public struct One { public string Text; private Of<One> _held; }", "public struct One { public string Text; }",
+        "public struct Of<T> { private T _of; } public struct Two { public One Of { get; set; } } static class Makes { public static Two Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("a member that hid one its base requires",
+        "public class One : Two { public int Size { get; set; } }", "public class One : Two { }",
+        "public class Two { public required int Size { get; set; } } static class Makes { public static One Make() => null; } static class Takes { public static void Take<T>(T one) where T : new() { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("a type in it that hides one the base of its base requires, by a type built on it",
+        "public class One : Three { }", "public class One : Three { public class Size { } }",
+        "public class Two { public required int Size; } public class Three : Two { } public class Four : One { } static class Makes { public static Four Make() => null; } static class Takes { public static void Take<T>(T one) where T : new() { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());", true)]
+    [InlineData("what an alias of its file stands for, by a member of its type",
+        "using L = N.One; public static class Makes { public static L Make() => null; }", "using L = M.One; public static class Makes { public static L Make() => null; }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("the namespace a using directive of its file names, by the same",
+        "using N; public static class Makes { public static One Make() => null; }", "using M; public static class Makes { public static One Make() => null; }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("the same, in a namespace",
+        "namespace P { using N; public static class Makes { public static One Held; } }", "namespace P { using M; public static class Makes { public static One Held; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Held);")]
+    [InlineData("a type whose members a using directive of its file brings, by a type written in it",
+        "using static N.All; public static class Makes { public static One Make() => null; }", "using static M.All; public static class Makes { public static One Make() => null; }",
+        "namespace N { public class All { public class One { } } } namespace M { public class All { public class One { } } } static class Takes { public static void Take(N.All.One one) { } public static void Take(M.All.One one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("a namespace named from the one it is written in",
+        "namespace P { using N; public static class Makes { public static One Make() => null; } }", "namespace P { using M; public static class Makes { public static One Make() => null; } }",
+        "namespace P.N { public class One { } } namespace P.M { public class One { } } static class Takes { public static void Take(P.N.One one) { } public static void Take(P.M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("what a structure holds, by a type an alias of its file stands for",
+        "using L = System.Int32; public struct One { private L _held; }", "using L = System.String; public struct One { private L _held; }",
+        "static class Makes { public static One Make() => default; } static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Take<T>(T one, int more = 0) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("a type a using directive in a namespace brings by one of the whole project",
+        "namespace P { using static X1; public static class Makes { public static One Make() => null; } }", "namespace P { using static X2; public static class Makes { public static One Make() => null; } }",
+        "global using Q; namespace Q { public class X1 { public class One { } } public class X2 { public class One { } } } static class Takes { public static void Take(Q.X1.One one) { } public static void Take(Q.X2.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("the same, by an alias over the namespace",
+        "using X1 = N.All; using X2 = M.All; namespace P { using static X1; public static class Makes { public static One Make() => null; } }", "using X1 = N.All; using X2 = M.All; namespace P { using static X2; public static class Makes { public static One Make() => null; } }",
+        "namespace N { public class All { public class One { } } } namespace M { public class All { public class One { } } } static class Takes { public static void Take(N.All.One one) { } public static void Take(M.All.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("an alias of an alias, of which the one over the namespace alone is another",
+        "using H = N; namespace P { using L = H.One; public static class Makes { public static L Make() => null; } }", "using H = M; namespace P { using L = H.One; public static class Makes { public static L Make() => null; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("an alias of what a using directive over the namespace brings, that alone another",
+        "using N; namespace P { using L = One; public static class Makes { public static L Make() => null; } }", "using M; namespace P { using L = One; public static class Makes { public static L Make() => null; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("a namespace an alias over it names",
+        "using H = N; namespace P { using H; public static class Makes { public static One Make() => null; } }", "using H = M; namespace P { using H; public static class Makes { public static One Make() => null; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("a type an alias over the namespace names, by the types written in it",
+        "using H = N.All; namespace P { using static H; public static class Makes { public static One Make() => null; } }", "using H = M.All; namespace P { using static H; public static class Makes { public static One Make() => null; } }",
+        "namespace N { public class All { public class One { } } } namespace M { public class All { public class One { } } } static class Takes { public static void Take(N.All.One one) { } public static void Take(M.All.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("two blocks of one namespace whose using directives are given to each other",
+        "namespace P { using N; public static class Makes { public static One Make() => null; } } namespace P { using M; public static class Other { public static One Make() => null; } }", "namespace P { using M; public static class Makes { public static One Make() => null; } } namespace P { using N; public static class Other { public static One Make() => null; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("a type moved to another block of its namespace",
+        "namespace P { using N; public static class Makes { public static One Make() => null; } } namespace P { using M; public class Other { } }", "namespace P { using N; } namespace P { using M; public class Other { } public static class Makes { public static One Make() => null; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(P.Makes.Make());")]
+    [InlineData("a type written in the base of the one a path goes through",
+        "using static N.D.In; public static class Makes { public static One Make() => null; }", "using static M.D.In; public static class Makes { public static One Make() => null; }",
+        "namespace N { public class B { public class In { public class One { } } } public class D : B { } } namespace M { public class B { public class In { public class One { } } } public class D : B { } } static class Takes { public static void Take(N.B.In.One one) { } public static void Take(M.B.In.One one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("a using directive another build symbol gives",
+        "#if ONE\nusing N;\n#else\nusing M;\n#endif\npublic static class Makes { public static One Make() => null; }", "#if !ONE\nusing N;\n#else\nusing M;\n#endif\npublic static class Makes { public static One Make() => null; }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(N.One one) { } public static void Take(M.One one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("what a tuple, an array and a list an alias stands for are of",
+        "using L = System.Collections.Generic.List<(N.One, int)[]>; public static class Makes { public static L Make() => null; }", "using L = System.Collections.Generic.List<(M.One, int)[]>; public static class Makes { public static L Make() => null; }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class Takes { public static void Take(System.Collections.Generic.List<(N.One, int)[]> one) { } public static void Take(System.Collections.Generic.List<(M.One, int)[]> one) { } }",
+        "Takes.Take(Makes.Make());")]
+    [InlineData("the receiver of an extension's block",
+        "using N; public static class Makes { extension(One one) { public int Near() => 1; } }", "using M; public static class Makes { extension(One one) { public int Near() => 1; } }",
+        "namespace N { public class One { } } namespace M { public class One { } } static class More { public static int Near(this object one) => 2; }",
+        "_ = new N.One().Near();")]
     [InlineData("a constructor, by a collection expression",
         "public class One : Two { public One(string name) { } }", "public class One : Two { public One(string name) { } public One() { } }",
         "public class Two : System.Collections.Generic.IEnumerable<int> { public void Add(int one) { } System.Collections.Generic.IEnumerator<int> System.Collections.Generic.IEnumerable<int>.GetEnumerator() => null; System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; } class Takes { public void Run(One one) { } } static class More { public static void Run(this Takes takes, Two two) { } }",
@@ -188,6 +355,236 @@ public sealed class CSharpReachSearchTests
         Assert.NotNull(asked);
         Assert.True(asked.Contains("Uses.cs"), $"the file is not asked: {by}");
         Assert.DoesNotContain("Others.cs", asked);
+    }
+
+    /// <summary>
+    /// Each other constraint a type may meet is met by its own head or its bases', for which every file is asked: where a type meets it no more, or does now, the compiler takes another method in a file that names
+    /// nothing that moved, and that file is asked. <c>notnull</c> refuses no method: the compiler warns of it.
+    /// </summary>
+    [Theory]
+    [InlineData("struct", "public struct One { }", "public class One { }", "One")]
+    [InlineData("class", "public class One { }", "public struct One { }", "One")]
+    [InlineData("unmanaged", "public enum One { }", "public class One { }", "One")]
+    [InlineData("new()", "public class One { }", "public abstract class One { }", "One")]
+    [InlineData("Two", "public class One : Two { }", "public class One { }", "Three")]
+    [InlineData("System.IDisposable", "public class One : System.IDisposable { public void Dispose() { } }", "public class One { public void Dispose() { } }", "Three")]
+    [InlineData("allows ref struct", "public struct One { }", "public ref struct One { }", "One")]
+    public void ATypeThatMeetsAConstraintNoMore_HasTheFileOfTheCallAsked_AndSoTheOtherWayRound(string constraint, string before, string after, string of)
+    {
+        var allows = constraint == "allows ref struct";
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = moved,
+            ["Rest.cs"] = $"public class Two {{ }} {(of == "Three" ? "public class Three : One { }" : string.Empty)} static class Makes {{ public static {of} Make() => default; }} "
+                + $"static class Takes {{ public static void Take<T>(T one) where T : {(allows ? "struct" : constraint)} {{ }} public static void Take<T>(T one, int more = 0) {(allows ? "where T : allows ref struct" : string.Empty)} {{ }} }}",
+            ["Uses.cs"] = "class Uses { void Go() { Takes.Take(Makes.Make()); } }",
+        };
+
+        foreach (var (one, other) in new[] { (before, after), (after, before) })
+        {
+            var (otherwise, asked) = Judged(Texts(one), Texts(other), "Moved.cs", out _, out _);
+
+            Assert.Contains("Uses.cs", otherwise);
+            Assert.True(asked is null || asked.Contains("Uses.cs"), $"the file is not asked: {constraint}");
+        }
+    }
+
+    /// <summary>
+    /// A structure that lists others of its own, or is held by one it names in its code alone, holds none of them: what moved of it, where it holds what is of a class as it did, asks no file that hands on one that
+    /// holds it. Nor does a member of a name no base requires.
+    /// </summary>
+    [Theory]
+    [InlineData("public struct One { public string Text; public System.Collections.Generic.List<One> All; public int Size; public Two Made() => default; }", "public struct One { public string Text; public System.Collections.Generic.List<One> All; public long Size; public Two Made() => default; }")]
+    [InlineData("public class One : Three { public int Size; }", "public class One : Three { public long Size; }")]
+    public void WhatMovedOfATypeThatMeetsAsItDid_AsksNoFileThatHandsItOn(string before, string after)
+    {
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = moved,
+            ["Rest.cs"] = "public class Three { public required int Other; } public struct Two { public One Of; } static class Makes { public static Two Make() => default; public static One Give() => default; }",
+            ["Takes.cs"] = "static class Takes { public static void Take<T>(T one) where T : unmanaged { } public static void Give<T>(T one) where T : new() { } public static void Give<T>(T one, int more = 0) { } public static void Take<T>(T one, int more = 0) { } }",
+            ["Uses.cs"] = "class Uses { void Go(One one) { Say(one.Size); } void Say(int one) { } void Say(long one) { } }",
+            ["Others.cs"] = "class Others { void Go() { Takes.Take(Makes.Make()); Takes.Give(Makes.Give()); } }",
+        };
+
+        var (otherwise, asked) = Judged(Texts(before), Texts(after), "Moved.cs", out _, out _);
+
+        Assert.Equal(["Uses.cs"], otherwise);
+        Assert.NotNull(asked);
+        Assert.DoesNotContain("Others.cs", asked);
+    }
+
+    /// <summary>A using directive that leaves each name a declaration of its file writes what it was moves none, whatever it brings: an edit of a body that needs one, or one no code needs taken out, binds its file alone.</summary>
+    [Theory]
+    [InlineData("", "using System.Text; ", true)]
+    [InlineData("using System; using System.Text; ", "using System.Text; using System; ", true)]
+    [InlineData("using L = System.Text.StringBuilder; ", "using L = System.String; ", true)]
+    [InlineData("using N; ", "", true)]
+    [InlineData("using System; ", "", true)]
+    [InlineData("using static N.All; ", "", true)]
+    [InlineData("using N; ", "using K = N.All; ", true)]
+    [InlineData("", "using R; ", false)]
+    [InlineData("using R; ", "", false)]
+    public void AUsingDirectiveNoDeclarationNeeds_MovesNone(string before, string after, bool alone)
+    {
+        var (one, two) = (Compiled(Texts(before)), Compiled(Texts(after)));
+        var tree = two.SyntaxTrees.Single(each => each.FilePath == "Moved.cs");
+        var reach = new CSharpReach([new("Moved.cs", Bound(one, one.SyntaxTrees.Single(each => each.FilePath == "Moved.cs")).Extract, Untold: false, [Surface(two, tree)], [Build])]);
+
+        Assert.Equal(alone, reach.Alone([new CSharpCompiled("Made.csproj", "net10.0", two, [], [], null)], each => each.FilePath));
+
+        static SortedDictionary<string, string> Texts(string usings) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = usings + "namespace N { public class Moved : Two { public Two Give(One one, Far far) => null; public String Say() => null; } }",
+            ["Rest.cs"] = "global using System; public class Two { } namespace N { public class One { } public class All { public class Unsaid { } } } namespace R { public class Far { } }",
+        };
+    }
+
+    /// <summary>
+    /// A file given another name, or written as two, its declarations what they were, has the files bound to it asked and no other: not one that writes a name of it bound to another, nor every one for what a type is
+    /// built on, for an operator or for what is said of the whole project. One a text of names a member there is asked too, and one that declares another part of a type there.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileGivenAnotherName_HasTheFilesBoundToItAsked_AndNoOther(bool split)
+    {
+        const string Usings = "using System.Text; using N; ";
+        string[] parts =
+        [
+            "[System.Obsolete] public partial class One : Two, System.IDisposable { static One() { } public One() { } public static implicit operator int(One one) => 1; public Two Give(StringBuilder one) => null; public void Dispose() { } }",
+            "public struct Cell { public One Held; } public class Marked : System.Attribute { public Marked(int one) { } } public enum Sizes { Small, Large = 4 }",
+        ];
+        SortedDictionary<string, string> before = new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = "global using G = System.Text.Rune; " + Usings + parts[0] + parts[1],
+            ["Rest.cs"] = "namespace N { public class Two { } public class Three { public void Give() { } } }",
+            ["Bound.cs"] = "class Bound { object Go() => new One().Give(null); }",
+            ["Cells.cs"] = "class Cells { object Go() => new Cell().Held; }",
+            ["Parts.cs"] = "public partial class One { }",
+            ["Texts.cs"] = "class Texts { [System.Obsolete(\"Give\")] void Go() { } }",
+            ["Names.cs"] = "class Names { int Give = 1; void Go(N.Three one) => one.Give(); }",
+            ["Others.cs"] = "class Others { int Go() => 1 + 1; G Rune() => default; }",
+        };
+        SortedDictionary<string, string> after = new(before, StringComparer.Ordinal);
+        after.Remove("Moved.cs");
+        after["New.cs"] = "global using G = System.Text.Rune; " + Usings + parts[0] + (split ? string.Empty : parts[1]);
+
+        if (split)
+        {
+            after["Other.cs"] = "using N; " + parts[1];
+        }
+
+        var (one, two) = (Compiled(before), Compiled(after));
+        Assert.Empty(two.GetDiagnostics(TestContext.Current.CancellationToken).Where(each => each.Severity == DiagnosticSeverity.Error));
+        var held = one.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => Bound(one, tree).Extract, StringComparer.Ordinal);
+
+        var asked = Asked(two, held, after.Keys, ["Moved.cs", "New.cs", .. split ? new[] { "Other.cs" } : []]);
+
+        Assert.NotNull(asked);
+        Assert.Equal(["Bound.cs", "Cells.cs", "Parts.cs", "Texts.cs"], asked.Except(["Moved.cs", "New.cs", "Other.cs"]).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>What a name means is of the library that declares it: two of one whole name, told apart by the alias each library is given alone, are two - of two libraries, or of two versions of one.</summary>
+    [Theory]
+    [InlineData("First", "Second", "1.0")]
+    [InlineData("First", "First", "2.0")]
+    public void ATypeOfAnotherLibraryOfItsName_IsAnother(string one, string other, string version)
+    {
+        MetadataReference[] libraries = [Written(one, "1.0", "first"), Written(other, version, "second")];
+
+        Assert.NotEqual(Told("first"), Told("second"));
+        Assert.Equal(Told("first"), Told("first"));
+
+        string Told(string of)
+        {
+            var compilation = Compiled(new Dictionary<string, string> { ["Moved.cs"] = $"extern alias first; extern alias second; using L = {of}::N.O.One; class Moved {{ L Held; }}" }).AddReferences(libraries);
+            Assert.Empty(compilation.GetDiagnostics(TestContext.Current.CancellationToken).Where(each => each.Severity == DiagnosticSeverity.Error));
+            return Held(compilation);
+        }
+
+        static MetadataReference Written(string name, string version, string alias)
+        {
+            using var written = new MemoryStream();
+
+            // Two of one name are referenced side by side where each says whose it is.
+            var signed = Library.WithPublicSign(true).WithCryptoPublicKey([.. typeof(object).Assembly.GetName().GetPublicKey()!]);
+            Assert.True(CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText($"[assembly: System.Reflection.AssemblyVersion(\"{version}\")] namespace N.O {{ public class One {{ }} }}", cancellationToken: TestContext.Current.CancellationToken)], References, signed).Emit(written, cancellationToken: TestContext.Current.CancellationToken).Success);
+            return MetadataReference.CreateFromImage(written.ToArray(), new MetadataReferenceProperties(aliases: [alias]));
+        }
+    }
+
+    /// <summary>The version a build gives the sources' own assembly is no meaning of a name: one another version is given leaves each declaration what it was.</summary>
+    [Fact]
+    public void TheVersionOfTheSourcesOwnAssembly_IsNoMeaningOfAName()
+    {
+        Assert.Equal(Told("1.0"), Told("2.0"));
+
+        static string Told(string version) => Held(Compiled(new Dictionary<string, string>
+        {
+            ["Moved.cs"] = "class Moved { One Held; }",
+            ["Rest.cs"] = $"[assembly: System.Reflection.AssemblyVersion(\"{version}\")] class One {{ }}",
+        }));
+    }
+
+    /// <summary>How a function an alias stands for is called is part of what it means: each convention its pointer is written with.</summary>
+    [Fact]
+    public void AFunctionPointerOfAnotherConvention_IsAnother()
+    {
+        string[] said = [.. new[] { "", "managed", "unmanaged", "unmanaged[Cdecl]", "unmanaged[Stdcall]", "unmanaged[Stdcall, SuppressGCTransition]", "unmanaged[Cdecl, SuppressGCTransition]" }
+            .Select(convention => Held(Compiled(new Dictionary<string, string> { ["Moved.cs"] = $"using unsafe L = delegate* {convention}<int, void>; unsafe class Moved {{ L Held; }}" })))];
+
+        // One written with none is a managed one.
+        Assert.Equal(said[0], said[1]);
+        Assert.Equal(said.Length - 1, said.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    private static string Held(CSharpCompilation compilation)
+        => Surface(compilation, compilation.SyntaxTrees.Single(tree => tree.FilePath == "Moved.cs")).Rows.Single(row => row.Name == "Held").Digest;
+
+    /// <summary>What a name means is said whole and in work linear in what it is made with: a type written with others as deep as it goes, a dotted name, an alias at many places.</summary>
+    [Fact]
+    public void WhatANameMeans_IsToldInStepsOfWhatItIsMadeWith()
+    {
+        LinearWork.Holds(
+            count =>
+            {
+                var deep = string.Concat(Enumerable.Repeat("One<", count)) + "int" + new string('>', count);
+                var compilation = Compiled(new Dictionary<string, string>
+                {
+                    ["Moved.cs"] = $"using L = System.ValueTuple<{deep}, int>; class Moved {{ {deep} Held; {string.Concat(Enumerable.Range(0, count).Select(at => $"L P{at}; [System.Obsolete(nameof(N.Two.Size))] N.Two Q{at}; "))} }} class One<T> {{ }} namespace N {{ class Two {{ public const int Size = 1; }} }}",
+                });
+                var tree = compilation.SyntaxTrees.Single();
+                return () => Assert.NotEmpty(Surface(compilation, tree).Rows);
+            },
+            50);
+    }
+
+    /// <summary>What a type meets is told in work linear in the types: a line of them each built on the one before, a member of each moved, and a ring of structures each holding the next.</summary>
+    [Fact]
+    public void WhatATypeMeets_IsToldInStepsOfTheTypes()
+    {
+        LinearWork.Holds(
+            count =>
+            {
+                string Each(Func<int, string> one) => string.Concat(Enumerable.Range(0, count).Select(at => one(at) + "\n"));
+                string Moved(string of) => Each(at => $"public class T{at + 1} : T{at} {{ {of} P{at}; }}") + $"public struct S0 {{ public string Text; {(of == "int" ? $"S{count - 1} _held; " : string.Empty)}}}";
+                SortedDictionary<string, string> Texts(string of) => new(StringComparer.Ordinal)
+                {
+                    ["Moved.cs"] = Moved(of),
+                    ["Rest.cs"] = $"public class T0 {{ {Each(at => $"public required int R{at};")} }}\n" + Each(at => $"public struct S{at + 1} {{ S{at} _held; }}"),
+                };
+                var (one, two) = (Compiled(Texts("int")), Compiled(Texts("long")));
+                var was = Bound(one, one.SyntaxTrees.Single(tree => tree.FilePath == "Moved.cs")).Extract;
+                IReadOnlyList<CSharpReach.Seen> seen = [.. two.SyntaxTrees.Select(tree => new CSharpReach.Seen(tree.FilePath, Surface(tree)))];
+                var paths = seen.Select(file => file.Path!).ToHashSet(StringComparer.Ordinal);
+                _ = two.GetDiagnostics(TestContext.Current.CancellationToken);
+                var now = Surface(two, two.SyntaxTrees.Single(tree => tree.FilePath == "Moved.cs"));
+
+                return () => Assert.Contains("Rest.cs", new CSharpReach([new("Moved.cs", was, Untold: false, [now], [Build])])
+                    .Files([new CSharpCompiled("Made.csproj", "net10.0", two, [], [], null)], seen, paths, paths, _ => new FileExtract([]), TestContext.Current.CancellationToken)!);
+            },
+            50);
     }
 
     /// <summary>
@@ -287,6 +684,8 @@ public sealed class CSharpReachSearchTests
 
     private static CSharpSurface Surface(SyntaxTree tree) => new((CompilationUnitSyntax)tree.GetRoot());
 
+    private static CSharpSurface Surface(CSharpCompilation compilation, SyntaxTree tree) => new((CompilationUnitSyntax)tree.GetRoot(), new CSharpMeaning(compilation.GetSemanticModel(tree), new CSharpAttributeClasses()));
+
     private static CSharpCompilation Compiled(IReadOnlyDictionary<string, string> texts)
         => CSharpCompilation.Create("Made", texts.Select(file => CSharpSyntaxTree.ParseText(file.Value, Preview, file.Key)), References, Library);
 
@@ -295,7 +694,7 @@ public sealed class CSharpReachSearchTests
     {
         var model = compilation.GetSemanticModel(tree);
         var said = new List<string>();
-        var targets = new HashSet<string>(StringComparer.Ordinal);
+        var targets = new HashSet<(string From, string To)>();
         var unbound = false;
 
         foreach (var node in tree.GetRoot().DescendantNodes().Where(node => node is SimpleNameSyntax { IsVar: false } or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or QueryClauseSyntax or SelectClauseSyntax))
@@ -319,14 +718,15 @@ public sealed class CSharpReachSearchTests
             var meant = symbol is IMethodSymbol { ReducedFrom: { } reduced } ? reduced : symbol;
             var own = meant.OriginalDefinition.DeclaringSyntaxReferences;
             said.Add($"{node.SpanStart} {(own.Length > 0 ? meant.OriginalDefinition : meant).ToDisplayString()}");
-            targets.UnionWith((own.Length > 0 ? own : meant is IMethodSymbol { ContainingType: { } made } ? made.OriginalDefinition.DeclaringSyntaxReferences : []).Select(at => IdOf(at.GetSyntax())));
+            var from = node.FirstAncestorOrSelf<ParameterSyntax>(parameter => parameter.Parent?.Parent is RecordDeclarationSyntax) ?? (SyntaxNode?)node.FirstAncestorOrSelf<BaseFieldDeclarationSyntax>()?.Declaration.Variables[0] ?? node;
+            targets.UnionWith((own.Length > 0 ? own : meant is IMethodSymbol { ContainingType: { } made } ? made.OriginalDefinition.DeclaringSyntaxReferences : []).Select(at => (IdOf(from), IdOf(at.GetSyntax()))));
         }
 
-        var surface = Surface(tree);
-        return new(said, new FileExtract([.. surface.Declarations.Select(one => one.At).Distinct().Select(at => new ExtractNode($"{tree.FilePath}@{at}", CodeNodeKinds.Member, "one", "one", 1, 1, "one") { At = at })])
+        var surface = Surface(compilation, tree);
+        return new(said, new FileExtract([.. surface.Declarations.Select(one => one.At).Distinct().Select(at => new ExtractNode(Id(tree.FilePath, at, surface.Declarations.FirstOrDefault(one => one.At == at && one.Kind == ExtractSurfaceKinds.Type)?.Name), CodeNodeKinds.Member, "one", "one", 1, 1, "one") { At = at })])
         {
             Surface = new ExtractSurface([Build], surface.Rows),
-            References = [.. targets.Select(target => new ExtractReference("here", CodeEdgeKinds.Uses, "one", 1) { Targets = [target] })],
+            References = [.. targets.Select(target => new ExtractReference(target.From, CodeEdgeKinds.Uses, "one", 1) { Targets = [target.To] })],
             Dynamic = unbound ? [new ExtractDynamic(1, "bound to nothing", CodeGraphResolverMarks.Unbound)] : [],
         });
 
@@ -334,8 +734,11 @@ public sealed class CSharpReachSearchTests
         static string IdOf(SyntaxNode declared)
         {
             var at = declared is VariableDeclaratorSyntax or ParameterSyntax { Parent.Parent: RecordDeclarationSyntax } ? declared : declared.FirstAncestorOrSelf<MemberDeclarationSyntax>() ?? declared;
-            return $"{declared.SyntaxTree.FilePath}@{at.SpanStart}";
+            return Id(declared.SyntaxTree.FilePath, at.SpanStart, (at as BaseTypeDeclarationSyntax)?.Identifier.ValueText ?? (at as DelegateDeclarationSyntax)?.Identifier.ValueText);
         }
+
+        // A type's ends with its name, as its node's does.
+        static string Id(string path, int at, string? type) => $"{path}@{at.ToString(CultureInfo.InvariantCulture)}:{(type is null ? "member" : CSharpSurface.Simple(type))}";
     }
 
     private sealed record Binding(IReadOnlyList<string> Said, FileExtract Extract);
@@ -349,7 +752,30 @@ public sealed class CSharpReachSearchTests
 
         public Func<string> Line => line;
 
-        public string Text => $"{Head} {string.Join(" ", Lines)} {tail}";
+        /// <summary>The using directives it begins with, those of the whole project first; those of its own in its namespace where <see cref="Inside"/> says so, but the first of them, which stands over it.</summary>
+        public List<string> Usings { get; } = [];
+
+        /// <summary>The namespace all of it is in; none where null.</summary>
+        public string? Space { get; set; }
+
+        /// <summary>Whether that is written with a block of its own, not for the whole file.</summary>
+        public bool Block { get; set; }
+
+        public bool Inside { get; set; }
+
+        public string Text
+        {
+            get
+            {
+                var code = $"{Head} {string.Join(" ", Lines)} {tail}";
+                var mine = Usings.Where(each => !IsGlobal(each)).ToList();
+                var over = Inside && mine.Count > 1 ? mine[0] + " " : string.Empty;
+                var (every, own) = (string.Concat(Usings.Where(IsGlobal).Select(each => each + " ")), string.Concat(mine.Skip(over.Length > 0 ? 1 : 0).Select(each => each + " ")));
+                return Space is null ? every + own + code : $"{every}{(Inside ? over : own)}namespace {Space}{(Block ? " { " : "; ")}{(Inside ? own : "")}{code}{(Block ? " }" : "")}";
+
+                static bool IsGlobal(string given) => given.StartsWith("global", StringComparison.Ordinal);
+            }
+        }
 
         public Source With(int lines)
         {
@@ -379,16 +805,27 @@ public sealed class CSharpReachSearchTests
 
         private readonly Random _random;
         private readonly bool _meeting;
+
+        /// <summary>What decides the using directives, in every other project: of its own, so a seed makes what it made before there were any.</summary>
+        private readonly Random? _using;
         private readonly SortedDictionary<string, Source> _files = new(StringComparer.Ordinal);
 
-        public Project(Random random)
+        public Project(Random random, Random? directives)
         {
-            _random = random;
+            (_random, _using) = (random, directives);
+
+            if (directives?.Next(2) == 0)
+            {
+                Naming();
+                Used();
+                return;
+            }
 
             if (random.Next(2) == 0)
             {
                 _meeting = true;
                 Meeting();
+                Used();
                 return;
             }
 
@@ -415,6 +852,70 @@ public sealed class CSharpReachSearchTests
             for (var at = 0; at < 4; at++)
             {
                 _files[$"Uses{at.ToString(CultureInfo.InvariantCulture)}.cs"] = new Source($"{(at == 0 ? "namespace N; " : "")}class Uses{at.ToString(CultureInfo.InvariantCulture)} {{ async System.Threading.Tasks.Task<object> Go() {{", $"return null; }} private static object Own<T>(T one) {Constraint()} => null; private static object Own({Of("object", "int", "params int[]")} one) => null; }}", Using).With(few ? 1 : random.Next(1, 3));
+            }
+
+            Used();
+        }
+
+        /// <summary>A project where a using directive alone says what a declaration of one file is of, and a file that writes no name of it calls by that: little else asks the calling file.</summary>
+        private void Naming()
+        {
+            string Named() => Of("Z", "Z", "Z", "L", "Y", "A", "StringBuilder", "Random");
+            _files["A.cs"] = new Source("public class A { public A Next; public int P;", "}", () => $"public {Named()} Q;").With(_random.Next(2));
+            _files["Makes.cs"] = new Source("public static class Makes {", "}", () => Of($"public static {Named()} Make0() => default;", $"public static {Named()} Held;", $"public static {Named()} On {{ get; set; }}", $"public static System.Func<{Named()}> Func0;",
+                $"public static void Out0(out {Named()} one) => one = default;", $"public static System.Collections.Generic.List<{Named()}> All;", $"public struct Cell {{ {Named()} _held; }} public static Cell Cell0;", "public const int Much = Size;")).With(_random.Next(1, 4));
+            _files["More.cs"] = new Source("public static class More {", "}", () => $"public static {Of("int", "object")} {Of("Go", "Run")}(this {Named()} on, int one = 0) => default;").With(_random.Next(0, 3));
+            _files["Takes.cs"] = new Source("public class Takes {", "}", () => $"public static {Of("int", "object")} Take{Of("(U.Z one)", "(V.Z one)", "(W.One.Z one)", "(W.Two.Z one)", "(string one)", $"({Named()} one)", "(object one, int more = 0)", "<T>(T one) where T : unmanaged", "<T>(T one) where T : class", "<T>(T one) where T : new()", "<T>(T one, params int[] more)")} => default;").With(_random.Next(2, 5));
+
+            for (var at = 0; at < 2; at++)
+            {
+                var value = Of("Makes.Make0()", "Makes.Held", "Makes.On", "Makes.Func0()", "Makes.All[0]", "Makes.Cell0", "new A().Q");
+                _files[$"Uses{at.ToString(CultureInfo.InvariantCulture)}.cs"] = new Source($"class Uses{at.ToString(CultureInfo.InvariantCulture)} {{ void Go() {{", "} }", () => Of($"Takes.Take({value});", $"Takes.Take({value});", $"_ = {value}.P;", $"{value}.{Of("Go", "Run")}();", "Makes.Out0(out var one); Takes.Take(one);", "Takes.Take(Makes.Much);")).With(1);
+            }
+        }
+
+        /// <summary>The namespaces and the types a using directive brings the types of, and files that begin with some: of one name each, so which is meant is told by the directive alone.</summary>
+        private void Used()
+        {
+            if (_using is null)
+            {
+                return;
+            }
+
+            _files["Spaces.cs"] = new Source(
+                "namespace U { public class Z { public Z() { } public Z(int one) { } public int P; } public class A { public string P; } public static class Adding { public static string Go(this Z on, int one = 0) => null; } } "
+                + "namespace V { public struct Z { public string P; } public struct A { public int P; } public static class Adding { public static object Go(this Z on, int one = 0) => null; } } "
+                + "namespace W { public static class One { public const int Size = 1; public class Z { public int R; } public class Y { } } public static class Two { public const string Size = null; public struct Z { public int R; } public class Y { private Y() { } } } } "
+                + "namespace S { public class Spare { } } namespace T { public class Spare { } }",
+                string.Empty,
+                () => string.Empty);
+            _files["Every.cs"] = new Source("class Nowhere { }", string.Empty, () => string.Empty);
+            _files["Every.cs"].Usings.AddRange(["global using S;", "global using T;"]);
+
+            foreach (var path in new[] { "Makes.cs", "Takes.cs", "More.cs" })
+            {
+                if (_using.Next(2) == 0)
+                {
+                    (_files[path].Space, _files[path].Block, _files[path].Inside) = (_using.Next(2) == 0 ? "S" : "T", _using.Next(2) == 0, _using.Next(2) == 0);
+                }
+            }
+
+            foreach (var file in _files.Where(file => file.Key != "Spaces.cs").Select(file => file.Value).ToList())
+            {
+                for (var at = _using.Next(3); at > 0; at--)
+                {
+                    Directive(file);
+                }
+            }
+        }
+
+        private void Directive(Source file)
+        {
+            var made = $"{(_using!.Next(8) == 0 ? "global " : "")}using {new[] { "U", "V", "U", "V", "static W.One", "static W.Two", "L = U.Z", "L = V.Z", "L = A", "L = System.String", "System", "System.Text", "K = U", "K = V", "L = K.Z", "K", "S", "static K.Adding" }[_using.Next(18)]};";
+
+            if (!file.Usings.Contains(made, StringComparer.Ordinal))
+            {
+                file.Usings.Add(made);
             }
         }
 
@@ -459,9 +960,22 @@ public sealed class CSharpReachSearchTests
                 "<T>(T one) where T : new() => default;", $"<T>(T one) where T : {Of("unmanaged", "class", "struct")} => default;", "<T>(T one, int more = 0) => default;", "<T>(System.Func<T> one, int more = 0) => default;");
         }
 
+        /// <summary>Whether the change was one of using directives.</summary>
+        public bool Redirected { get; private set; }
+
         /// <summary>Changes one line of one file no call is in, or its head, or whether it is there; answers its path.</summary>
         public string Change()
         {
+            if (_using is not null && _using.Next(3) == 0)
+            {
+                return Redirect();
+            }
+
+            if (!_files.ContainsKey("H.cs") && !_meeting)
+            {
+                return Redirect();
+            }
+
             var path = _meeting ? Of("A.cs", "A.cs", "A.cs", "A.cs", "Adds.cs", "Builds.cs", "Near.cs") : Of(_random.Next(4) > 0 ? [.. Types.Select(type => $"{type}.cs"), "H.cs"] : ["Makes.cs", "Takes.cs", "More.cs", "Global.cs", "Near.cs", "Nearby.cs"]);
             var file = _files[path];
 
@@ -508,9 +1022,48 @@ public sealed class CSharpReachSearchTests
             return path;
         }
 
+        /// <summary>Changes one using directive of one file no call is in, adds one or takes one out, moves them in or out of its namespace, or gives that another name; answers its path.</summary>
+        private string Redirect()
+        {
+            Redirected = true;
+            var paths = _files.Keys.Where(path => path != "Spaces.cs" && !path.StartsWith("Uses", StringComparison.Ordinal)).ToList();
+            var path = paths[_using!.Next(paths.Count)];
+            var file = _files[path];
+            var own = path == "Every.cs" ? 2 : 0;
+
+            if (file.Space is { } space && _using.Next(3) == 0)
+            {
+                (file.Space, file.Inside, file.Block) = _using.Next(3) switch
+                {
+                    0 => (space == "S" ? "T" : "S", file.Inside, file.Block),
+                    1 => (space, !file.Inside, file.Block),
+                    _ => (space, file.Inside, !file.Block),
+                };
+            }
+            else if (file.Usings.Count > own && _using.Next(3) > 0)
+            {
+                file.Usings.RemoveAt(_using.Next(own, file.Usings.Count));
+
+                if (_using.Next(2) == 0)
+                {
+                    Directive(file);
+                }
+            }
+            else
+            {
+                Directive(file);
+            }
+
+            return path;
+        }
+
         private string Of(params string[] those) => those[_random.Next(those.Length)];
 
-        private string Type() => _random.Next(25) == 0 ? "H" : Of("A", "B", "C", "D", "A", "B", "C", "D", "G");
+        private string Type()
+        {
+            var type = _random.Next(25) == 0 ? "H" : Of("A", "B", "C", "D", "A", "B", "C", "D", "G");
+            return _using is not null && _using.Next(4) == 0 ? new[] { "Z", "Z", "L", "Y" }[_using.Next(4)] : type;
+        }
 
         /// <summary>What a member may be of.</summary>
         private string Any() => _random.Next(3) == 0 ? Of("int", "string", "object", "long") : _random.Next(5) == 0 ? $"{Of("System.Collections.Generic.List<", "System.Func<", "System.Func<int, ")}{Type()}>" : Type();

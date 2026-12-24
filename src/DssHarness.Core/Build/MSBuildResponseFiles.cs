@@ -832,7 +832,7 @@ internal static class MSBuildResponseFiles
     }
 
     /// <summary>How a reader of response files is told a variable's value: by its name as <paramref name="environment"/> finds it - the environment a process is started with (<see cref="Processes.ProcessRunner.Sees"/>) - or null where it has none.</summary>
-    internal static Func<string, string?> Variable(IDictionary<string, string?> environment)
+    internal static Func<string, string?> Variable(IReadOnlyDictionary<string, string?> environment)
         => name => environment.TryGetValue(name, out var value) ? value : null;
 
     /// <summary>

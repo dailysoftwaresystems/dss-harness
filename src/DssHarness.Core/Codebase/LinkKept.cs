@@ -13,8 +13,14 @@ internal interface ILinkKept
     /// <summary>The files that hold a part of <paramref name="key"/>.</summary>
     IReadOnlyCollection<string> Holding(uint key);
 
-    /// <summary>The files a finding or a pass of which read <paramref name="key"/> itself, each read as it is come to.</summary>
+    /// <summary>The files a finding or a pass of which read <paramref name="key"/> itself, each read as it is come to: but the passes <see cref="Joining"/> answers for.</summary>
     IEnumerable<string> Reading(uint key);
+
+    /// <summary>
+    /// The files whose part of the files' join, or the keys' join made of it (<see cref="OutputOwner.IsOfJoins"/>), read <paramref name="key"/> itself, each read as it is come to. Kept apart, for a change makes
+    /// those anew alone: what they read no more is taken from what they read, and never from what a reference of the file does, though the two be of one hash.
+    /// </summary>
+    IEnumerable<string> Joining(uint key);
 
     /// <summary>The parts of reads, each by its hash, that read <paramref name="key"/> themselves (<see cref="LinkReads"/>), each read as it is come to.</summary>
     IEnumerable<uint> ReadThrough(uint key);
@@ -251,35 +257,52 @@ internal sealed class LinkReads
     /// <summary>How many keys a part that reads through none holds at most to be written with each that reads it: fewer bytes than its hash and its own entries take.</summary>
     private const int Inline = 8;
 
-    /// <summary>The keys, and the parts by their keys (<see cref="LinkKeyHash.Part"/>), each file's findings and passes read themselves.</summary>
+    /// <summary>The keys, and the parts by their keys (<see cref="LinkKeyHash.Part"/>), each file's findings and passes read themselves, but what its joins do.</summary>
     public Dictionary<string, HashSet<uint>> Files { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Those each file's joins read themselves (<see cref="ILinkKept.Joining"/>).</summary>
+    public Dictionary<string, HashSet<uint>> Joins { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The keys, and the parts by their keys, each part reads itself, by its hash.</summary>
     public Dictionary<uint, HashSet<uint>> Parts { get; } = [];
 
     /// <summary>What <paramref name="linked"/>'s findings and passes read, its keys hashed by <paramref name="hashes"/>.</summary>
-    public static LinkReads Of(CodeGraphLinked linked, LinkKeyHashes hashes)
+    public static LinkReads Of(CodeGraphLinked linked, LinkKeyHashes hashes) => Of(Read(linked), hashes);
+
+    /// <summary>What each finding and each pass of <paramref name="linked"/> read, by the file it is kept as read by, and whether the pass is a join (<see cref="OutputOwner.IsOfJoins"/>): in an order of no meaning.</summary>
+    internal static IEnumerable<(string Path, CodeGraphLinker.KeptReads Read, bool Joins)> Read(CodeGraphLinked linked)
     {
-        var (reads, memory) = (new LinkReads(), linked.Memory!);
-        var parts = new Dictionary<CodeGraphLinker.KeptReads, uint?>(ReferenceEqualityComparer.Instance);
+        var memory = linked.Memory!;
 
         foreach (var (slot, read) in memory.Findings)
         {
-            Take(slot.Path, read);
+            yield return (slot.Path, read, false);
         }
 
         foreach (var (owner, read) in memory.Passes.Reads.Pairs)
         {
             if (FilesOf(owner, memory).FirstOrDefault() is { } path)
             {
-                Take(path, read);
+                yield return (path, read, OutputOwner.IsOfJoins(owner.Pass));
             }
+        }
+    }
+
+    /// <summary>What <paramref name="all"/> read, its keys hashed by <paramref name="hashes"/>: the same, and in as many steps, whatever order they come in.</summary>
+    internal static LinkReads Of(IEnumerable<(string Path, CodeGraphLinker.KeptReads Read, bool Joins)> all, LinkKeyHashes hashes)
+    {
+        var reads = new LinkReads();
+        var parts = new Dictionary<CodeGraphLinker.KeptReads, uint?>(ReferenceEqualityComparer.Instance);
+
+        foreach (var (path, read, joins) in all)
+        {
+            Take(joins ? reads.Joins : reads.Files, path, read);
         }
 
         return reads;
 
-        void Take(string path, CodeGraphLinker.KeptReads read)
-            => Put(reads.Files.TryGetValue(path, out var held) ? held : reads.Files[path] = [], read);
+        void Take(Dictionary<string, HashSet<uint>> into, string path, CodeGraphLinker.KeptReads read)
+            => Put(into.TryGetValue(path, out var held) ? held : into[path] = [], read);
 
         // What a read reads, each part it reads through named, or put in its place where it is as short.
         void Put(HashSet<uint> into, CodeGraphLinker.KeptReads read)
@@ -306,8 +329,6 @@ internal sealed class LinkReads
 
             while (pending.TryPeek(out var at))
             {
-                Work.Step();
-
                 if (parts.ContainsKey(at))
                 {
                     pending.Pop();
@@ -322,6 +343,8 @@ internal sealed class LinkReads
                     continue;
                 }
 
+                // Counted as it is hashed, with each part it reads through: how often it is looked at before that hangs on which reader comes first, which no order says.
+                Work.Steps(1 + at.Through.Count);
                 pending.Pop();
 
                 if (at.Through.Count == 0 && at.Keys.Length <= Inline)
@@ -344,10 +367,14 @@ internal sealed class LinkReads
         }
     }
 
-    /// <summary>The files a pass of <paramref name="owner"/> is made for, in their paths' order: the file it is of, each that declares its node, or each that holds a part of its name.</summary>
+    /// <summary>
+    /// The files a pass of <paramref name="owner"/> is made for, in their paths' order: the file it is of, each that declares its node, or each that holds a part of its name - and for the keys' join of
+    /// a node, those of the files that declare it whose part of the files' join gave a read of it, for without one of them that join is not made.
+    /// </summary>
     public static IEnumerable<string> FilesOf(OutputOwner owner, CodeGraphLinker.LinkMemory memory)
         => owner.Pass == OutputOwner.References || OutputOwner.FilePasses.Contains(owner.Pass) ? [owner.Of]
             : owner.Pass == OutputOwner.Parts ? memory.Tables.Parted[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal)
+            : owner.Pass == OutputOwner.Documents && memory.JoinReaders.TryGetValue(owner.Of, out var readers) ? readers
             : CodeGraphIds.PathOf(owner.Of) is { } path ? [path]
             : memory.Tables.Ids[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal);
 }

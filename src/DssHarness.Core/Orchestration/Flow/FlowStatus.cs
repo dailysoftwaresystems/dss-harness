@@ -191,11 +191,45 @@ public static class FlowStatus
     internal static bool IsRunning(FlowStepRecord step) => !step.Group && step.State == nameof(FlowInstanceState.Running);
 
     /// <summary>
-    /// Whether <paramref name="step"/> runs, or waits - on what it depends on, a claim, room, its machine, or the answer to a
-    /// question it asked: what a client that follows a run looks for. Never a group, whose members do.
+    /// Whether <paramref name="step"/> runs, or waits - on what it depends on, a claim, room, its machine, the answer to a
+    /// question it asked, or, done though it is, the fix of an issue that stopped it: what a client that follows a run looks for. Never a group, whose members do.
     /// </summary>
     internal static bool IsUnderWay(FlowStepRecord step)
-        => IsRunning(step) || (!step.Group && IsLeft(step) && (step.State == nameof(FlowInstanceState.Paused) || step.WaitsOn is { Count: > 0 }));
+        => IsRunning(step) || (!step.Group && ((IsLeft(step) && step.State == nameof(FlowInstanceState.Paused)) || Waits(step)));
+
+    /// <summary>Whether <paramref name="step"/> waits by its record: one that has not started, or one an issue stopped, which ended done and waits for that to be settled before anything goes on past it.</summary>
+    private static bool Waits(FlowStepRecord step)
+        => step.WaitsOn is { Count: > 0 } && (IsLeft(step) || step.State == nameof(FlowInstanceState.Done));
+
+    /// <summary>
+    /// Whether the open agent <paramref name="step"/> made is paused by its record: an older issue stopped its work, its fix was given
+    /// up, or it gave its seat up, so it is none of the agents <c>maxOpenAgents</c> counts (<see cref="FlowInstance.PausedFor"/>).
+    /// </summary>
+    internal static bool IsPaused(FlowStepRecord step) => step is { Type: "create-agent", State: nameof(FlowInstanceState.Done), WaitsOn.Count: > 0 };
+
+    /// <summary>
+    /// What <paramref name="step"/> waits for by its record, as each view of one step says it - of one that made an agent, whose own
+    /// work is over, that the agent is paused; null where it waits for nothing.
+    /// </summary>
+    /// <param name="step">The step's record.</param>
+    internal static string? WaitsSaid(FlowStepRecord step)
+        => step.WaitsOn is { Count: > 0 } waits ? $"{(IsPaused(step) ? "its agent is paused and " : string.Empty)}waits for {string.Join(", ", waits)}" : null;
+
+    /// <summary>
+    /// The open agents of a run that its orchestrator's limit of open agents does not count, as its records say: those that are
+    /// paused (<see cref="IsPaused"/>), and those of a use that counts its own (<see cref="FlowStepRecord.OwnPool"/>), each in one of
+    /// the two. The one reading of it, for the listing and for whoever makes an agent by hand.
+    /// </summary>
+    /// <param name="flow">The run's state; null where the orchestrator holds none.</param>
+    /// <param name="open">The orchestrator's open agents.</param>
+    internal static (IReadOnlyList<string> Paused, IReadOnlyList<string> OwnPool) CountsBeside(FlowFile? flow, IReadOnlyList<string> open)
+    {
+        var steps = (flow?.Steps ?? []).Where(step => step.Made is not null).ToList();
+        var there = open.ToHashSet(StringComparer.Ordinal);
+        List<string> paused = [.. steps.Where(IsPaused).Select(step => step.Made!).Where(there.Contains).Distinct(StringComparer.Ordinal)];
+        var resting = paused.ToHashSet(StringComparer.Ordinal);
+        return (paused, [.. steps.Where(step => step.OwnPool == true).Select(step => step.Made!).Where(agent => there.Contains(agent) && !resting.Contains(agent)).Distinct(StringComparer.Ordinal)]);
+    }
 
     /// <summary>
     /// What is running: each step instance in progress, its type, its agent, a reason step's model, its attempt, and for how
@@ -263,9 +297,11 @@ public static class FlowStatus
             }
         }
 
-        foreach (var step in flow.Steps.Where(step => IsLeft(step) && step.WaitsOn is { Count: > 0 }))
+        foreach (var step in flow.Steps.Where(Waits))
         {
-            waits.Add($"{ids.Spelt(step.Instance)} waits for {string.Join(", ", step.WaitsOn)}");
+            waits.Add(IsPaused(step)
+                ? $"agent '{step.Made}' ({ids.Spelt(step.Instance)}) is paused and holds no seat of maxOpenAgents: it waits for {string.Join(", ", step.WaitsOn)}"
+                : $"{ids.Spelt(step.Instance)} waits for {string.Join(", ", step.WaitsOn)}");
         }
 
         var pushed = flow.Steps

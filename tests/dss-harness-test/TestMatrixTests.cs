@@ -53,7 +53,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void OnlyTheDealReadsTheTimes_AndOnlyTheJobAfterTheShardsKeepsThem()
     {
-        const string Key = "key: test-method-times-${{ github.run_id }}-${{ github.run_attempt }}";
+        const string Key = "key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}";
         var lines = WorkflowFiles.Lines("test.yml").Select(line => line.Trim()).ToList();
         var deal = WorkflowFiles.Job("test.yml", "deal");
         var times = WorkflowFiles.Job("test.yml", "times");
@@ -61,7 +61,7 @@ public sealed class TestMatrixTests
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/restore@", StringComparison.Ordinal)), deal);
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/save@", StringComparison.Ordinal)), times);
         Assert.Contains(Key, deal);
-        Assert.Contains("restore-keys: test-method-times-", deal);
+        Assert.Contains("restore-keys: test-shard-times-", deal);
         Assert.Contains(Key, times);
         Assert.Contains("needs: [deal, test]", times);
         Assert.Contains("if: always() && needs.deal.result == 'success'", times);
@@ -174,6 +174,32 @@ public sealed class TestMatrixTests
         Assert.Equal(methods.Concat(["Suite.Light.*", "Suite.Lighter.*"]).Order(StringComparer.Ordinal), dealt);
         Assert.Equal(1, Enumerable.Range(1, 2).Count(shard => Shard(temp, shard).Contains("Suite.Heavy.A")));
         Assert.DoesNotContain("Suite.Heavy.A", Shard(temp, Shard(temp, 1).Contains("Suite.Heavy.B") ? 1 : 2));
+    }
+
+    /// <summary>
+    /// A shard runs the pieces of one class one after the other, so none takes a second while another has none, though it be the
+    /// lightest: they are dealt apart as far as there are shards, and evenly past that.
+    /// </summary>
+    /// <param name="shards">How many shards there are.</param>
+    /// <param name="held">How many of the class's four methods each holds, fewest first.</param>
+    [Theory]
+    [InlineData(2, "2 2")]
+    [InlineData(4, "1 1 1 1")]
+    [InlineData(5, "0 1 1 1 1")]
+    public async Task ThePiecesOfAClass_AreDealtApart(int shards, string held)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Heavy.A", "Heavy.B", "Heavy.C", "Heavy.D", .. Enumerable.Range(1, 5).Select(at => $"Whole{at.ToString(CultureInfo.InvariantCulture)}.A")]);
+        temp.WriteFile(
+            "runner/test-times/ubuntu-latest.txt",
+            "80 Suite.Heavy\n20 Suite.Heavy.A\n20 Suite.Heavy.B\n20 Suite.Heavy.C\n20 Suite.Heavy.D\n60 Suite.Whole1\n60 Suite.Whole2\n60 Suite.Whole3\n1 Suite.Whole4\n1 Suite.Whole5\n");
+
+        var ran = await RunAsync(temp, "Deal", shards);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(held, string.Join(' ', Enumerable.Range(1, shards).Select(shard => Shard(temp, shard).Count(name => name.StartsWith("Suite.Heavy.", StringComparison.Ordinal))).Order()));
     }
 
     /// <summary>
@@ -335,7 +361,7 @@ public sealed class TestMatrixTests
 
     /// <summary>
     /// The times kept of a run: each class's, summed over the shards its methods were dealt to, and each method's of one near
-    /// what the deal cuts; a class no shard reported keeps the time it had, and one the suite lists no more is let go.
+    /// what the deal cuts - half of it what this run took and half the time it had, for a runner's machines are not alike -; a class no shard reported keeps the time it had, and one the suite lists no more is let go.
     /// </summary>
     [Fact]
     public async Task TheTimesKept_AreOfEachClass_AndOfEachMethodOfALongOne()
@@ -353,12 +379,12 @@ public sealed class TestMatrixTests
 
         Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
         Assert.Contains("ubuntu-latest: 3 of 3 test classes timed.", ran.StandardOutput, StringComparison.Ordinal);
-        Assert.Equal(["65.000 Suite.Long", "50.000 Suite.Long.A", "15.000 Suite.Long.B", "2.000 Suite.Short", "9.000 Suite.Unreported"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+        Assert.Equal(["34.500 Suite.Long", "50.000 Suite.Long.A", "15.000 Suite.Long.B", "2.000 Suite.Short", "9.000 Suite.Unreported"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
     }
 
     /// <summary>
     /// A class cut among shards is timed by its methods where a shard of it handed on no report: each method reported by what it
-    /// took, one no shard reported by the time it had, and one never timed by what a test of the others took.
+    /// took and the time it had, half and half, one no shard reported by the time it had alone, and one never timed by what a test of the others took.
     /// </summary>
     [Fact]
     public async Task ACutClassWithAPieceUnreported_KeepsThatPiecesTime()
@@ -369,13 +395,13 @@ public sealed class TestMatrixTests
         Suite(temp, ["Cut.Heavy", "Cut.Light", "Cut.New", "Cut.Rows(at: 1)", "Cut.Rows(at: 2)", "!Cut.Asked", "Short.A"]);
         temp.WriteFile("runner/test-times/ubuntu-latest.txt", "103 Suite.Cut\n100 Suite.Cut.Heavy\n3 Suite.Cut.Light\n1 Suite.Short\n");
         Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 2)).ExitCode);
-        temp.WriteFile("runner/test-report/ubuntu-latest-2.xml", "<testsuites><testcase name=\"Suite.Cut.Light\" time=\"4\" classname=\"Suite.Cut\" /><testcase name=\"Suite.Cut.Rows(at: 1)\" time=\"8\" classname=\"Suite.Cut\" /></testsuites>");
+        temp.WriteFile("runner/test-report/ubuntu-latest-2.xml", "<testsuites><testcase name=\"Suite.Cut.Light\" time=\"7\" classname=\"Suite.Cut\" /><testcase name=\"Suite.Cut.Rows(at: 1)\" time=\"8\" classname=\"Suite.Cut\" /></testsuites>");
 
         var ran = await RunAsync(temp, "Keep test times", shards: 2);
 
-        // 100 kept, 4 and twice 8 of this run: 120 over four tests, and the fifth at 30.
+        // 100 kept, 5 of the 3 it had and the 7 it took, and twice 8 it never had: 121 over four tests, and the fifth at 30.25.
         Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
-        Assert.Equal(["150.000 Suite.Cut", "100.000 Suite.Cut.Heavy", "4.000 Suite.Cut.Light", "16.000 Suite.Cut.Rows", "1.000 Suite.Short"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+        Assert.Equal(["151.250 Suite.Cut", "100.000 Suite.Cut.Heavy", "5.000 Suite.Cut.Light", "16.000 Suite.Cut.Rows", "1.000 Suite.Short"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
     }
 
     /// <summary>

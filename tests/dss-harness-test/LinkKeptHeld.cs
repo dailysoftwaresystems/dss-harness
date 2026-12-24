@@ -11,6 +11,7 @@ internal sealed class LinkKeptHeld : ILinkKept
 {
     private readonly Dictionary<uint, HashSet<string>> _holding = [];
     private readonly Dictionary<uint, HashSet<string>> _reading = [];
+    private readonly Dictionary<uint, HashSet<string>> _joining = [];
     private readonly Dictionary<uint, HashSet<uint>> _through = [];
 
     /// <summary>What <paramref name="linked"/>, a link of a whole tree, answers and keeps.</summary>
@@ -20,6 +21,7 @@ internal sealed class LinkKeptHeld : ILinkKept
 
         Under(_holding, keeping.Holds);
         Under(_reading, keeping.Reads.Files);
+        Under(_joining, keeping.Reads.Joins);
         Under(_through, keeping.Reads.Parts);
         Given = keeping.Given.ToDictionary(given => given.Of, given => given.Times, StringComparer.Ordinal);
         Nodes = linked.Symbols.ToDictionary(node => node.Id, StringComparer.Ordinal);
@@ -58,9 +60,14 @@ internal sealed class LinkKeptHeld : ILinkKept
     /// <summary>Who holds each key, in order: what two records are held to one another by.</summary>
     public IReadOnlyList<string> Holds => [.. _holding.Where(key => key.Value.Count > 0).OrderBy(key => key.Key).Select(key => $"{key.Key}: {string.Join(' ', key.Value.Order(StringComparer.Ordinal))}")];
 
-    /// <summary>The files that read each key, itself or through any part of reads.</summary>
-    public Dictionary<uint, HashSet<string>> Readers
-        => _reading.Keys.Concat(_through.Keys).Distinct().ToDictionary(key => key, key =>
+    /// <summary>The files that read each key, itself or through any part of reads, but those whose joins alone do.</summary>
+    public Dictionary<uint, HashSet<string>> Readers => ReadersIn(_reading);
+
+    /// <summary>The files whose joins read each key, so.</summary>
+    public Dictionary<uint, HashSet<string>> Joiners => ReadersIn(_joining);
+
+    private Dictionary<uint, HashSet<string>> ReadersIn(Dictionary<uint, HashSet<string>> reading)
+        => reading.Keys.Concat(_through.Keys).Distinct().ToDictionary(key => key, key =>
         {
             var (files, met, pending) = (new HashSet<string>(StringComparer.Ordinal), new HashSet<uint>(), new Stack<uint>([key]));
 
@@ -68,7 +75,7 @@ internal sealed class LinkKeptHeld : ILinkKept
             {
                 if (met.Add(at))
                 {
-                    files.UnionWith(((ILinkKept)this).Reading(at));
+                    files.UnionWith(reading.GetValueOrDefault(at) ?? []);
                     ((ILinkKept)this).ReadThrough(at).Select(LinkKeyHash.Part).ToList().ForEach(pending.Push);
                 }
             }
@@ -121,6 +128,7 @@ internal sealed class LinkKeptHeld : ILinkKept
 
         Moved(_holding, patch.Holds);
         Moved(_reading, patch.Reads);
+        Moved(_joining, patch.Joins);
         Moved(_through, patch.Through);
 
         static void Put<T>(Dictionary<string, T> into, string key, T? value)
@@ -165,6 +173,8 @@ internal sealed class LinkKeptHeld : ILinkKept
     IReadOnlyCollection<string> ILinkKept.Holding(uint key) => _holding.GetValueOrDefault(key) ?? [];
 
     IEnumerable<string> ILinkKept.Reading(uint key) => _reading.GetValueOrDefault(key) ?? [];
+
+    IEnumerable<string> ILinkKept.Joining(uint key) => _joining.GetValueOrDefault(key) ?? [];
 
     IEnumerable<uint> ILinkKept.ReadThrough(uint key) => _through.GetValueOrDefault(key) ?? [];
 

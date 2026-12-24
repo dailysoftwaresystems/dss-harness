@@ -10,8 +10,19 @@ namespace DssHarness.Tests;
 /// <param name="kept">The records written through; null where the run has none.</param>
 /// <param name="ended">What is done as a pass ends.</param>
 /// <param name="updated">What is told the run's plan updates as each change of them is written; null for nothing.</param>
-internal sealed class PassEnds(IFlowRecords? kept, Action ended, Action<FlowUpdatesFile>? updated = null) : RecordsOver(kept)
+/// <param name="told">Called with what each change of the run says beside its states, where it says something.</param>
+internal sealed class PassEnds(IFlowRecords? kept, Action ended, Action<FlowUpdatesFile>? updated = null, Action<string>? told = null) : RecordsOver(kept)
 {
+    public override void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
+    {
+        base.Write(kind, snapshot, instance, from, to, attempt, detail);
+
+        if (detail is not null)
+        {
+            told?.Invoke($"    {kind}: {detail}");
+        }
+    }
+
     public override void Updates(FlowUpdatesFile updates)
     {
         base.Updates(updates);

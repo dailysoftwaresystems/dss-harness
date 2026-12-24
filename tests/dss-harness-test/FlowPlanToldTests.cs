@@ -562,7 +562,7 @@ public sealed class FlowPlanToldTests
     /// A runner that answers each step as its test scripted it, holds one open where the test asks, tells the test each
     /// start, and keeps what the engine handed it to tell each attempt's agent with.
     /// </summary>
-    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<FlowStepRun, CancellationToken, Task<FlowStepResult>>> _slow = new(StringComparer.Ordinal);
@@ -574,6 +574,9 @@ public sealed class FlowPlanToldTests
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>What the engine handed each instance it asked, to tell its attempt's agent with; null where none was.</summary>
         public Dictionary<string, FlowTelling?> Tellings { get; } = new(StringComparer.Ordinal);

@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
@@ -37,6 +38,340 @@ public sealed class HeldDirectoryTests
         var another = directory.StillHolds("held.lock", file.SafeFileHandle);
 
         Assert.Equal((true, false, false, true), (first, gone, another, directory.StillHolds("moved.lock", file.SafeFileHandle)));
+    }
+
+    /// <summary>
+    /// On Windows, a whole write into a held directory waits for another program that holds the file there, or deletes it, each
+    /// wait told, and lands once it is let go - as a whole write by a path does. Red where the rename is tried once
+    /// (HeldDirectory.Write).
+    /// </summary>
+    /// <param name="deleting">Whether the other program deletes the file, rather than reads it.</param>
+    /// <param name="modify">Whether the folder lets this user modify what is in it and remove nothing by the folder's own right.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_OverAFileAnotherProgramHoldsOrDeletes_WaitsForIt_AndLands(bool deleting, bool modify)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a file for what another program does with it.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        File.WriteAllText(path, "old");
+        using var rights = modify ? PhysicalFileSystemTests.RemovingNothing(temp.Path) : null;
+        using IDisposable holder = deleting ? PhysicalFileSystemTests.DeletedOnceClosed(path) : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var directory = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+        var told = new List<string>();
+
+        using (Waits.TellingTo(wait =>
+        {
+            told.Add(wait.Line());
+
+            if (told.Count == 3)
+            {
+                holder.Dispose();
+            }
+        }))
+        {
+            directory.Write("record.json", stream => stream.Write("new"u8));
+        }
+
+        Assert.Equal(3, told.Count);
+        Assert.All(told, line => Assert.Contains($"the rename over '{path}': another program {(deleting ? "runs, deletes or held" : "holds")} '{path}'", line, StringComparison.Ordinal));
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// On Windows, a whole write into a held directory over a read-only file is refused at once, no wait told, the file as it
+    /// was and the one begun gone. Red where a right this user lacks is waited for.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_OverAReadOnlyFile_IsRefusedAtOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a read-only file.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        File.WriteAllText(path, "old");
+        using var directory = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+        var told = new List<string>();
+        Exception? raised;
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+
+        try
+        {
+            using (Waits.TellingTo(wait => told.Add(wait.Line())))
+            {
+                raised = Record.Exception(() => directory.Write("record.json", stream => stream.Write("new"u8)));
+            }
+        }
+        finally
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+        }
+
+        Assert.IsType<UnauthorizedAccessException>(raised);
+        Assert.Empty(told);
+        Assert.Equal("old", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// On Windows, a whole write into a directory that was removed since it was held is refused at once, no wait told: Windows
+    /// denies it for as long as the write's own handle is open, so a wait would never end. Red where the denial is read of
+    /// the path the directory was reached by.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_IntoADirectoryRemovedSinceItWasHeld_IsRefusedAtOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies a rename into a directory removed for as long as it is held.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("gone");
+        Directory.CreateDirectory(path);
+        using var directory = HeldDirectory.Hold(temp.Path, path, make: false);
+        var told = new List<string>();
+        Exception? raised;
+
+        using (Waits.TellingTo(wait =>
+        {
+            told.Add(wait.Line());
+
+            // A wait begun ends, so this row never waits for ever.
+            Assert.True(told.Count < 3, "the write waits for a directory it holds itself");
+        }))
+        {
+            raised = Record.Exception(() => directory.Write("record.json", stream =>
+            {
+                stream.Write("new"u8);
+                var begun = Assert.Single(Directory.GetFiles(path));
+                File.Move(begun, temp.Combine("taken"));
+                Directory.Delete(path);
+            }));
+        }
+
+        Assert.True(KnownCauses.FileFailure(raised!), raised?.ToString());
+        Assert.Empty(told);
+    }
+
+    /// <summary>
+    /// On Windows, a stop ends a whole write's wait for the file there, which stands as it was, the one begun gone: raised as
+    /// the stop where the caller gave it, and as what the file met where the caller has none to give and the work's stop
+    /// ended it - a fold's copy, whose record of how far it came is made of a file's failure. Red where the stop does not
+    /// reach the wait, or where the work's stop passes a caller that gave none.
+    /// </summary>
+    /// <param name="given">Whether the caller gives the stop.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SupportedOSPlatform("windows")]
+    public async Task AWholeWritesWait_EndsWithTheStop_TheFileAsItWas(bool given)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a file another program holds.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        File.WriteAllText(path, "old");
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stop = new CancellationTokenSource();
+        var told = 0;
+        Exception? raised;
+
+        using (FileHolds.StoppedBy(given ? CancellationToken.None : stop.Token))
+        using (Waits.TellingTo(_ =>
+        {
+            if (++told == 2)
+            {
+                stop.Cancel();
+            }
+            else if (told == 6)
+            {
+                // A stop that never reaches the wait ends in a write that lands, never in a row that waits for ever.
+                holder.Dispose();
+            }
+        }))
+        {
+            raised = await Record.ExceptionAsync(() => VerifiedFileCopy.WriteUnfollowedAsync(
+                new HarnessFactory().FileSystem, "new"u8.ToArray(), temp.Path, path, HeldBaseline.AsFound, executable: false, given ? stop.Token : CancellationToken.None));
+        }
+
+        if (given)
+        {
+            Assert.Contains($"the wait for the rename over '{path}' was stopped, so it was not done: ", Assert.IsType<StoppedLeavingException>(raised).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.True(FileHolds.HeldElsewhere(Assert.IsType<IOException>(raised)));
+        }
+
+        Assert.Equal("old", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// On Windows, a whole write decided on what was read of the file leaves one that is that no longer once the write had to
+    /// wait: changed before its first try or while it waited, or deleted while it waited; one that is that still is written
+    /// over, though the holder kept it from being read meanwhile, or only its time moved. A write decided on nothing there goes
+    /// over whatever stands. Red where the baseline is taken once the first try was refused, where a file that is gone is taken
+    /// for one that is as it was, or where what could not be read is taken for changed.
+    /// </summary>
+    /// <param name="met">What becomes of the file.</param>
+    /// <param name="over">What the write was decided on.</param>
+    /// <param name="left">What stands there after; null for nothing.</param>
+    [Theory]
+    [InlineData("written before the first try", "read", "another's")]
+    [InlineData("written before the first try", "found", "another's")]
+    [InlineData("written before the first try", "nothing", "another's")]
+    [InlineData("written before the first try", null, "new")]
+    [InlineData("written during the wait", "read", "another's")]
+    [InlineData("written during the wait", "found", "another's")]
+    [InlineData("written during the wait", null, "new")]
+    [InlineData("deleted during the wait", "read", null)]
+    [InlineData("deleted during the wait", "found", null)]
+    [InlineData("deleted during the wait", null, "new")]
+    [InlineData("kept from being read", "read", "new")]
+    [InlineData("touched", "read", "new")]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_LeavesAFileThatIsNoLongerWhatItWasDecidedOn_OnceItWaited(string met, string? over, string? left)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a file another program holds.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        File.WriteAllText(path, "old");
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, met == "kept from being read" ? FileShare.None : FileShare.ReadWrite);
+        using var directory = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+        var baseline = over switch
+        {
+            "read" => HeldBaseline.Of(FileContentHash.Of("old"u8)),
+            "found" => HeldBaseline.AsFound,
+            "nothing" => HeldBaseline.Of(digest: null),
+            _ => null,
+        };
+        var told = 0;
+        Exception? raised;
+
+        using (Waits.TellingTo(_ =>
+        {
+            if (++told != 3)
+            {
+                return;
+            }
+
+            if (met == "written during the wait")
+            {
+                holder.Write("another's"u8);
+            }
+
+            holder.Dispose();
+
+            if (met == "deleted during the wait")
+            {
+                File.Delete(path);
+            }
+            else if (met == "touched")
+            {
+                File.SetLastWriteTimeUtc(path, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            }
+        }))
+        {
+            raised = Record.Exception(() => directory.Write(
+                "record.json",
+                stream =>
+                {
+                    stream.Write("new"u8);
+
+                    if (met == "written before the first try")
+                    {
+                        holder.Write("another's"u8);
+                        holder.Flush();
+                    }
+                },
+                over: baseline));
+        }
+
+        holder.Dispose();
+        Assert.Equal(left == "new" ? null : $"'{path}' changed after this write was decided, while another program held it, and it is left as it stands", raised?.Message);
+        Assert.Equal(left, File.Exists(path) ? File.ReadAllText(path) : null);
+        Assert.Equal(left is null ? [] : [path], Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// On Windows, a file another program writes while it is read again to be told from what the write was decided on - in a
+    /// part read already - and lets go before that read is answered is left as it stands: what was read is no longer what it
+    /// holds. Red where how it stands is not asked again after its bytes.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_LeavesAFileWrittenWhileItWasReadAgain()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename over a file another program holds.");
+
+        using var temp = new TempDirectory();
+        var path = temp.Combine("record.json");
+        File.WriteAllText(path, "old");
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        var native = new WrittenOnceRead(() =>
+        {
+            holder.Write("another's"u8);
+            holder.Dispose();
+        });
+        using var directory = HeldDirectory.Hold(native, temp.Path, temp.Path, make: false);
+
+        var raised = Record.Exception(() => directory.Write("record.json", stream => stream.Write("new"u8), over: HeldBaseline.Of(FileContentHash.Of("old"u8))));
+
+        Assert.True(native.Written);
+        Assert.Equal($"'{path}' changed after this write was decided, while another program held it, and it is left as it stands", Assert.IsType<HeldChangedException>(raised).Message);
+        Assert.Equal("another's", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>This system's way of acting on held directories, <paramref name="written"/> called once a file opened to be read has been: at whatever is asked next after the look taken before its bytes.</summary>
+    private sealed class WrittenOnceRead(Action written) : PassThroughNative
+    {
+        private int _looks = -1;
+
+        /// <summary>Whether it was called.</summary>
+        public bool Written { get; private set; }
+
+        public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
+        {
+            _looks = 0;
+            return base.OpenFile(parent, name, path);
+        }
+
+        public override HeldStanding StandingOf(SafeFileHandle handle, string path)
+        {
+            if (_looks == 0)
+            {
+                _looks = 1;
+            }
+            else
+            {
+                Read();
+            }
+
+            return base.StandingOf(handle, path);
+        }
+
+        public override void Replace(SafeFileHandle parent, string temporary, SafeFileHandle begun, string name, string path)
+        {
+            Read();
+            base.Replace(parent, temporary, begun, name, path);
+        }
+
+        private void Read()
+        {
+            if (_looks == 1 && !Written)
+            {
+                Written = true;
+                written();
+            }
+        }
     }
 
     /// <summary>

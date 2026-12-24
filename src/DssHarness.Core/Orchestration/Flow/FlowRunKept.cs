@@ -56,6 +56,10 @@ internal sealed class FlowRunKept
     /// <summary>For each agent's name: each instance that names it as the agent it makes.</summary>
     private readonly Dictionary<string, FlowMadeOrder.Stored> _makers = new(StringComparer.Ordinal);
 
+    /// <summary>For each agent a reasoning step made as its own: each instance that made it, and those of them that have not ended past going on.</summary>
+    private readonly Dictionary<string, FlowMadeOrder.Stored> _ownVisits = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FlowMadeOrder.Stored> _ownVisitsGoingOn = new(StringComparer.Ordinal);
+
     /// <summary>For each declared step: each visit of it (<see cref="FlowInstance.IsVisitOf"/>).</summary>
     private readonly Dictionary<FlowScope.Placed, FlowMadeOrder.Stored> _visitsOf = [];
 
@@ -336,6 +340,14 @@ internal sealed class FlowRunKept
     /// <summary>For each declared reason step that made an agent of its own: each instance of it whose agent no deletion of this session took.</summary>
     public IEnumerable<(FlowScope.Placed Maker, FlowMadeOrder Agents)> OwnAgents => _ownAgents.Select(static own => (own.Key, (FlowMadeOrder)own.Value));
 
+    /// <summary>Every visit of a reasoning step that made <paramref name="agent"/> its own, whether a deletion took it since or not.</summary>
+    /// <param name="agent">The agent's name.</param>
+    public FlowMadeOrder OwnVisitsOf(string agent) => Of(_ownVisits, agent);
+
+    /// <summary>Those of <see cref="OwnVisitsOf"/> that have not ended past going on (<see cref="FlowCoordinator.PastGoingOn"/>).</summary>
+    /// <param name="agent">The agent's name.</param>
+    public FlowMadeOrder OwnVisitsGoingOn(string agent) => Of(_ownVisitsGoingOn, agent);
+
     /// <summary>Whether this session deleted <paramref name="agent"/> as its work was over.</summary>
     /// <param name="agent">The agent's name.</param>
     public bool IsDeleted(string agent) => _deletedAgents.Contains(agent);
@@ -390,7 +402,7 @@ internal sealed class FlowRunKept
     public FlowMadeOrder RaisedFor(FlowInstance source, int attempt) => Of(_raisedFor, (source, attempt));
 
     /// <summary>
-    /// Every triage <paramref name="source"/> raised whose issue stops it (<see cref="FlowPreExistingReport.Blocks"/>): what a
+    /// Every triage <paramref name="source"/> raised whose issue stops it (<see cref="FlowPreExistingReport.Blocks"/>), save one whose step went on for what a person had decided of it, whatever fixes it since (<see cref="FlowCoordinator.WasDecidedByAPerson"/>), and one whose wait closed a circle (<see cref="FlowCoordinator.WaitIsCut"/>): what a
     /// step waits to see settled before it runs again, read without a walk of everything else it raised.
     /// </summary>
     /// <param name="source">The step that raised them.</param>
@@ -452,14 +464,16 @@ internal sealed class FlowRunKept
     {
         ArgumentNullException.ThrowIfNull(instance);
 
-        if (instance.Issue is not { } issue)
-        {
-            return FlowMadeOrder.None;
-        }
-
-        var key = issue.Key();
-        return Of(_ofReport, (key.Title, key.Where, instance.Step.Name, instance.RaisedBy));
+        return ReportOf(instance) is { } report ? Of(_ofReport, report) : FlowMadeOrder.None;
     }
+
+    /// <summary>
+    /// What <paramref name="instance"/> is found by among those of its report (<see cref="OfReport"/>): its issue, its step and what
+    /// raised it; null where it holds no issue. Two of one issue that different steps reported are of two reports.
+    /// </summary>
+    /// <param name="instance">An instance of the run.</param>
+    public static (string Title, string Where, string Step, FlowInstance? RaisedBy)? ReportOf(FlowInstance instance)
+        => instance.Issue?.Key() is var (title, where) ? (title, where, instance.Step.Name, instance.RaisedBy) : null;
 
     /// <summary>Every instance that holds <paramref name="issue"/>: one of its key (<see cref="FlowPreExistingReport.Key"/>).</summary>
     /// <param name="issue">The issue.</param>
@@ -832,6 +846,8 @@ internal sealed class FlowRunKept
         Keep(instance.DeclaredScope is not null && !stands.PastGoingOn ? At(_goingOn, instance.Place) : null, instance, by);
         Keep(stands.Made is { } agent ? At(_makers, agent) : null, instance, by);
         Keep(stands.Made is { } own && instance.Step.Type == "reason" && !_deletedAgents.Contains(own) ? At(_ownAgents, instance.Place) : null, instance, by);
+        Keep(stands.Made is { } owned && instance.Step.Type == "reason" ? At(_ownVisits, owned) : null, instance, by);
+        Keep(stands.Made is { } worked && instance.Step.Type == "reason" && !stands.PastGoingOn ? At(_ownVisitsGoingOn, worked) : null, instance, by);
 
         Keep(stands.RaisedBy is { } source ? At(_raisedBy, source) : null, instance, by);
         Keep(stands.Fixes && stands.RaisedBy is { } fixingFor ? At(_fixingFor, fixingFor) : null, instance, by);
@@ -1282,7 +1298,7 @@ internal sealed class FlowRunKept
     /// <param name="RaisedEndedIn">For an instance an ending raised, where it ended in the run's own order, which whether it answers that ending reads; null for every other.</param>
     /// <param name="Bound">
     /// For a handler's visit an ending raised - its source known, or named by its record - the scope its bound counts it in
-    /// and its place (<see cref="FlowInstance.BoundIn"/>); null for every other.
+    /// and its place (<see cref="FlowInstance.BoundIn"/>); null for every other, and for one that went on in a later visit, which is counted for both.
     /// </param>
     /// <param name="TakesInFor">
     /// For a take-in (<see cref="WorkflowStep.RaisedBySendBack"/>) that has not ended (<see cref="FlowCoordinator.Ended"/>):
@@ -1390,14 +1406,14 @@ internal sealed class FlowRunKept
                 instance.Lingering.Count > 0,
                 handled,
                 triages,
-                triages && instance.Issue is { Blocks: true },
+                triages && instance.Issue is { Blocks: true } && !FlowCoordinator.WasDecidedByAPerson(instance) && !FlowCoordinator.WaitIsCut(instance),
                 fixes,
                 fixes ? instance.RaisedBy?.Issue?.Key() : null,
                 done && instance.IsRecoveryVisit ? instance.RaisedBy?.Issue?.Key() : null,
                 instance.RaisedBy,
                 instance.RaisedByAttempt,
                 instance.RaisedBy is null ? null : instance.EndedIn,
-                instance.BoundIn is { } loop && (instance.RaisedBy is not null || instance.RaisedByRecord is not null) ? (loop, instance.Place) : null,
+                instance.BoundIn is { } loop && !instance.WentOnAnew && (instance.RaisedBy is not null || instance.RaisedByRecord is not null) ? (loop, instance.Place) : null,
                 instance.Step.RaisedBySendBack && !FlowCoordinator.Ended(instance) ? instance.RaisedBy : null,
                 instance.RaisedByUpdate,
                 instance.LeftBy,

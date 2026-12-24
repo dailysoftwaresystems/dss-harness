@@ -375,6 +375,36 @@ internal sealed class KeptLooks
         }
     }
 
+    /// <summary>
+    /// Asserts, as the run looked for read-only agents that are over and let go of each it found, that a look at every agent it holds
+    /// finds none left: each step that made some asked anew of what keeps them, each agent's every visit read. At most
+    /// <see cref="MostMakersHeld"/> steps that hold any are gone over so, for a run of very many is held by what it counts.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    public static void HoldTheAgents(FlowCoordinator.ScheduleView run)
+        => _ = Core.Work.Uncounted(() =>
+        {
+            foreach (var (maker, agents) in run.Kept.OwnAgents.Where(own => own.Agents.Count > 0).Take(MostMakersHeld))
+            {
+                if (run.KeepsTheAgentsOf(maker))
+                {
+                    continue;
+                }
+
+                foreach (var visits in agents.GroupBy(made => made.Made!, StringComparer.Ordinal))
+                {
+                    Must.Hold(
+                        visits.Any(made => GoesOn(made) || run.GoesOnInItsNextVisit(made)),
+                        $"the read-only agent {visits.Key} of {maker.Path} is over, and the run looked for such agents and let it be");
+                }
+            }
+
+            return true;
+        });
+
+    /// <summary>How many steps that hold agents each look goes over.</summary>
+    private const int MostMakersHeld = 40;
+
     /// <summary>Asserts that what <paramref name="kept"/> answers is what a look over <paramref name="made"/> finds.</summary>
     /// <param name="kept">What the run keeps.</param>
     /// <param name="made">Every instance of the run, in the order it made them.</param>
@@ -447,6 +477,12 @@ internal sealed class KeptLooks
             kept.OwnAgents.SelectMany(own => own.Agents).OrderBy(one => one.MadeAt),
             made.Where(one => one is { Made: { } agent, Step.Type: "reason" } && !kept.IsDeleted(agent)));
 
+        foreach (var owned in made.Where(one => one is { Made: not null, Step.Type: "reason" }).GroupBy(one => one.Made!, StringComparer.Ordinal))
+        {
+            Same($"{nameof(kept.OwnVisitsOf)} {owned.Key}", kept.OwnVisitsOf(owned.Key), owned);
+            Same($"{nameof(kept.OwnVisitsGoingOn)} {owned.Key}", kept.OwnVisitsGoingOn(owned.Key), owned.Where(GoesOn));
+        }
+
         foreach (var done in made.GroupBy(one => one.Step, ReferenceEqualityComparer.Instance))
         {
             Same(
@@ -474,7 +510,13 @@ internal sealed class KeptLooks
         // visit's scopes, for every scope and place a visit is bound in.
         var walked = new Dictionary<(Scope Loop, FlowScope.Placed Place), int>();
 
-        foreach (var one in made.Where(one => (one.RaisedBy is not null || one.RaisedByRecord is not null) && one.DeclaredScope is not null))
+        // A handler's visit an issue stopped counts with the one that went on with it, which its ending raised after it.
+        var answers = made.Where(one => one is { Step.On: not null, RaisedBy: not null }).ToLookup(one => (Source: one.RaisedBy!, one.RaisedByAttempt, one.Step.Name));
+
+        foreach (var one in made.Where(one => (one.RaisedBy is not null || one.RaisedByRecord is not null) && one.DeclaredScope is not null)
+            .Where(one => one is not { Step.On: not null, RaisedBy: { } source, State: FlowInstanceState.Done }
+                || (one.RaisedByAttempt == source.Attempt && one.EndedIn < source.EndedIn)
+                || !answers[(source, one.RaisedByAttempt, one.Step.Name)].Any(later => later.MadeAt > one.MadeAt)))
         {
             for (var at = one.DeclaredScope; at is not null; at = at.World)
             {
@@ -552,7 +594,8 @@ internal sealed class KeptLooks
     private static string? NamedSpelling(FlowInstance one) => TextOf(one, TextOf(one, "course") == "join" ? "joins" : "duplicates");
 
     /// <summary>Whether <paramref name="one"/> is a triage whose issue stops the step that raised it: what the run keeps by that step.</summary>
-    private static bool Stops(FlowInstance one) => one is { Step.Raised: WorkflowStep.RaisedByPreExisting, Issue.Blocks: true, RaisedBy: not null };
+    private static bool Stops(FlowInstance one) => one is { Step.Raised: WorkflowStep.RaisedByPreExisting, Issue.Blocks: true, RaisedBy: not null }
+        && one.Output?["decidedFor"] is null && !FlowCoordinator.WaitIsCut(one);
 
     /// <summary>Whether <paramref name="one"/> is a visit of a recovery at work: what the run keeps whole, and by what raised it.</summary>
     private static bool Fixes(FlowInstance one) => one.Place.IsRecovery && FlowInstance.IsAtWork(one.State, one.EndedFor, one.WaitingQuestion);
@@ -574,8 +617,8 @@ internal sealed class KeptLooks
         return null;
     }
 
-    /// <summary>Whether <paramref name="one"/>, a visit, goes on: it ended neither done nor skipped.</summary>
-    private static bool GoesOn(FlowInstance one) => one.State is not (FlowInstanceState.Done or FlowInstanceState.Skipped);
+    /// <summary>Whether <paramref name="one"/>, a visit, goes on: it ended neither done nor skipped, or an older issue stops it still.</summary>
+    private static bool GoesOn(FlowInstance one) => one.State is not (FlowInstanceState.Done or FlowInstanceState.Skipped) || one.StoppedByAnIssue;
 
     /// <summary>Whether <paramref name="one"/> holds its issue: it holds one, and was left or ended done.</summary>
     private static bool HoldsItsIssue(FlowInstance one) => one.Issue is not null && (one.Left || one.State is FlowInstanceState.Done);

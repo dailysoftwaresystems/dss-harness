@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -86,7 +87,35 @@ public static class MainTreeWriteLock
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
 
-        return MachineWideMutex.HoldAsync(NameFor(mainCheckoutRoot), $"the main tree '{mainCheckoutRoot}'", System.Threading.Timeout.InfiniteTimeSpan, cancellationToken);
+        return ToldAsync(mainCheckoutRoot, WaitedOutOnFromSideTask, cancellationToken);
+    }
+
+    /// <summary>
+    /// Takes the tree's lock, a wait for it told as it begins and every so often while it lasts (<see cref="Waits"/>), naming
+    /// what holds it by its kind: the mutex says no more of its holder, and a write that waits under it for a file another
+    /// program holds holds every other back until that program lets go or the holder is stopped.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The tree the lock is named for.</param>
+    /// <param name="holder">What holds it, as the line names it.</param>
+    /// <param name="cancellationToken">Ends the wait where the lock was not taken.</param>
+    private static async Task<MachineWideHold?> ToldAsync(string mainCheckoutRoot, string holder, CancellationToken cancellationToken)
+    {
+        var name = NameFor(mainCheckoutRoot);
+        var subject = $"the main tree '{mainCheckoutRoot}'";
+
+        if (!cancellationToken.IsCancellationRequested && MachineWideMutex.TryHold(name, subject) is { } free)
+        {
+            return free;
+        }
+
+        var watch = new WaitWatch($"{subject}, held by {holder}", Waits.Told, Bound: null, TimeProvider.System);
+
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            watch.Tell(new WaitTold(watch.Subject, TimeSpan.Zero, Holder: null, Progress: null));
+        }
+
+        return (await Waits.ForAsync(stop => MachineWideMutex.HoldAsync(name, subject, System.Threading.Timeout.InfiniteTimeSpan, stop), watch, cancellationToken).ConfigureAwait(false)).Value;
     }
 
     /// <summary>
@@ -101,7 +130,7 @@ public static class MainTreeWriteLock
     /// <exception cref="OperationCanceledException">The stop ended the wait.</exception>
     /// <exception cref="Results.HarnessException">The mutex could not be opened, as <see cref="MachineWideMutex.Open(string, string)"/> says.</exception>
     public static async Task<MachineWideHold> TakeAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
-        => await HoldAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken);
+        => await ToldAsync(mainCheckoutRoot, WaitedOutOn, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken);
 
     /// <summary>
     /// What a side-task's chat says of its write's or leg's wait for the lock, where it waited - the one form of it on

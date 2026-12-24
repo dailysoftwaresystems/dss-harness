@@ -16,7 +16,7 @@ namespace DssHarness.Core.Agents.Runtime;
 /// a binary file and one that is no text this tool reads are passed over and counted, and one that could not be read is
 /// counted apart, with why the first was not.
 /// The one way the tools read and write a file's bytes besides (<see cref="OpenDecided(string, Func{string, AgentPolicyAnswer.Denied?})"/>, <see cref="ReadAsync"/>,
-/// <see cref="Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>): a read through the file as
+/// <see cref="Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>): a read through the file as
 /// it was opened, where it stands decided again before a byte passes; a write relative to its directory held from its
 /// writable root with no link on the way (<see cref="HeldDirectory"/>). A directory is listed by its path, so what a link put
 /// in place of one since leads to is what it lists - names, never a byte of a file, each file read through its own open.
@@ -479,19 +479,21 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         }
     }
 
-    /// <summary>Writes <paramref name="bytes"/> to <paramref name="file"/> as <see cref="Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/> writes a file.</summary>
+    /// <summary>Writes <paramref name="bytes"/> to <paramref name="file"/> as <see cref="Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/> writes a file.</summary>
     /// <param name="root">The writable root <paramref name="file"/> was decided in, as the decision spells it.</param>
     /// <param name="file">The file, absolute, as it was decided.</param>
     /// <param name="bytes">What it is to hold.</param>
     /// <param name="refusal">Why a place may not be written, by its absolute path; null where it may.</param>
+    /// <param name="over">What the file there was as the write was decided: one that is no longer that, after a wait, is left as it stands.</param>
+    /// <param name="cancellationToken">Ends a wait for another program that holds the file there (<see cref="HeldDirectory.Write"/>).</param>
     /// <returns>Null where it was written; else why not, the file as it was.</returns>
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not write it.</exception>
-    public AgentPolicyAnswer.Denied? Write(string root, string file, byte[] bytes, Func<string, AgentPolicyAnswer.Denied?> refusal)
+    public AgentPolicyAnswer.Denied? Write(string root, string file, byte[] bytes, Func<string, AgentPolicyAnswer.Denied?> refusal, HeldBaseline over, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(bytes);
 
-        return Write(root, file, stream => stream.Write(bytes), refusal);
+        return Write(root, file, stream => stream.Write(bytes), refusal, over, cancellationToken);
     }
 
     /// <summary>
@@ -508,15 +510,18 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
     /// <param name="file">The file, absolute, as it was decided.</param>
     /// <param name="write">Writes what it is to hold, a little at a time.</param>
     /// <param name="refusal">Why a place may not be written, by its absolute path; null where it may.</param>
+    /// <param name="over">What the file there was as the write was decided: one that is no longer that, after a wait, is left as it stands.</param>
+    /// <param name="cancellationToken">Ends a wait for another program that holds the file there (<see cref="HeldDirectory.Write"/>).</param>
     /// <returns>Null where it was written; else why not, the file as it was.</returns>
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not write it.</exception>
-    public AgentPolicyAnswer.Denied? Write(string root, string file, Action<Stream> write, Func<string, AgentPolicyAnswer.Denied?> refusal)
+    public AgentPolicyAnswer.Denied? Write(string root, string file, Action<Stream> write, Func<string, AgentPolicyAnswer.Denied?> refusal, HeldBaseline over, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(refusal);
+        ArgumentNullException.ThrowIfNull(over);
 
         HeldDirectory held;
 
@@ -542,7 +547,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
                 };
             }
 
-            held.Write(Path.GetFileName(file), write);
+            held.Write(Path.GetFileName(file), write, stop: cancellationToken, over: over);
             return null;
         }
     }

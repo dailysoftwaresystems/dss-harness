@@ -13,6 +13,12 @@ internal abstract class RecordsOver(IFlowRecords? records) : IFlowRecords
 {
     private readonly IFlowRecords? _records = StepsLogHeld.Over(records);
 
+    /// <summary>
+    /// The records of these, or beneath them, that end the process a run is in where a test puts it (<see cref="CrashingRecords"/>);
+    /// null where none do. What the engine starts past that end was never started (<see cref="RunnerOfAProcess"/>).
+    /// </summary>
+    public CrashingRecords? Crashes => this as CrashingRecords ?? (records as RecordsOver)?.Crashes;
+
     /// <summary>What holds the run's own records beneath it; null where it stands over none.</summary>
     public StepsLogHeld? StepsHeld => _records as StepsLogHeld;
 

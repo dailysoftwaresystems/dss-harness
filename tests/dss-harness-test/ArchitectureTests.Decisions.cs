@@ -19,7 +19,7 @@ public sealed partial class ArchitectureTests
     private static readonly string[] Decisions =
     [
         "ApplyPolicy", "ApplyRedirect", "Carry", "CarryTheStop", "CarryWhatWasHeld", "Decide", "DecideRedirect", "DecideRedirectOf", "DecideTheThen",
-        "DrainPendingFixes", "EndAtTheDecision", "EndGroup", "EndGroups", "EndLoop", "FixOf", "FixUnlessItStands", "GiveAFixOfItsOwn", "GiveUpWhatNothingPlans", "GoOnFromTheRecovery",
+        "DrainPendingFixes", "EndAtTheDecision", "EndGroup", "EndGroups", "EndLoop", "FixOf", "FixUnlessItStands", "GiveAFixOfItsOwn", "GiveUpWhatNothingPlans", "GiveWhatItsNameIsOwed", "GoOnFromTheRecovery",
         "InstantiateEachScope", "Iterate", "RaiseFor", "RaiseOwedIssues", "RaisePlanner", "RunTheReporterAgain", "SettleEnding", "SettleNamedIssues",
         "SettleUpdates", "TakeRecovery", "TakeRecoveryOf", "TakeTheFixThatWaited",
     ];
@@ -39,11 +39,12 @@ public sealed partial class ArchitectureTests
         ["SettleEnding"] = "MaybeSettle asks the gate, and what it settles is made whole",
         ["DecideRedirect"] = "SettleEnding's, whose caller asked the gate",
         ["FinishTheDecision"] = ALoopsTurn,
-        ["FixUnlessItStands"] = "AfterTheTriage asks the gate before each, and so does whatever calls GiveAFixOfItsOwn",
+        ["FixUnlessItStands"] = "AfterTheTriage asks the gate before each, and so does whatever calls GiveWhatItsNameIsOwed",
         ["Follow"] = ALoopsTurn,
         ["GoOnPast"] = ALoopsTurn,
         ["DecideTheThen"] = "SettleUpdates asks the gate before each update's turn",
-        ["GiveAFixOfItsOwn"] = "SettleNamedIssues and GoOnWhereTheRunStood ask the gate before each",
+        ["GiveAFixOfItsOwn"] = "GiveWhatItsNameIsOwed alone calls it",
+        ["GiveWhatItsNameIsOwed"] = "SettleNamedIssues and GoOnWhereTheRunStood ask the gate before each",
         ["GoOnFromTheRecovery"] = "End asks the gate, and a session's start has met no failed write: what it writes is held",
         ["RunTheReporterAgain"] = "RunTheReportersAgain asks the gate before each",
         ["TakeTheFixThatWaited"] = "DrainPendingFixes asks the gate before each",

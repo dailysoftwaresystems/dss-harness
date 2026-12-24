@@ -206,6 +206,51 @@ internal static class WindowsHolds
         return error == SharingViolation ? new HeldEntry(path, SharingViolationMessage) : null;
     }
 
+    /// <summary>FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY, which a folder grants whoever may put a file or a directory in it.</summary>
+    private const uint AddFile = 0x00000002, AddDirectory = 0x00000004;
+
+    /// <summary>FILE_DELETE_CHILD, which a folder grants whoever may remove what is in it, whatever the entry's own access says.</summary>
+    private const uint DeleteChild = 0x00000040;
+
+    /// <summary>
+    /// Whether a rename of <paramref name="source"/> over <paramref name="destination"/> that Windows denied
+    /// (ERROR_ACCESS_DENIED) wants something this user lacks, so no wait changes it: the file there is read-only, either of
+    /// the two may not be removed - by its own access nor by its folder's - or the folder takes nothing new. Where none of
+    /// it is so, the denial was for what another program does: a file being deleted refuses every open, whatever this user's
+    /// rights, until its last handle is closed, a running program's image denies its replacement, and Windows' own move says any hold so. Measured on
+    /// Windows 11; asked by opening each for the right alone
+    /// (<see cref="WindowsHeld.Asked"/>), nothing changed.
+    /// </summary>
+    /// <param name="source">What was to be put in place, fully qualified; null where its caller holds it open to rename it.</param>
+    /// <param name="destination">Where it was to go, fully qualified.</param>
+    /// <param name="isDirectory">Whether it is a directory.</param>
+    public static bool RightMissing(string? source, string destination, bool isDirectory)
+    {
+        var folder = Path.GetDirectoryName(destination);
+
+        return (new FileInfo(destination) is { Exists: true } there && there.IsReadOnly)
+            || (folder is not null && Denies(folder, isDirectory ? AddDirectory : AddFile))
+            || (source is not null && Unremovable(source))
+            || Unremovable(destination);
+
+        static bool Unremovable(string path)
+            => Denies(path, DeleteAccess) && (Path.GetDirectoryName(path) is not { } folder || Denies(folder, DeleteChild));
+
+    }
+
+    /// <summary>
+    /// Whether this user may not read the file at <paramref name="path"/>, which no wait changes - never one another program
+    /// holds or deletes, which says nothing of a right.
+    /// </summary>
+    /// <param name="path">The file, fully qualified.</param>
+    public static bool ReadMissing(string path) => Denies(path, ReadData);
+
+    /// <summary>Whether <paramref name="access"/> of <paramref name="path"/> is denied this user: a file being deleted, which refuses every open in the same words, denies nothing of a right (<see cref="WindowsHeld.DeletePending"/>).</summary>
+    private static bool Denies(string path, uint access) => WindowsHeld.Asked(path, access) == AccessDenied;
+
+    /// <summary>FILE_READ_DATA.</summary>
+    private const uint ReadData = 0x00000001;
+
     /// <summary>
     /// Opens <paramref name="path"/> as a deletion opens it - a link as the link, which is what a deletion removes -
     /// sharing everything, and closes it; the error that refused it, or zero.

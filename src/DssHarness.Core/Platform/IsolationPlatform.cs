@@ -278,6 +278,14 @@ public sealed partial class IsolationPlatform(
         {
             if (await AnsweredInsideAsync(mechanism, program, arguments, environment, cancellationToken).ConfigureAwait(false) is { } how)
             {
+                // Of the session, not of MXC: no later version mends it.
+                if (how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal) && !_windows.HasDesktop())
+                {
+                    return IsolationAvailability.None(
+                        $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library",
+                        $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
+                }
+
                 return IsolationAvailability.None(
                     $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}",
                     $"update Windows and this tool, for a later MXC or Windows may run it, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");

@@ -419,7 +419,7 @@ internal sealed partial class MSBuildWitness
                 _project,
                 startedIn ?? Path.GetDirectoryName(_project)!,
                 arguments,
-                MSBuildResponseFiles.Variable(environment)))
+                MSBuildResponseFiles.Variable(environment.AsReadOnly())))
             .ToLookup(response => response.File, MSBuildResponseFiles.Names);
         var read = new List<MSBuildResponseFiles.Response>();
         var unread = new SortedSet<string>(StringComparer.Ordinal);

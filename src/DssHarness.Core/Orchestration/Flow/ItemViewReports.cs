@@ -94,7 +94,7 @@ public static class ItemViewReports
             + (step.Record is { StartedAt: { } began, FinishedAt: { } finished } ? $" after {FlowStatus.Span(FlowStatus.Since(began, finished))}" : string.Empty)
             + $", {step.Record.Type ?? "step"}"
             + (step.Record.Agent is { } agent ? $", agent {agent}{(step.Writes ? ", which writes its code" : string.Empty)}" : string.Empty)
-            + (step.Record.WaitsOn is { Count: > 0 } waits ? $", waits for {string.Join(", ", waits)}" : string.Empty)));
+            + (FlowStatus.WaitsSaid(step.Record) is { } waits ? $", {waits}" : string.Empty)));
 
         if (passed.Count > 0)
         {

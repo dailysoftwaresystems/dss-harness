@@ -5,7 +5,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// What TypeScript's implementation says, besides what JavaScript's does (<see cref="JavaScriptAffectedTests"/>), for a
-/// change to be followed to the tests it affects: what its decorators and its ambient declarations are, the types no
+/// change to be followed to the tests it affects: what its decorators and its ambient declarations are, what of its types stands as it runs, the types no
 /// value is made of, the members a string names, the types a test names, and what is reached through a file that
 /// re-exports others.
 /// </summary>
@@ -141,6 +141,97 @@ public sealed class TypeScriptAffectedTests
                 ("typescript:ui/rate.ts.rate", 7),
             ],
             linked.Edges.Where(edge => edge is { From: "typescript:app.ts.go", Kind: CodeEdgeKinds.Calls }).OrderBy(edge => edge.Line).Select(edge => (edge.To, edge.Line)));
+    }
+
+    /// <summary>
+    /// A type TypeScript erases runs nothing: a test that reaches a class by a type alone - a parameter's, a return's, a
+    /// variable's, a field's, a type argument's, a cast's, an alias's, what a class <c>implements</c> - is not chosen where the
+    /// class's constructor changed. What stands as the code runs is: a <c>new</c>, a class built on it, the class as a value, on
+    /// one line with its type too, an <c>instanceof</c> and a <c>typeof</c> of code; and the type a decorator's class,
+    /// parameter, field or method is written with, itself and no type argument of it.
+    /// </summary>
+    /// <param name="code">The code that uses the class.</param>
+    /// <param name="runs">Whether the test that calls it is chosen.</param>
+    [Theory]
+    [InlineData("export function use(one: Shape | null = null): Shape | null { return one; }", false)]
+    [InlineData("export function use(): number { const all: Shape[] = []; return all.length; }", false)]
+    [InlineData("export function use(): number { return new Map<string, Shape>().size; }", false)]
+    [InlineData("export function use(): unknown { return ({} as Shape); }", false)]
+    [InlineData("export function use(): unknown { return <Shape>{}; }", false)]
+    [InlineData("export function use(): unknown { return ({} satisfies Partial<Shape>); }", false)]
+    [InlineData("type Kept = Shape | null;\nexport function use(): Kept { return null; }", false)]
+    [InlineData("interface Holder { held: Shape }\nexport function use(): Holder | null { return null; }", false)]
+    [InlineData("class Kept { held?: Shape; constructor(private one?: Shape) {} }\nexport function use(): unknown { return new Kept(); }", false)]
+    [InlineData("class Kept implements Shape { area(): number { return 2; } }\nexport function use(): unknown { return new Kept(); }", false)]
+    [InlineData("class Box<T> { held?: T; }\nclass Kept extends Box<Shape> {}\nexport function use(): unknown { return new Kept(); }", false)]
+    [InlineData("export function use(): unknown { const kind: typeof Shape | null = null; return kind; }", false)]
+    [InlineData("export function use(): unknown { return new Shape(); }", true)]
+    [InlineData("export function use(): unknown { const one: Shape = new Shape(); return one; }", true)]
+    [InlineData("export function use(one?: unknown): unknown { return one instanceof Shape; }", true)]
+    [InlineData("export function use(): unknown { return typeof Shape; }", true)]
+    [InlineData("export function use(): unknown { const Kind = Shape; return Kind; }", true)]
+    [InlineData("class Kept extends Shape {}\nexport function use(): unknown { return new Kept(); }", true)]
+    [InlineData("function Service(): any { return () => {}; }\n@Service()\nclass Kept { constructor(private one: Shape) {} }\nexport function use(): unknown { return Kept; }", true)]
+    [InlineData("function Service(): any { return () => {}; }\n@Service()\nclass Kept { constructor(private all: Array<Shape>) {} }\nexport function use(): unknown { return Kept; }", false)]
+    [InlineData("function Inject(): any { return () => {}; }\nclass Kept { constructor(@Inject() private one: Shape) {} }\nexport function use(): unknown { return new Kept(null as any); }", true)]
+    [InlineData("function Column(): any { return () => {}; }\nclass Kept { @Column() held?: Shape; }\nexport function use(): unknown { return new Kept().held; }", true)]
+    [InlineData("function Get(): any { return () => {}; }\nclass Kept { @Get() load(one: Shape): void {} }\nexport function use(): unknown { return new Kept().load(null as any); }", true)]
+    public void AType_RunsOnlyWhereTheCodeKeepsIt(string code, bool runs)
+    {
+        const string Shape = "src/shape.ts";
+        var tree = AffectedTree.Of(
+            (Shape, "export class Shape {\n  sides: number;\n  constructor() { this.sides = 4; }\n  area(): number { return 1; }\n}\n"),
+            ("src/use.ts", $"import {{ Shape }} from './shape';\n{code}\n"),
+            ("tests/use.test.ts", "import { test } from 'vitest';\nimport { Shape } from '../src/shape';\nimport { use } from '../src/use';\ntest('makes', () => { new Shape(); });\ntest('uses', () => { use(); });\n"));
+
+        Assert.Equal(
+            runs ? ["typescript:tests/use.test.ts.'makes'", "typescript:tests/use.test.ts.'uses'"] : ["typescript:tests/use.test.ts.'makes'"],
+            AffectedTree.Named(tree.Affected(Shape, "typescript:src/shape.ts.Shape.constructor").Tests));
+    }
+
+    /// <summary>
+    /// A file imported for its types alone (<c>import type</c>, <c>export type</c>) is not loaded: a change of what loading it does
+    /// runs the tests of a file that imports it, and none of one that only takes its types. A <c>type</c> on a name leaves the import.
+    /// </summary>
+    /// <param name="import">How the file imports it.</param>
+    /// <param name="loads">Whether that loads it.</param>
+    [Theory]
+    [InlineData("import type { Kind } from './start';", false)]
+    [InlineData("import type * as Kinds from './start';", false)]
+    [InlineData("export type { Kind } from './start';", false)]
+    [InlineData("import { type Kind } from './start';", true)]
+    [InlineData("import type { Kind } from './start'; import './start';", true)]
+    [InlineData("import { Kind } from './start';", true)]
+    [InlineData("import './start';", true)]
+    public void AnImportOfTypesAlone_LoadsNothing(string import, bool loads)
+    {
+        const string Start = "src/start.ts";
+        var tree = AffectedTree.Of(
+            (Start, "export type Kind = 'a' | 'b';\nconsole.log('started');\n"),
+            ("src/use.ts", $"{import}\nexport function use(): number {{ return 1; }}\n"),
+            ("tests/use.test.ts", "import { test } from 'vitest';\nimport { use } from '../src/use';\ntest('uses', () => { use(); });\n"));
+
+        Assert.Equal(loads ? ["typescript:tests/use.test.ts.'uses'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Start, null).Tests));
+    }
+
+    /// <summary>What a Vue component's compiler makes props of is no type erased: a change of the interface, or of one it is built on, reaches the test that mounts the component.</summary>
+    [Theory]
+    [InlineData("defineProps<Props>()", true)]
+    [InlineData("withDefaults(defineProps<Partial<Props>>(), {})", true)]
+    [InlineData("defineModel<Props>()", true)]
+    [InlineData("ref<Props>()", false)]
+    public void WhatAComponentsCompilerReads_IsKept(string code, bool runs)
+    {
+        const string Props = "src/props.ts";
+        var tree = AffectedTree.Of(
+            (Props, "export interface Base { size: number }\nexport interface Props extends Base { title: string }\n"),
+            ("src/Card.vue", $"<script setup lang=\"ts\">\nimport type {{ Props }} from './props';\nconst held = {code};\n</script>\n<template><p>card</p></template>\n"),
+            ("tests/card.test.ts", "import { test } from 'vitest';\nimport { mount } from '@vue/test-utils';\nimport Card from '../src/Card.vue';\ntest('mounts', () => { mount(Card); });\n"));
+
+        foreach (var changed in (string[])["Props", "Base"])
+        {
+            Assert.Equal(runs ? ["typescript:tests/card.test.ts.'mounts'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Props, $"typescript:src/props.ts.{changed}").Tests));
+        }
     }
 
     private static FileExtract Read(string path, string text) => new TypeScriptExtractor().Extract(new CodeFileInput(path, text));

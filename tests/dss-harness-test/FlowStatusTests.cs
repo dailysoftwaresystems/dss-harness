@@ -3158,6 +3158,45 @@ public sealed class FlowStatusTests
     }
 
     /// <summary>
+    /// What is left of a run that owes a redirect is the same whichever visit of a step the redirect names: the one that stood as it
+    /// was decided, or the one another redirect made since. Red where the visit named is taken for the one sent back.
+    /// </summary>
+    [Fact]
+    public void ARedirectOwed_SaysTheSameOfWhatIsLeft_WhicheverVisitOfAStepItNames()
+    {
+        var definition = Definition("""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: test
+                type: orient
+                dependsOn: [build]
+              - name: fix
+                type: orient
+                on: {step: test, outcome: failure}
+                then: build
+                maxVisits: 2
+            """);
+
+        IReadOnlyList<FlowStepRecord> records =
+        [
+            Step("build", nameof(FlowInstanceState.Done), "orient", started: At(10, 0), finished: At(10, 1)),
+            Step("test", nameof(FlowInstanceState.Failed), "orient", started: At(10, 1), finished: At(10, 2), handledBy: "fix", handlers: [new FlowHandlerState("fix", "done")]),
+            Step("fix", nameof(FlowInstanceState.Done), "orient", started: At(10, 2), finished: At(10, 3), raisedBy: "test"),
+            Step("build+2", nameof(FlowInstanceState.Done), "orient", started: At(10, 3), finished: At(10, 4)),
+            Step("test+2", nameof(FlowInstanceState.Failed), "orient", started: At(10, 4), finished: At(10, 5), handledBy: "fix", handlers: [new FlowHandlerState("fix", "done")]),
+            Step("fix+2", nameof(FlowInstanceState.Done), "orient", started: At(10, 5), finished: At(10, 6), raisedBy: "test+2"),
+        ];
+
+        var none = MostOf(definition, records);
+        var first = MostOf(definition, records, redirects: [new FlowRedirectRecord("fix+2", "build", ["build", "test"])]);
+
+        Assert.NotEqual(none, first);
+        Assert.Equal(first, MostOf(definition, records, redirects: [new FlowRedirectRecord("fix+2", "build", ["build+2", "test+2"])]));
+    }
+
+    /// <summary>
     /// A step of the always phase counts where it has not run yet: in a group whose visit ended, after which it runs; and at
     /// the top level, where it ended in a session before, once more, for each session runs it. A visit of the recovery taken
     /// for its failure does not have it run again.

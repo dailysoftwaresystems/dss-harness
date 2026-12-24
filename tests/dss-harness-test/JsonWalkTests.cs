@@ -276,27 +276,51 @@ public sealed class JsonWalkTests
 
     /// <summary>
     /// A node 100,000 deep is copied, compared and told apart whole: the copy the same JSON, of the same hash, and a node
-    /// whose bottom differs neither. Done in a child on a small stack, so one that recursed would end that child, never
-    /// this run.
+    /// whose bottom differs neither; and so is one read from text, 10,000 deep. Done in a child on a small stack, so one
+    /// that recursed would end that child, never this run.
     /// </summary>
     [Fact]
     public async Task ACopyAndAComparison_OfAHundredThousandDeepNode()
     {
         var answer = await ChildRun.MethodAsync(typeof(JsonWalkTests), nameof(CopyDeep), TestContext.Current.CancellationToken);
 
-        Assert.Equal(new ChildRunAnswer(0, "copied: the same, of one hash; changed at the bottom: another, of another\n", string.Empty), answer);
+        Assert.Equal(new ChildRunAnswer(0, "built: copied: the same, of one hash; changed at the bottom: another, of another\n"
+            + "read: copied: the same, of one hash; changed at the bottom: another, of another\n", string.Empty), answer);
     }
 
     /// <summary><see cref="ACopyAndAComparison_OfAHundredThousandDeepNode"/>'s child.</summary>
     private static string CopyDeep() => SmallStack.Run(() =>
     {
-        var original = JsonDepth.ParseNode(string.Concat(Enumerable.Repeat("[", Deep)) + "0" + new string(']', Deep));
+        // Built from the bottom up, each node given its parent while that parent has none, so the building is linear, and each
+        // its options, so none asks up its parents for them. A node read from text is read 10,000 deep, more than the stack
+        // holds a call each for: .NET checks each child it makes for a cycle up its parents as the walk first reaches it, in
+        // time quadratic in the depth (JsonDepth), which at 100,000 deep is all the row would time.
+        var options = new JsonNodeOptions();
+        return $"built: {Told(Built(0), Built(1))}read: {Told(Read(0), Read(1))}";
+
+        JsonNode Built(int bottom)
+        {
+            JsonNode built = JsonValue.Create(bottom, options);
+
+            for (var level = 0; level < Deep; level++)
+            {
+                built = new JsonArray(options, built);
+            }
+
+            return built;
+        }
+
+        static JsonNode Read(int bottom) => JsonDepth.ParseNode($"{new string('[', Deep / 10)}{bottom}{new string(']', Deep / 10)}")!;
+    });
+
+    /// <summary>What a copy of <paramref name="original"/>, and <paramref name="changed"/>, which differs at its bottom, are beside it.</summary>
+    private static string Told(JsonNode original, JsonNode changed)
+    {
         var copy = JsonWalk.Copy(original);
-        var changed = JsonDepth.ParseNode(string.Concat(Enumerable.Repeat("[", Deep)) + "1" + new string(']', Deep));
 
         return $"copied: {(JsonWalk.Same(original, copy) ? "the same" : "another")}, of {(HashOf(original) == HashOf(copy) ? "one hash" : "another")}; "
             + $"changed at the bottom: {(JsonWalk.Same(original, changed) ? "the same" : "another")}, of {(HashOf(original) == HashOf(changed) ? "one hash" : "another")}\n";
-    });
+    }
 
     /// <summary>What a walk met: how many places, the deepest one's depth, whether its path is <paramref name="path"/>, and what it holds.</summary>
     private static string Met(IEnumerable<(JsonPlace Place, string? Holding)> walked, string path)

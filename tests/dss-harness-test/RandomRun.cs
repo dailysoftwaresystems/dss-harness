@@ -406,6 +406,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             updates: updates,
             advisor: this,
             streamAccount: this,
+            deleteAgent: (_, _, _) => Task.FromResult(new CommandOutcome(HarnessExit.Success, string.Empty)),
             startAsking: asking => asking(),
             leftWaiting: LeftWaiting,
             beforeTheAdviceIsWaitedFor: EndTheAdvice,

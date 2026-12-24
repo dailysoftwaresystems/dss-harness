@@ -1090,6 +1090,52 @@ internal sealed class WindowsHeld : IHeldNative
             return status == 0 ? 0 : RtlNtStatusToDosError(status);
         });
 
+    /// <summary>
+    /// Opens the entry at <paramref name="path"/> for <paramref name="access"/> alone, sharing everything, and closes it: the
+    /// error Windows answered, or zero. The access is checked as a rename's is, never as a backup's: a directory is opened by
+    /// Win32 only for backup, which grants a user who may restore files - an administrator's session - what that user is
+    /// denied otherwise, so it is held so for nothing, and opened again from there.
+    /// </summary>
+    /// <param name="path">The entry, fully qualified: a link as the link.</param>
+    /// <param name="access">The rights asked for.</param>
+    internal static int Asked(string path, uint access)
+    {
+        // By its name in its folder where that can be held, so Windows' own status is heard: of a file being deleted, Win32's
+        // open says only that access was denied.
+        if (Path.GetDirectoryName(path) is { } folder && Path.GetFileName(path) is { Length: > 0 } name)
+        {
+            using var parent = Win32Files.Open(folder, 0, Win32Files.BackupSemantics);
+
+            if (!parent.IsInvalid)
+            {
+                return Asked(parent, name);
+            }
+        }
+
+        using var held = Win32Files.Open(path, 0, Win32Files.BackupSemantics);
+
+        return held.IsInvalid ? Marshal.GetLastPInvokeError() : Asked(held, string.Empty);
+
+        int Asked(SafeFileHandle from, string name)
+        {
+            var status = Create(from, name, access | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo, out var handle);
+            handle.Dispose();
+
+            return status switch
+            {
+                0 => 0,
+                StatusDeletePending => DeletePending,
+                _ => RtlNtStatusToDosError(status),
+            };
+        }
+    }
+
+    /// <summary>STATUS_DELETE_PENDING: the file is being deleted, and is gone once its last handle is closed; Win32 gives it ERROR_ACCESS_DENIED.</summary>
+    private const int StatusDeletePending = unchecked((int)0xC0000056);
+
+    /// <summary>ERROR_DELETE_PENDING: what <see cref="Asked"/> answers of a file being deleted, told apart from a right denied.</summary>
+    internal const int DeletePending = 303;
+
     /// <inheritdoc/>
     public bool TellsHolds => true;
 

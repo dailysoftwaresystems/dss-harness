@@ -63,6 +63,9 @@ internal readonly record struct OutputOwner(string Pass, string Of)
     /// <summary>The passes made of each file alone, each read under what it reads, in the order a link makes them.</summary>
     public static IReadOnlyList<string> FilePasses { get; } = [Structure, Imports, Said, Declares, Joins, Keys];
 
+    /// <summary>Whether <paramref name="pass"/> is the files' join of a file, or the keys' join of a node made of it: what no finding of a reference reads, so a change of what they read makes them anew alone.</summary>
+    public static bool IsOfJoins(string pass) => pass is Joins or Documents;
+
     /// <summary>What the references of the file at <paramref name="path"/> found, taken.</summary>
     public static OutputOwner ReferencesOf(string path) => new(References, path);
 }
