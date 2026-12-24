@@ -371,6 +371,14 @@ public static partial class FlowRunReport
                     totalsSaid.Add($"graph: {GraphSaid(graph)}");
                     break;
 
+                // Said with the dollars it is of, below.
+                case JsonValue when key == "uncounted":
+                    break;
+
+                case JsonValue usd when key == "usd":
+                    totalsSaid.Add($"usd: {DollarsSaid(usd.GetValue<double>(), totals["uncounted"]?.GetValue<string>())}");
+                    break;
+
                 default:
                     totalsSaid.Add($"{key}: {SaidAs(key, value)}");
                     break;
@@ -380,7 +388,7 @@ public static partial class FlowRunReport
         yield return new("totals", totalsSaid);
 
         string[] head = ["step", "type", "state", "tries", "waited", "ran", "model", "tokens", "usd", "exit", "error", "handler", "skipped"];
-        yield return new("steps", [], (head, [.. report["steps"]!.AsArray().Select(step => head.Select(column => SaidAs(column, step![column])).ToArray())]));
+        yield return new("steps", [], (head, [.. report["steps"]!.AsArray().Select(step => head.Select(column => CellOf(step!, column)).ToArray())]));
 
         if (report["criticalPath"] is JsonArray { Count: > 0 } critical)
         {
@@ -645,11 +653,19 @@ public static partial class FlowRunReport
             _ => node.ToJsonString(ReportJson.Options),
         };
 
+    /// <summary>A sum of dollars said as <see cref="FlowDollars.Said"/> says one: at least the sum, and why the rest is not known, where a part's could not be counted.</summary>
+    private static string DollarsSaid(double usd, string? uncounted)
+        => uncounted is null ? UsdOf(usd) : $"at least {UsdOf(usd)} (the rest is not known: {uncounted})";
+
+    /// <summary>A cell of the steps table. A cost that is not all of the step's says so: at least what was counted, or that it is not known where nothing was; why is said with the run's.</summary>
+    private static string CellOf(JsonNode step, string column)
+        => column == "usd" && step["uncounted"] is not null
+            ? step["usd"]?.GetValue<double>() is > 0 and var counted ? $"at least {UsdOf(counted)}" : "not known"
+            : SaidAs(column, step[column]);
+
     /// <summary>The run's budget said as a person reads it: the dollars as <see cref="FlowDollars"/> says them, with the tokens and the minutes.</summary>
     private static string BudgetSaid(JsonObject budget)
-        => (budget["uncounted"] is { } uncounted
-                ? $"at least {UsdOf(budget["usd"]!.GetValue<double>())} (the rest is not known: {uncounted.GetValue<string>()})"
-                : UsdOf(budget["usd"]!.GetValue<double>()))
+        => DollarsSaid(budget["usd"]!.GetValue<double>(), budget["uncounted"]?.GetValue<string>())
             + $", {TokensOf(budget["tokens"]!.AsValue())}, {MinutesOf(budget["minutes"]!.GetValue<double>())} of reasoning";
 
     /// <summary>When the run's records were last written: its last event's time, else its newest step's end, else its start.</summary>
@@ -958,6 +974,7 @@ public static partial class FlowRunReport
             ["model"] = measure?.Attempts is { Count: > 0 } attempts ? attempts[^1].Model : null,
             ["tokens"] = measure?.Totals?.Tokens?.AllTokens,
             ["usd"] = measure?.Totals?.Usd is not null || measure?.Advice?.Usd is not null ? Math.Round(measure!.Spent.Dollars.Counted, 4, MidpointRounding.AwayFromZero) : null,
+            ["uncounted"] = measure?.Spent.Dollars.Uncounted,
             ["exit"] = step.Exit,
             ["error"] = step.Error,
             ["handler"] = step.HandledBy,

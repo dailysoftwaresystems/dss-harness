@@ -602,6 +602,29 @@ public sealed class ProcessRunnerTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(60), $"The budget was enforced only after {stopwatch.Elapsed}.");
     }
 
+    /// <summary>
+    /// A process id is read of a file whose renaming still holds it, as its name first shows it: here a handle that may remove it,
+    /// which a renaming's is. Red where it is read sharing no removal, which Windows refuses while that handle stands.
+    /// </summary>
+    [Fact]
+    public void AnIdWrittenBesideAndRenamed_IsReadWhileItsRenamingStillHoldsIt()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("grandchild.pid");
+        Assert.Null(TestFiles.IdWritten(file));
+        File.WriteAllText(file, "4242");
+
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose))
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _ = Assert.Throws<IOException>(() => File.ReadAllText(file));
+            }
+
+            Assert.Equal(4242, TestFiles.IdWritten(file));
+        }
+    }
+
     [Fact]
     public async Task RunAsync_WhenCancelled_StopsTheWholeProcessTree()
     {
@@ -944,7 +967,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(
             new ChildRunAnswer(
                 0,
-                $"refused True, timed out True, unended not every process of the tree of pid {{child}} could be ended: pid {{holder}} could not be ended: {new Win32Exception(5).Message.TrimEnd('.')}, "
+                $"refused True, timed out True, unended not every process of the tree of pid {{child}} could be ended: pid {{holder}} could not be ended: {new Win32Exception(5).Message.TrimEnd('.')}, its ids the holder's alone True, "
                     + "output held the output of '{program}' is held by a process its end could not reach or end, or one it left running: every character it wrote was read, and what that process writes from now on is its own, and is not read, "
                     + "holder stands True",
                 ""),
@@ -1081,7 +1104,7 @@ public sealed class ProcessRunnerTests
 
             var outputHeld = result.OutputHeld is null ? "by nothing" : System.Text.RegularExpressions.Regex.Replace(result.OutputHeld, "'[^']*'", "'{program}'");
 
-            return $"refused {refusing}, timed out {result.TimedOut}, unended {unended}, output held {outputHeld}, holder stands {RefusedEnd.Stands(holder)}";
+            return $"refused {refusing}, timed out {result.TimedOut}, unended {unended}, its ids the holder's alone {result.Unended.SequenceEqual([holder.Id])}, output held {outputHeld}, holder stands {RefusedEnd.Stands(holder)}";
         }
         finally
         {
@@ -2753,8 +2776,7 @@ public sealed class ProcessRunnerTests
 
         while (DateTime.UtcNow < deadline)
         {
-            if (File.Exists(path)
-                && int.TryParse(File.ReadAllText(path), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+            if (TestFiles.IdWritten(path) is { } id)
             {
                 return id;
             }

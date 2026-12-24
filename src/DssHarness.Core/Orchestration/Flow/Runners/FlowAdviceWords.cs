@@ -18,6 +18,9 @@ internal static class FlowAdviceWords
     private const string DoesNotHold = "doesNotHold";
     private const string Unclear = "unclear";
 
+    /// <summary>How the advisor writes a reason: said by the engine, for a repository's own prompt may be of any words.</summary>
+    internal const string ToThePerson = "the person reads it with this question alone before them, not what you were given. Say what decides it in its own words, never as \"the bar\" and never by a number.";
+
     /// <summary>What an idea typed to an agent's own question may become beside the question's answers: the person's words, handed to the agent.</summary>
     internal static readonly FlowQuestionOption HandedToTheAgent = new(FlowQuestions.Answer, "the agent that asked is handed the person's answer, which the text gives in full, and goes on", Text: true);
 
@@ -155,6 +158,7 @@ internal static class FlowAdviceWords
             "## What the run asks of every recommendation",
             string.Empty,
             "- Recommend the best solution for the long term, never a workaround.",
+            $"- `why`: {ToThePerson}",
         ];
 
         if (Answers(call).Any(option => FlowQuestions.EstimateOf(call.Kind, option) != FlowEstimate.None))
@@ -209,6 +213,8 @@ internal static class FlowAdviceWords
             $"- `{Holds}`: nothing you read contradicts it, and one of the answers above carries it out. Give that `answer`, and its `text` where it takes one: what the person wants done, whole, in their meaning. Never add to it what they did not say.",
             $"- `{DoesNotHold}`: something you read contradicts it. `why` says what, and `shown` where: each a path with its line, or the record that shows it.",
             $"- `{Unclear}`: it fits none of the answers, or could mean two of them. `why` says what is not clear, so that the person can say it.",
+            string.Empty,
+            $"`why`: {ToThePerson}",
             string.Empty,
             "An idea does not fail for want of proof. A fact only the person knows - a name, a number, a choice of taste - is theirs to say, and holds. That you would recommend something else is no reason either. Weigh this idea by itself, whatever was said of one before it.",
         ]);

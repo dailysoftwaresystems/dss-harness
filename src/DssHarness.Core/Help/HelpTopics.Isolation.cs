@@ -68,7 +68,7 @@ public static partial class HelpTopics
             + "directory the work writes whole - the main checkout's over a side-task, a leg in place and a run's commit and "
             + "push hooks, an agent's own in its repository - every branch, "
             + "tag, stash and remote-tracking ref, and their reflogs - which the work run there can move; "
-            + "a run's push sends the commit its commit step recorded, never what the branch names later. Written too are a "
+            + "a run's push sends the newest commit its records hold, never what the branch names later. Written too are a "
             + "temporary directory of the execution's own - under the isolation's own, taken away when it ends, named by "
             + "TMPDIR - on Linux the system's /tmp inside, so nothing another process keeps there is reached, on "
             + "Windows MXC's own; and the declared tool caches, each pointed by its variable into the cache directory of the "

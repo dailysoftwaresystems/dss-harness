@@ -155,7 +155,7 @@
     },
     "why": {
       "type": "string",
-      "description": "Why the course: which test held and what shows it - where it blocks, what it keeps the step from doing, in words the person is shown; for ask and list, that none held."
+      "description": "Why the course: what makes it so and what shows it, in words and never by a number of your instructions - where it blocks, what it keeps the step from doing, in words the person is shown; for ask and list, that it neither blocks nor is critical."
     },
     "duplicates": {
       "type": "string",

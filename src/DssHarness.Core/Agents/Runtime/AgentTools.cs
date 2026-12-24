@@ -352,6 +352,12 @@ public static class AgentTools
     });
 
     /// <summary>
+    /// The registry's rows of the tools that change the issues a repository keeps for later, in its order: what a step that
+    /// is given none of them, and plans what one that is does with them, is told of them.
+    /// </summary>
+    internal static IReadOnlyList<AgentToolDefinition> KeptIssueTools { get; } = [.. Registry.Where(tool => tool.Name is FileIssue or AmendIssue or CloseIssue)];
+
+    /// <summary>
     /// Every row of the registry as <paramref name="offer"/> says them: <c>web_search</c> naming its sources, the graph's
     /// its operations, <c>measure</c>, <c>list_tests</c> and <c>build_leg</c> their legs, <c>run_runner</c> its runners, legs
     /// and inputs - each row whether or not the offer gives it.

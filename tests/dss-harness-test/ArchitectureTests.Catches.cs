@@ -1957,6 +1957,9 @@ public sealed partial class ArchitectureTests
     /// <summary>One directory of a listing that cannot be told is said, and the rest listed.</summary>
     private const string OneOfTheListing = "one directory of a listing that cannot be told: said with its name in the words the place ends in (KnownCauses.Meaning), nothing below it listed, and every other listed - whoever works on that one is refused naming the place";
 
+    /// <summary>One run, or one side-task, of a listing that cannot be read is said with it.</summary>
+    private const string OneUnread = "one member of a listing that cannot be read: named with why, in the words a command on it by its name is refused with (KnownCauses.MeaningAmong), and the way on, every other listed, and the listing ending in its code - a place 13 (ListedUnread.CodeOf)";
+
     /// <summary>What a hold's waiter is handed it raises as it came.</summary>
     private const string HandedToTheWaiter = "handed to the waiter as the hold's failure, which raises it as it came";
 
@@ -2079,7 +2082,9 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.AgainAsync#3"] = ("KnownCauses.PartWay", RefusedByThePlace),
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.ListAsync#1"] = ("KnownCauses.PartWay", "a listing's refusal before it reads anything, its configuration unread: KnownCauses.PartWay answers it in its own code and words - a place 13 - carried by the one factory (PartWayOf.Outcome)"),
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.NewAsync#1"] = ("KnownCauses.PartWay", RefusedAtTheClaim),
-        [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.ListAsync#2"] = ("KnownCauses.PartWay", "a listing's refusal: KnownCauses.PartWay answers it in its own code and words - a place 13 - carried by the one factory (PartWayOf.Outcome), the side-tasks' directory named"),
+        [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.ListAsync#2"] = ("Untold", OneUnread),
+        [@"DssHarness.Core\Agents\SideTasks\SideTaskRecords.cs|SideTaskStore.List#1"] = ("unread", OneUnread),
+        [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.ListAsync#3"] = ("KnownCauses.PartWay", "a listing's refusal: KnownCauses.PartWay answers it in its own code and words - a place 13 - carried by the one factory (PartWayOf.Outcome), the side-tasks' directory named"),
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|SideTaskService.SetUpAsync#1"] = ("KnownCauses.PartWay", RefusedByThePlace),
         [@"DssHarness.Core\Agents\SideTasks\SideTaskWorking.cs|Working.OneShotAsync#1"] = ("KnownCauses.PartWay", RefusedByThePlace),
         [@"DssHarness.Core\Agents\SideTasks\SideTaskWorking.cs|Working.OneShotAsync#2"] = ("EndedBeside", "anything else a one shot's turn raised, raised as it came once its record is kept ended, what keeping its tries and its end met raised beside it (Working.EndedBeside)"),
@@ -2125,6 +2130,10 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Hosts\HostRunRecorder.cs|HostRunRecorder.RecordedBeside#1"] = ("KnownCauses.BesideFailure", "a place, or a defect, met as what ended a keeper was recorded - its defect, the exit code it ended in before it took its run up, a stop whose record failed: raised beside that end, never in its place, so the keeper ends as that end reads beside what was met, the place carried with it and neither lost behind the other (HostAgentService.KeepAsync, HostKeeperStart.RunAsync, HostRunRecorder.Abandon)"),
         [@"DssHarness.Core\Hosts\HostAgentService.cs|HostAgentService.ServeRunAsync#1"] = ("KnownCauses.Meaning", "the copy a request is to run in, its place untold: the request refused in the code and words the place ends in, its completion line carrying the code, so the machine that asked reads the place and never a host that fell silent"),
         [@"DssHarness.Core\Worktrees\WorktreeService.cs|WorktreeService.ListAsync#1"] = ("KnownCauses.Meaning", OneOfTheListing),
+        [@"DssHarness.Core\Orchestration\OrchestratorService.cs|OrchestratorService.ListAsync#1"] = ("ListedUnread.Of", OneUnread),
+        [@"DssHarness.Core\Orchestration\OrchestratorService.cs|OrchestratorService.ListAsync#2"] = ("ListedUnread.Of", OneUnread),
+        [@"DssHarness.Core\Orchestration\Flow\FlowSessions.cs|FlowSessions.Unfinished#1"] = ("KnownCauses.InOtherWords", "another run that may hold work in the tree and cannot be read: the start refused in the place's refusal, 13, the place carried on, naming that run and the ways on"),
+        [@"DssHarness.Core\Orchestration\Flow\Runners\OrientRunner.cs|OrientRunner.OpenAgents#1"] = ("KnownCauses.Words", "another run's agents that cannot be read: said in orient's answer in that run's own entry, naming the place, every other run's agents said"),
         [@"DssHarness.Core\Orchestration\OrchestratorService.cs|OrchestratorService.InventoryAsync#1"] = ("KnownCauses.Meaning", OneOfTheListing),
         [@"DssHarness.Core\Worktrees\WorktreeService.cs|WorktreeService.RemoveCopiesAsync#1"] = ("UntoldPlace.Of", WorkersEnded),
         [@"DssHarness.Core\Worktrees\WorktreeService.cs|WorktreeService.RemoveCopiesAsync#2"] = ("WorkersGone.PastSeeing", "met measuring one family of the copies kept in a worktree: a line that says so and carries the place, where the measure ends naming it (WorkersGone.Ends) as the removal, which raises it, ends - which a dry run ends 13 over, delete-worktree's own check raises again (WorktreeService.Raising), and a deletion that ended already says after what ended it"),

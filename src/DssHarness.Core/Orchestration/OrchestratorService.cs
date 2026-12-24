@@ -1028,8 +1028,11 @@ public sealed class OrchestratorService(
         // owner, its agents, their worktrees, its questions and its updates - before any run is swept, so a listing a read or a
         // look fails, or the run named refuses as gone, ends nothing and removes no record, as its "Nothing was changed."
         // says. One pass: each run's record read once, held to the run listed - one gone as it is read passed over by a
-        // listing of every run - and looked at once; the one named as it was read above.
+        // listing of every run - and looked at once; the one named as it was read above. One whose records do not read is named
+        // with why by a listing of every run, never the end of the others' (ListedUnread); the listing of it by name is
+        // refused with it.
         var standing = new List<OrchestratorRead>();
+        var unread = new List<ListedUnread>();
 
         if (byName is not null && named is not null)
         {
@@ -1044,9 +1047,16 @@ public sealed class OrchestratorService(
         {
             foreach (var listedAt in _store.Orchestrators(layout))
             {
-                if (_store.OfTheRun(listedAt, () => _store.ReadStanding(listedAt)).Read is { } read && _store.GoneAsRead(listedAt, read.Record) is null)
+                try
                 {
-                    standing.Add(read);
+                    if (_store.OfTheRun(listedAt, () => _store.ReadStanding(listedAt)).Read is { } read && _store.GoneAsRead(listedAt, read.Record) is null)
+                    {
+                        standing.Add(read);
+                    }
+                }
+                catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+                {
+                    unread.Add(ListedUnread.Of(listedAt.Name, listedAt.Directory, met, OrchestrationReports.Line(ListCommand, listedAt.Name), deletes: null));
                 }
             }
         }
@@ -1067,10 +1077,21 @@ public sealed class OrchestratorService(
             // its name as any of them is read - the new run holding a state, questions and updates of its own - is gone to that
             // look, never the old run's record listed beside what the new one holds.
             var (record, orchestrator) = (read.Record, read.Layout);
-            var engine = EngineHeld(_store, _owner, orchestrator, out var stateGone);
-            var (run, runGone) = stateGone is not null
-                ? (null, stateGone)
-                : await _store.RecordsOfTheRunAsync(orchestrator, () => ListedAsync(context, orchestrator, engine, steps, cancellationToken)).ConfigureAwait(false);
+            ListedRun? run;
+            string? runGone;
+
+            try
+            {
+                var engine = EngineHeld(_store, _owner, orchestrator, out var stateGone);
+                (run, runGone) = stateGone is not null
+                    ? (null, stateGone)
+                    : await _store.RecordsOfTheRunAsync(orchestrator, () => ListedAsync(context, orchestrator, engine, steps, cancellationToken)).ConfigureAwait(false);
+            }
+            catch (Exception met) when (name is null && KnownCauses.UnplacedOrPlace(met))
+            {
+                unread.Add(ListedUnread.Of(orchestrator.Name, orchestrator.Directory, met, OrchestrationReports.Line(ListCommand, orchestrator.Name), _owner.MayBeLive(orchestrator) ? null : $"{OrchestrationReports.Line(DeleteCommand, orchestrator.Name)} deletes it"));
+                continue;
+            }
 
             if (runGone is not null)
             {
@@ -1096,11 +1117,11 @@ public sealed class OrchestratorService(
         }
 
         // Only then, every run listed read and nothing of the answer left to read: what the steps of each run listed left
-        // running once their starter has gone - a run passed over is never swept. Nothing the listing says is read of what
+        // running once their starter has gone - a run passed over, or one that does not read, is never swept. Nothing the listing says is read of what
         // the sweep changes.
         await _sessions.SweepAsync(swept, ListCommand).ConfigureAwait(false);
 
-        return OrchestrationReports.List(inventory, questions, json);
+        return OrchestrationReports.List(inventory, questions, json, unread);
     }
 
     /// <summary>What <c>list-orchestrator</c> lists of a run beside its record: its agents, each as the listing reports it, and the run's state with its questions and updates.</summary>

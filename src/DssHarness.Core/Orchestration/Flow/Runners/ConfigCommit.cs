@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
@@ -21,7 +22,8 @@ internal sealed record ConfigEdit(string What, Func<byte[], HarnessConfig, byte[
 /// <param name="Message">The commit's message.</param>
 /// <param name="Before">The file's bytes before the write.</param>
 /// <param name="After">The bytes the run writes.</param>
-internal sealed record ConfigWrite(int Schema, string What, string Message, byte[] Before, byte[] After)
+/// <param name="Head">The commit the main checkout stood at before the write; null where its branch had none.</param>
+internal sealed record ConfigWrite(int Schema, string What, string Message, byte[] Before, byte[] After, string? Head)
 {
     /// <summary>The form this build writes and reads.</summary>
     public const int CurrentSchema = 1;
@@ -38,7 +40,8 @@ internal sealed record ConfigWrite(int Schema, string What, string Message, byte
 /// <param name="publisher">Commits it.</param>
 /// <param name="fileSystem">Reads and writes the file.</param>
 /// <param name="isolation">Decides the isolation the commit's hooks run inside.</param>
-internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPublisher publisher, IFileSystem fileSystem, IAgentIsolation isolation)
+/// <param name="ledger">Keeps the commit among the run's (<see cref="FoldLedger.OwnAsync"/>).</param>
+internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPublisher publisher, IFileSystem fileSystem, IAgentIsolation isolation, FoldLedger ledger)
 {
     private const string Relative = HarnessLayout.ConfigFileRelative;
 
@@ -89,7 +92,8 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         }
 
         var before = fileSystem.ReadAllBytes(file);
-        var write = new ConfigWrite(ConfigWrite.CurrentSchema, what, edit.Message, before, edit.Edit(before, configs.Load(file)));
+        var write = new ConfigWrite(ConfigWrite.CurrentSchema, what, edit.Message, before, edit.Edit(before, configs.Load(file)),
+            await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false));
 
         // Said in the run before the file is touched, so a process that ends anywhere from here leaves nothing unsaid.
         JsonStateFile.Write(fileSystem, layout.ConfigWriteFile, write, CancellationToken.None);
@@ -124,6 +128,11 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         if (status.FirstOrDefault(OfTheFile) is not { } entry)
         {
             // Committed before the stop, or never written.
+            if (await MadeBeforeTheStopAsync(main, write, cancellationToken).ConfigureAwait(false) is { } made)
+            {
+                await ledger.OwnAsync(layout, git, main, run.Instance, run.Attempt, write.Head, write.After, made, cancellationToken).ConfigureAwait(false);
+            }
+
             FileHolds.RemoveRecord(fileSystem, layout.ConfigWriteFile);
             return (null, null);
         }
@@ -158,6 +167,44 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         return hooks.Refusal($"'{run.Spelling}'") is { } unisolated
             ? (null, $"{left}, and did not commit it; {unisolated}.")
             : await CommittedAsync(run, context, layout, main, write, written: true, "retry", hooks, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The commit a stopped run made of <paramref name="write"/>: the first since the write that changes config.json, made on
+    /// the commit the run wrote it over, holding there what the run wrote, and that alone - or more, which a hook stages, under
+    /// the message the run gave it. A message alone tells nothing, for a hook may change it; a person's commit of the write
+    /// beside work of theirs is none of the run's, while one of the write alone is told apart from the run's by nothing git
+    /// keeps, and holds nothing else. Null where there is none.
+    /// </summary>
+    private async Task<string?> MadeBeforeTheStopAsync(string main, ConfigWrite write, CancellationToken cancellationToken)
+    {
+        if (await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) is not { } head || head == write.Head)
+        {
+            return null;
+        }
+
+        GitCommitEntry? first = null;
+        await git.LogAsync(main, write.Head, head, [Relative], (commit, _) =>
+        {
+            first = commit;
+            return Task.CompletedTask;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (first is null
+            || !first.Parents.SequenceEqual(write.Head is null ? [] : [write.Head], StringComparer.Ordinal)
+            || await git.ReadFileAtCommitAsync(main, first.Hash, Relative, cancellationToken).ConfigureAwait(false) is not { } holds
+            || Lines(holds) != Lines(Encoding.UTF8.GetString(write.After)))
+        {
+            return null;
+        }
+
+        return first.Subject == write.Message.Split('\n')[0].TrimEnd()
+            || await _commits.TookAsync(main, write.Head, first.Hash, cancellationToken).ConfigureAwait(false) is [Relative]
+                ? first.Hash
+                : null;
+
+        // Git may keep the file's line endings otherwise than the tree does.
+        static string Lines(string text) => text.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     /// <summary>Whether a write of config.json was left unsettled by a run that was stopped.</summary>
@@ -207,6 +254,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
                     + $" Put right what git reported, then answer {answer}.");
             }
 
+            await ledger.OwnAsync(layout, git, main, run.Instance, run.Attempt, head, write.After, made.Sha!, CancellationToken.None).ConfigureAwait(false);
             Settle();
 
             var after = await hooks.AfterwardAsync(CancellationToken.None).ConfigureAwait(false);

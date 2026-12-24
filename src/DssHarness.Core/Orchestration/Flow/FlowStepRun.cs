@@ -1535,6 +1535,9 @@ public sealed record FlowAdvice(
             ? null
             : new(Answer: null, Why: null, Text: null, Directory: directory, NotObtained: HarnessException.CauseOf(failed)) { Untold = KnownCauses.MeaningAmong(failed).Untold };
 
+    /// <summary>Whether <see cref="Uncounted"/> says of nothing but an answer cut before all it used was said, each turn's cost counted as far as it was.</summary>
+    public bool CutShort { get; init; }
+
     /// <summary>What the advice spent in dollars, as the run's budget folds it: nothing where no turn was reported.</summary>
     public FlowDollars Dollars => new(Usd ?? 0, Uncounted);
 

@@ -27,8 +27,8 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// <summary>What the question says: the problem, in the engine's own words, begun by what it blocks where it does (<see cref="Blocks"/>).</summary>
     public string Problem { get; private set => Set(ref field, value); } = Problem;
 
-    /// <summary>What the problem of an older issue says of one that stops no step, ending where it is.</summary>
-    internal const string StopsNothing = ", and stops nothing of it.";
+    /// <summary>How the last line of an older issue's problem begins, which says beside it what stands still for the answer (<see cref="SayWhatWaits"/>).</summary>
+    private const string ThereBefore = "It was there before this run";
 
     /// <summary>What the issue it asks about blocks, or that it is critical, where it is fixed at once after all; null otherwise.</summary>
     public FlowBlocker? Blocks { get; private set => Set(ref field, value); }
@@ -41,17 +41,61 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
 
     /// <summary>
     /// Has the question say, before anything else, that what it asks about blocks the work, or is critical, and is fixed at
-    /// once - and no more that it stops nothing, where it does; nothing where it says so already.
+    /// once - and no more what stands still for the answer, for none is waited for; nothing where it says so already.
     /// </summary>
     /// <param name="blocks">What it blocks, or that it is critical.</param>
     internal void SayItIsFixedNow(FlowBlocker blocks)
     {
         if (Blocks is null)
         {
-            Problem = $"{blocks.Said()}\n{(blocks.Step is null ? Problem : Problem.Replace(StopsNothing, ".", StringComparison.Ordinal))}";
+            Problem = $"{blocks.Said()}\n{WithLastLine($"{ThereBefore}.")}";
             Blocks = blocks;
         }
     }
+
+    /// <summary>
+    /// The last line of an older issue's problem: what stands still for the answer, in words that stay true once it is given. The one owner of them:
+    /// a step waits by its own report that it cannot go on past the issue, whatever the issue's triage found, so what is said is what the run holds.
+    /// </summary>
+    /// <param name="step">The first step that waits for the answer; null where none does.</param>
+    /// <param name="more">How many more wait for it.</param>
+    internal static string WhatWaits(string? step, int more)
+        => step is null ? $"{ThereBefore}, and no step waits for this answer: the run goes on, and only its end waits for it."
+            : more == 0 ? $"{ThereBefore}. '{step}' reported that it cannot go on past it, so it and everything that comes after it stand still at least until this is answered; only what does not come after it goes on meanwhile."
+            : $"{ThereBefore}. '{step}' and {ReportText.Counted(more, "more step")} reported that they cannot go on past it, so they and everything that comes after them stand still at least until this is answered; only what does not come after them goes on meanwhile.";
+
+    /// <summary>
+    /// What the work an answer to an older issue's question asks for holds up in its turn: a step that runs with nothing beside it (<c>alone</c>),
+    /// which waits for the agent of a fix's plan as for any other, for that agent changes no code and yet may have a leg configured, built and listed.
+    /// </summary>
+    private const string HoldsTheAlone = "What you ask for is work of this run beside the rest: a step that runs alone waits until no agent is at work, the one that makes a plan too, for it may build.";
+
+    /// <summary>What the answer to an older issue's question changes for what waits for it (<see cref="WhatWaits"/>), and what its work holds up.</summary>
+    /// <param name="step">The first step that waits for the answer; null where none does.</param>
+    /// <param name="more">How many more wait for it.</param>
+    internal static string WhatItMeans(string? step, int more)
+        => step is null ? $"The run goes on meanwhile; only its end waits for your answer, and for the plan where you ask for one. {HoldsTheAlone}"
+            : $"As far as this issue goes, {(more == 0 ? $"'{step}' goes" : $"'{step}' and {ReportText.Counted(more, "more step")} go")} on once the fix or the workaround you ask for is built, and at once where you ask for neither. The run's end waits for your answer too, and for the plan where you ask for one. {HoldsTheAlone}";
+
+    /// <summary>Has an older issue's question say what stands still for the answer now (<see cref="WhatWaits"/>), as the run holds it. Whether that is other than it said.</summary>
+    /// <param name="step">The first step that waits for the answer; null where none does.</param>
+    /// <param name="more">How many more wait for it.</param>
+    internal bool SayWhatWaits(string? step, int more)
+    {
+        var problem = WithLastLine(WhatWaits(step, more));
+
+        if (problem == Problem)
+        {
+            return false;
+        }
+
+        Problem = problem;
+        Means = WhatItMeans(step, more);
+        return true;
+    }
+
+    /// <summary>The problem with <paramref name="line"/> in the place of its last line.</summary>
+    private string WithLastLine(string line) => string.Concat(Problem.AsSpan(0, Problem.LastIndexOf('\n') + 1), line);
 
     /// <summary>The answers it takes, spelled as the kind spells them.</summary>
     public IReadOnlyList<string> Options { get; } = Options;

@@ -624,6 +624,9 @@ public sealed class TestService(
             // Per process, before it starts: what the response files MSBuild will read hold now is what the witness judges after.
             witness?.Reading(starting.Arguments, working, startedWith);
 
+            // What dotnet prints of the tests is read by line too, whatever the shell sets.
+            var printing = ProgramTable.IsNamed(starting.Program, DotnetAdapter.ProgramName) ? DotnetAdapter.WithItsLines(startedWith) : startedWith;
+
             return new PhaseRequest
             {
                 Leg = request.Leg,
@@ -640,7 +643,7 @@ public sealed class TestService(
                 // Where it is told to start, whole from the tree: a test application a listing starts by itself, where dotnet
                 // test would start it; every command of the leg's own, where its tests start.
                 WorkingDirectory = TestInvocationResolver.StartDirectory(starting.WorkingDirectory, request.TreeRoot),
-                Environment = witness?.Saying(startedWith, [], atOnce) ?? startedWith,
+                Environment = witness?.Saying(printing, [], atOnce) ?? printing,
 
                 // What its tests write to stderr kept apart, for the strategy that reads how a run of them ended there.
                 ErrorsApart = true,

@@ -63,6 +63,10 @@ each that is not there yet must be in it, or the baseline looks for tests that a
 under way, below, newTests is no finding: what it was right to name may be written since, an item the change does not
 touch keeps its own word for word, and an item given after the baseline may leave it out.
 
+## The issues this repository keeps for later
+
+{orient.issueTools}
+
 ## What the recovery is fixing
 
 Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,

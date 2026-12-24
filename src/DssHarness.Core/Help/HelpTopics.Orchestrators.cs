@@ -261,7 +261,10 @@ public static partial class HelpTopics
             + "is listed - a record of it not there or not read over it - is passed over, and the listing of it by name is refused "
             + $"({HarnessExit.Refused}) as one not there, never in that run's words; a run made again by its name as it is listed is "
             + $"passed over by a listing of every run, and the listing of it by name is refused ({HarnessExit.Refused}) as another "
-            + "made since. --json prints "
+            + "made since. A run that does not read - a step log of an older shape, a record that is none - is named by a listing "
+            + "of every run with why and the way on, beside every run that reads (unreadable in --json, its name, directory, why, "
+            + $"next and exitCode), and the listing then ends in the highest of their codes ({HarnessExit.Refused} for one that does not read). A run whose records do not read is put right or deleted, and is offered its deletion only where no engine may hold it; one that could not be read just now - another program held a file of it - is looked at again, never deleted. The listing of it by "
+            + "name is refused with that why. --json prints "
             + $"the listing as one JSON document. {StoppedDocument}");
         builder.AppendLine();
         AppendWrapped(
@@ -1153,8 +1156,8 @@ public static partial class HelpTopics
             + "tree asked whatever stopped another's and what each said printed - the evidence going as that "
             + "deletion decided - a mark there that does not read is a deletion begun all the same, said naming it, whose finish asks every "
             + "refusal a first deletion asks, each naming the mark and that, where no deletion of the run began, removing it reopens the run, "
-            + "the evidence going as its own --delete-evidence decides, and one that could not be read at all fails every command, a listing and a first graph sync looking for a graph to seed from among them "
-            + $"({HarnessExit.FileFailed}), nothing changed; "
+            + "the evidence going as its own --delete-evidence decides, and one that could not be read at all fails every command on the run, a listing of it by its name among them "
+            + $"({HarnessExit.FileFailed}), nothing changed, while a listing of every run names it beside the others and a first graph sync seeds nothing from it; "
             + "a record there that does not read, or could not be read at all, beside a mark is never read as being deleted: every command fails "
             + $"in the record's own code ({HarnessExit.Refused}, or {HarnessExit.FileFailed}), nothing changed, naming the mark - and why, where it does not read either - and the way on, "
             + $"the mark's own failure ({HarnessExit.FileFailed}) said beside the record's where the mark could not be read at all, whose way on lets this process read the mark first - mend the record, or, where the "

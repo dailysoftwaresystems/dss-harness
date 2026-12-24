@@ -4017,6 +4017,81 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
+        /// The fix of an older issue no step waits for always finds a seat in the shipped flow, at its shipped limit of open agents and
+        /// at one: each agent the run holds as the issue is met - the item's, met by its builder or a reviewer, or the scribe's at the
+        /// run's end - is deleted by steps that wait for no issue, so the fix takes the seat after it. Red where such a deletion
+        /// comes to stand behind a step that takes the run's issues or sends the work on.
+        /// </summary>
+        /// <param name="reporter">Who meets the issue.</param>
+        /// <param name="seats">The run's maxOpenAgents.</param>
+        [Theory]
+        [InlineData("implementer", 4)]
+        [InlineData("implementer", 1)]
+        [InlineData("reviewer-correctness", 4)]
+        [InlineData("reviewer-correctness", 1)]
+        [InlineData("scribe", 4)]
+        [InlineData("scribe", 1)]
+        public async Task TheFixOfAnOlderIssueNoStepWaitsFor_FindsASeat_BesideEachAgentTheRunHolds(string reporter, int seats)
+        {
+            const string Hole = "The frame is decided twice in the parser";
+
+            using var temp = new TempDirectory();
+            var met = reporter switch { "implementer" => Implement(), "scribe" => Scribe(), _ => Review() };
+            met["preExisting"] = new JsonArray(new JsonObject
+            {
+                ["title"] = Hole,
+                ["description"] = "what it is",
+                ["where"] = new JsonArray("src/parser/parser.cs"),
+                ["evidence"] = "read the file and saw it",
+                ["blocks"] = false,
+            });
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("parser", "src/parser/**")])));
+                    agents.Queue(reporter, Completed(met));
+                    agents.Queue("pre-existing-triage", Completed(new JsonObject
+                    {
+                        ["course"] = "fix",
+                        ["title"] = Hole,
+                        ["description"] = "Two methods decide where a frame ends, and one is wrong at the last line.",
+                        ["where"] = new JsonArray("src/parser/parser.cs"),
+                        ["proof"] = new JsonObject
+                        {
+                            ["call"] = new JsonObject { ["call"] = 1, ["tool"] = "read_file", ["asked"] = "src/parser/parser.cs", ["found"] = "the file" },
+                            ["shows"] = "the frame, twice",
+                        },
+                        ["solution"] = "Decide it in one method that both call.",
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["priority"] = "",
+                        ["days"] = 1.5,
+                        ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
+                        ["blocks"] = false,
+                        ["related"] = false,
+                        ["critical"] = true,
+                        ["why"] = "the last line of each file is lost",
+                        ["duplicates"] = "",
+                        ["joins"] = "",
+                    }));
+                });
+
+            if (seats != 4)
+            {
+                await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxOpenAgents: 4", $"maxOpenAgents: {seats}"));
+            }
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
+            Assert.Equal(nameof(FlowRunStatus.Done), flow.Status);
+            Assert.Contains(flow.Steps, step => step.Step == "recover.remedies.checkpoint" && step.State == nameof(FlowInstanceState.Done));
+            Assert.DoesNotContain(flow.Steps, step => step.Error?.Contains("it waits on open agents", StringComparison.Ordinal) == true);
+        }
+
+        /// <summary>
         /// A remedy whose builder an older issue stops is folded once, whole: that issue's own remedy is built, folded and committed
         /// beside it, and then the first builder goes on in its agent, told what became of the issue - before anything of its half-made
         /// work is tested, folded or committed. Red where the pipeline goes on past the stopped builder: the half is folded, and never finished.

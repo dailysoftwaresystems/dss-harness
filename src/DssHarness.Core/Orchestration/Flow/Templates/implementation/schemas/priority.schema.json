@@ -79,7 +79,7 @@
           },
           "why": {
             "type": "string",
-            "description": "Why that one: which point of the bar decides it, what it costs and what it risks."
+            "description": "Why that one: what decides it, in its own words for a person who does not have the bar, never by its name or a number; what it costs and what it risks."
           },
           "type": {
             "type": "string",

@@ -808,6 +808,20 @@ public sealed class FlowRunOwner(OrchestrationStore store, IProcessIdentity iden
         return _owner.Live(layout.OwnerFile, OrchestrationStore.OwnerKind);
     }
 
+    /// <summary>Whether an engine holds the run, or that cannot be told: what a line that would offer the run's deletion asks first.</summary>
+    /// <param name="layout">The run's layout.</param>
+    public bool MayBeLive(OrchestratorLayout layout)
+    {
+        try
+        {
+            return Live(layout) is not null;
+        }
+        catch (Exception met) when (KnownCauses.Unplaced(met))
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// A start's look at the owner of the run it is about to make, before anything of it is made: a live engine that still
     /// holds the name - its run's folder removed or emptied by hand while it works - refuses the start in the start's own

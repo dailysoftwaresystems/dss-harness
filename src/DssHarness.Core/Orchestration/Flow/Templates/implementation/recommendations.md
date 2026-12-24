@@ -26,11 +26,12 @@ you never want, and what to do when in doubt.
 
 ## When in doubt
 
-Where none of the choices meets the bar, say so, and recommend the choice that goes no further without a person; where
-every choice goes on, the one whose mistake is easiest to undo. Where what the question stands on could not be
-checked, say what was not checked.
+Where none of the choices meets the bar, say what each lacks, and recommend the choice that goes no further without a
+person; where every choice goes on, the one whose mistake is easiest to undo. Where what the question stands on could
+not be checked, say what was not checked.
 
 ## What every recommendation says
 
-Which choice, and why by the points above; how many of a person's working days it takes, where it makes work; what it
-costs; and what would change the recommendation.
+Which choice; why, saying what decides it in full, never by its number here, for whoever reads it does not have this file
+beside them; how many of a person's working days it takes, where it makes work; what it costs; and what would change the
+recommendation.

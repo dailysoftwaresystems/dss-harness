@@ -200,7 +200,9 @@ internal static class TestAdvice
         Action<FlowSnapshot>? taken = null,
         Action<FlowTurn, FlowCoordinator.ScheduleView>? scheduled = null,
         Action<int>? fixPartMade = null,
-        Func<FlowInstance, Task>? earlyAnswerHeld = null)
+        Func<FlowInstance, Task>? earlyAnswerHeld = null,
+        Func<string?>? newestCommit = null,
+        Action<IReadOnlyList<FlowInstance>>? seatsLetGo = null)
     {
         var named = Named(definition);
 
@@ -228,7 +230,8 @@ internal static class TestAdvice
             workflowFileIfThere,
             runFacts,
             agentLive,
-            startTreeDirectories)
+            startTreeDirectories,
+            newestCommit)
         {
             StartAsking = startAsking ?? FlowCoordinator.OnThePool,
             Looks = looks with
@@ -245,6 +248,7 @@ internal static class TestAdvice
             LeftWaiting = leftWaiting,
             WalkCounted = walkCounted,
             HeldAsked = heldAsked,
+            SeatsLetGo = seatsLetGo,
             AdviceCounted = adviceCounted,
             BeforeTheAdviceIsWaitedFor = beforeTheAdviceIsWaitedFor,
             BeforeTheDeletionsAreWaitedFor = beforeTheDeletionsAreWaitedFor,

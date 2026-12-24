@@ -169,7 +169,7 @@ public sealed class AdvisorRunnerTests
             updates);
 
     /// <summary>What the engine asks of every recommendation of a question whose answers make no work, after the prompt.</summary>
-    private const string Asks = "\n\n## What the run asks of every recommendation\n\n- Recommend the best solution for the long term, never a workaround.";
+    private const string Asks = "\n\n## What the run asks of every recommendation\n\n- Recommend the best solution for the long term, never a workaround.\n- `why`: " + FlowAdviceWords.ToThePerson;
 
     /// <summary>The two answers a turn limit's question takes, neither with a text.</summary>
     private static readonly IReadOnlyList<FlowQuestionOption> LimitAnswers =
@@ -1063,7 +1063,7 @@ public sealed class AdvisorRunnerTests
 
         Assert.Equal(2, agents.Asked.Count);
         Assert.NotEqual(first.Directory, cut.Directory);
-        Assert.Equal([new FlowAskingLeft("think", "q1", asking)], await LeftAsync(kit, agents, said: [cut.Directory!]));
+        Assert.Equal([new FlowAskingLeft("think", "q1", asking with { Uncounted = "the engine's process ended before all that its agent used was said" })], await LeftAsync(kit, agents, said: [cut.Directory!]));
         Assert.Empty(await LeftAsync(kit, agents, said: [first.Directory!, cut.Directory!]));
 
         JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(first.Directory!, AgentRunner.ResultFileName), answer, Token);
@@ -1171,7 +1171,7 @@ public sealed class AdvisorRunnerTests
     /// <summary>
     /// An advisor asked to weigh a person's idea is told their words, the recommendation the question stands with and the ideas
     /// before it, and answers that it holds with the answer that carries it out, that it does not with where that is shown, or
-    /// that it is not clear: the engine's own shapes, in the subset, and nothing of a new recommendation.
+    /// that it is not clear, its reason said for the person who reads it: the engine's own shapes, in the subset, and nothing of a new recommendation.
     /// </summary>
     [Fact]
     public async Task AnIdea_IsWeighed_ByWhatHoldsOrNotOrIsNotClear()
@@ -1189,6 +1189,7 @@ public sealed class AdvisorRunnerTests
         var asked = agents.Asked.Single();
         Assert.Contains("\n\nTheir idea:\n\nclear the cache\n\nAs the question stands: recommended: 'more', nearly done\n", asked.Prompt, StringComparison.Ordinal);
         Assert.Contains("\n- your idea \"wait\" is not clear: for what?\n", asked.Prompt, StringComparison.Ordinal);
+        Assert.Contains($"\n\n`why`: {FlowAdviceWords.ToThePerson}\n\n", asked.Prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("- idea:", asked.Prompt, StringComparison.Ordinal);
 
         var schema = JsonNode.Parse(asked.Output!.Schema)!;

@@ -330,7 +330,8 @@ public sealed record FlowFoldChange(
 /// they settle and the HEAD it commits on, written before the first <c>git add</c>; then committed, with the commit's id,
 /// or unstaged, where git refused the commit or a later attempt found no commit took it. A commit made of it that was not
 /// its alone - a hook staged more, or git left a path of it out - is kept beside it (<see cref="Strayed"/>), the set left
-/// staged for the step's next attempt to settle.
+/// staged for the step's next attempt to settle. Or a commit a step made of config.json alone, which it wrote itself
+/// (<see cref="FoldLedger.OwnAsync"/>): it settles no fold, and is written once it is made.
 /// </summary>
 /// <param name="Id">The entry's id: <c>c&lt;n&gt;</c>, in the order staged.</param>
 /// <param name="Instance">The commit step's instance.</param>
@@ -362,11 +363,17 @@ public sealed record FlowCommitEntry(
     /// <summary>The state of an entry whose paths a commit took.</summary>
     public const string Committed = "committed";
 
-    /// <summary>The state of an entry no commit took - git refused it, or a later attempt found none had - its paths unstaged and owed still.</summary>
+    /// <summary>The state of an entry no commit took - git refused it, or a later attempt found none had - its paths unstaged and owed still; or one staged before a commit made meanwhile, what took it kept in an entry after that one (<see cref="FoldLedger.Committed"/>).</summary>
     public const string Unstaged = "unstaged";
 
     /// <summary>The states an entry stands in.</summary>
     public static readonly IReadOnlyList<string> States = [Staged, Committed, Unstaged];
+
+    /// <summary>The one path a run commits that no fold brought: config.json, which it writes itself.</summary>
+    internal const string OwnPath = Repository.HarnessLayout.ConfigFileRelative;
+
+    /// <summary>Whether it is a commit made of config.json alone, which settles no fold.</summary>
+    private bool IsOwn => State == Committed && Paths is [{ Path: OwnPath }];
 
     /// <summary>What a commit's id begins with, before its place.</summary>
     internal const string IdPrefix = "c";
@@ -391,7 +398,7 @@ public sealed record FlowCommitEntry(
             : Paths.Count == 0 ? "it stages no path"
             : Paths.FirstOrDefault(path => path.Problem() is not null) is { } wrong ? wrong.Problem()
             : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"'{twice.Key}' is named twice"
-            : Folds.Count == 0 || !Folds.All(FlowFoldEntry.IsId) ? "it names the folds its paths settle, by id"
+            : (Folds.Count == 0 && !IsOwn) || !Folds.All(FlowFoldEntry.IsId) ? "it names the folds its paths settle, by id"
             : Folds.Distinct(StringComparer.Ordinal).Count() != Folds.Count ? "it names a fold twice"
             : Strayed?.Problem() is { } stray ? $"the commit made of it that was not its alone: {stray}"
             : Strayed?.Besides.FirstOrDefault(path => Paths.Any(staged => staged.Path == path)) is { } own ? $"it says its commit took '{own}' besides it, which it stages"

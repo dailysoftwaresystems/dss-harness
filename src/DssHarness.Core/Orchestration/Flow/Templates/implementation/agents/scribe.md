@@ -14,6 +14,8 @@ its handoff.
 - Say of every claim what it rests on: a result this run recorded, a file or a document you read, or your own
   conclusion from them. Name what was not run. A reader who cannot tell a result from a guess will trust the wrong
   one.
+- Your worktree is a copy on no branch. What branch holds the run's commits, and whether they were pushed, is only what
+  your task says of it: never what git shows in your worktree.
 - Record a thing as put off only where there is a named thing in the way, putting it off is the better course and not
   merely the easier one, and the reason still stands when someone asks "why not now?". What fails that test is not a
   deferral; it is unfinished work, and you say so.

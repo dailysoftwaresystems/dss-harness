@@ -16,19 +16,22 @@ public static class OrchestrationReports
     /// <param name="orchestrators">The orchestrators listed.</param>
     /// <param name="questions">Whether to list every question a run raised and what became of it.</param>
     /// <param name="json">Whether to answer with one JSON document rather than lines.</param>
+    /// <param name="unread">Those a listing of every run could not read, each named with why and the way on, the listing ending in their code (<see cref="ListedUnread"/>); null for none.</param>
     /// <remarks>
     /// Each step instance of a run is listed, with its state, its visit, its attempt, its agent and its own directory, where
     /// the run was read with where each is kept (<see cref="FlowRunInventory.Steps"/>) - one fact, never a flag beside it.
     /// </remarks>
-    public static CommandOutcome List(IReadOnlyList<OrchestratorInventory> orchestrators, bool questions, bool json)
+    public static CommandOutcome List(IReadOnlyList<OrchestratorInventory> orchestrators, bool questions, bool json, IReadOnlyList<ListedUnread>? unread = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrators);
 
-        var message = orchestrators.Count == 0 ? "no orchestrators" : ReportText.Counted(orchestrators.Count, "orchestrator");
+        var untold = unread ?? [];
+        var message = ListedUnread.Said(orchestrators.Count == 0 ? "no orchestrators" : ReportText.Counted(orchestrators.Count, "orchestrator"), untold, "orchestrator");
+        var code = ListedUnread.CodeOf(untold);
 
         return json
-            ? CommandOutcome.Ok(message) with { Data = [Document(orchestrators, questions).ToJsonString(ReportJson.Options)], Quiet = true }
-            : CommandOutcome.Ok(message, [.. Lines(orchestrators, questions)]);
+            ? new CommandOutcome(code, message) { Data = [ListedUnread.Into(Document(orchestrators, questions), untold).ToJsonString(ReportJson.Options)], Quiet = true }
+            : new CommandOutcome(code, message, [.. Lines(orchestrators, questions), .. untold.Select(one => one.Line)]);
     }
 
     /// <summary>

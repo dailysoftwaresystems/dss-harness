@@ -172,7 +172,7 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, ciConfigured, hasMutations, tests, unsharded, dirtyPaths, openAgents, inFlight"),
+                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, issueTools, ciConfigured, hasMutations, tests, unsharded, dirtyPaths, openAgents, inFlight"),
                 ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, edgeKinds, languages, skipped, notes, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),

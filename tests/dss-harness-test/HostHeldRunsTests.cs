@@ -5701,19 +5701,10 @@ public sealed class HostHeldRunsTests
         /// </summary>
         public string[] Shared(string nonce, string file)
         {
-            try
-            {
-                using var stream = new FileStream(Journal.PathOf(nonce, file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                var text = reader.ReadToEnd();
-                var whole = text.LastIndexOf('\n');
+            var text = TestFiles.Written(Journal.PathOf(nonce, file)) ?? string.Empty;
+            var whole = text.LastIndexOf('\n');
 
-                return whole < 0 ? [] : Lines(text[..(whole + 1)]);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return [];
-            }
+            return whole < 0 ? [] : Lines(text[..(whole + 1)]);
         }
 
         /// <summary>Marks everything of <paramref name="nonce"/>'s journal written at <paramref name="when"/>: now, by the rig's clock, by default.</summary>

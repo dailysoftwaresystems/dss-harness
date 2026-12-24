@@ -234,6 +234,10 @@ public static partial class HelpTopics
         builder.AppendLine("    moved while it ran, something else used the directory, an input could not be");
         builder.AppendLine("    read, or MSBuild made one thing there of more than one project, as of one that");
         builder.AppendLine("    another of its name replaced, or that another file built there holds");
+        builder.AppendLine("  - a .NET build there was stopped or killed, or a node or a compiler of it was:");
+        builder.AppendLine("    what it made can be half written, and newer than its sources, which MSBuild");
+        builder.AppendLine("    takes as made; where its bound stops one from clean twice in a row, the leg's");
+        builder.AppendLine("    line says to raise defaults.stallSeconds");
         builder.AppendLine("  - a compiler CMake identified is not what is at its path now: CMake identifies a");
         builder.AppendLine("    compiler once, so one updated in place is never identified again");
         builder.AppendLine("  - what a CMake or .NET build is given is not what the last one there was, which");

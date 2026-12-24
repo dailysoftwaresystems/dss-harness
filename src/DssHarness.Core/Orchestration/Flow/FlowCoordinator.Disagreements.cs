@@ -203,7 +203,7 @@ public sealed partial class FlowCoordinator
             options)
         {
             RaisedAt = _clock.GetUtcNow(),
-            Means = $"'{judged.Item}' goes on in its present way meanwhile, and so does the rest of the run; only the run's end waits for your answer. Your way is taken against the item as it stands when you answer, built and folded work included.",
+            Means = $"'{judged.Item}' keeps its present way meanwhile, and the rest of the run goes on; only the run's end waits for your answer. Your way is taken against the item as it stands when you answer, built and folded work included.",
             Held = [.. FlowQuestions.HeldOptionsOf(FlowQuestions.Disagreement, step: null, options).Select(option => option.Answer switch
             {
                 FlowQuestions.Keep => option with { Days = judged.KeepDays },

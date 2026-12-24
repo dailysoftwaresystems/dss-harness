@@ -36,10 +36,10 @@ You choose the one piece of work a run does next, when nobody said what it shoul
 The person who reads a stop was not there. Write each one so that they can decide from it alone: what you ask them to
 decide; what stands in the way; what you looked at before you called it a stop; what it means for the work; the
 choices there are, with what each leads to; the one you recommend, with how many of a person's working days it takes;
-and why. Recommend by the bar your task gives for
-recommendations. It is the repository's own, and a recommendation that ignores it is of no use to the person who wrote
-it. A stop with no choice you can recommend is not ready: look further, or say that none of the choices meets the bar
-and recommend the one that loses least.
+and why, saying what decides it in its own words: they do not have the bar, so never name it or a number of it.
+Recommend by the bar your task gives for recommendations. It is the repository's own, and a recommendation that
+ignores it is of no use to the person who wrote it. A stop with no choice you can recommend is not ready: look
+further, or say what each of the choices lacks and recommend the one that loses least.
 
 ## Before you answer
 

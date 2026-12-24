@@ -29,7 +29,7 @@ public sealed partial class HelpTests
 {
     /// <summary>
     /// The verdicts topic says what becomes of a build stopped from outside, which is stopped rather than failed - but for
-    /// one the harness stopped for hanging, or under another build tool - and of a run killed before it finished, which
+    /// one the harness stopped for hanging, or that crashed - and of a run killed before it finished, which
     /// reaches no verdict and says nothing itself: the next run in its tree on that machine says it was abandoned, and
     /// releases it. Each verdict a leg reaches without one of its own shows the code its run exits
     /// with, and its remedy.
@@ -45,8 +45,9 @@ public sealed partial class HelpTests
             + "ninja that fails with ninja saying nothing of why - which it says whenever it ends a build itself - or saying it "
             + "was interrupted is stopped, not failed: run again, it finishes, where a failed one fails again. Read under the "
             + "name it says it under, which for samurai, run by CMake for ninja where it is installed, is its file's. A build "
-            + "the harness stopped for hanging stays failed, saying it hung, and so does one under any other build tool, since "
-            + "only ninja's lines are read.",
+            + "the harness stopped for hanging stays failed, saying it hung, and so does one its compiler or its build tool failed by "
+            + "crashing. Under any other build tool, one whose exit code says it was killed is stopped, and so is one of dotnet's "
+            + "that ended, once MSBuild had begun, saying neither an error nor that it had.",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains($" {HarnessExit.Incomplete}  stopped                    Find out what stopped its work, then run again", result.StandardOutput, StringComparison.Ordinal);

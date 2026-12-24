@@ -14,7 +14,7 @@
   "properties": {
     "summary": {
       "type": "string",
-      "description": "The plan in a few sentences: what will be built, in what order, why this way, and its risks. It also names each part of the request no item covers, with why; each audit finding you hold wrong, with what shows it; and, after an update, what the change was."
+      "description": "The plan in a few sentences, for a person who approves it by them alone and was not there: what will be built, in what order, why this way, and its risks. It also names each part of the request no item covers, with why; each audit finding you hold wrong, with what shows it; and, after an update, what the change was."
     },
     "done": {
       "type": "string",
@@ -142,7 +142,7 @@
             },
             "why": {
               "type": "string",
-              "description": "Why, in one or two plain sentences written to the person: what their way does better, what contradicts it, or what you cannot tell. Never empty."
+              "description": "Why, in one or two plain sentences written to the person: what their way does better, what contradicts it, or what you cannot tell. Say a rule or a statement you were given in its own words, never by a number. Never empty."
             },
             "shown": {
               "type": "array",

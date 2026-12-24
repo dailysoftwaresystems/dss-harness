@@ -7,7 +7,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// it any more. It keeps its worktree and its conversation, and leaves its seat; a step that is to run in it takes one first. A
 /// seat goes to the fix a stopped step waits for, then to the paused agents whose step is to run on, in the order they were
 /// paused, then to new work. No run stands still over them: where nothing runs at all and one of the first two waits for a seat,
-/// the idle agent made last gives its own up (<see cref="LetASeatGo"/>). A paused agent says what it waits for in its step's own
+/// the idle agent made last gives its own up (<see cref="LetASeatGo"/>); and where the session could only fail what waits for a
+/// seat, an agent with nothing left but always steps, which wait for an older issue's fix, leaves its own
+/// (<see cref="LetGoOfWhatWaitsForTheIssues"/>). A paused agent says what it waits for in its step's own
 /// record (<see cref="FlowInstance.PausedFor"/>), which a session that takes the run up reads; no count is kept beside it.
 /// </summary>
 public sealed partial class FlowCoordinator
@@ -25,8 +27,29 @@ public sealed partial class FlowCoordinator
     /// <summary>How many steps run in each agent.</summary>
     private readonly Dictionary<string, int> _runsIn = new(StringComparer.Ordinal);
 
-    /// <summary>The steps ready to run in each agent, waiting on nothing but room.</summary>
+    /// <summary>The steps ready to run in each agent, waiting on nothing but room or what holds their class: those that work in it (<see cref="WorksInASeat"/>).</summary>
     private readonly Dictionary<string, HashSet<FlowInstance>> _readyIn = new(StringComparer.Ordinal);
+
+    /// <summary>How many of those are no always steps, by the agent: while any is ready, the agent is about to be worked in.</summary>
+    private readonly Dictionary<string, int> _ordinaryReadyIn = new(StringComparer.Ordinal);
+
+    /// <summary>For each scope and the name it holds a create-agent step under: what may still come that finds its agent by that name (<see cref="IsToName"/>).</summary>
+    private readonly Dictionary<(Scope Scope, string Name), ToCome<(Scope Scope, string Name)>> _alwaysNaming = [];
+
+    /// <summary>For each agent: the always steps drawn that work in it or delete it, not ended as they were put.</summary>
+    private readonly Dictionary<string, ToCome<FlowInstance>> _alwaysIn = new(StringComparer.Ordinal);
+
+    /// <summary>The always steps drawn and not ended, each with the agent it was last told to work in, null for none known.</summary>
+    private readonly Dictionary<FlowInstance, string?> _alwaysDrawn = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The steps whose agent is in a seat of which something turned since they were last looked at (<see cref="LetGoOfWhatWaitsForTheIssues"/>): the seat taken, a step no longer ready in the agent, an always step to come again.</summary>
+    private readonly HashSet<FlowInstance> _seatsToLook = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What <see cref="ScopeMaking"/> found, for each scope and create-agent step asked.</summary>
+    private readonly Dictionary<(Scope Scope, FlowScope.Placed Maker), Scope?> _scopeMaking = [];
+
+    /// <summary>What <see cref="MakersOutside"/> read of the definition; null till it is asked.</summary>
+    private Dictionary<FlowScope.Placed, Dictionary<FlowScope.Placed, bool>>? _makersOutside;
 
     /// <summary>The agent each step ready to run is kept under (<see cref="_readyIn"/>).</summary>
     private readonly Dictionary<FlowInstance, string> _readyUnder = new(ReferenceEqualityComparer.Instance);
@@ -97,6 +120,8 @@ public sealed partial class FlowCoordinator
     /// <param name="instance">An instance of the run.</param>
     private void SeatsTurned(FlowInstance instance)
     {
+        AlwaysTurned(instance);
+
         var group = instance.Step.IsGroup;
         var stopped = !group && instance.StoppedByAnIssue;
         var now = new Bears(
@@ -251,6 +276,7 @@ public sealed partial class FlowCoordinator
             }
 
             kept.Put(holder);
+            LookAgain(holder);
             IdleTurned(holder);
             JudgeAgain(holder);
             return;
@@ -267,6 +293,7 @@ public sealed partial class FlowCoordinator
         }
 
         _ = _restTurned.Remove(holder);
+        _ = _seatsToLook.Remove(holder);
 
         if (holder.PausedFor is not null)
         {
@@ -295,10 +322,12 @@ public sealed partial class FlowCoordinator
         if (by > 0)
         {
             (_seatedIn.TryGetValue(pool, out var seated) ? seated : _seatedIn[pool] = new()).Put(holder);
+            LookAgain(holder);
         }
         else if (_seatedIn.TryGetValue(pool, out var held))
         {
             held.TakeOut(holder);
+            _ = _seatsToLook.Remove(holder);
         }
 
         IdleTurned(holder);
@@ -319,10 +348,18 @@ public sealed partial class FlowCoordinator
     private SeatOf? SeatFor(FlowInstance step, Func<FlowInstance, bool>? waited = null)
         => step.Step.Type == "create-agent"
             ? !step.HasASeat && (waited ?? IsForAWaitedFix)(step) ? new SeatOf(step.Id) : null
-            : step.Step.Type != "delete-agent" && !step.Step.RaisedBySendBack && step.Targets is null
-                && WorksInOf(step) is { } agent && _agentsOpen.HolderOf(agent) is { PausedFor: not null }
+            : WorksInASeat(step) && WorksInOf(step) is { } agent && _agentsOpen.HolderOf(agent) is { PausedFor: not null }
                     ? new SeatOf(agent)
                     : null;
+
+    /// <summary>
+    /// Whether <paramref name="step"/> works in the agent it is of, so that agent is to have a seat as it runs, and stands still no
+    /// more once it is ready to: never a deletion, a take-in or a step over many agents (<see cref="SeatFor"/>). A deletion that is
+    /// held - an always step's, till no fix is at work - so keeps no seat from the very fix it waits for.
+    /// </summary>
+    /// <param name="step">A step not started.</param>
+    private static bool WorksInASeat(FlowInstance step)
+        => step.Step.Type != "delete-agent" && !step.Step.RaisedBySendBack && step.Targets is null;
 
     /// <summary>
     /// Whether <paramref name="step"/> is of the fix of an older issue that a step it stopped waits for: the visit's own issue, or
@@ -436,7 +473,7 @@ public sealed partial class FlowCoordinator
             StandInLine(step);
         }
 
-        var agent = ready ? WorksInOf(step) : null;
+        var agent = ready && WorksInASeat(step) ? WorksInOf(step) : null;
 
         if (_readyUnder.GetValueOrDefault(step) is var was && was == agent)
         {
@@ -447,6 +484,12 @@ public sealed partial class FlowCoordinator
         {
             _ = _readyUnder.Remove(step);
             _ = _readyIn[was].Remove(step);
+
+            if (!step.IsAlways && --_ordinaryReadyIn[was] == 0)
+            {
+                _ = _ordinaryReadyIn.Remove(was);
+                LookAgain(_agentsOpen.HolderOf(was));
+            }
 
             if (_readyIn[was].Count == 0)
             {
@@ -467,6 +510,11 @@ public sealed partial class FlowCoordinator
             }
 
             _ = kept.Add(step);
+
+            if (!step.IsAlways)
+            {
+                _ordinaryReadyIn[agent] = _ordinaryReadyIn.GetValueOrDefault(agent) + 1;
+            }
         }
     }
 
@@ -671,11 +719,13 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Has the run's records and events say of each agent that was paused, or took a seat again, that it was: as the walk that
-    /// decided it was made, before anything is started or waited for by it.
+    /// decided it was made, before anything is started or waited for by it. Asked of the step's own record, the one a session that takes
+    /// the run up reads (<see cref="FlowInstance.PausedSaid"/>), never of what the run's state says: a write of another step says it there. While a session's start is held (<see cref="_held"/>) none is told: each is once
+    /// the session goes on, for what a refused start holds is never written, and this engine may still go on after it.
     /// </summary>
     private void TellTheSeats()
     {
-        if (_seatsUntold.Count == 0)
+        if (_seatsUntold.Count == 0 || _held is not null)
         {
             return;
         }
@@ -683,7 +733,7 @@ public sealed partial class FlowCoordinator
         var turned = Work.Each(_seatsUntold).OrderBy(holder => holder.MadeAt).ToList();
         _seatsUntold.Clear();
 
-        foreach (var holder in turned.Where(_agentsOpen.Holds).Where(_kept.Changed))
+        foreach (var holder in turned.Where(_agentsOpen.Holds).Where(holder => !string.Equals(holder.PausedFor, holder.PausedSaid, StringComparison.Ordinal)))
         {
             Record(FlowChangeKind.Step, holder, detail: holder.PausedFor is { } waits
                 ? $"its agent '{holder.Made}' is paused and holds no seat of maxOpenAgents: it waits for {waits}"
@@ -722,5 +772,293 @@ public sealed partial class FlowCoordinator
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Where the session can do nothing more and a step waits for a seat: pauses each agent an always step is still to delete or to work
+    /// in, drawn or not, while the work on the run's older issues holds the always steps and no other step is ready in it. Nothing
+    /// goes on in it before that work is over, and the fix it waits for may be the very step that waits for its seat; a step that
+    /// works in it takes a seat again then. An agent no such step is of keeps its own, and the limit holds as it is. It looks at the
+    /// agents of which something turned since the last look alone (<see cref="_seatsToLook"/>), never at the always steps. Whether
+    /// any was paused.
+    /// </summary>
+    private bool LetGoOfWhatWaitsForTheIssues()
+    {
+        if (_classes.Holds.WordOf(FlowWaitClass.Always) != FlowWaits.IssueWork)
+        {
+            return false;
+        }
+
+        var turned = Work.Each(_seatsToLook).OrderBy(holder => holder.MadeAt).ToList();
+        _seatsToLook.Clear();
+        var let = turned.Where(holder => !_ordinaryReadyIn.ContainsKey(holder.Made!) && AnAlwaysStepIsToCome(holder)).ToList();
+        SeatsLetGo?.Invoke(let);
+
+        foreach (var holder in let)
+        {
+            Pause(holder, FlowWaits.SeatGivenUp);
+        }
+
+        return let.Count > 0;
+    }
+
+    /// <summary>Told the agents each look at a standstill lets go of, by the steps that made them, before they leave their seats: nothing, save where a test holds the look to the run as it stands.</summary>
+    internal Action<IReadOnlyList<FlowInstance>>? SeatsLetGo { get; init; }
+
+    /// <summary>Whether an always step is still to delete the agent of <paramref name="holder"/> or to work in it: one drawn, by the agent it works in, or one that would find it by its name.</summary>
+    private bool AnAlwaysStepIsToCome(FlowInstance holder)
+        => _alwaysIn.GetValueOrDefault(holder.Made!)?.Any(step => !FlowInstance.HasEnded(step.State) && NameHeldBy(step) is not null) == true
+            || holder.DeclaredScope is { } scope && NameHeldBy(holder) is { } name && _alwaysNaming.GetValueOrDefault((scope, name))?.Any(step => IsToName(step.Scope, step.Name)) == true;
+
+    /// <summary>
+    /// Whether what <paramref name="scope"/> holds as <paramref name="name"/> is still to name an agent: a step or a group to be drawn;
+    /// a step drawn before that agent was made; or a loop at work, which may go round again. What an open group is to do yet, its own
+    /// scope says of each of its members, whether the group has ended or not.
+    /// </summary>
+    private bool IsToName(Scope scope, string name)
+        => scope.Members.TryGetValue(name, out var drawn)
+            ? !FlowInstance.HasEnded(drawn.State) && drawn.WorksIn is null && (!drawn.Step.IsGroup || drawn.Step.Repeat is not null)
+            : _tree.FirstUnder(scope.Place, name) is { } declared && StillToDraw(scope, declared.Step);
+
+    /// <summary>
+    /// For each declared step and group: the create-agent steps outside it whose agent it, or a member of it at any depth, deletes or
+    /// works in, each with whether an always step does so by the definition alone. Read once, each step's as the step itself finds it
+    /// (<see cref="MakersNamed"/>), by one look a name. A maker is said once for each group between it and a step that names it, for each
+    /// of them may be the one not open yet: this costs the agents named times how deep the groups are nested, more than linear in the
+    /// steps. It is an allowed exception to the linear rule: always steps times nesting depth in the seats' list, as a step that ended
+    /// done is kept under each scope around it (<see cref="FlowRunKept"/>).
+    /// </summary>
+    private Dictionary<FlowScope.Placed, Dictionary<FlowScope.Placed, bool>> MakersOutside
+    {
+        get
+        {
+            if (_makersOutside is { } read)
+            {
+                return read;
+            }
+
+            var outside = new Dictionary<FlowScope.Placed, Dictionary<FlowScope.Placed, bool>>(ReferenceEqualityComparer.Instance);
+            var always = new HashSet<FlowScope.Placed>(ReferenceEqualityComparer.Instance);
+            var named = MakersNamed();
+
+            foreach (var placed in Work.Each(_tree.All))
+            {
+                // A group stands before its members.
+                var runsAlways = FlowScope.Always(placed.Step, placed.Parent is { } around && always.Contains(around));
+
+                if (runsAlways)
+                {
+                    _ = always.Add(placed);
+                }
+
+                if (named.GetValueOrDefault(placed) is not { } maker)
+                {
+                    continue;
+                }
+
+                for (var at = placed; at is not null && !ReferenceEquals(at.Same, maker.Parent?.Same); at = at.Parent)
+                {
+                    Work.Step();
+                    var makers = outside.TryGetValue(at, out var kept) ? kept : outside[at] = new(ReferenceEqualityComparer.Instance);
+
+                    if (makers.TryGetValue(maker, out var said) && (said || !runsAlways))
+                    {
+                        break;
+                    }
+
+                    makers[maker] = runsAlways;
+                }
+            }
+
+            return _makersOutside = outside;
+        }
+    }
+
+    /// <summary>
+    /// The create-agent step each declared step's <c>in</c> or <c>of</c> finds, or, for a reason step that goes on with another's work,
+    /// that step's: what <see cref="CreateStepNamedBy"/> finds in the run, of the definition. Each step's is found once, however long the chain.
+    /// </summary>
+    private Dictionary<FlowScope.Placed, FlowScope.Placed?> MakersNamed()
+    {
+        var named = new Dictionary<FlowScope.Placed, FlowScope.Placed?>(ReferenceEqualityComparer.Instance);
+        var chain = new List<FlowScope.Placed>();
+
+        foreach (var placed in Work.Each(_tree.All))
+        {
+            chain.Clear();
+            var at = placed;
+
+            // One that comes back to a step of its own chain finds none, as it stands in the dictionary already.
+            while (named.TryAdd(at, null))
+            {
+                Work.Step();
+                chain.Add(at);
+
+                if (at.Step is { Type: "reason", Resume: { } resumed } && _tree.Resolve(resumed, at.Parent) is { Step.Type: "reason" } before)
+                {
+                    at = before;
+                    continue;
+                }
+
+                named[at] = at.Step is { Type: not "create-agent", AgentStep: { } agent } && _tree.Resolve(agent, at.Parent) is { Step.Type: "create-agent" } maker ? maker : null;
+                break;
+            }
+
+            foreach (var step in Work.Each(chain))
+            {
+                named[step] = named[at];
+            }
+        }
+
+        return named;
+    }
+
+    /// <summary>
+    /// Told that what <paramref name="scope"/> holds as <paramref name="name"/>, declared at <paramref name="declared"/>, is to come - to
+    /// be drawn, or drawn and not ended: each agent an always step of it is to find by its name is looked at again.
+    /// </summary>
+    private void AlwaysToCome(Scope scope, string name, FlowScope.Placed declared)
+    {
+        Work.Step();
+
+        if (!MakersOutside.TryGetValue(declared, out var makers))
+        {
+            return;
+        }
+
+        var always = IsAlways(declared.Step, scope);
+
+        foreach (var (maker, said) in Work.Each(makers))
+        {
+            if (!always && !said)
+            {
+                continue;
+            }
+
+            if (ScopeMaking(scope, maker) is { } made)
+            {
+                (_alwaysNaming.TryGetValue((made, maker.Name), out var kept) ? kept : _alwaysNaming[(made, maker.Name)] = new()).Put((scope, name));
+                LookAgain(made.Members.GetValueOrDefault(maker.Name));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The scope around <paramref name="scope"/>, or it, that holds the visits of <paramref name="maker"/>; null where none does. Kept
+    /// for each scope on the way, so a group opened within one that was asked already takes the answer of the scope around it.
+    /// </summary>
+    private Scope? ScopeMaking(Scope scope, FlowScope.Placed maker)
+    {
+        var asked = new List<Scope>();
+        Scope? made = null;
+
+        for (var at = scope; at is not null; at = at.Parent)
+        {
+            Work.Step();
+
+            if (ReferenceEquals(at.Place?.Same, maker.Parent?.Same))
+            {
+                made = at;
+                break;
+            }
+
+            if (_scopeMaking.TryGetValue((at, maker), out made))
+            {
+                break;
+            }
+
+            asked.Add(at);
+        }
+
+        foreach (var one in asked)
+        {
+            _scopeMaking[(one, maker)] = made;
+        }
+
+        return made;
+    }
+
+    /// <summary>
+    /// Told as anything of <paramref name="instance"/> turns: an always step drawn and not ended, or a loop, is kept as one to come under
+    /// what it is to find by name, and under the agent it works in once that is known - once each, till it ends.
+    /// </summary>
+    private void AlwaysTurned(FlowInstance instance)
+    {
+        if (instance is not { DeclaredScope: { } scope } || !instance.IsAlways && !instance.Step.IsGroup || instance.Step is { IsGroup: true, Repeat: null })
+        {
+            return;
+        }
+
+        if (FlowInstance.HasEnded(instance.State))
+        {
+            _ = _alwaysDrawn.Remove(instance);
+            return;
+        }
+
+        var known = _alwaysDrawn.TryGetValue(instance, out var was);
+        var agent = instance.WorksIn;
+
+        if (known && was == agent)
+        {
+            return;
+        }
+
+        _alwaysDrawn[instance] = agent;
+
+        if (agent is null)
+        {
+            AlwaysToCome(scope, instance.HeldAs, instance.Place);
+            return;
+        }
+
+        (_alwaysIn.TryGetValue(agent, out var kept) ? kept : _alwaysIn[agent] = new()).Put(instance);
+        LookAgain(_agentsOpen.HolderOf(agent));
+    }
+
+    /// <summary>Has the seat of <paramref name="holder"/> looked at where the session can next do nothing more.</summary>
+    private void LookAgain(FlowInstance? holder)
+    {
+        if (holder is { PausedFor: null } && _agentsOpen.Holds(holder))
+        {
+            _ = _seatsToLook.Add(holder);
+        }
+    }
+
+    /// <summary>What may still come of an agent, each once: what is found over as it is asked is let go of, and put again as it is to come again.</summary>
+    /// <typeparam name="T">What is kept.</typeparam>
+    private sealed class ToCome<T>
+        where T : notnull
+    {
+        private readonly Stack<T> _left = new();
+        private readonly HashSet<T> _held = [];
+
+        /// <summary>Keeps <paramref name="one"/>, where it is not kept already.</summary>
+        public void Put(T one)
+        {
+            Work.Step();
+
+            if (_held.Add(one))
+            {
+                _left.Push(one);
+            }
+        }
+
+        /// <summary>Whether one kept <paramref name="is"/> still to come; those found not to be are let go of, so each is met once for each time it was put.</summary>
+        public bool Any(Func<T, bool> @is)
+        {
+            while (_left.TryPeek(out var one))
+            {
+                Work.Step();
+
+                if (@is(one))
+                {
+                    return true;
+                }
+
+                _ = _held.Remove(_left.Pop());
+            }
+
+            return false;
+        }
     }
 }

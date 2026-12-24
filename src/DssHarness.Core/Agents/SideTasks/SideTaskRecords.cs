@@ -445,10 +445,12 @@ public sealed class SideTaskStore(IFileSystem fileSystem, TimeProvider? clock = 
     /// owner file alone never one, for an owner file without a record is a claim that never got further.
     /// </summary>
     /// <param name="root">The repository's <c>.side-tasks/</c> directory.</param>
+    /// <param name="unread">Told of each whose record could not be read, and why (<see cref="KnownCauses.UnplacedOrPlace"/>): it ends the look at no other.</param>
     /// <returns>Each side-task's layout and record, newest began first; empty where the directory holds none.</returns>
-    public IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record)> List(string root)
+    public IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record)> List(string root, Action<SideTaskLayout, Exception> unread)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        ArgumentNullException.ThrowIfNull(unread);
 
         if (_fileSystem.KindOf(root) != PathKind.Directory)
         {
@@ -461,9 +463,16 @@ public sealed class SideTaskStore(IFileSystem fileSystem, TimeProvider? clock = 
         {
             var layout = new SideTaskLayout(root, Path.GetFileName(directory));
 
-            if (Read(layout) is { } record)
+            try
             {
-                listed.Add((layout, record));
+                if (Read(layout) is { } record)
+                {
+                    listed.Add((layout, record));
+                }
+            }
+            catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+            {
+                unread(layout, met);
             }
         }
 

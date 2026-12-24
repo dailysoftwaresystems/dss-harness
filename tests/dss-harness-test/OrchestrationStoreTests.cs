@@ -427,28 +427,6 @@ public sealed class OrchestrationStoreTests
     }
 
     /// <summary>
-    /// An orchestrator whose record's standing the disk will not give fails the listing of the repository's as that
-    /// record's read fails, in the same words: never left out of the list as one that is not there. Red where the listing
-    /// looks at a record its own way.
-    /// </summary>
-    [Fact]
-    public void AnOrchestratorWhoseRecordTheDiskWillNotLookAt_FailsTheListing_AsTheRecordsReadDoes()
-    {
-        using var temp = new TempDirectory();
-        var harness = new HarnessFactory();
-        var repository = new HarnessLayout(temp.Path, temp.Path);
-        var layout = OrchestratorLayout.Of(repository, "run");
-        Directory.CreateDirectory(layout.Directory);
-        var store = new OrchestrationStore(new KindFailsAt(harness.FileSystem, layout.RecordFile, new IOException("The device is not ready.")), harness.Output);
-
-        var listed = Assert.Throws<HarnessException>(() => store.Orchestrators(repository));
-        var read = Assert.Throws<HarnessException>(() => store.ReadOrchestrator(layout));
-
-        Assert.Equal((read.ExitCode, read.Message, read.Cause), (listed.ExitCode, listed.Message, listed.Cause));
-        Assert.EndsWith("could not be read: The device is not ready.", listed.Cause, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A record whose standing the disk will not give is answered by each reader that answers anyway as one this process
     /// could not read at all, why in the disk's words - as one whose bytes it could not read is - never raised: the report
     /// of a run gives a note for it and goes on. Red where the look's failure is raised.
@@ -760,6 +738,25 @@ public sealed class OrchestrationStoreTests
         var ended = KnownCauses.MeaningAmong(Assert.ThrowsAny<Exception>(() => log.Record(kit.Layout, "ag", "test", CommandOutcome.Ok("done"))));
 
         Assert.Equal((HarnessExit.Cancelled, false, untold), (ended.ExitCode, ended.Defect, ended.Untold));
+    }
+
+    /// <summary>
+    /// A run whose record this process cannot look at is among the repository's, for it may be one, and the read of it says
+    /// what the look met. Red where that look ends the listing of every other (OrchestrationStore.Orchestrators).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseRecordCannotBeLookedAt_IsAmongTheRepositorys_AndItsReadSaysWhy()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var other = await kit.Harness.OrchestratorService.CreateAsync(kit.Main, "o2", "model-a", null, session: null, Token);
+        Assert.True(other.Succeeded, OrchestrationKit.Describe(other));
+        var store = new OrchestrationStore(new LookMeets(kit.Harness.FileSystem, kit.Layout.RecordFile, new UnauthorizedAccessException("Access to the path is denied.")), kit.Harness.Output);
+
+        var listed = store.Orchestrators(new HarnessLayout(kit.Main, kit.Main));
+
+        Assert.Equal(["o1", "o2"], listed.Select(run => run.Name));
+        Assert.Equal(HarnessExit.FileFailed, Assert.Throws<HarnessException>(() => store.Gone(listed[0])).ExitCode);
     }
 
     /// <summary>

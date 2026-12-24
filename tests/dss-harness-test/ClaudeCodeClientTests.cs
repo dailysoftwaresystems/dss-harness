@@ -5128,6 +5128,160 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// What each answer of the model's used is told as it stops, one request a report, and a launch stopped in the middle of its
+    /// turn keeps it: an answer cut then is told as far as it said, with more used than that, and so is a request nothing came
+    /// of; a stop while a call of the agent's works leaves nothing unknown, for no request is at work. Red where usage is read of
+    /// the turn's result alone, which a launch that is stopped never writes: the run's total then says nothing of what is missing.
+    /// </summary>
+    /// <param name="cut">Where it is stopped: in the <c>answer</c> after the call's, or in the <c>call</c>.</param>
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("call")]
+    public async Task ALaunchStoppedInsideItsTurn_KeepsWhatItsAnswersUsed_AndSaysWhereMoreWas(string cut)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["saysUsage"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["hang"] = true }]);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var sink = new Sink(@event =>
+        {
+            if (cut == "answer" ? @event is TextDelta { Text: "half" } : @event is UsageReported)
+            {
+                stop.Cancel();
+            }
+        });
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var begun = new AgentUsage(2, 1, 40, 0, 3, 0);
+        List<UsageReported> told = [new(call, call), .. cut == "answer" ? [new UsageReported(begun, call.Plus(begun), "an answer of 'claude-sonnet-5-5' was cut before Claude Code said all it used")] : Array.Empty<UsageReported>()];
+        Assert.Equal(told, sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid)));
+    }
+
+    /// <summary>
+    /// A turn's result, which sums its answers, is told past what they told: nothing twice, and nothing of it lost. One cut on its
+    /// budget says it used nothing, and what its answers told stands. Red where the result is told whole beside them, or alone; and
+    /// where an answer's cache writes, whose lifetimes its beginning alone says, are read of its stop.
+    /// </summary>
+    /// <param name="budget">Whether the turn ends on its budget.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATurnsResult_IsToldPastWhatItsAnswersTold(bool budget)
+    {
+        using var kit = new Kit();
+        var turn = new JsonObject { ["saysUsage"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }) };
+
+        if (budget)
+        {
+            turn["subtype"] = "error_max_budget_usd";
+        }
+
+        kit.Script([turn]);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var whole = budget ? call : new AgentUsage(6, 40, 100, 0, 3, 0);
+        List<UsageReported> told = [new(call, call), .. budget ? Array.Empty<UsageReported>() : [new UsageReported(new AgentUsage(4, 25, 60, 0, 0, 0), whole)]];
+        Assert.Equal(budget ? AgentRunStatus.BudgetSpent : AgentRunStatus.Completed, result.Status);
+        Assert.Equal(told, sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid)));
+        Assert.Equal((whole, whole), (result.Usage!.Total, Assert.Single(sink.Of<TurnFinished>()).Usage));
+    }
+
+    /// <summary>
+    /// A turn a handoff cuts in the middle of an answer, or before one begins, ends at a result that says it used nothing: what the
+    /// answer used is read of Claude Code's own account of the model, past what was told; where it gives none, the answer is told as
+    /// far as its beginning said, and that more was used than that. Red where the cut turn is told as if all of it were known.
+    /// </summary>
+    /// <param name="begun">Whether the answer had begun.</param>
+    /// <param name="accounted">Whether the cut turn's end gives that account.</param>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AnAnswerAHandoffCuts_IsCountedByTheModelsAccount_ElseSaidToBeMore(bool begun, bool accounted)
+    {
+        static JsonObject Account(int input, int output, int read, int written)
+            => new() { ["claude-sonnet-5-5"] = new JsonObject { ["inputTokens"] = input, ["outputTokens"] = output, ["cacheReadInputTokens"] = read, ["cacheCreationInputTokens"] = written, ["webSearchRequests"] = 0, ["costUSD"] = 0.01 } };
+        using var kit = new Kit();
+        var cut = new JsonObject { ["saysUsage"] = true, ["beginsNone"] = !begun, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["hang"] = true };
+        var answers = new JsonObject { ["text"] = "Done: read a.txt." };
+
+        if (accounted)
+        {
+            cut["modelUsage"] = Account(4, 846, 80, 6);
+            answers["modelUsage"] = Account(10, 886, 180, 6);
+        }
+
+        kit.Script([cut, answers]);
+        var run = kit.Run();
+        var sink = new Sink(@event =>
+        {
+            if (begun ? @event is TextDelta { Text: "half" } : @event is ToolCallFinished)
+            {
+                run.Handoff.Ask("the run is pausing", "The plan changed.");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        const string Unsaid = "an answer of 'claude-sonnet-5-5' was cut before Claude Code said all it used";
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var cutAnswer = accounted ? new AgentUsage(2, 831, 40, 0, 3, 0) : begun ? new AgentUsage(2, 1, 40, 0, 3, 0) : AgentUsage.None;
+        var answer = new AgentUsage(6, 40, 100, 0, 0, 0);
+        var atTheCut = call.Plus(cutAnswer);
+        Assert.Equal(AgentRunStatus.HandedOff, result.Status);
+        Assert.Equal(
+            [new(call, call), new(cutAnswer, atTheCut, accounted ? null : Unsaid), new(answer, atTheCut.Plus(answer))],
+            sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid, one.Model)));
+        Assert.Equal(atTheCut.Plus(answer), result.Usage!.Total);
+    }
+
+    /// <summary>
+    /// What Claude Code asked of another model beside its agent is told as that model's, once, its cost its own, and that model is
+    /// none that served the run. Red where it is told as nobody's, or again at each turn's end.
+    /// </summary>
+    [Fact]
+    public async Task WhatClaudeCodeAskedBesideItsAgent_IsToldAsThatModels_Once()
+    {
+        static JsonObject Account(int turns)
+            => new()
+            {
+                ["claude-sonnet-5-5"] = new JsonObject { ["inputTokens"] = 6 * turns, ["outputTokens"] = 40 * turns, ["cacheReadInputTokens"] = 100 * turns, ["cacheCreationInputTokens"] = 0, ["webSearchRequests"] = 0, ["costUSD"] = 0.008 * turns },
+                ["claude-haiku-5-5"] = new JsonObject { ["inputTokens"] = 1234, ["outputTokens"] = 25, ["cacheReadInputTokens"] = 0, ["cacheCreationInputTokens"] = 0, ["webSearchRequests"] = 0, ["costUSD"] = 0.002 },
+            };
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first said", ["modelUsage"] = Account(1) }, new JsonObject { ["text"] = "then said", ["modelUsage"] = Account(2) }]);
+        var run = kit.Run() with { Chat = true, Interrupt = new AgentTurnInterrupt() };
+        var sink = new Sink(@event =>
+        {
+            if (@event is AssistantMessage { Text: "first said" })
+            {
+                run.Messages.Post("and now?");
+            }
+            else if (@event is TurnFinished { Turn: 2 })
+            {
+                run.Messages.Close();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        var turn = new AgentUsage(6, 40, 100, 0, 0, 0);
+        var beside = new AgentUsage(1234, 25, 0, 0, 0, 0);
+        Assert.Equal(
+            [new(turn, turn), new(beside, turn.Plus(beside), Model: "claude-haiku-5-5"), new(turn, turn.Plus(beside).Plus(turn))],
+            sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid, one.Model)));
+        Assert.Equal(["claude-sonnet-5-5"], result.Served.Select(served => served.Model));
+        Assert.Equal(
+            [("claude-sonnet-5-5", turn.Plus(turn), 0.018m), ("claude-haiku-5-5", beside, 0.002m)],
+            result.Usage!.PerModel.Select(part => (part.Model, part.Usage, part.Cost!.Reported!.Value)));
+    }
+
+    /// <summary>
     /// A sink that keeps every event a launch emitted, in the order taken, from any number of writers - a call of the
     /// engine's tool server's among them - and hands each to a test's own reaction as it comes.
     /// </summary>

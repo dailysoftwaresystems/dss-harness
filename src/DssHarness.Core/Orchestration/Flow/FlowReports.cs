@@ -442,7 +442,8 @@ public static class FlowReports
 
     /// <summary>
     /// What is left for a person, tied to no step's name: each older issue that still stops a step or is critical, and each
-    /// whose fix was given up and that is there still (<see cref="FlowGivenUp"/>); each pull request a <c>pull-request</c> step opened or found
+    /// whose fix was given up and that is there still (<see cref="FlowGivenUp"/>); what each workaround chosen leaves unsolved, and each
+    /// fix plan made, but of an older issue the run has solved since (<see cref="FlowStepRecord.SolvedSince"/>); each pull request a <c>pull-request</c> step opened or found
     /// open, by its address, which the run did not merge and will not; the paths its folds changed that git ignores, as
     /// its <c>commit</c> steps answered them (<c>ignored</c>) and none of them took since, which the run never commits;
     /// each question still open, with its recommendation and the next step it takes by the one rule of it over what the
@@ -496,12 +497,16 @@ public static class FlowReports
                 + FlowAnswerRules.NextStepSaid(FlowAnswerRules.NextStepOf(question, engine), layout.Name, question.Id));
         }
 
-        foreach (var (question, chosen) in (questions?.Questions ?? []).SelectMany(question => question.Answers.Where(answer => answer is { Leaves: not null, ReplacedAt: null }).Select(answer => (question, answer))))
+        // Solved all the same since, for a step it stopped or as critical: what was chosen of it leaves nothing. The engine's word of it, kept in the triage's record.
+        var solved = flow.Steps.Where(step => step.SolvedSince == true).Select(step => step.Instance).ToHashSet(StringComparer.Ordinal);
+        var standing = (questions?.Questions ?? []).Where(question => question.Kind != FlowQuestions.OlderIssue || question.RaisedBy?.Step is not { } triage || !solved.Contains(triage)).ToList();
+
+        foreach (var (question, chosen) in standing.SelectMany(question => question.Answers.Where(answer => answer is { Leaves: not null, ReplacedAt: null }).Select(answer => (question, answer))))
         {
             left.Add($"a workaround was chosen for question {question.Id} ({question.Kind}), and leaves unsolved: {chosen.Leaves}");
         }
 
-        foreach (var planned in (questions?.Questions ?? []).Where(question => question.Plan is not null))
+        foreach (var planned in standing.Where(question => question.Plan is not null))
         {
             left.Add($"the fix plan question {planned.Id} was answered with is made, no code changed for it: {PlanOf(planned, layout)}");
         }

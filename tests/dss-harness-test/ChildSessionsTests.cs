@@ -1677,7 +1677,7 @@ public sealed class ChildSessionsTests
     /// <summary>
     /// delete-orchestrator, create-orchestrator and list-orchestrator of every run sweep only once the reads that can fail or
     /// refuse them have passed - the record's, the mark's of a deletion begun - so a refusal there changes nothing, as its
-    /// "Nothing was changed." says: over a record that does not read beside a mark, each fails in the record's own code
+    /// "Nothing was changed." says: over a record that does not read beside a mark, each ends in the record's own code
     /// (13), and the sweep never ran - the step's record it would have said and left is neither said nor touched. Red where
     /// the sweep runs before those reads (OrchestratorService.DeleteAsync, CreateAsync, ListAsync), which acts on the run
     /// before the command refuses it.
@@ -1701,15 +1701,24 @@ public sealed class ChildSessionsTests
         File.WriteAllText(kit.Layout.RecordFile, File.ReadAllText(kit.Layout.RecordFile).Replace("\"kind\": \"orchestrator\"", "\"kind\": \"other\"", StringComparison.Ordinal));
         var orchestratorRecord = File.ReadAllText(kit.Layout.RecordFile);
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => command switch
+        if (command == OrchestratorService.ListCommand)
         {
-            OrchestratorService.DeleteCommand => kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token),
-            OrchestratorService.CreateCommand => kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-a", null, null, Token),
-            _ => kit.Harness.OrchestratorService.ListAsync(kit.Main, name: null, false, false, json: false, Token),
-        });
+            // A listing of every run names the one it cannot read, and sweeps nothing of it.
+            var listed = await kit.Harness.OrchestratorService.ListAsync(kit.Main, name: null, false, false, json: false, Token);
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.EndsWith(" Nothing was changed.", refused.Message, StringComparison.Ordinal);
+            Assert.Equal(HarnessExit.Refused, listed.ExitCode);
+            Assert.Contains(" Nothing was changed. Next: ", Assert.Single(listed.Details!), StringComparison.Ordinal);
+        }
+        else
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => command == OrchestratorService.DeleteCommand
+                ? kit.Harness.OrchestratorService.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, deleteEvidence: false, Token)
+                : kit.Harness.OrchestratorService.CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "model-a", null, null, Token));
+
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.EndsWith(" Nothing was changed.", refused.Message, StringComparison.Ordinal);
+        }
+
         Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
         Assert.Equal(kept, File.ReadAllText(record));
         Assert.Equal(orchestratorRecord, File.ReadAllText(kit.Layout.RecordFile));
@@ -1921,9 +1930,9 @@ public sealed class ChildSessionsTests
 
     /// <summary>
     /// list-orchestrator sweeps only once every run it lists is read whole - its record, its state, its owner, its agents,
-    /// their worktrees, its questions and its updates - so a listing one of those reads refuses ends nothing and removes no
-    /// record, as its "Nothing was changed." says: by name and over every run, a run whose state does not read refuses the
-    /// listing (13) and the step's record a sweep would have said and left is neither said nor touched. Red where the
+    /// their worktrees, its questions and its updates - so a run one of those reads refuses has nothing ended and no
+    /// record removed, as its "Nothing was changed." says: a run whose state does not read refuses the listing by its name
+    /// (13), is named with why by a listing of every run, and the step's record a sweep would have said and left is neither said nor touched. Red where the
     /// listing sweeps before it reads each run's state (OrchestratorService.ListAsync).
     /// </summary>
     /// <param name="byName">Whether the run is listed by its name, rather than with every run.</param>
@@ -1942,9 +1951,19 @@ public sealed class ChildSessionsTests
         File.WriteAllText(kit.Layout.FlowFile, "{ not a state");
 
         var why = Assert.Throws<HarnessException>(() => kit.Harness.OrchestrationStore.ReadFlow(kit.Layout)).Message;
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.Harness.OrchestratorService.ListAsync(kit.Main, byName ? OrchestrationKit.Orchestrator : null, false, false, json: false, Token));
 
-        Assert.Equal((HarnessExit.Refused, why), (refused.ExitCode, refused.Message));
+        if (byName)
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.Harness.OrchestratorService.ListAsync(kit.Main, OrchestrationKit.Orchestrator, false, false, json: false, Token));
+            Assert.Equal((HarnessExit.Refused, why), (refused.ExitCode, refused.Message));
+        }
+        else
+        {
+            var listed = await kit.Harness.OrchestratorService.ListAsync(kit.Main, null, false, false, json: false, Token);
+            Assert.Equal(HarnessExit.Refused, listed.ExitCode);
+            Assert.StartsWith($"o1  unreadable: {why} Next: ", Assert.Single(listed.Details!), StringComparison.Ordinal);
+        }
+
         Assert.DoesNotContain(Lines(kit.Harness.StandardError), line => line.Contains($"'{record}'", StringComparison.Ordinal));
         Assert.Equal(kept, File.ReadAllText(record));
     }

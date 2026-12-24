@@ -3643,10 +3643,10 @@ public sealed class CodebaseGraphService(
             // The newest graph of the repository's runs, its side-tasks or its main checkout's own: whichever was synced last
             // seeds the first sync, its extracts reused as they are reached. A side-task's graph and a checkout's are held in
             // the one shape every graph's records take, so the same read answers for them. A run whose deletion has begun reads as gone, by the one owner of
-            // that (OrchestrationStore.Gone): what its removal under way leaves of its graph seeds nothing, and what the look
-            // meets is raised, never read as a run that stands.
+            // that (OrchestrationStore.Gone): what its removal under way leaves of its graph seeds nothing. Nor does a run that
+            // look, or the read of its graph, cannot tell of: it is never read as one that stands, and never ends this sync - save a place the look could not see past, raised as it came.
             var seed = _service._store.Orchestrators(_request.Repository)
-                .Where(other => _service._store.Gone(other) is null)
+                .Where(Stands)
                 .Concat(SideTaskGraphs())
                 .Append(CheckoutGraph.LayoutOf(_request.Repository.MainCheckoutRoot))
                 .Where(other => !string.Equals(other.GraphDirectory, _run.GraphDirectory, StringComparison.Ordinal))
@@ -3657,6 +3657,18 @@ public sealed class CodebaseGraphService(
                 .FirstOrDefault();
 
             return seed.Manifest is { } seeded ? (seeded, seed.Run, null, seed.Run.Name) : (null, null, null, null);
+
+            bool Stands(OrchestratorLayout other)
+            {
+                try
+                {
+                    return _service._store.Gone(other) is null;
+                }
+                catch (Exception met) when (KnownCauses.Unplaced(met))
+                {
+                    return false;
+                }
+            }
         }
 
         /// <summary>Every side-task of the repository that holds a graph, in the one layout shape the graph reads.</summary>
@@ -3679,10 +3691,20 @@ public sealed class CodebaseGraphService(
         private const string Rebuilding = "the step said rebuild: every file is extracted again";
 
         /// <summary>
-        /// Another run's manifest, where it has one that reads with this build's schema; null where it has none or one that
-        /// does not, which seeds nothing. One that could not be read at all is no record that does not read, and fails the sync.
+        /// Another run's manifest, where it has one that reads with this build's schema; null where it has none, one that
+        /// does not, or one that could not be read at all, which seeds nothing: another run's record never ends this sync.
         /// </summary>
-        private CodeGraphManifest? ReadOrNull(OrchestratorLayout other) => _service.ManifestOrNull(other);
+        private CodeGraphManifest? ReadOrNull(OrchestratorLayout other)
+        {
+            try
+            {
+                return _service.ManifestOrNull(other);
+            }
+            catch (Exception met) when (KnownCauses.Unplaced(met))
+            {
+                return null;
+            }
+        }
 
         /// <summary>
         /// Every file of the tree the graph keeps - or of <paramref name="paths"/> alone - with its blob and what git records

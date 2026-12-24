@@ -2239,6 +2239,44 @@ public sealed class FlowPauseTests
     }
 
     /// <summary>
+    /// A part counted as far as it was said - an answer a stop cut - is short of the whole by that answer alone: the run's dollars
+    /// say they are at least what was counted, its budget asks nobody for it, and the run goes on. Red where it is counted as
+    /// nothing, or asked about as a part no price counts.
+    /// </summary>
+    [Fact]
+    public async Task APartCountedAsFarAsItWasSaid_IsSaid_AndAsksNobody()
+    {
+        const string Why = "an answer of 'claude-opus-5-5' was cut before Claude Code said all it used";
+        var definition = Parse("""
+            name: flow
+            budget:
+              usd: 50
+              reservePercent: 10
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var runner = new FakeRunner().On("think", run =>
+        {
+            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0, Uncounted: Why));
+            run.Events.Used(new FlowTurnSpend(AgentUsage.None, 0, Uncounted: "a later reason"));
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+        });
+        FlowSnapshot? last = null;
+        var records = new RecordsWatch((_, snapshot, _, _) => last = snapshot);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, runName: "r7");
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Empty(coordinator.Questions);
+        Assert.Equal((2.0, 1_000L, Why), (last!.Spent.Usd, last.Spent.Tokens, last.Spent.Uncounted));
+        Assert.Equal((2.0, Why), (coordinator.Instances["think"].Measure!.Totals!.Usd, coordinator.Instances["think"].Measure!.Spent.Dollars.Uncounted));
+    }
+
+    /// <summary>
     /// What is left of the run's dollars before its reserve, each grant of more allowing budget.usd once again, may pass the
     /// largest number a cost is counted in though budget.usd is within it: the reason step that share would hold is refused
     /// (12) naming budget.usd, asked of no runner, and the bound it would be held to is refused so too, never cast past a

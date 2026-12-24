@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -392,20 +393,46 @@ public sealed class SideTaskService(
 
         try
         {
-            var listed = new SideTaskStore(_fileSystem).List(root);
-            var tasks = listed
-                .Select(one => (one.Layout, one.Record, Open: owner.Open(one.Layout)))
-                .ToList();
+            var unread = new List<ListedUnread>();
+            var tasks = new List<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)>();
+
+            foreach (var (layout, record) in new SideTaskStore(_fileSystem).List(root, Untold))
+            {
+                try
+                {
+                    tasks.Add((layout, record, owner.Open(layout)));
+                }
+                catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+                {
+                    Untold(layout, met);
+                }
+            }
 
             // What an earlier process of each side-task left running once it had gone is ended once every side-task listed is
-            // read - its owner among it, which refuses the listing where it does not read - as list-orchestrator ends what
-            // the runs it lists left: a refused listing ends nothing.
-            foreach (var (layout, _) in listed)
+            // read - its owner among it - as list-orchestrator ends what the runs it lists left: one that does not read is
+            // named with why beside the others, and nothing of it is ended.
+            foreach (var (layout, _, _) in tasks)
             {
                 await _children.SweepAsync(layout, ListCommand).ConfigureAwait(false);
             }
 
-            return SideTaskReports.List(root, tasks, json);
+            return SideTaskReports.List(root, tasks, json, unread);
+
+            void Untold(SideTaskLayout layout, Exception met)
+                => unread.Add(ListedUnread.Of(layout.Name, layout.Directory, met, OrchestrationReports.Line(ListCommand), MayBeOpen(layout) ? null : $"remove '{layout.Directory}'"));
+
+            // One another process holds, or that cannot be told of, is never offered to be removed.
+            bool MayBeOpen(SideTaskLayout layout)
+            {
+                try
+                {
+                    return owner.Open(layout);
+                }
+                catch (Exception met) when (KnownCauses.Unplaced(met))
+                {
+                    return true;
+                }
+            }
         }
         catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
@@ -894,13 +921,31 @@ public sealed class SideTaskService(
     /// The name of the run whose owner is live over <paramref name="layout"/>'s main tree, or null where none is: what a
     /// side-task's chat names where a file tool of its agent's wrote the configuration the run's steps read
     /// (<see cref="Agents.Runtime.AfterWrites.ConfigurationNotice"/>), asked at each such write. An owner on another
-    /// machine stands until somebody takes it over, as every owner does.
+    /// machine stands until somebody takes it over, as every owner does. One whose owner does not read is passed over: it
+    /// ends neither the look at the others nor the turn that wrote.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
-    private string? LiveRunOf(Repository.HarnessLayout layout)
-        => _store.Orchestrators(layout)
-            .FirstOrDefault(other => new FlowRunOwner(_store, _identity, _clock).Live(other) is not null)
-            ?.Name;
+    internal string? LiveRunOf(Repository.HarnessLayout layout)
+    {
+        var owner = new FlowRunOwner(_store, _identity, _clock);
+
+        foreach (var other in _store.Orchestrators(layout))
+        {
+            try
+            {
+                if (owner.Live(other) is not null)
+                {
+                    return other.Name;
+                }
+            }
+            catch (Exception met) when (KnownCauses.Unplaced(met))
+            {
+                // Whether a run is live there cannot be told: the commands on it by its name say why.
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// What a side-task whose graph could not be opened says of it, once: that it runs without one, and why. Its graph's

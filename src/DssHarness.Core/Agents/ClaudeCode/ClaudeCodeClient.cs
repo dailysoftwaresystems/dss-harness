@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
@@ -466,6 +467,27 @@ public sealed class ClaudeCodeClient(
         // How many of the model's answers the turn under way - or the one last ended - holds, which its end says.
         private int _turnAnswers;
 
+        // What the turn under way used, answer by answer, as each ended: told as it was, so the run's budget is charged while
+        // its agent works and a launch cut before its turn's result loses none of it.
+        private AgentUsage _turnUsed = AgentUsage.None;
+
+        // What the answer being written has used so far, as its start said it - what it read, and next to nothing of what it
+        // writes, which its stop alone says - by the one reader of the API's usage; null while none is, or it said nothing.
+        private ClaudeApiUsage? _answerUsed;
+
+        // What the launch's ended turns used of the model serving it, and of each other its program asked beside the agent with what
+        // that cost: what Claude Code's account of the launch, which only grows, is read past at a turn's end. That account, and its cost,
+        // begin at nothing with each launch only because none is started with --resume (ClaudeLaunch): one that was would hold what
+        // the launches before it used, to be read past as well. And whether
+        // the launch's cache writes are kept for the hour, as its answers say, for that account says no lifetime.
+        private AgentUsage _launchUsed = AgentUsage.None;
+        private readonly Dictionary<string, (AgentUsage Usage, decimal CostUsd)> _besideUsed = new(StringComparer.Ordinal);
+        private bool _writesForAnHour;
+
+        // Whether a request of the turn under way may be at work: from the turn's beginning, and from the last result of a call the
+        // answer before it made, till an answer's stop says all that it used.
+        private bool _requestAtWork;
+
         // The ids of the messages written that no turn has taken yet, in the order they were written.
         private readonly List<string> _pending = [];
         private int _taken;
@@ -737,6 +759,8 @@ public sealed class ClaudeCodeClient(
                         await Emit(new Notice(Masked(LeftByTheEnd(left))) { SaysLeft = true }).ConfigureAwait(false);
                     }
 
+                    await TurnCutAsync().ConfigureAwait(false);
+
                     // However the launch ended - its outcome, a fault of the loop's, the hard stop - what its end left is
                     // said once it has gone: what its end could not reach or end, and a session file it kept all the same.
                     await EndedAsync(process).ConfigureAwait(false);
@@ -994,6 +1018,7 @@ public sealed class ClaudeCodeClient(
                 }
 
                 _taken++;
+                _requestAtWork = true;
 
                 if (!_inTurn)
                 {
@@ -1001,6 +1026,8 @@ public sealed class ClaudeCodeClient(
                     _declined = null;
                     _limit = null;
                     _turnAnswers = 0;
+                    _turnUsed = AgentUsage.None;
+                    _answerUsed = null;
                     totals.Exchanges++;
                     await Emit(new TurnStarted(totals.Exchanges)).ConfigureAwait(false);
 
@@ -1063,11 +1090,17 @@ public sealed class ClaudeCodeClient(
                 }
             }
 
+            // With the last of the calls answered, Claude Code asks the model again.
+            _requestAtWork |= user.Results.Count > 0 && _calls.Count == 0;
+
             return null;
         }
 
         private async Task OnPieceAsync(ClaudeLine.Piece piece)
         {
+            // What an answer used is the run's whatever is told of the answer, one cut at a bound included.
+            await UsedAsync(piece).ConfigureAwait(false);
+
             // An answer begins with its message_start piece, which every launch's partial messages write before anything of
             // it: the bound is asked there, and no piece of an answer begun past it - a delta, a call - is told or counted.
             if (piece.Kind == "start")
@@ -1617,6 +1650,112 @@ public sealed class ClaudeCodeClient(
             return await AskWhenCutAsync().ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Tells what each answer of the model's used, as its own pieces say it: its start what it read, its stop all of it.
+        /// Told as the answer stops, one request's usage a report, as every client tells it - its price is chosen by one
+        /// request's prompt. An answer another begins after, its stop never read, is told as far as it said.
+        /// </summary>
+        private async Task UsedAsync(ClaudeLine.Piece piece)
+        {
+            switch (piece.Kind)
+            {
+                case "start":
+                    await AnswerCutAsync().ConfigureAwait(false);
+                    (_answerUsed, _requestAtWork) = (Said(piece, null), true);
+                    break;
+
+                case "stop":
+                    if (Said(piece, _answerUsed)?.Used() is { } used)
+                    {
+                        _turnUsed = _turnUsed.Plus(used);
+                        await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), piece.Usage is null ? Unsaid : null)).ConfigureAwait(false);
+                    }
+
+                    (_answerUsed, _requestAtWork) = (null, false);
+                    break;
+            }
+
+            static ClaudeApiUsage? Said(ClaudeLine.Piece piece, ClaudeApiUsage? before)
+            {
+                if (piece.Usage is not { } usage)
+                {
+                    return before;
+                }
+
+                var said = before ?? new ClaudeApiUsage(cacheTtl: null);
+                said.Take(JsonSerializer.SerializeToElement(usage, ClaudeLine.Written));
+                return said;
+            }
+        }
+
+        /// <summary>Tells what the answer being written used as far as it said, that more was used than that, where one is.</summary>
+        private async Task AnswerCutAsync()
+        {
+            if (_answerUsed?.Used() is not { } used)
+            {
+                return;
+            }
+
+            _answerUsed = null;
+            _turnUsed = _turnUsed.Plus(used);
+            await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), Unsaid)).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Settles what the turn under way used, where the launch ended before that turn's result - a stop, its time, a fault, its
+        /// process gone: what its answers told is the run's, and a request at work then used more than anyone said.
+        /// </summary>
+        private async Task TurnCutAsync()
+        {
+            if (!_inTurn)
+            {
+                return;
+            }
+
+            var unsaid = _requestAtWork && _answerUsed is null;
+            await AnswerCutAsync().ConfigureAwait(false);
+
+            if (_turnUsed != AgentUsage.None)
+            {
+                totals.Used.Add(_held ?? model, _turnUsed, 1, key?.Name);
+                _turnUsed = AgentUsage.None;
+            }
+
+            if (unsaid)
+            {
+                await Emit(new UsageReported(AgentUsage.None, totals.Used.Total, Unsaid)).ConfigureAwait(false);
+            }
+
+            _requestAtWork = false;
+        }
+
+        /// <summary>What each model but <paramref name="served"/> used since the turn's end before, as Claude Code accounts for it, with what that cost; none that used nothing.</summary>
+        private List<(string Model, AgentUsage Usage, decimal CostUsd)> BesideOf(IReadOnlyDictionary<string, ClaudeLine.ModelUsed> models, string served)
+        {
+            List<(string Model, AgentUsage Usage, decimal CostUsd)> beside = [];
+
+            foreach (var (named, said) in models)
+            {
+                if (AgentModelIds.Same(served, named))
+                {
+                    continue;
+                }
+
+                var (usage, spent) = _besideUsed.GetValueOrDefault(named, (AgentUsage.None, 0m));
+
+                if (said.Usage.Past(usage, _writesForAnHour) is var rest && rest != AgentUsage.None)
+                {
+                    beside.Add((named, rest, said.CostUsd - spent));
+                    _besideUsed[named] = (usage.Plus(rest), said.CostUsd);
+                }
+            }
+
+            return beside;
+        }
+
+        /// <summary>Why more was used than an answer said.</summary>
+        private string Unsaid => $"an answer of '{_held ?? model}' was cut before Claude Code said all it used";
+
         /// <summary>A turn's result, and where the launch ends at it, the launch's ending its own.</summary>
         private async Task<LaunchOutcome?> OnResultAsync(ClaudeLine.Result result)
         {
@@ -1641,23 +1780,66 @@ public sealed class ClaudeCodeClient(
             await ActedAsync().ConfigureAwait(false);
             var served = _held ?? model;
 
+            var told = _turnUsed;
+            var begun = _answerUsed?.Used();
+            var atWork = _requestAtWork;
+            (_turnUsed, _answerUsed, _requestAtWork) = (AgentUsage.None, null, false);
+            _writesForAnHour |= Math.Max(result.Usage.CacheWrite1hTokens, Math.Max(told.CacheWrite1hTokens, begun?.CacheWrite1hTokens ?? 0)) > 0;
+
+            // What no answer of it told. Claude Code's own account of each model holds every request it made - one the turn's cut
+            // ended, whose use the turn's count leaves out, and those it asked beside its agent - so what it says past what was
+            // told is the rest. Where it gives none, the turn's count stands beside the answers', which it sums: of each kind the
+            // one that says more, for a turn cut on its budget says nothing.
+            var whole = result.Models?.Where(model => AgentModelIds.Same(served, model.Key)).Select(model => model.Value.Usage).ToList() is { Count: > 0 } said
+                ? said.Aggregate((one, other) => one.Plus(other))
+                : null;
+            var rest = whole is not null
+                ? whole.Past(_launchUsed.Plus(told), _writesForAnHour)
+                : result.Usage.Most(told.Plus(begun ?? AgentUsage.None)).Less(told);
+            var used = told.Plus(rest);
+            _launchUsed = _launchUsed.Plus(used);
+
+            // An answer the turn's cut ended before all it used was said by any of them: no more of it is known than its beginning told.
+            var unsaid = result.TerminalReason == ClaudeLine.CutInAnAnswer && atWork && (whole is null || rest.OutputTokens <= (begun?.OutputTokens ?? 0));
+
+            if (unsaid && begun is not null)
+            {
+                var least = rest.Most(begun);
+                used = told.Plus(least);
+                _launchUsed = _launchUsed.Plus(least.Less(rest));
+                rest = least;
+            }
+
+            // What Claude Code asked of another model beside its agent - a page it had read for it, a name for the session.
+            var beside = whole is null ? [] : BesideOf(result.Models!, served);
             AgentCost? part = null;
 
             if (result.CostUsd is { } cost)
             {
                 // The launch's running total, never another launch's: what the run cost is each launch's last, and what
                 // this result added to it is the part's of the key the launch signed in with.
-                part = new AgentCost(Reported: cost - _cost);
+                part = new AgentCost(Reported: cost - _cost - beside.Sum(one => one.CostUsd));
                 totals.Cost = (totals.Cost ?? 0) - _cost + cost;
                 _cost = cost;
             }
 
             // The first model to serve the run serves it from its first turn: a launch's turns are all of one model, on
             // the one key it signed in with.
-            totals.Used.Add(served, result.Usage, 1, key?.Name, part);
+            totals.Used.Add(served, used, 1, key?.Name, part);
 
-            await Emit(new TurnFinished(totals.Exchanges, served, result.Usage, result.StopReason, _turnAnswers)).ConfigureAwait(false);
-            await Emit(new UsageReported(result.Usage, totals.Used.Total)).ConfigureAwait(false);
+            await Emit(new TurnFinished(totals.Exchanges, served, used, result.StopReason, _turnAnswers)).ConfigureAwait(false);
+
+            // Nothing where the answers told it all.
+            if (rest != AgentUsage.None || told == AgentUsage.None || unsaid)
+            {
+                await Emit(new UsageReported(rest, totals.Used.Total, unsaid ? Unsaid : null)).ConfigureAwait(false);
+            }
+
+            foreach (var (named, usage, spent) in beside)
+            {
+                totals.Used.Add(named, usage, 1, key?.Name, new AgentCost(Reported: spent), beside: true);
+                await Emit(new UsageReported(usage, totals.Used.Total, Model: named)).ConfigureAwait(false);
+            }
 
             switch (_handing)
             {

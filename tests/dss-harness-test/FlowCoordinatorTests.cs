@@ -6236,6 +6236,86 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(["checkpoint"], onRunner.Started);
     }
 
+    /// <summary>
+    /// A template reads where the run's commits stand from the run's own records: the branch it started on, the newest
+    /// commit there, and what of it a push took and where - told that none was made, or none pushed, while that is so. Red
+    /// where the value is made of anything else (FlowCoordinator.CommitsSaid).
+    /// </summary>
+    [Fact]
+    public async Task WhereTheRunsCommitsStand_IsSaidFromItsRecords()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: before
+                type: pause
+                question: '{run.commits}'
+                options: [go]
+              - name: first
+                type: commit
+                message: first
+                dependsOn: [before]
+              - name: unpushed
+                type: pause
+                question: '{run.commits}'
+                options: [go]
+                dependsOn: [first]
+              - name: publish
+                type: push
+                dependsOn: [unpushed]
+              - name: pushed
+                type: pause
+                question: '{run.commits}'
+                options: [go]
+                dependsOn: [publish]
+              - name: second
+                type: commit
+                message: second
+                dependsOn: [pushed]
+              - name: behind
+                type: pause
+                question: '{run.commits}'
+                options: [go]
+                dependsOn: [second]
+              - name: after-the-steps-own
+                type: pause
+                question: '{run.commits}'
+                options: [go]
+                dependsOn: [behind]
+            """);
+        string? newest = null;
+        static FlowStepResult Made(string output) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: (JsonObject)JsonNode.Parse(output)!);
+        var runner = new FakeRunner()
+            .On("first", Made("""{"committed": true, "sha": "c1", "paths": [], "ignored": []}"""))
+            .On("second", Made("""{"committed": true, "sha": "c2", "paths": [], "ignored": []}"""))
+            .On("publish", Made("""{"pushed": true, "remote": "origin", "branch": "work", "sha": "c1"}"""));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), place: new FlowRunPlace(AppContext.BaseDirectory, "r1", "c0", definition, "work"), newestCommit: () => newest);
+        newest = null;
+        var said = new List<string>();
+
+        while ((await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status == FlowRunStatus.Paused)
+        {
+            var asked = Assert.Single(coordinator.OpenQuestions);
+            said.Add(asked.Problem);
+
+            // The run's ledger of commits, by whichever step made each: c3 is one no commit step made.
+            newest = asked.AskedBy(coordinator) switch { "before" => "c1", "pushed" => "c2", _ => newest };
+            newest = said.Count == 4 ? "c3" : newest;
+            Assert.True(coordinator.TryAnswer(asked.Id, "go", null, out var problem), problem);
+        }
+
+        const string On = "the run started at commit c0, and commits its work in the main checkout on branch 'work', which it started on. ";
+        Assert.Equal(
+            [
+                On + "It has made no commit yet.",
+                On + "Its newest commit there is c1. No step of the run has pushed any of it yet.",
+                On + "Its newest commit there is c1. Pushed to branch 'work' of remote 'origin': that commit.",
+                On + "Its newest commit there is c2. Pushed to branch 'work' of remote 'origin': up to commit c1, and nothing the run committed after it.",
+                On + "Its newest commit there is c3. Pushed to branch 'work' of remote 'origin': up to commit c1, and nothing the run committed after it.",
+            ],
+            said);
+    }
+
     /// <summary>The always steps run after the rest is quiescent in any state - after a failure - and an always group's members each run.</summary>
     [Fact]
     public async Task AlwaysStepsRunAfterAFailure_AndAnAlwaysGroupsMembersEachRun()

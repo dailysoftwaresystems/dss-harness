@@ -6,8 +6,8 @@ namespace DssHarness.Core.Agents.ClaudeApi;
 /// <summary>
 /// What one request to the Claude API used, as its answer says it: each <c>usage</c> it carries - the one of its
 /// <c>message_start</c>, each of its <c>message_delta</c>s - taken in turn, each count it holds standing for the request
-/// whole, so the last said of each holds. The one reader of the API's usage, for a conversation's request and the
-/// harness's own native search alike.
+/// whole, so the last said of each holds. The one reader of the API's usage, for a conversation's request, an
+/// answer Claude Code tells the pieces of and the harness's own native search alike.
 /// </summary>
 /// <param name="cacheTtl">The lifetime the request asked its cache writes kept for, which says where a write the answer gives whole alone belongs.</param>
 internal sealed class ClaudeApiUsage(string? cacheTtl)

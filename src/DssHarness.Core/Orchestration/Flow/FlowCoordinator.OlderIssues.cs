@@ -157,16 +157,20 @@ public sealed partial class FlowCoordinator
             TextsOf(size?["measureFirst"]) is { Count: > 0 } measured ? $"to measure first: {string.Join(", ", measured)}" : null,
         }.OfType<string>().ToList();
 
+        // The step waits by its own report, whatever the triage found of the issue (Blocks): said as the run holds it.
+        var waits = triage is { Issue.Blocks: true, RaisedBy: { WaitsForIssues: not null } reporter } ? reporter.Spelling : null;
+
         var problem = string.Join('\n', new[]
         {
             "An older problem was found beside this work. What should become of it?",
             $"What is wrong: {ReportText.Sentence(TextOf(triage.Output?["title"])!)} {ReportText.Sentence(TextOf(triage.Output?["description"])!)}",
-            $"Where: {string.Join(", ", TextsOf(triage.Output?["where"]))}. It was there before this run{FlowQuestion.StopsNothing}",
+            $"Where: {string.Join(", ", TextsOf(triage.Output?["where"]))}.",
             $"Best long-term solution: {ReportText.Sentence(TextOf(triage.Output?["solution"])!)} Estimate: {FlowDays.Said(DaysOf(triage.Output?["days"])!.Value)}.",
             $"Size: {ReportText.Counted(files.Count, "file")} ({string.Join(", ", files)}){(first.Count == 0 ? string.Empty : $"; {string.Join("; ", first)}")}.",
             workaround is null
                 ? null
                 : $"A quick win, which is a workaround and not a solution: {ReportText.Sentence(TextOf(workaround["does"])!)} Estimate: {FlowDays.Said(DaysOf(workaround["days"])!.Value)}. It leaves unsolved: {ReportText.Sentence(TextOf(workaround["leaves"])!)}",
+            FlowQuestion.WhatWaits(waits, more: 0),
         }.OfType<string>());
 
         var options = FlowQuestions.OptionsOf(FlowQuestions.OlderIssue, triage.Step)
@@ -183,7 +187,7 @@ public sealed partial class FlowCoordinator
             FlowQuestions.OlderIssue,
             problem,
             options,
-            means: "The rest of the run goes on meanwhile; only its end waits for your answer, and for the plan where you ask for one.",
+            means: FlowQuestion.WhatItMeans(waits, more: 0),
             held: [.. options.Select(option => option == FlowQuestions.Workaround
                 ? new FlowQuestionOption(option, FlowAnswerDoes.Of(FlowQuestions.OlderIssue, option), Days: DaysOf(workaround!["days"]), Leaves: TextOf(workaround["leaves"]))
                 : FlowQuestions.HeldOptionsOf(FlowQuestions.OlderIssue, triage.Step, [option])[0] is var kept && option == "fix" ? kept with { Days = DaysOf(triage.Output?["days"]) } : kept)]);

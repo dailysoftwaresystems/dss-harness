@@ -701,6 +701,32 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// A total a part of which is not known says so wherever it stands - the run's budget, the totals and the step's own cell - and
+    /// the document holds why beside each. Red where the totals or the step's row show what was counted as the whole.
+    /// </summary>
+    /// <param name="usd">What was counted of the step.</param>
+    /// <param name="cell">What the step's cost is said as.</param>
+    [Theory]
+    [InlineData(0.9473, "at least 0.9473 USD")]
+    [InlineData(0.0, "not known")]
+    public void ATotalAPartOfWhichIsNotKnown_SaysSo_WhereverItStands(double usd, string cell)
+    {
+        const string Why = "an answer of 'model-x' was cut";
+        var source = Source();
+        var attempt = Attempt(1, "Stopped", usd: usd, model: "model-x", tokens: new AgentUsage(10, 0, 0, 0, 0, 0)) with { Uncounted = Why };
+        var step = source.Flow.Steps[0] with { Measure = new FlowStepMeasure().Charged(1, new FlowTurnSpend(attempt.Tokens!, usd, Why, "model-x")) };
+        var report = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [step], Spent = new FlowBudgetRecord(usd, 10, 1, Why) } });
+        var lines = FlowRunReport.Text(report).Split('\n').Select(line => line.Trim()).ToList();
+        var said = $"at least {usd.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture)} USD (the rest is not known: {Why})";
+
+        Assert.Equal((Why, Why), (report["totals"]!["uncounted"]!.GetValue<string>(), report["steps"]![0]!["uncounted"]!.GetValue<string>()));
+        Assert.Contains($"usd: {said}", lines);
+        Assert.Contains($"budget: {said}, 10 tokens, 1.0 minutes of reasoning", lines);
+        Assert.DoesNotContain(lines, line => line.StartsWith("uncounted:", StringComparison.Ordinal));
+        Assert.Contains($" {cell} ", Assert.Single(lines, line => line.StartsWith("a ", StringComparison.Ordinal) && line.Contains(" orient ", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The graph's figures are said in words, each count with what it counts and nothing that is nought, so a graph no step
     /// asked anything of is said as that. Red where the totals say the members' own names (FlowRunReport.GraphSaid).
     /// </summary>

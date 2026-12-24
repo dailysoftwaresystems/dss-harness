@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.ClaudeCode;
 
 namespace DssHarness.Tests;
@@ -939,6 +942,68 @@ public sealed class ClaudeCodeProtocolTests
 
     /// <summary>One curated recording's file.</summary>
     private static string Fixtures(string channel, string file) => ClaudeCodeProbe.Fixtures(channel, file);
+
+    /// <summary>
+    /// The pieces of an answer say what it used - its start what it read, its stop all of it - where nothing else does: a turn cut
+    /// on its budget ends saying it used nothing, and the lines of its answer say next to nothing written.
+    /// </summary>
+    /// <param name="channel">The channel recorded.</param>
+    /// <param name="version">The version it ran.</param>
+    [Theory]
+    [MemberData(nameof(Channels))]
+    public void AnAnswersPieces_SayWhatItUsed_WhereItsTurnsResultSaysNothing(string channel, string version)
+    {
+        Assert.NotEmpty(version);
+        var lines = File.ReadLines(Fixtures(channel, "budget.jsonl")).Where(line => line.Length > 0).Select(ClaudeLine.Read).ToList();
+        var used = new ClaudeApiUsage(cacheTtl: null);
+        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "start").Usage, ClaudeLine.Written));
+        var begun = used.Used();
+        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "stop").Usage, ClaudeLine.Written));
+        var whole = used.Used();
+        var line = lines.OfType<ClaudeLine.Assistant>().First(answer => answer.Usage is not null).Usage!;
+
+        Assert.NotEmpty(lines.OfType<ClaudeLine.Result>());
+        Assert.All(lines.OfType<ClaudeLine.Result>(), result => Assert.Equal(DssHarness.Core.Agents.AgentUsage.None, result.Usage));
+        Assert.Equal(begun with { OutputTokens = whole.OutputTokens }, whole);
+        Assert.Equal(line with { OutputTokens = whole.OutputTokens }, whole);
+        Assert.True(whole.OutputTokens > line.OutputTokens && whole.CacheReadTokens > 0 && whole.CacheWrite1hTokens > 0 && whole.CacheWriteTokens == 0);
+    }
+
+    /// <summary>
+    /// What a turn's end says each model used of the launch so far costs, at the prices the harness ships, what that end says the
+    /// launch cost: it holds every request that is charged - the one a turn's cut ended, whose use the turn's own count leaves out,
+    /// and those Claude Code asked beside its agent.
+    /// </summary>
+    /// <param name="channel">The channel recorded.</param>
+    /// <param name="version">The version it ran.</param>
+    [Theory]
+    [MemberData(nameof(Channels))]
+    public void TheAccountOfEachModel_CostsWhatTheLaunchDid(string channel, string version)
+    {
+        Assert.NotEmpty(version);
+        var providers = AgentProviderTemplates.Read().Providers;
+        var (accounts, cut, beside) = (0, 0, 0);
+
+        foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(Fixtures(channel, "budget.jsonl"))!, "*.jsonl"))
+        {
+            foreach (var result in File.ReadLines(file).Where(line => line.Length > 0).Select(ClaudeLine.Read).OfType<ClaudeLine.Result>().Where(result => result.Models is not null))
+            {
+                accounts++;
+                cut += result.TerminalReason == ClaudeLine.CutInAnAnswer ? 1 : 0;
+                beside += result.Models!.Count > 1 ? 1 : 0;
+                Assert.Equal((double)result.CostUsd!.Value, (double)result.Models!.Values.Sum(model => model.CostUsd), 0.0000001);
+
+                foreach (var (named, said) in result.Models)
+                {
+                    var (provider, model) = providers.SelectMany(provider => provider.Models!, (provider, model) => (provider, model)).Single(listed => listed.model.Code == named);
+                    var hour = said.Usage with { CacheWriteTokens = 0, CacheWrite1hTokens = said.Usage.CacheWriteTokens };
+                    Assert.Equal((double)said.CostUsd, AgentPrices.CostOf(provider, model, hour)!.Value, 0.0000001);
+                }
+            }
+        }
+
+        Assert.True(accounts > 20 && cut > 0 && beside > 0, $"{accounts} accounts, {cut} of a cut answer, {beside} of more than one model");
+    }
 
     /// <summary>One curated recording's lines.</summary>
     private static List<ClaudeCodeProbe.Line> Lines(string channel, string file) => ClaudeCodeProbe.Read(Fixtures(channel, file));

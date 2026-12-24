@@ -3346,7 +3346,8 @@ public sealed class FlowService(
                 workflowFileIfThere: named => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadTextIfThere(context.Layout, definition.Name, named, "a workflow file"),
                 runFacts: (instance, fact) => RunFactOf(context, layout, instance, fact),
                 agentLive: agent => _store.ReadAgent(layout, agent) is { State: Orchestration.AgentStates.Live },
-                startTreeDirectories: startTree.Meeting)
+                startTreeDirectories: startTree.Meeting,
+                newestCommit: () => FoldLedger.NewestCommit(_store.ReadFolds(layout)))
             {
                 Looks = looks,
                 PersonsWordsMasked = WordsMasked(warn),
@@ -6226,7 +6227,7 @@ public static class QuestionsText
     /// <summary>
     /// One answer a question was given, as every document says it: the answer as the person saw it and who gave it, with its
     /// text; where their own idea became it, their words, the answer and why; and where a workaround was chosen, what it leaves
-    /// unsolved.
+    /// unsolved by itself: whether the run built the solution since is said where what is left for a person is.
     /// </summary>
     /// <param name="answer">The answer.</param>
     public static string AnswerOf(FlowAnswerRecord answer)
@@ -6238,7 +6239,7 @@ public static class QuestionsText
             ? $"answered by {Who(answer.By)} in their own words, \"{idea}\", which became '{answer.Answer}'{(text is null ? string.Empty : $" with {text}")}{(answer.Because is { } why ? $": {why}" : string.Empty)}"
             : $"answered '{answer.Shown}' by {Who(answer.By)}{(text is null ? string.Empty : $": {text}")}";
 
-        return answer.Leaves is { } leaves ? $"{said}; a workaround, not a solution, which leaves unsolved: {leaves}" : said;
+        return answer.Leaves is { } leaves ? $"{said}; a workaround, not a solution, which by itself leaves unsolved: {leaves}" : said;
     }
 
     /// <summary>Who gave an answer, in words: a person and how, the configuration and where, the input it came from.</summary>

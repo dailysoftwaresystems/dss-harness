@@ -335,7 +335,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>
     /// The orchestrators the repository has: every directory under its orchestrators directory holding a record, each looked
-    /// at by the one look at a record (<see cref="RecordKind"/>).
+    /// at by the one look at a record (<see cref="RecordKind"/>). One whose look fails is among them, for it may be one: the
+    /// read of it meets what the look met, and says it as that run's own, so it never ends the look at the others - save a place
+    /// the look could not see past, raised as it came.
     /// </summary>
     /// <param name="layout">The repository.</param>
     public IReadOnlyList<OrchestratorLayout> Orchestrators(HarnessLayout layout)
@@ -345,9 +347,21 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         return _fileSystem.IsDirectoryOrUnlooked(layout.OrchestratorsDirectory)
             ? [.. _fileSystem.EnumerateDirectories(layout.OrchestratorsDirectory)
                 .Select(directory => OrchestratorLayout.Of(layout, Path.GetFileName(Path.TrimEndingDirectorySeparator(directory))))
-                .Where(orchestrator => RecordKind(orchestrator) == PathKind.File)
+                .Where(MayBeOne)
                 .OrderBy(orchestrator => orchestrator.Name, StringComparer.Ordinal)]
             : [];
+
+        bool MayBeOne(OrchestratorLayout orchestrator)
+        {
+            try
+            {
+                return RecordKind(orchestrator) == PathKind.File;
+            }
+            catch (Exception met) when (KnownCauses.Unplaced(met))
+            {
+                return true;
+            }
+        }
     }
 
     /// <summary>

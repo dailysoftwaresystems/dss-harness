@@ -145,6 +145,9 @@ public sealed record PhaseResult(
     /// </summary>
     public string? Uncontained { get; init; }
 
+    /// <summary>The id of each process the phase's stop could not end (<see cref="Processes.ProcessResult.Unended"/>).</summary>
+    public IReadOnlyList<int> Unended { get; init; } = [];
+
     /// <summary>
     /// The directory the child ran in, which a relative path it printed is read from; <see langword="null"/> where it ran
     /// in the directory this process did.

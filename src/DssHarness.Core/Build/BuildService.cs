@@ -1,4 +1,5 @@
 using System.Text;
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -307,6 +308,7 @@ public sealed class BuildService(
     IFileSystem fileSystem,
     Platform.IWindowsPlaces windows,
     IHostPlatform platform,
+    IProcessIdentity identity,
     IHarnessOutput output,
     TimeProvider? wallClock = null,
     Func<TimeSpan, CancellationToken, Task>? floorWait = null) : IBuildService
@@ -331,6 +333,9 @@ public sealed class BuildService(
 
     /// <summary>Says the system a build runs on, which its manifest's commands are read for (<see cref="NinjaManifest.Read"/>).</summary>
     private readonly IHostPlatform _platform = platform;
+
+    /// <summary>Tells whether a process an earlier build's stop could not end still runs.</summary>
+    private readonly IProcessIdentity _identity = identity;
     private readonly IHarnessOutput _output = output;
 
     /// <summary>Waits between readings of the room a heavy leg's build leaves: the real time, unless a test needs its own.</summary>
@@ -346,11 +351,108 @@ public sealed class BuildService(
         ArgumentNullException.ThrowIfNull(request);
 
         var fromClean = new FromClean();
+        var left = new LeftRunning(_fileSystem, _identity, request.TreeRoot, request.BuildDirectory);
 
-        // From clean, there is nothing that an earlier build made to start again for.
-        return await BuildAsync(config, request, fromClean, cancellationToken).ConfigureAwait(false)
-            ?? await BuildAsync(config, request, fromClean, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"A build from clean was to start from clean again, because {fromClean.Why}.");
+        // Whatever builds it, and before anything here is touched: removed under such a process, the directory would hold what
+        // that one writes next, and nothing would say so.
+        if (left.Standing() is { } standing)
+        {
+            return new BuildResult(ReachedVerdict.Of(LegVerdict.Contended, standing), request.BuildDirectory, [], null, null);
+        }
+
+        try
+        {
+            // From clean, there is nothing that an earlier build made to start again for.
+            return await BuildAsync(config, request, fromClean, cancellationToken).ConfigureAwait(false)
+                ?? await BuildAsync(config, request, fromClean, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"A build from clean was to start from clean again, because {fromClean.Why}.");
+        }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(ex))
+        {
+            // Stopped by its caller: a person, a time limit, a run that ends. One that ends any other way, as in a defect, stays
+            // one that began and did not end.
+            ExceptionDispatchInfo.Throw(EachPart.Met(
+                ex,
+                () => EndUnfinished(request, fromClean.Witness, cut: true),
+                () => KeepLeft(request, (KnownCauses.FirstEnd(ex) as ProcessStoppedException)?.Unended ?? []))!);
+            throw;
+        }
+        catch (ProgramStartException ex) when (ex.InnerException is null || !KnownCauses.FileFailure(ex.InnerException))
+        {
+            // Never started, so it made nothing. Where a file failed instead - the record of its session, what said how it
+            // started - it can have been, and ended: that one stays one that began and did not end.
+            ExceptionDispatchInfo.Throw(EachPart.Met(ex, () => EndUnfinished(request, fromClean.Witness, cut: false))!);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Has a build that ended without finishing say so (<see cref="MSBuildWitness.Ended"/>), before anything reads what it
+    /// made; where that cannot be kept, it stays one that began and did not end, whose making cannot be told until the
+    /// directory starts from clean. Nothing of one that finished, or never began.
+    /// </summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="witness">What MSBuild said of it; <see langword="null"/> of another build system.</param>
+    /// <param name="cut">Whether it was stopped, or ran out of room, rather than ended itself.</param>
+    private void EndUnfinished(BuildRequest request, MSBuildWitness? witness, bool cut)
+    {
+        try
+        {
+            witness?.Ended(cut);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: which project each thing its build made was made of could not be kept, so what it made cannot be told until the directory starts from clean: {ex.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>
+    /// Whether a project of the build had said what it makes (<see cref="MSBuildWitness.Making"/>); where that cannot be
+    /// looked for, said so, and what dotnet said tells alone whether MSBuild had begun: the build's result is never lost for it.
+    /// </summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="witness">What MSBuild said of it.</param>
+    private bool HadBegun(BuildRequest request, MSBuildWitness witness)
+    {
+        try
+        {
+            return witness.Making();
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: whether a project of its build had begun could not be looked for, so what it printed alone says whether it was stopped or failed: {ex.Message.TrimEnd('.')}");
+            return false;
+        }
+    }
+
+    /// <summary>Has the next build here know that this one, from clean, was stopped by its bound (<see cref="MSBuildWitness.SayCleanStopped"/>).</summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="witness">What MSBuild said of it.</param>
+    private void SayCleanStopped(BuildRequest request, MSBuildWitness witness)
+    {
+        try
+        {
+            witness.SayCleanStopped();
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: that its bound stopped it from clean could not be kept, so the next build here cannot say that it was so twice: {ex.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>Has the next build here know of what the stop of this one could not end (<see cref="LeftRunning"/>).</summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="processes">The id of each.</param>
+    private void KeepLeft(BuildRequest request, IReadOnlyList<int> processes)
+    {
+        try
+        {
+            new LeftRunning(_fileSystem, _identity, request.TreeRoot, request.BuildDirectory).Keep(processes);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: which processes the stop of its build could not end could not be kept, so the next build here will not wait for them: {ex.Message.TrimEnd('.')}");
+        }
     }
 
     /// <summary>Why a build starts from clean, whatever else would say that it goes on from the last one.</summary>
@@ -358,6 +460,9 @@ public sealed class BuildService(
     {
         /// <summary>Why, as one that went on found as it ran; <see langword="null"/> until one does.</summary>
         public string? Why { get; set; }
+
+        /// <summary>What MSBuild says of the build, once it is to begin; <see langword="null"/> before, and of another build system.</summary>
+        public MSBuildWitness? Witness { get; set; }
     }
 
     /// <summary>
@@ -480,6 +585,9 @@ public sealed class BuildService(
             UnfollowedFiles.Delete(_fileSystem, request.TreeRoot, Path.Combine(buildDirectory, BuildRecord.FileName));
             last = null;
         }
+
+        // A build from clean that its bound stopped, and this one from clean after it: asked before that is forgotten.
+        var stoppedClean = last is null && WitnessOf(request, adapter)?.WasCleanStopped() == true;
 
         // Before anything else that goes: with no record there, what says which project each thing was made of is of things
         // that are going, or that a removal which was stopped took.
@@ -613,9 +721,7 @@ public sealed class BuildService(
         CompilerQuestion? asked = null;
 
         // What MSBuild says it makes, which its tests are then held to.
-        var witness = adapter is DotnetAdapter
-            ? new MSBuildWitness(_fileSystem, request.TreeRoot, buildDirectory, DotnetAdapter.Built(request.TreeRoot, request.Project))
-            : null;
+        var witness = fromClean.Witness = WitnessOf(request, adapter);
 
         // Written only with room for it: a build under its floor as it starts writes nothing - not its record, which would
         // say its directory was built from a tree no phase of it read - and is stopped before its first phase.
@@ -639,7 +745,6 @@ public sealed class BuildService(
                 // the record is the first thing a build puts in its directory: a build stopped before writing it
                 // leaves nothing else behind to be read as a build nobody recorded.
                 asked = adapter is CMakeAdapter ? _toolchainReader.Ask(buildDirectory) : null;
-                witness?.BeginBuild();
             }
             catch (Exception ex) when (floor is not null && Filled(ex))
             {
@@ -647,6 +752,12 @@ public sealed class BuildService(
                 _ = floor.Explains(ex, recording);
             }
         }
+
+        // How the phase MSBuild ran ended, where it did not pass.
+        MSBuildEnd? ended = null;
+
+        // What the stop of a phase for want of room could not end: that phase has no result to say it.
+        IReadOnlyList<int> unended = [];
 
         var toRun = new Queue<PhaseRequest>(adapter.Phases(config, request, buildDirectory, overlay, environment));
 
@@ -681,6 +792,13 @@ public sealed class BuildService(
 
                             // Each phase holds one of its machine's process slots for its run alone, as a shard does.
                             ProcessSlot = request.ProcessSlot is { } slotOf ? token => slotOf(phase.Phase, token) : null,
+
+                            // Only then does the build begin: one that is stopped as it waits for its slot made nothing.
+                            Starting = witness is null ? null : (_, _) =>
+                            {
+                                witness.BeginBuild();
+                                return Task.CompletedTask;
+                            },
                         },
                         building.Token)
                     .ConfigureAwait(false);
@@ -696,6 +814,8 @@ public sealed class BuildService(
                 // kept stopped, with the floor's why, and the place then refuses the run (BuildResult.EndsTheRun). A defect
                 // among it is no stop of the floor's (KnownCauses.StoppedWithoutDefect): raised as it came, for the leg's end to
                 // say it.
+                unended = (KnownCauses.FirstEnd(stopped) as ProcessStoppedException)?.Unended ?? [];
+
                 return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, StoppedLeavingException.Told(KnownCauses.StopWords(why, stopped), stopped)), null).ConfigureAwait(false))
                     with { EndsTheRun = KnownCauses.RefusalAmong(stopped) };
             }
@@ -770,9 +890,21 @@ public sealed class BuildService(
                 // A build ninja did not end itself, or ended only because it was interrupted, was stopped from outside,
                 // which says nothing about the code - and one it was told to go on past failing steps ended itself only
                 // where it said it had, as what the phase ran with says it was told.
-                var stopped = configured is not null && Ninja.Generates(configured.Generator)
-                    ? Ninja.Stopped(result, configured.MakeProgram, CMakeAdapter.KeptGoing(configured.Generator, phase.Arguments))
-                    : null;
+                ReachedVerdict? stopped = null;
+
+                if (configured is not null && Ninja.Generates(configured.Generator))
+                {
+                    // By its words alone: its exit code can be that of the step that failed.
+                    stopped = Ninja.Stopped(result, configured.MakeProgram, CMakeAdapter.KeptGoing(configured.Generator, phase.Arguments));
+                }
+                else if (result.Stopped == PhaseStop.None)
+                {
+                    // So was one of any other tool whose exit says it was killed, or that MSBuild never said it had ended.
+                    ended = witness is null ? null : MSBuildEnd.Of(result, HadBegun(request, witness));
+                    stopped = ended?.Killed ?? ChildEnd.Killed(result.ExitCode)
+                        ? ReachedVerdict.Of(LegVerdict.Stopped, $"{phase.Phase} exited {result.ExitCode}: something stopped it from outside before it finished")
+                        : null;
+                }
 
                 // A build its own tool failed names the units it failed to build, and where its tool stops at its first
                 // failures, how far it got: a unit it never reached is not one that built.
@@ -977,16 +1109,25 @@ public sealed class BuildService(
                 }
             }
 
-            // A build that ended without finishing keeps which project each thing it made was made of, as it said it, with every
-            // earlier build's, before anything reads them; where that cannot be kept, it stays one that began and did not end,
-            // whose making cannot be told until the directory starts from clean.
-            try
+            var bounded = phases.Any(phase => phase.Stopped != PhaseStop.None);
+
+            EndUnfinished(request, witness, cut: bounded || reached.Verdict == LegVerdict.Stopped || ended is { Cut: true });
+            KeepLeft(request, [.. phases.SelectMany(phase => phase.Unended), .. unended]);
+
+            // One that its bound stops from clean starts from clean again: the second in a row is said for what it is, or a
+            // person would run it for ever.
+            if (bounded && witness is not null && last is null)
             {
-                witness?.Ended();
-            }
-            catch (Exception ex) when (KnownCauses.FileFailure(ex))
-            {
-                _output.Warn(CommandName, $"{request.Leg}: which project each thing its build made was made of could not be kept, so what it made cannot be told until the directory starts from clean: {ex.Message.TrimEnd('.')}");
+                if (stoppedClean)
+                {
+                    reached = reached with
+                    {
+                        Detail = $"{reached.Detail}; the build before it, from clean too, was stopped so as well, and the next will be: where it "
+                            + $"is not hung, it needs more than {config.Defaults.StallSeconds}s from clean, so raise defaults.stallSeconds",
+                    };
+                }
+
+                SayCleanStopped(request, witness);
             }
 
             var finishing = floor?.Mark ?? 0;
@@ -1417,7 +1558,7 @@ public sealed class BuildService(
     /// <remarks>
     /// Ninja, Make and MSBuild decide what is stale by ordering timestamps, which a stepped clock
     /// defeats without a word: an object stamped during a forward step looks newer than a source
-    /// edited just after it. Eleven conditions rebuild the variant from clean here, and the ledger
+    /// edited just after it. Twelve conditions rebuild the variant from clean here, and the ledger
     /// names which. Two more are asked before this is, and this is not asked where either holds, since
     /// no record of the tree answers for them: the last build in the directory was of another variant
     /// (<see cref="AnotherVariant"/>), whose objects are that variant's whatever the tree did; and a
@@ -1443,7 +1584,8 @@ public sealed class BuildService(
     /// the directory holds one with its name and a size it had (<see cref="StillThere"/>).
     /// </para>
     /// <para>
-    /// Five are the absence of an answer, and rebuild for that reason alone: there is no record to
+    /// Six are the absence of an answer, and rebuild for that reason alone: a .NET build there was cut, so
+    /// what it made cannot be told (<see cref="MSBuildWitness.WhyUntold"/>); there is no record to
     /// compare - one that holds no fingerprint or says nothing of what its build was given, or none at
     /// all beside files a build left, or what this build is given cannot all be told - there is no
     /// set to compare because the tracked files could not be listed, or the last build recorded no
@@ -1504,6 +1646,12 @@ public sealed class BuildService(
             return (unordered, null);
         }
 
+        // A build killed part way marked nothing as it went: found now, before this one is built on what it left.
+        if (WitnessOf(request, adapter)?.WhyUntold() is { } untold)
+        {
+            return (untold, null);
+        }
+
         if (GivenOtherwise(previous.Given, given) is { } otherwise)
         {
             return (otherwise, null);
@@ -1536,6 +1684,14 @@ public sealed class BuildService(
         // build system can see it.
         return (ChangedSinceRecord(request, previous, current, tree, adapter.KeepsWhatDefinitionsMade, buildDirectory), current);
     }
+
+    /// <summary>What MSBuild says of the build <paramref name="request"/> asks for; <see langword="null"/> where <paramref name="adapter"/> is another build system's.</summary>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="adapter">What builds it.</param>
+    private MSBuildWitness? WitnessOf(BuildRequest request, IBuildAdapter adapter)
+        => adapter is DotnetAdapter
+            ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, DotnetAdapter.Built(request.TreeRoot, request.Project))
+            : null;
 
     /// <summary>What a build has had made again that a build tool can miss.</summary>
     /// <param name="paths">How paths compare where it builds.</param>

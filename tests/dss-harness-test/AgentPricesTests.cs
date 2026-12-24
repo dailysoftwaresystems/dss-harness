@@ -768,6 +768,103 @@ public sealed class AgentRunSpendTests
     }
 
     /// <summary>
+    /// What was used past what was said - a request left, an answer cut - is said with what was counted, never as a price missing,
+    /// the model's or its provider's; and so is a run its stream leaves without its end, whose process went, once and for no
+    /// other. Red where such a report is counted as all that was used, and a total too low is read as the whole.
+    /// </summary>
+    [Fact]
+    public async Task WhatWasUsedPastWhatWasSaid_IsSaidWithWhatWasCounted()
+    {
+        const string Cut = "an answer was cut";
+        const string Gone = "the engine's process ended before all that its agent used was said";
+        var providers = Anthropic();
+        var begun = new AgentUsage(100_000, 0, 0, 0, 0, 0);
+        AgentRunSpend Opened(string? model) => new(providers, serving: model);
+        var part = Opened("claude-opus-5-5");
+        await part.EmitAsync(new UsageReported(begun, begun, Cut));
+
+        Assert.Equal((new FlowDollars(0.5, Cut), false, true), (part.Dollars, part.Unpriced, part.Reported));
+
+        var nothing = Opened(null);
+        await nothing.EmitAsync(new UsageReported(AgentUsage.None, AgentUsage.None, Cut));
+
+        Assert.Equal((new FlowDollars(0, Cut), false), (nothing.Dollars, nothing.Unpriced));
+
+        // Read back: a run that went on as its process ended, one that ended, and one that never began.
+        var session = new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", Effort: "high");
+
+        foreach (var (stream, left) in new (AgentEvent[], string?)[] { ([new RunStarted(1), session], Gone), ([new RunStarted(1), session, new RunFinished(AgentRunStatus.Completed)], null), ([new RunStarted(1)], null) })
+        {
+            var read = Opened(null);
+
+            foreach (var happened in stream)
+            {
+                await read.EmitAsync(happened);
+            }
+
+            read.LeftWithItsProcess();
+            Assert.Equal((new FlowDollars(0, left), left is not null), (read.Dollars, read.Reported));
+            Assert.All(read.Turns, turn => Assert.True(turn.Unreported));
+        }
+    }
+
+    /// <summary>
+    /// What a client's program asked of a model beside its agent is the run's at that model's price, and serves nothing of it; of a
+    /// model nobody lists nothing is counted, the dollars say so, and it is no price a person is asked for. Red where it is priced as
+    /// the model serving the run, or taken for it.
+    /// </summary>
+    [Fact]
+    public async Task WhatAModelBesideTheAgentUsed_IsCountedAtItsOwnPrice()
+    {
+        var used = new AgentUsage(1_000_000, 0, 0, 0, 0, 0);
+        var beside = new AgentUsage(1234, 25, 0, 0, 0, 0);
+        var spend = new AgentRunSpend(Anthropic(), serving: "claude-opus-5-5");
+        await spend.EmitAsync(new UsageReported(used, used));
+        await spend.EmitAsync(new UsageReported(beside, used.Plus(beside), Model: "claude-unlisted-1"));
+
+        Assert.Equal(
+            (new FlowDollars(5, "no provider lists 'claude-unlisted-1', whose prices the cost is counted at"), false, "claude-opus-5-5"),
+            (spend.Dollars, spend.Unpriced, spend.Account().Model));
+
+        var entry = spend.Turns.Aggregate(new FlowStepAttempt(1), (attempt, turn) => attempt.Charged(turn));
+        Assert.Equal(("claude-opus-5-5", "anthropic", 2), (entry.Model, entry.Provider, entry.Reports));
+        Assert.Equal(["claude-opus-5-5", "claude-unlisted-1"], entry.Parts!.Select(part => part.Model));
+    }
+
+    /// <summary>
+    /// An attempt cut off twice as its engine's process ended is charged, at each start after, with the reports of its stream it was
+    /// not charged with before, each once: what the engine says of itself is none of them. Red where that is counted among them, and
+    /// the first answer after it is lost.
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptCutOffTwice_IsChargedWithEachAnswerOnce()
+    {
+        var answer = new AgentUsage(100_000, 0, 0, 0, 0, 0);
+        List<AgentEvent> stream = [new RunStarted(1), new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", Effort: "high"), new UsageReported(answer, answer)];
+        var entry = await TakenUp(new FlowStepAttempt(1));
+
+        Assert.Equal((0.5, 1), (entry.Usd, entry.Reports));
+
+        stream.AddRange([.. stream]);
+        entry = await TakenUp(entry);
+
+        Assert.Equal((1.0, 2, "the engine's process ended before all that its agent used was said"), (entry.Usd, entry.Reports, entry.Uncounted));
+
+        async Task<FlowStepAttempt> TakenUp(FlowStepAttempt charged)
+        {
+            var read = new AgentRunSpend(Anthropic(), serving: null);
+
+            foreach (var happened in stream)
+            {
+                await read.EmitAsync(happened);
+            }
+
+            read.LeftWithItsProcess();
+            return read.Turns.Skip(charged.Reports ?? 0).Aggregate(charged, (attempt, turn) => attempt.Charged(turn));
+        }
+    }
+
+    /// <summary>
     /// Parts fold into one: the counted sums add, and the first reason a part could not be counted is kept - a later
     /// counted part never makes the whole known again, and a part said uncounted with no reason still says one.
     /// </summary>
@@ -781,6 +878,9 @@ public sealed class AgentRunSpendTests
 
         Assert.Equal(new FlowDollars(2.0, "no price for 'a'"), whole);
         Assert.Equal(new FlowDollars(0, "a part came with no cost said or counted of it"), FlowDollars.Of(null, null));
+
+        // One counted as far as it was said: its dollars stand, and why they are not all of it.
+        Assert.Equal("at least 1.50 USD (the rest is not known: an answer was cut)", FlowDollars.Of(1.5, "an answer was cut").Said());
         Assert.Equal("at least 2.00 of 40.00 USD (the rest is not known: no price for 'a')", whole.Said(40));
         Assert.Equal("2.5 of 40 USD", new FlowDollars(2.5).Said(40, "0.####"));
     }

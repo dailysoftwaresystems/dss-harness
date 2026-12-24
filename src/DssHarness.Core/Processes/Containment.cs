@@ -916,7 +916,7 @@ internal static class Containment
 
         refused = error == Windows.InvalidParameter
             ? null
-            : new Win32Exception(error, $"pid {id.ToString(System.Globalization.CultureInfo.InvariantCulture)} could not be ended: {new Win32Exception(error).Message}");
+            : new ProcessUnendedException(id, error);
 
         return null;
     }
@@ -1090,7 +1090,7 @@ internal static class Containment
 
             if (refused != 0)
             {
-                failed?.Add(new Win32Exception(refused, $"pid {id.ToString(System.Globalization.CultureInfo.InvariantCulture)} could not be ended: {new Win32Exception(refused).Message}"));
+                failed?.Add(new ProcessUnendedException(id, refused));
                 return HoldAnswer.Refused;
             }
 

@@ -3561,8 +3561,8 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.NotNull(cut);
         Assert.Null(cut.Unread);
         Assert.Equal(
-            [(1100L, (double?)0.015, "claude-opus-5-5"), (2200L, 0.03, "claude-opus-5-5")],
-            cut.Turns.Select(turn => (turn.Usage.AllTokens, turn.Usd is { } usd ? Math.Round(usd, 9) : (double?)null, turn.Serving)));
+            [(1100L, (double?)0.015, "claude-opus-5-5", null), (2200L, 0.03, "claude-opus-5-5", null), (0L, 0.0, "claude-opus-5-5", "the engine's process ended before all that its agent used was said")],
+            cut.Turns.Select(turn => (turn.Usage.AllTokens, turn.Usd is { } usd ? Math.Round(usd, 9) : (double?)null, turn.Serving, turn.Uncounted)));
         Assert.Equal(("anthropic", "claude-opus-5-5", "high", 2), (cut.Account.Provider, cut.Account.Model, cut.Account.Effort, cut.Account.Turns));
         Assert.Equal(endedAt, cut.EndedAt);
 

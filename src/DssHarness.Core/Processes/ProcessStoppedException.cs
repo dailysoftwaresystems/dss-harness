@@ -35,4 +35,7 @@ public sealed class ProcessStoppedException : OperationCanceledException
     /// where it reached and ended all it was to.
     /// </summary>
     public string? Uncontained { get; }
+
+    /// <summary>The id of each process the stop could not end (<see cref="ProcessResult.Unended"/>).</summary>
+    public IReadOnlyList<int> Unended { get; init; } = [];
 }

@@ -971,6 +971,61 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// What a person reads is said in its own words: no shipped prompt, agent or schema asks for a point by where it stands in
+    /// a text only the agent was given, and each that asks a recommendation's reason of an agent says why it may not cite one -
+    /// the engine too, after whatever prompt a repository gives its advisor. A live run told a person "Bar points 1 and 2
+    /// decide it". Red where one asks which point decides again, or where one of them drops the reason.
+    /// </summary>
+    [Fact]
+    public void NoShippedText_AsksForAPointByItsNumber_AndEachThatAsksAReason_SaysThePersonDoesNotHaveTheBar()
+    {
+        string[] asking = ["point of the bar", "which point", "points above", "bar decides", "which test held"];
+
+        foreach (var file in WorkflowTemplates.Files)
+        {
+            var text = Prose.Words(WorkflowTemplates.TextOf(file)!);
+
+            Assert.DoesNotContain(asking, words => text.Contains(words, StringComparison.OrdinalIgnoreCase));
+        }
+
+        foreach (var (file, said) in ((string, string)[])
+        [
+            ("recommendations.md", "never by its number here, for whoever reads it does not have this file beside them"),
+            ("agents/advisor.md", "They read it without the bar beside them, so say what decides in its own words, never as \"the bar\" or by a number."),
+            ("prompts/recommend.md", "The person does not see the section above, so never write \"the bar\" or a number of it."),
+            ("agents/prioritizer.md", "they do not have the bar, so never name it or a number of it."),
+            ("agents/triage.md", "The person does not have it, so say what decides in its own words, and never name the bar or a number of it."),
+            ("agents/planner.md", "The person does not have it, so say what decides in its own words, and never name the bar or a number of it."),
+            ("schemas/priority.schema.json", "in its own words for a person who does not have the bar, never by its name or a number"),
+            ("schemas/triage.schema.json", "in its own words for a person who does not have the bar, never by its name or a number"),
+        ])
+        {
+            Assert.Contains(said, Prose.Words(WorkflowTemplates.TextOf(file)!), StringComparison.Ordinal);
+        }
+
+        Assert.Contains("never by a number of what you were told, which the person does not see", DssHarness.Core.Agents.AgentEnvelope.Question()["properties"]!["why"]!["description"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a person reads names nothing that only this run knows: the plan's summary is written for whoever approves it by
+    /// that alone, and the handoff names an older issue by its title, for the next run gives its id to another. And the
+    /// request's word on how to work reaches the plan of a fix as a limit, not as background: one was told what the run is
+    /// for, that no web search is needed in it, and read five pages. Red where one of them is dropped.
+    /// </summary>
+    [Fact]
+    public void WhatAPersonReads_NamesNothingOfTheRunsOwn_AndAFixPlanHoldsToHowTheRequestSaysToWork()
+    {
+        Assert.All(
+            ((string, string)[])
+            [
+                ("schemas/plan.schema.json", "The plan in a few sentences, for a person who approves it by them alone and was not there:"),
+                ("prompts/handoff.md", "Those ids are this run's alone, and another run gives them to other issues: write each issue by its title and where it is."),
+                ("prompts/fix-plan.md", "{input.request} What it says of how to work holds for this plan too: where it says that no web search is needed, make none."),
+            ],
+            entry => Assert.Contains(entry.Item2, Prose.Words(WorkflowTemplates.TextOf(entry.Item1)!), StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Every agent of the implementation workflow runs at high effort, whichever model of its tier serves it, and the two of
     /// the fast tier - the reporter, and the step that says what a review reads - at medium: its
     /// advisor, its reporter and each reasoning step, the workflows it uses among them.
@@ -1505,6 +1560,22 @@ public sealed class WorkflowTemplatesTests
             "The planner's, the plan audit's, the item audit's and the builders' prompts read `{text.closure}`, and the file says so: what a repository writes there weighs on what they decide a class covers.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The handoff is told where the run's commits stand by the run's own records, and that a worktree shows nothing of it:
+    /// an agent that read it of its own tree, which is on no branch, told a person that no branch held the work. Red where
+    /// the prompt gives no such fact, or the agent's definition does not say what its worktree is.
+    /// </summary>
+    [Fact]
+    public void TheHandoff_IsToldWhereTheCommitsStand_NeverLeftToReadItOfItsWorktree()
+    {
+        var prompt = Prose.Words(WorkflowTemplates.TextOf("prompts/handoff.md")!);
+        var scribe = Prose.Words(WorkflowTemplates.TextOf("agents/scribe.md")!);
+
+        Assert.Contains("Where the commits stand: {run.commits}", prompt, StringComparison.Ordinal);
+        Assert.Contains("Of branches, commits and what was pushed, write only what the line above on the commits says.", prompt, StringComparison.Ordinal);
+        Assert.Contains("never what git shows in your worktree", scribe, StringComparison.Ordinal);
     }
 
     /// <summary>

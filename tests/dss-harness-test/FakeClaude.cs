@@ -48,7 +48,10 @@ namespace DssHarness.Tests;
 /// Claude Code writes itself. Each answer of the host's to a call is written back, as the CLI writes it. Its
 /// <c>ignoreEof</c> keeps the process running once its
 /// input is closed, as a launch that does not end by itself. A call of a tool of Claude Code's own the host allowed - a
-/// side-task's own web fetch - runs here, its result the call's <c>result</c>.
+/// side-task's own web fetch - runs here, its result the call's <c>result</c>. A turn's <c>saysUsage</c> has the pieces of
+/// each answer say what it used, as Claude Code's do - what it read as it begins, all of it as it stops - and, where the
+/// turn hangs, begins one more answer it never ends, unless it <c>beginsNone</c>; a turn that ends on its budget, or cut in an
+/// answer, says it used nothing, as Claude Code does, and its <c>modelUsage</c> is what its end says each model used of the launch.
 /// <para>
 /// Where <c>--mcp-config</c> names a server of type <c>sdk</c>, it connects it before its first init as the probe saw
 /// Claude Code do - <c>initialize</c>, <c>notifications/initialized</c>, <c>tools/list</c>, each an <c>mcp_message</c> it
@@ -148,6 +151,38 @@ internal static class FakeClaude
 
         string Model(JsonObject entry) => Text(entry["model"]) ?? model;
 
+        // One answer's beginning and its end, as the pieces of a message say what it used: what it read as it begins, with
+        // next to nothing written, and all of it as it stops - its cache writes whole there, their lifetimes said at its beginning alone.
+        void Begins(JsonObject entry)
+        {
+            var message = new JsonObject { ["model"] = Model(entry) };
+
+            if (Flag(entry, "saysUsage"))
+            {
+                message["usage"] = new JsonObject { ["input_tokens"] = 2, ["output_tokens"] = 1, ["cache_read_input_tokens"] = 40, ["cache_creation_input_tokens"] = 3, ["cache_creation"] = new JsonObject { ["ephemeral_5m_input_tokens"] = 0, ["ephemeral_1h_input_tokens"] = 3 } };
+            }
+
+            Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = message }, ["session_id"] = session });
+        }
+
+        void Stops(JsonObject entry, string why)
+        {
+            if (Flag(entry, "saysUsage"))
+            {
+                Say(new JsonObject
+                {
+                    ["type"] = "stream_event",
+                    ["event"] = new JsonObject
+                    {
+                        ["type"] = "message_delta",
+                        ["delta"] = new JsonObject { ["stop_reason"] = why },
+                        ["usage"] = new JsonObject { ["input_tokens"] = 2, ["output_tokens"] = 15, ["cache_read_input_tokens"] = 40, ["cache_creation_input_tokens"] = 3 },
+                    },
+                    ["session_id"] = session,
+                });
+            }
+        }
+
         void Result(JsonObject entry, string? text, JsonNode? structured, bool error, string subtype, string terminal, IReadOnlyList<string> errors)
         {
             busy = false;
@@ -160,11 +195,18 @@ internal static class FakeClaude
                 ["num_turns"] = 1,
                 ["session_id"] = session,
                 ["total_cost_usd"] = (turn + 1) * 0.01,
-                ["usage"] = new JsonObject { ["input_tokens"] = 6, ["output_tokens"] = 40, ["cache_read_input_tokens"] = 100, ["cache_creation_input_tokens"] = 0 },
+                ["usage"] = subtype == "error_max_budget_usd" || (subtype == "error_during_execution" && Flag(entry, "saysUsage"))
+                    ? new JsonObject { ["input_tokens"] = 0, ["output_tokens"] = 0, ["cache_read_input_tokens"] = 0, ["cache_creation_input_tokens"] = 0 }
+                    : new JsonObject { ["input_tokens"] = 6, ["output_tokens"] = 40, ["cache_read_input_tokens"] = 100, ["cache_creation_input_tokens"] = 0 },
                 ["permission_denials"] = new JsonArray(),
                 ["terminal_reason"] = terminal,
                 ["stop_reason"] = entry.ContainsKey("declined") && Text(entry["declinedBy"]) is null or "result" && subtype == "success" ? "refusal" : "end_turn",
             };
+
+            if (entry["modelUsage"] is JsonObject account)
+            {
+                result["modelUsage"] = account.DeepClone();
+            }
 
             if (text is not null)
             {
@@ -310,10 +352,11 @@ internal static class FakeClaude
                 var input = call["input"]?.DeepClone() ?? new JsonObject();
                 call["id"] = id;
 
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_start", ["index"] = 0, ["content_block"] = new JsonObject { ["type"] = "tool_use", ["id"] = id, ["name"] = tool, ["input"] = new JsonObject() } }, ["session_id"] = session });
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = input.ToJsonString() } }, ["session_id"] = session });
                 Assistant(entry, [new JsonObject { ["type"] = "tool_use", ["id"] = id, ["name"] = tool, ["input"] = input.DeepClone() }]);
+                Stops(entry, "tool_use");
 
                 if (Flag(call, "cutWhileAsked"))
                 {
@@ -401,7 +444,7 @@ internal static class FakeClaude
                 var category = Text(declined) is { Length: > 0 } named ? named : null;
                 var details = category is null ? null : new JsonObject { ["type"] = "refusal", ["category"] = category };
                 var by = Text(entry["declinedBy"]);
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
 
                 if (by is null or "stream")
                 {
@@ -429,7 +472,13 @@ internal static class FakeClaude
 
             if (entry["hang"] is JsonValue hang && hang.GetValue<bool>())
             {
-                // It waits for the host's interrupt, writing nothing more.
+                // It waits for the host's interrupt, writing nothing more - or, where it says what its answers use, a piece of one it never ends.
+                if (Flag(entry, "saysUsage") && !Flag(entry, "beginsNone"))
+                {
+                    Begins(entry);
+                    Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = "half" } }, ["session_id"] = session });
+                }
+
                 return;
             }
 
@@ -493,7 +542,7 @@ internal static class FakeClaude
             {
                 answer = entry.ContainsKey("answer") ? entry["answer"]?.DeepClone() : Envelopes.Of(new JsonObject { ["answer"] = "alpha" });
                 var structured = Id("toolu_");
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_start", ["index"] = 0, ["content_block"] = new JsonObject { ["type"] = "tool_use", ["id"] = structured, ["name"] = "StructuredOutput", ["input"] = new JsonObject() } }, ["session_id"] = session });
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = answer?.ToJsonString() ?? "null" } }, ["session_id"] = session });
                 Assistant(entry, [new JsonObject { ["type"] = "tool_use", ["id"] = structured, ["name"] = "StructuredOutput", ["input"] = answer?.DeepClone() }]);

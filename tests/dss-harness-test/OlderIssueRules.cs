@@ -601,10 +601,11 @@ internal sealed class OlderIssueRules(int seed)
 
     /// <summary>
     /// Whether the step that met the issue of <paramref name="triage"/> is to run again for what was built of it since, its solution or a
-    /// workaround: it did not go on for a decision on that issue, and the run had not gone past it as that ended, the group it is in over.
+    /// workaround: it did not go on for a decision on that issue, and the run had not gone past it as that ended, the group it is in over. Nor
+    /// for an issue its own triage could not prove, only listed or put off: the step is told to go on, whatever is built of that issue for another.
     /// </summary>
     private bool OwedARerun(FlowCoordinator run, FlowInstance triage)
-        => !WasDecided(triage) && triage.RaisedBy is { } step && _said.TryGetValue(triage.Spelling, out var said)
+        => !WasDecided(triage) && Text(triage, "course") is not ("unproven" or "list" or "next") && triage.RaisedBy is { } step && _said.TryGetValue(triage.Spelling, out var said)
             && FixesOf(run, OneIssue(said.Title, _now), triage, workarounds: true).Any(visit => visit.State == FlowInstanceState.Done && visit.EndedIn > triage.ReportedIn
                 && !run.Instances.Values.Any(group => group.Step.IsGroup && step.Spelling.StartsWith($"{group.Spelling}.", StringComparison.Ordinal) && _builtAfter.Contains((group.Id, visit.Id))));
 
@@ -786,6 +787,25 @@ internal sealed class OlderIssueRules(int seed)
         Hold(left.Order(StringComparer.Ordinal).SequenceEqual(read.Order(StringComparer.Ordinal)), $"a person is told that [{string.Join("; ", said)}], and what is there still of what was given up is [{string.Join("; ", left)}]");
     }
 
+    /// <summary>
+    /// What a person reads that a workaround or a plan chosen of an older issue leaves them: each that was chosen and stands, unless a
+    /// visit that builds a solution of the issue was done since it was met.
+    /// </summary>
+    /// <param name="run">The run, done.</param>
+    /// <param name="said">Every line of what is left for a person.</param>
+    public void LeftByAChoice(FlowCoordinator run, IReadOnlyList<string> said)
+    {
+        foreach (var asked in run.Questions.Where(asked => asked.Kind == FlowQuestions.OlderIssue))
+        {
+            var chosen = asked.Given.LastOrDefault(given => given.ReplacedAt is null)?.Answer;
+            var triage = run.Instances.Values.Single(step => step.Id == asked.Instance);
+            var stands = (chosen == "workaround" || (chosen == "plan" && asked.Plan is not null))
+                && !FixesOf(run, OneIssue(triage.Issue!.Title, _now), triage).Any(visit => visit.State == FlowInstanceState.Done && visit.EndedIn > triage.ReportedIn);
+            var told = said.Where(line => line.StartsWith($"a workaround was chosen for question {asked.Id} ", StringComparison.Ordinal) || line.StartsWith($"the fix plan question {asked.Id} ", StringComparison.Ordinal)).ToList();
+            Hold(told.Count == (stands ? 1 : 0), $"'{chosen}' was chosen of {triage.Spelling}, which leaves the issue to a person is {stands}, and they are told [{string.Join("; ", told)}]");
+        }
+    }
+
     /// <summary>Whether the same report of <paramref name="triage"/>'s issue was triaged again since.</summary>
     private static bool TriagedAgain(FlowCoordinator run, FlowInstance triage) => AgainOf(run, triage) is not null;
 
@@ -854,13 +874,13 @@ internal sealed class OlderIssueRules(int seed)
     }
 
     /// <summary>The triages the issue <paramref name="one"/> names shares its cause with: each where the joins of a triage of it end, and all of the issue of that one; none for a join triaged again on its own since, nor while the one it joined is triaged still, or asked of a person;
-    /// and, for <paramref name="met"/>, one that met the issue again after the fix a join went with, or was given itself, was done, none by that join: what it said of the cause was tried, and the one that met it since says itself what it is.</summary>
+    /// and, for <paramref name="met"/>, one that met the issue again after the fix a join went with, or was given itself, was done, none by that join: what it said of the cause was tried, and the one that met it since says itself what it is. A workaround tries nothing of the cause.</summary>
     private IEnumerable<FlowInstance> Joined(FlowCoordinator run, HashSet<string> one, FlowInstance? met = null)
     {
         var givenUp = TriagesOf(run).Where(triage => TriagedAgain(run, triage)).Select(triage => triage.Spelling).ToHashSet(StringComparer.Ordinal);
         var causes = _said.Where(said => said.Value is { Course: "join" } && one.Contains(said.Value.Title) && !givenUp.Contains(said.Key) && How(said.Key, _now) is { State: FlowInstanceState.Done })
             .Select(said => (Join: said.Key, Root: EndOfJoins(said.Value.By!)))
-            .Where(joined => met is null || !run.Instances.Values.Any(visit => IsAFix(visit) && visit.State == FlowInstanceState.Done && visit.EndedIn < met.ReportedIn
+            .Where(joined => met is null || !run.Instances.Values.Any(visit => IsAFix(visit) && !ByAWorkaround(run, visit) && visit.State == FlowInstanceState.Done && visit.EndedIn < met.ReportedIn
                 && (visit.RaisedBy!.Spelling == joined.Join || (visit.RaisedBy.Spelling == joined.Root && visit.EndedIn > run.Instances[joined.Join].EndedIn))))
             .Select(joined => joined.Root)
             .Where(root => How(root, _now) is { } how && (how.State == FlowInstanceState.Done || how.Undecided) && _said.ContainsKey(root))

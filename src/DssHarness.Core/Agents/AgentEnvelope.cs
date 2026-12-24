@@ -76,7 +76,7 @@ public static class AgentEnvelope
             (Member(nameof(AgentQuestion.Means)), "What depends on the answer: what cannot be done, or cannot be trusted, until it is given."),
             (Member(nameof(AgentQuestion.Options)), string.Empty),
             (Member(nameof(AgentQuestion.Recommended)), "The choice you recommend, word for word as it stands among the options: the best solution for the long term, never a workaround."),
-            (Member(nameof(AgentQuestion.Why)), "Why that one: what it costs and what it risks."),
+            (Member(nameof(AgentQuestion.Why)), "Why that one: what decides it, in its own words and never by a number of what you were told, which the person does not see; what it costs and what it risks."),
             (Member(nameof(AgentQuestion.Type)), string.Empty),
             (Member(nameof(AgentQuestion.Days)), string.Empty),
             (Member(nameof(AgentQuestion.Workaround)), string.Empty));

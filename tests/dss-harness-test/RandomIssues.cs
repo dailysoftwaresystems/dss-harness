@@ -401,7 +401,9 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
                     if (Full && harness?.OrchestrationStore.ReadFlow(layout!) is { } flow)
                     {
-                        Rules.LeftForAPerson(_engine, FlowGivenUp.Said(flow, harness.OrchestrationStore.ReadFlowQuestions(layout!), FlowInstanceTree.Of(flow)));
+                        var questions = harness.OrchestrationStore.ReadFlowQuestions(layout!);
+                        Rules.LeftForAPerson(_engine, FlowGivenUp.Said(flow, questions, FlowInstanceTree.Of(flow)));
+                        Rules.LeftByAChoice(_engine, FlowReports.LeftForAPerson(layout!, flow, questions, FlowEngineState.NoEngine));
                     }
 
                     // Said last, for what comes of it says more, where anything does.

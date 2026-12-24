@@ -13,9 +13,11 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -6245,8 +6247,9 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// The side-tasks' listing that meets a record it cannot read - another program holds it - ends failed (16) in the
-    /// failure's own words, never as a defect of this tool's, naming where the side-tasks' records are. Red where the
+    /// The side-tasks' listing that meets a record it cannot read - another program holds it - names that side-task in the
+    /// failure's own words, never as a defect of this tool's, and to be looked at again, never removed; it ends failed (16),
+    /// naming where the side-tasks' records are. Red where the
     /// listing's walk takes a refusal alone (SideTaskService.ListAsync).
     /// </summary>
     [Fact]
@@ -6261,8 +6264,13 @@ public sealed class SideTaskServiceTests
 
         var outcome = await service.ListAsync(temp.Path, json: false, Token);
 
-        Assert.Equal((HarnessExit.FileFailed, Held), (outcome.ExitCode, outcome.Message));
-        Assert.Equal([$"Records: {Path.GetDirectoryName(LayoutOf(temp, "held").Directory)}"], outcome.Details ?? []);
+        Assert.Equal((HarnessExit.FileFailed, "0 side-task(s) listed; 1 side-task(s) could not be read: 'held'"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                $"held  unreadable: {Held} Next: it could not be read just now, as while another program holds it: {OrchestrationReports.Line(SideTaskService.ListCommand)} looks at it again",
+                $"Records: {Path.GetDirectoryName(LayoutOf(temp, "held").Directory)}",
+            ],
+            outcome.Details ?? []);
     }
 
     /// <summary>
@@ -7332,6 +7340,75 @@ public sealed class SideTaskServiceTests
         Assert.Equal("newer", (string)tasks[0]!["name"]!);
         Assert.True((bool)tasks[0]!["open"]!);
         Assert.False((bool)tasks[1]!["open"]!);
+    }
+
+    /// <summary>
+    /// The listing lists every side-task it can read beside those it cannot - an owner, a record that does not read - each
+    /// named with why and the way on, and ends in the code they do. Red where the first that does not read ends the listing
+    /// (SideTaskService.ListAsync, SideTaskStore.List).
+    /// </summary>
+    [Fact]
+    public async Task TheListing_NamesASideTaskThatDoesNotRead_BesideEveryOneThatDoes()
+    {
+        var (_, temp, service, _, _) = await RepoAsync();
+        using var tree = temp;
+
+        foreach (var name in new[] { "broken", "held", "whole" })
+        {
+            await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "one", Model: "glm-5.4", Name: name), Token);
+        }
+
+        var root = Path.Combine(temp.Path, ".side-tasks");
+        File.WriteAllText(new SideTaskLayout(root, "broken").TaskFile, "not a record");
+        File.WriteAllText(new SideTaskLayout(root, "held").OwnerFile, "not an owner");
+
+        var lines = await service.ListAsync(temp.Path, json: false, Token);
+        var json = await service.ListAsync(temp.Path, json: true, Token);
+
+        const string Summary = "1 side-task(s) listed; 2 side-task(s) could not be read: 'broken', 'held'";
+        Assert.Equal((HarnessExit.Refused, Summary), (lines.ExitCode, lines.Message));
+        Assert.StartsWith("whole  ", lines.Details![0], StringComparison.Ordinal);
+        Assert.StartsWith("broken  unreadable: ", lines.Details![1], StringComparison.Ordinal);
+        Assert.EndsWith($"Next: put right what it names, or remove '{new SideTaskLayout(root, "broken").Directory}'", lines.Details![1], StringComparison.Ordinal);
+
+        // Whether another process works in it cannot be told, so nothing offers to remove it.
+        Assert.EndsWith($"Next: put right what it names, then {OrchestrationReports.Line(SideTaskService.ListCommand)} looks at it again", lines.Details![2], StringComparison.Ordinal);
+
+        var document = JsonNode.Parse(Assert.Single(json.Data))!;
+        Assert.Equal((HarnessExit.Refused, Summary), ((int)document["exitCode"]!, (string?)document["summary"]));
+        Assert.Equal(["whole"], document["sideTasks"]!.AsArray().Select(one => (string?)one!["name"]));
+        Assert.Equal(["broken", "held"], document["unreadable"]!.AsArray().Select(one => (string?)one!["name"]));
+    }
+
+    /// <summary>
+    /// The live run a write of the configuration is told of is found past a run whose owner does not read. Red where that
+    /// owner's refusal ends the look, and with it the turn that wrote (SideTaskService.LiveRunOf).
+    /// </summary>
+    [Fact]
+    public async Task TheLiveRun_IsFoundPastARunWhoseOwnerDoesNotRead()
+    {
+        var (harness, temp, service, _, _) = await RepoAsync();
+        using var tree = temp;
+        var repository = new HarnessLayout(temp.Path, temp.Path);
+
+        foreach (var name in new[] { "r1", "r2" })
+        {
+            harness.OrchestrationStore.WriteOrchestrator(
+                OrchestratorLayout.Of(repository, name),
+                new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
+        }
+
+        File.WriteAllText(OrchestratorLayout.Of(repository, "r1").OwnerFile, "not an owner");
+        Assert.Null(service.LiveRunOf(repository));
+
+        var identity = new ProcessIdentity(new HostPlatform());
+        JsonStateFile.Write(
+            new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())),
+            OrchestratorLayout.Of(repository, "r2").OwnerFile,
+            new RunOwner(identity.CurrentMachine, identity.CurrentId, DateTimeOffset.UtcNow, identity.Current),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("r2", service.LiveRunOf(repository));
     }
 
     /// <summary>

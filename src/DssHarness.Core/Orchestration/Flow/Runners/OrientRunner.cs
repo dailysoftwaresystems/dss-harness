@@ -19,7 +19,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// The <c>orient</c> step: what the run's repository is and has, read once at the start of the flow, so later steps
 /// decide by its output - the branch and the one its pull request goes to, the commit the run started on, a remote and
 /// whether it is on a forge, legs and how each tests, those whose tests the run's workflow runs in shards and nothing says
-/// how to split, anchors, CI, mutation arms - with what is dirty, which agents are open and who holds the main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
+/// how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which agents are open and who holds the main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
 /// the owner of its rule.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
@@ -96,6 +96,7 @@ public sealed class OrientRunner(
             ["hasLegs"] = legs.Count > 0,
             ["legCount"] = legs.Count,
             ["anchors"] = Anchors.AnchorCitationService.RootsOf(config.Anchors).Count > 0,
+            ["issueTools"] = KeptIssueWords.Whole(config, place.Definition),
 
             // CI is read through the forge, on the branch the pull request goes to: with no forge or no base there is
             // nothing it could be read on.
@@ -124,7 +125,8 @@ public sealed class OrientRunner(
     /// The open agents of every run of the repository, each run's agents read held to that run
     /// (<see cref="OrchestrationStore.RecordsOfTheRun{T}"/>): a run deleted as they are read - gone from the moment its
     /// deletion begins (<see cref="OrchestrationStore.Gone"/>) - is passed over, never another run's removal failing this
-    /// one's step.
+    /// one's step. One whose agents cannot be read is named with why (<c>unreadable</c>) in place of its agents, for one may be
+    /// open there.
     /// </summary>
     /// <param name="store">The repository's runs.</param>
     /// <param name="layout">The repository.</param>
@@ -133,7 +135,24 @@ public sealed class OrientRunner(
     {
         foreach (var orchestrator in store.Orchestrators(layout))
         {
-            if (store.RecordsOfTheRun(orchestrator, () => store.Agents(orchestrator)) is not { Read: { } agents })
+            IReadOnlyList<AgentEntry>? agents = null;
+            string? unread = null;
+
+            try
+            {
+                agents = store.RecordsOfTheRun(orchestrator, () => store.Agents(orchestrator)).Read;
+            }
+            catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+            {
+                unread = KnownCauses.Words(met);
+            }
+
+            if (unread is not null)
+            {
+                yield return new JsonObject { ["run"] = orchestrator.Name, ["unreadable"] = unread };
+            }
+
+            if (agents is null)
             {
                 continue;
             }

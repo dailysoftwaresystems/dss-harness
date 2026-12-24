@@ -898,7 +898,7 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     /// <param name="treeRoot">The tree the build directory is below.</param>
     /// <param name="buildDirectory">The build directory.</param>
-    private static string SavedOf(string treeRoot, string buildDirectory)
+    internal static string SavedOf(string treeRoot, string buildDirectory)
         => Path.Combine(SavesOf(treeRoot), Key(Path.TrimEndingDirectorySeparator(Path.GetFullPath(buildDirectory))));
 
     /// <summary>The directory of the tree's own state every build directory's saved copies are kept in (<see cref="SavedOf(string, string)"/>).</summary>
@@ -966,7 +966,7 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     public void BeginBuild()
     {
-        Ignored();
+        Ignored(_fileSystem, _treeRoot);
         KeepMakers();
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, Saved);
         UnfollowedFiles.Write(_fileSystem, _treeRoot, Building, stream => stream.Write(Encoding.UTF8.GetBytes(_project)));
@@ -974,17 +974,32 @@ internal sealed partial class MSBuildWitness
         Ready(Made);
     }
 
+    /// <summary>Whether a project of the build that began has said what it makes, so MSBuild builds, whatever dotnet said.</summary>
+    /// <exception cref="IOException">It could not be looked for.</exception>
+    public bool Making() => FilesIn(Made, MakesExtension).Concat(FilesIn(Made, ".txt")).Any();
+
     /// <summary>
-    /// Says that the build of the project ended without finishing - it failed, or was stopped - so what it said is what it
+    /// Says that the build of the project ended without finishing. One that failed ended itself, so what it said is what it
     /// made up to then: which project each thing was made of, as it said it before any test ran, is kept with every earlier
-    /// build's (<see cref="Makers"/>), and nothing else of it is saved. Nothing where this witness began no build, or the one
-    /// it began ended already (<see cref="EndBuild"/>).
+    /// build's (<see cref="Makers"/>), and nothing else of it is saved. One that was cut can have left a file half written,
+    /// newer than all it is made of, which MSBuild then takes as made: it stays one that began and did not end
+    /// (<see cref="Building"/>), so the next build starts from clean (<see cref="WhyUntold"/>). So it is however early it was
+    /// cut, once dotnet was started: a project's own target can write before any of the harness's runs, and one cut as it
+    /// restored, which made nothing, cannot be told from that. Nothing where this witness began no build, or the one it
+    /// began ended already (<see cref="EndBuild"/>).
     /// </summary>
+    /// <param name="cut">Whether it, or a process that built a part of it, was stopped or killed, or ran out of room, rather than ended itself.</param>
     /// <exception cref="IOException">What it made could not be kept.</exception>
-    public void Ended()
+    public void Ended(bool cut = false)
     {
         if (!_building)
         {
+            return;
+        }
+
+        if (cut)
+        {
+            _building = false;
             return;
         }
 
@@ -1019,7 +1034,7 @@ internal sealed partial class MSBuildWitness
             unread = ex.Message;
         }
 
-        Ignored();
+        Ignored(_fileSystem, _treeRoot);
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, saving);
         UnfollowedFiles.CreateDirectory(_fileSystem, _treeRoot, saving);
 
@@ -1050,13 +1065,15 @@ internal sealed partial class MSBuildWitness
     /// Has the tree's own state of what its builds said keep itself out of git, whatever the tree's .gitignore says, as the
     /// runs' records do.
     /// </summary>
-    private void Ignored()
+    /// <param name="fileSystem">Writes it.</param>
+    /// <param name="treeRoot">The tree.</param>
+    internal static void Ignored(IFileSystem fileSystem, string treeRoot)
     {
-        var ignore = Path.Combine(SavesOf(_treeRoot), ".gitignore");
+        var ignore = Path.Combine(SavesOf(treeRoot), ".gitignore");
 
-        if (!_fileSystem.FileExists(ignore))
+        if (!fileSystem.FileExists(ignore))
         {
-            UnfollowedFiles.Write(_fileSystem, _treeRoot, ignore, stream => stream.Write(Encoding.UTF8.GetBytes(HarnessLayout.SelfIgnoreRule)));
+            UnfollowedFiles.Write(fileSystem, treeRoot, ignore, stream => stream.Write(Encoding.UTF8.GetBytes(HarnessLayout.SelfIgnoreRule)));
         }
     }
 
@@ -1651,6 +1668,14 @@ internal sealed partial class MSBuildWitness
     /// <exception cref="IOException">What was made there cannot be told, saying why.</exception>
     private IReadOnlyList<(string Place, string Project)> Makings()
     {
+        NoneBegan();
+        return Earlier();
+    }
+
+    /// <summary>Raises that what was made in the build directory cannot be told where a build of another file there began and has not ended, naming it.</summary>
+    /// <exception cref="IOException">One did.</exception>
+    private void NoneBegan()
+    {
         var saves = SavedOf(_treeRoot, _buildDirectory);
         var own = Path.GetFileName(Building);
 
@@ -1662,8 +1687,39 @@ internal sealed partial class MSBuildWitness
         {
             throw new IOException(MadeUntold.Begun(TextOf(building)));
         }
+    }
 
-        return Earlier();
+    /// <summary>
+    /// What stands where the last build in the build directory began from clean and its bound stopped it, until one starts
+    /// from clean again: one after it that ends so too never ends, however often it is run.
+    /// </summary>
+    private string CleanStopped => Path.Combine(SavedOf(_treeRoot, _buildDirectory), "clean-stopped");
+
+    /// <summary>Whether the last build here began from clean and its bound stopped it: asked before all of it is forgotten.</summary>
+    public bool WasCleanStopped() => _fileSystem.IsFileOrUnlooked(CleanStopped);
+
+    /// <summary>Says that this build, which began from clean, was stopped by its bound.</summary>
+    /// <exception cref="IOException">It could not be written.</exception>
+    public void SayCleanStopped() => UnfollowedFiles.Write(_fileSystem, _treeRoot, CleanStopped, _ => { });
+
+    /// <summary>
+    /// Why a build of the project that begins here now is to start from clean: which project each thing in the build directory
+    /// was made of cannot be told, for a build there, of this project or another, never ended - it was killed, or the harness
+    /// that ran it was - or was cut as it said what it made. Asked before the build begins, which would else make all it
+    /// does and have its tests pass, and nothing of it be proved. <see langword="null"/> where it can be told.
+    /// </summary>
+    public string? WhyUntold()
+    {
+        try
+        {
+            NoneBegan();
+            _ = Parsed(KeptOfBefore() ?? TextOf(Makers));
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return ex.Message.TrimEnd('.');
+        }
     }
 
     /// <summary>
@@ -1718,12 +1774,15 @@ internal sealed partial class MSBuildWitness
     /// <exception cref="IOException">It says that some of it could not be told, and why (<see cref="MadeUntold"/>).</exception>
     private IReadOnlyList<(string Place, string Project)> MakersIn(string file)
     {
-        if (!_fileSystem.IsFileOrUnlooked(file))
-        {
-            return [];
-        }
+        return _fileSystem.IsFileOrUnlooked(file) ? Parsed(TextOf(file)) : [];
+    }
 
-        var lines = TextOf(file).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    /// <summary>What <paramref name="makers"/>, as <see cref="Makers"/> is written, says.</summary>
+    /// <param name="makers">The text.</param>
+    /// <exception cref="IOException">It says that some of it could not be told, and why (<see cref="MadeUntold"/>).</exception>
+    private static IReadOnlyList<(string Place, string Project)> Parsed(string makers)
+    {
+        var lines = makers.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
         return lines switch
         {
@@ -1779,27 +1838,22 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     private void KeepMakers()
     {
-        string makers;
-
-        if (!_fileSystem.IsFileOrUnlooked(Makers))
+        if (KeptOfBefore() is { } makers)
         {
-            makers = Told(() =>
+            Keep(makers);
+        }
+    }
+
+    /// <summary>What <see cref="KeepMakers"/> has <see cref="Makers"/> hold; <see langword="null"/> where what it holds stands.</summary>
+    private string? KeptOfBefore()
+        => !_fileSystem.IsFileOrUnlooked(Makers)
+            ? Told(() =>
             [
                 .. MakersIn(Path.Combine(_directory, MakersName)),
                 .. (_fileSystem.IsDirectoryOrUnlooked(_directory) ? _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName), finished: false)) : []),
-            ]);
-        }
-        else if (_fileSystem.IsFileOrUnlooked(Building))
-        {
-            makers = MadeUntold.Kept(MadeUntold.Stopped);
-        }
-        else
-        {
-            return;
-        }
-
-        Keep(makers);
-    }
+            ])
+            : _fileSystem.IsFileOrUnlooked(Building) ? MadeUntold.Kept(MadeUntold.Stopped)
+            : null;
 
     /// <summary>
     /// Adds to <see cref="Makers"/> what the build that is ending made, as <paramref name="said"/> holds what it said; that what

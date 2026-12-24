@@ -168,7 +168,8 @@ public sealed class AgentUsageTally
     /// <param name="turn">The turn it was of, from one: the first model counted serves from it.</param>
     /// <param name="key">The key it was signed with, by its name; null for a login, or where the client names none.</param>
     /// <param name="cost">What it cost; null where nothing said or counted it.</param>
-    public void Add(string model, AgentUsage usage, int turn, string? key = null, AgentCost? cost = null)
+    /// <param name="beside">Whether the client's program asked it beside its agent, so the model served nothing of the run's.</param>
+    public void Add(string model, AgentUsage usage, int turn, string? key = null, AgentCost? cost = null, bool beside = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(usage);
@@ -188,7 +189,7 @@ public sealed class AgentUsageTally
 
         // The model that served the run from its first turn, and that turn: the first counted, and each later model
         // that took over from the turn it began at - one entry per model that served, in order.
-        if (_served.Count == 0 || !string.Equals(_served[^1].Model, model, StringComparison.Ordinal))
+        if (!beside && (_served.Count == 0 || !string.Equals(_served[^1].Model, model, StringComparison.Ordinal)))
         {
             _served.Add(new AgentServedModel(model, turn));
         }

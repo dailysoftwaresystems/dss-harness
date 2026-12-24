@@ -1,5 +1,7 @@
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Projects;
@@ -13,7 +15,7 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class StepRunContextTests
 {
-    private const string Whole = "Your instructions and these messages hold whole what binds this step, the schema of its answer among it: the workflow's own files under .harness-config/workflows tell the other steps their work, and add nothing to yours.";
+    private const string Whole = "Your instructions and these messages hold whole what binds this step, the schema of its answer among it: the workflow's own files under .harness-config/workflows tell the other steps their work, and add nothing to yours. The number a call's answer begins with is asked for by name where it is wanted; whoever reads anything else you write has none of your calls, so say there what the call showed and never its number.";
 
     private const string NoArms = "This repository keeps no mutation arms: plan none, and where a record asks for a class's arm, its why says the repository keeps none.";
 
@@ -92,6 +94,50 @@ public sealed class StepRunContextTests
             "\n\nThis repository keeps an anchor registry of deferred work: what is open in .plans/_deferred-anchor-registry.md, what is closed in .plans/_deferred-anchor-registry-done.md.\n\n",
             StepRunContext.Of(config, null),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step given none of the tools that change the issues kept for later is told how they are changed: in its run context
+    /// that no agent edits the registry's files, where a step of the run files issues at all; and by orient's issueTools,
+    /// which the planner's prompt and its auditor's give, which steps do it and each tool in the registry's own words, with
+    /// every field it takes and those it must have. Red where neither is said: a planner spent three quarters of what it read,
+    /// and its auditor over half, on the help and the workflow's files to learn it, and planned an id the tool does not take.
+    /// </summary>
+    [Fact]
+    public void HowTheIssuesKeptForLaterAreChanged_IsSaidToTheStepsThatPlanIt()
+    {
+        const string Short = "-done.md. No agent edits those files: the agent whose work leaves or finishes an issue files, adds to or closes it with tools of its own, and that goes in as its work is folded.\n\n";
+        var shipped = WorkflowTemplates.ShippedDefinition();
+        var none = new WorkflowDefinition("flow", new Dictionary<string, FlowAnswer>(), [], [], [], [new WorkflowStep { Name = "one", Type = "reason" }], "flow.yml");
+        var config = Config();
+
+        Assert.DoesNotContain("No agent edits", StepRunContext.Of(config, null, shipped), StringComparison.Ordinal);
+        Assert.Equal("This repository keeps no issues for later, and no step of this run is given a tool that files one.", KeptIssueWords.Whole(config, shipped));
+
+        config.Anchors.CitationRoots.Add("src");
+
+        Assert.Contains(Short, StepRunContext.Of(config, null, shipped), StringComparison.Ordinal);
+        Assert.DoesNotContain("No agent edits", StepRunContext.Of(config, null, none), StringComparison.Ordinal);
+        Assert.Equal("This repository keeps issues for later in its anchor registry, and no step of this run is given the tools that change them.", KeptIssueWords.Whole(config, none));
+
+        var whole = KeptIssueWords.Whole(config, shipped);
+        var lines = whole.Split('\n');
+
+        Assert.Contains("what they change goes in as their work is folded: implement, redo, undo, deferrals. So", whole, StringComparison.Ordinal);
+        Assert.Equal(["file_issue", "amend_issue", "close_issue"], AgentTools.KeptIssueTools.Select(tool => tool.Name));
+        Assert.Equal(1 + AgentTools.KeptIssueTools.Count, lines.Length);
+
+        foreach (var (tool, line) in AgentTools.KeptIssueTools.Zip(lines.Skip(1)))
+        {
+            var schema = JsonNode.Parse(tool.Schema)!;
+            var parts = line.Split(" It has to be given ")[1].Split(". Where there is something to say, it takes ");
+
+            Assert.StartsWith($"- `{tool.Name}`: {tool.Description} It has to be given ", line, StringComparison.Ordinal);
+            Assert.All(schema["properties"]!.AsObject(), field => Assert.Contains(field.Key, parts[schema["required"]!.AsArray().Any(must => (string?)must == field.Key) ? 0 : 1], StringComparison.Ordinal));
+        }
+
+        Assert.Contains("priority (P0, P1, P2, P3, P4, P5)", lines[1], StringComparison.Ordinal);
+        Assert.All(["prompts/plan.md", "prompts/plan-audit.md"], prompt => Assert.Contains("\n\n{orient.issueTools}\n\n", WorkflowTemplates.TextOf(prompt)!, StringComparison.Ordinal));
     }
 
     /// <summary>

@@ -218,20 +218,28 @@ public sealed class BuildOutputsFillTests
     /// <summary>
     /// A run stopped between its write of config.json and the commit is settled by its next step: committed where the file
     /// still holds the write, whether git had it staged or not; nothing said where it was put back; and asked of a person where
-    /// it was changed since, their edit left as it is. An attempt that does not hold the main tree leaves it to one that does.
+    /// it was changed since, their edit left as it is. Each commit it made is the run's newest by its own records, one made
+    /// just before the stop among them, whatever a hook made of its message, and never one a person made
+    /// beside work of theirs; one another commit of the run stands on by then is not the newest. Red where it is kept nowhere,
+    /// or goes by when it was written down (FoldLedger.OwnAsync), or is known by its message (ConfigCommit). An attempt that
+    /// does not hold the main tree leaves it to one that does.
     /// </summary>
     [Theory]
     [InlineData("written")]
     [InlineData("staged")]
     [InlineData("putBack")]
     [InlineData("edited")]
+    [InlineData("committed")]
+    [InlineData("committedUnderAHook")]
+    [InlineData("committedByAPerson")]
+    [InlineData("committedOn")]
     public async Task AWriteAStoppedRunLeft_IsSettledByItsNextStep(string how)
     {
         using var temp = new TempDirectory();
         var bed = await Bed.MadeAsync(temp, PlatformNames.Linux);
         var before = File.ReadAllBytes(bed.Config);
         var after = File.ReadAllText(bed.Config).Replace("\"path\": \".\"", "\"path\": \".\", \"buildOutputs\": [\"bin/app\"]", StringComparison.Ordinal);
-        JsonStateFile.Write(bed.Kit.Harness.FileSystem, bed.Kit.Layout.ConfigWriteFile, new ConfigWrite(ConfigWrite.CurrentSchema, "the buildOutputs of 'app'", "Declare them\n", before, System.Text.Encoding.UTF8.GetBytes(after)), Token);
+        JsonStateFile.Write(bed.Kit.Harness.FileSystem, bed.Kit.Layout.ConfigWriteFile, new ConfigWrite(ConfigWrite.CurrentSchema, "the buildOutputs of 'app'", "Declare them\n", before, System.Text.Encoding.UTF8.GetBytes(after), Assert.Single(await bed.LinesAsync("rev-parse", "HEAD"))), Token);
         File.WriteAllText(bed.Config, how == "edited" ? after + "// mine\n" : after);
 
         if (how is "staged" or "putBack")
@@ -242,6 +250,25 @@ public sealed class BuildOutputsFillTests
         if (how == "putBack")
         {
             File.WriteAllBytes(bed.Config, before);
+        }
+
+        if (how.StartsWith("committed", StringComparison.Ordinal))
+        {
+            if (how == "committedByAPerson")
+            {
+                File.AppendAllText(Path.Combine(bed.Kit.Main, "CMakeLists.txt"), "# mine\n");
+            }
+
+            await bed.Kit.GitAsync(bed.Kit.Main, "commit", "-q", "-am", how is "committed" or "committedOn" ? "Declare them" : "[x] another subject");
+            await bed.Kit.GitAsync(bed.Kit.Main, "commit", "-q", "--allow-empty", "-m", "a person's, on top");
+        }
+
+        if (how == "committedOn")
+        {
+            // Another item's commit step, in the session that took the run up, before any leg step settled the write.
+            var ledger = new FoldLedger(bed.Kit.Harness.OrchestrationStore, bed.Kit.Harness.FileSystem, TimeProvider.System);
+            var fold = await ledger.IntendAsync(bed.Kit.Layout, bed.Kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+            ledger.Committed(bed.Kit.Layout, ledger.Staging(bed.Kit.Layout, "commit", 1, null, [new FlowCommitPath("a.txt", null)], [fold]), Assert.Single(await bed.LinesAsync("rev-parse", "HEAD")));
         }
 
         var waits = (await bed.BeganAsync(writes: false))!;
@@ -262,6 +289,9 @@ public sealed class BuildOutputsFillTests
                 await bed.Kit.GitAsync(bed.Kit.Main, "commit", "-q", "-am", "mine");
                 Assert.Null(await bed.BeganAsync());
                 break;
+            case "committed" or "committedUnderAHook" or "committedByAPerson" or "committedOn":
+                Assert.Null(ended);
+                break;
             case "putBack":
                 Assert.Null(ended);
                 Assert.Empty(await bed.LinesAsync("status", "--porcelain"));
@@ -274,6 +304,9 @@ public sealed class BuildOutputsFillTests
         }
 
         Assert.False(File.Exists(bed.Kit.Layout.ConfigWriteFile));
+        Assert.Equal(
+            how is "edited" or "putBack" or "committedByAPerson" ? null : Assert.Single(await bed.LinesAsync("rev-parse", how is "committed" or "committedUnderAHook" ? "HEAD~1" : "HEAD")),
+            FoldLedger.NewestCommit(bed.Kit.Harness.OrchestrationStore.ReadFolds(bed.Kit.Layout)));
     }
 
     /// <summary>A person's edit made while the commit's hook ran is never written over by putting the file back: it is left, out of the index, and the question says so.</summary>
@@ -731,7 +764,7 @@ public sealed class BuildOutputsFillTests
         {
             var kit = await OrchestrationKit.PrepareAsync(temp);
             var model = new Model();
-            var fill = new BuildOutputsFill(model, kit.Harness.ConfigStore, kit.Harness.GitClient, kit.Harness.GitPublisher, kit.Harness.FileSystem, new TestIsolation());
+            var fill = new BuildOutputsFill(model, kit.Harness.ConfigStore, kit.Harness.GitClient, kit.Harness.GitPublisher, kit.Harness.FileSystem, new TestIsolation(), new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System));
             var bed = new Bed(kit, fill, model);
             var legs = systems.Select((system, at) => $"\"{(at == 0 ? "here" : system)}\": {{ \"os\": \"{system}\", \"processor\": \"x86_64\", \"toolchain\": \"gcc\", \"config\": \"release\" }}");
 
@@ -750,7 +783,7 @@ public sealed class BuildOutputsFillTests
 
         /// <summary>The same bed, its fill asking <paramref name="git"/>.</summary>
         public Bed Over(DssHarness.Core.Git.IGitClient git)
-            => new(kit, new BuildOutputsFill(reader, kit.Harness.ConfigStore, git, new DssHarness.Core.Git.GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables)), kit.Harness.FileSystem, new TestIsolation()), reader);
+            => new(kit, new BuildOutputsFill(reader, kit.Harness.ConfigStore, git, new DssHarness.Core.Git.GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables)), kit.Harness.FileSystem, new TestIsolation(), new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System)), reader);
 
         public void Finds(params (string System, string Path, string File, int Line, string Text)[] entries)
             => reader.Entries = [.. entries.Select(entry => new BuildOutputsProposed(entry.System, entry.Path, entry.File, entry.Line, entry.Text))];

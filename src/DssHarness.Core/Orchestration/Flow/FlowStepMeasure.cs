@@ -1285,9 +1285,9 @@ public sealed record FlowStepAttempt(
             Usd = AgentPrices.Counted(sum.Rounded, $"what attempt {number} spent", turn.PricedAt),
             UsdCarried = ExactCarry.Of(sum),
             Uncounted = Uncounted ?? turn.Uncounted,
-            Model = turn.Serving ?? Model,
-            Provider = turn.Price?.Provider ?? Provider,
-            Reports = (Reports ?? 0) + 1,
+            Model = (turn.Beside ? null : turn.Serving) ?? Model,
+            Provider = (turn.Beside ? null : turn.Price?.Provider) ?? Provider,
+            Reports = turn.Unreported ? Reports : (Reports ?? 0) + 1,
             Parts = [.. parts],
         };
     }
@@ -1371,8 +1371,8 @@ public sealed record FlowStepAttempt(
 /// at, copied as it was counted.
 /// </summary>
 /// <param name="Usage">The turn's tokens, by kind.</param>
-/// <param name="Usd">What the turn cost, where it could be counted; null where it could not.</param>
-/// <param name="Uncounted">Why it could not be counted, where it could not; null otherwise.</param>
+/// <param name="Usd">What the turn cost, as far as it could be counted; null where it could not.</param>
+/// <param name="Uncounted">Why it could not be counted, or - beside a cost - why that is not all of it; null where it is.</param>
 /// <param name="Serving">The model that served the turn - the last after any fallback; null where the caller does not know it.</param>
 /// <param name="Price">The price it was costed at - the set of the serving model's prices that priced it, the large-prompt set's where that set did, as the configuration gave it, with its provider; null where no provider lists the model.</param>
 /// <param name="Keys">
@@ -1384,6 +1384,15 @@ public sealed record FlowStepAttempt(
 /// <exception cref="ArgumentException"><paramref name="Price"/> is given without <paramref name="Keys"/>.</exception>
 public sealed record FlowTurnSpend(AgentUsage Usage, double? Usd, string? Uncounted = null, string? Serving = null, FlowStepPrice? Price = null, IReadOnlyList<string>? Keys = null)
 {
+    /// <summary>Whether a client's program asked it of its model beside its agent: spent by the run, and no turn the model served, so the attempt's model stands.</summary>
+    public bool Beside { get; init; }
+
+    /// <summary>
+    /// Whether the engine says it of itself, no usage report of the agent's stream holding it: it is none of the reports the attempt
+    /// was charged with (<see cref="FlowStepAttempt.Reports"/>), past which a resume reads that stream.
+    /// </summary>
+    public bool Unreported { get; init; }
+
     /// <summary>The keys that priced the turn, given wherever its price is: a price copied without them is refused, so no refusal names keys that priced nothing of it.</summary>
     public IReadOnlyList<string>? Keys { get; init; } = Price is null || Keys is not null ? Keys : throw new ArgumentException("A turn's price is copied with the keys that priced it.", nameof(Keys));
 

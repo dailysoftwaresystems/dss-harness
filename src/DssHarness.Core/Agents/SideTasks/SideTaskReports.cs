@@ -19,10 +19,15 @@ public static class SideTaskReports
     /// <param name="root">The repository's <c>.side-tasks/</c> directory, named on every exit.</param>
     /// <param name="tasks">The side-tasks, newest began first.</param>
     /// <param name="json">Whether the answer is a document.</param>
-    public static CommandOutcome List(string root, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks, bool json)
+    /// <param name="unread">Those that could not be read, each named with why and the way on, the listing ending in their code (<see cref="ListedUnread"/>); null for none.</param>
+    public static CommandOutcome List(string root, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks, bool json, IReadOnlyList<ListedUnread>? unread = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(tasks);
+
+        var untold = unread ?? [];
+        var code = ListedUnread.CodeOf(untold);
+        var summary = ListedUnread.Said($"{ReportText.Counted(tasks.Count, "side-task")} listed", untold, "side-task");
 
         if (json)
         {
@@ -43,16 +48,14 @@ public static class SideTaskReports
                 });
             }
 
-            var summary = $"{ReportText.Counted(tasks.Count, "side-task")} listed";
-
-            return new CommandOutcome(HarnessExit.Success, summary, [$"Records: {root}"])
+            return new CommandOutcome(code, summary, [$"Records: {root}"])
             {
-                Data = [new JsonObject { ["sideTasks"] = listed, ["exitCode"] = HarnessExit.Success, ["summary"] = summary }.ToJsonString(ReportJson.Options)],
+                Data = [ListedUnread.Into(new JsonObject { ["sideTasks"] = listed, ["exitCode"] = code, ["summary"] = summary }, untold).ToJsonString(ReportJson.Options)],
                 Quiet = true,
             };
         }
 
-        if (tasks.Count == 0)
+        if (tasks.Count == 0 && untold.Count == 0)
         {
             return CommandOutcome.Ok("no side-task of this repository", [$"Records: {root}"]);
         }
@@ -66,7 +69,7 @@ public static class SideTaskReports
             lines.Add($"{record.Name}  {record.Began.LocalDateTime:yyyy-MM-dd HH:mm} - {(record.LastSpoke?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "never spoke")}  {model}  {ReportText.Counted(record.Turns.Count, "turn")}, {cost}{(open ? ", open now" : string.Empty)}");
         }
 
-        return new CommandOutcome(HarnessExit.Success, $"{ReportText.Counted(tasks.Count, "side-task")} listed", [.. lines, $"Records: {root}"]) { Quiet = true };
+        return new CommandOutcome(code, summary, [.. lines, .. untold.Select(one => one.Line), $"Records: {root}"]) { Quiet = true };
     }
 
     /// <summary>

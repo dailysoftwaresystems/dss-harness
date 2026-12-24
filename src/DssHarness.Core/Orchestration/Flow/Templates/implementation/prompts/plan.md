@@ -67,6 +67,10 @@ the item writes, and none that a leg's own exclusions leave out. Name those noth
 item writes them in newTests too: before any item is built, the baseline runs every other unit on the code as it
 is, which says where to look for the cause of a test that is red later.
 
+## The issues this repository keeps for later
+
+{orient.issueTools}
+
 ## What the recovery is fixing
 
 Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,

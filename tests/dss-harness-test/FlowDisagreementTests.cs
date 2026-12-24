@@ -332,7 +332,7 @@ public sealed class FlowDisagreementTests
         Assert.Equal(("q2", "open", "how", "engine"), (asked.Id, asked.State, asked.Type, asked.RaisedBy!.Who));
         Assert.Equal($"{said}\nThe work item: 'one'.\nWhat you said: {TheirWay}.", asked.ProblemShown!.Happened);
         Assert.Equal(
-            "'one' goes on in its present way meanwhile, and so does the rest of the run; only the run's end waits for your answer. Your way is taken against the item as it stands when you answer, built and folded work included.",
+            "'one' keeps its present way meanwhile, and the rest of the run goes on; only the run's end waits for your answer. Your way is taken against the item as it stands when you answer, built and folded work included.",
             asked.ProblemShown.Means);
         Assert.Equal([("keep", 0.5m), ("mine", 2m), ("abort", null), ("idea", null)], asked.Options.Select(option => (option.Answer, option.Days)));
         Assert.Equal(

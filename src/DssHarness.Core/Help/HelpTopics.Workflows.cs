@@ -377,7 +377,9 @@ public static partial class HelpTopics
         builder.AppendLine("that step; of a critical one that holds none, that it is critical and why (critical). So is one");
         builder.AppendLine("answered or listed before - by its solution, too, where a workaround was built, which then closes");
         builder.AppendLine("what that left - where a step then stops on it or one finds it critical; a question open about it says so and is");
-        builder.AppendLine("withdrawn. The question holds nothing but a create-agent step that says takesIssues, which waits");
+        builder.AppendLine("withdrawn. The question says which step stands still for its answer: one whose own report said it");
+        builder.AppendLine("cannot go on past the issue waits with what comes after it, whatever the triage found. Else it");
+        builder.AppendLine("holds nothing but a create-agent step that says takesIssues, which waits");
         builder.AppendLine("until every issue is decided and its fix has ended or its plan is made, and files, as the work of");
         builder.AppendLine("the agent it makes, what each workaround built leaves open, where the repository keeps an anchor");
         builder.AppendLine("registry its files cite. An issue reported after it started, by a step that runs again or a handler");
@@ -732,7 +734,8 @@ public static partial class HelpTopics
             + "started from; hasRemote; onForge, whether that remote's address names a repository on a forge - where a pull "
             + "request is opened and CI is read - and not a path on this machine, a file:// address or a path on an ssh server; "
             + "hasLegs and legCount, every declared leg; anchors, a citation root that names something once read, as "
-            + "check-anchor-citations reads them; "
+            + "check-anchor-citations reads them; issueTools, in words a prompt gives, how the run's agents change the issues kept for "
+            + "later: the steps that say filesIssues, and each of their tools with what it takes; "
             + "ciConfigured, ci.legJobPattern, ci.buildStep and ci.testStep each set and a base branch on a forge to read CI on; hasMutations, "
             + "mutations.registry naming a file in the tree; tests, for each leg that tests, its name, the program, the filter's "
             + "option and the exclusions its test invocation applies on the leg's operating system (exclude, remoteExcludes; where "
@@ -741,7 +744,7 @@ public static partial class HelpTopics
             + "nothing gives, as {leg, legs, program, shards}: the first leg asked for that needs it, every leg that would use it, "
             + "what runs their tests and the most shards any step asks of them; "
             + "dirtyPaths, every path git status names; openAgents, each agent that counts against its run's open-agent limit, of every orchestrator of the "
-            + "repository, as {run, agent}; and inFlight, who holds the main tree now, each as a held-now line says it. "
+            + "repository, as {run, agent}, a run whose agents cannot be read as {run, unreadable} with why; and inFlight, who holds the main tree now, each as a held-now line says it. "
             + "graphify-codebase syncs the run's one codebase graph with the main checkout, reading only what changed, and answers "
             + "what it kept, read, reused and removed and what it could not read ('help codebase-graph'). "
             + "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - never a failure: at "
@@ -922,7 +925,10 @@ public static partial class HelpTopics
             + "allow more and the step runs again given its handoff, or else the run pauses for its budget - and a launch whose "
             + "share was reckoned before more was granted runs again given its handoff, its share reckoned anew. A turn whose cost "
             + "could not be counted leaves the run's dollars known only as at least what was counted: status, the report, "
-            + "flow.json and every --json say so, uncounted beside usd naming why; in a run budgeted in dollars such a turn "
+            + "flow.json and every --json say so, uncounted beside usd naming why. So does an answer that a stop, a time limit or "
+            + "a crash cut before its provider had said all it used: what was said of it is counted, and nobody is asked for the "
+            + "rest, which is that one answer's at most. What Claude Code asks of another model beside its agent is counted at "
+            + "that model's price, and nobody is asked for one it has none of. In a run budgeted in dollars a turn no price counts "
             + "reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go on, each "
             + "launch held to what is left as far as the dollars were counted. A safe pause asks each reason step still at "
             + "work for its handoff in its own conversation, all at once - one whose runner has answered already is left to that "
@@ -1366,7 +1372,9 @@ public static partial class HelpTopics
             + "that record the sites consolidated into its home (reads-home) and those deleted, the cells its pin covers "
             + "(cellsPinned), the neighbours measured and those not, and how many rounds a review sent it back - a step known by "
             + "its type, so no other step's closure member is read as an item's record, and an item no check judged, or whose record "
-            + "names no class, has none. "
+            + "names no class, has none. {run.commits} says where the run's commits stand, from the run's own records: the "
+            + "commit it started at, the branch it commits to, its newest commit there, whichever step made it, and what of it a step of the run pushed, "
+            + "and where - for an agent's worktree is on no branch, and shows none. "
             + "A count such an output holds - a hotspot's touches, a class's rounds reopened - that is no whole "
             + "number, or below none (below one for a hotspot's touches), is "
             + "refused, naming the step's output, where the count stands and what is not made of it - the run's report, or the "
@@ -1385,7 +1393,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "push pushes the commit the run's commit steps recorded last, else the one the run started on - never what the "
+            "push pushes the newest commit the run made, by its own records - a commit step's, or one of config.json alone - else the one the run started on - never what the "
             + "branch names by then, which a hook or a build working in the main checkout could have moved - to the branch of "
             + "the name the main checkout is on, on a remote - the step's remote, "
             + "else the one the run's branch goes to (the push step's, else the one the branch tracks, else origin, else the only "

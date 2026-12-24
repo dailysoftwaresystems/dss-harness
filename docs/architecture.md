@@ -3597,8 +3597,8 @@ told, so the read fails as every read of the store that could not read a file do
 by the store's one read of a record or why it does not read, so no `DeletionBegun` is ever made of it - and every door,
 entry and deletion that asks it stays closed, nothing written or removed; so does every read held to the run - its look,
 the one owner's (`OrchestrationStore.HeldAsync` through `OrchestrationStore.Gone`), raises the mark's failure, beside what
-the read raised where it raised - and a first graph sync's look for a graph to seed from, which never seeds from such a
-run. A mark there that does not read as one
+the read raised where it raised. A listing of every run names such a run beside the others, and a first graph sync's look
+for a graph to seed from passes it over: never seeded from, for its removal may be under way, and never the end of that sync. A mark there that does not read as one
 is a deletion begun all the same (`DeletionBegun.Unread`): the one
 owner of a run gone reads it outside the record's rule - a record there that does not read stands, a mark never does - and
 says it naming the file and why (`OrchestrationReports.BeingDeleted`), so every door, read and entry above refuses it as
@@ -5176,7 +5176,9 @@ Edits of the file nobody committed, anything staged, another branch checked out 
 leave it untouched, and the question says which. What is written is kept in the run first
 (`config-write.json`, `ConfigWrite`), so a run stopped between the write and the commit is settled by its
 next step before a leg of it runs (`ConfigCommit.SettledAsync`): committed where the file still holds
-those bytes, and asked of a person where it was changed since. It is put back only where it holds the
+those bytes, and asked of a person where it was changed since. The commit is kept in the run's ledger as one
+of its own (`FoldLedger.OwnAsync`), one made just before the stop too - known by the commit it stands on and by what it
+holds, for a hook may change its message - unless a later commit of the run stands on it by then, so a push takes it along and `{run.commits}` names the newest. The file is put back only where it holds the
 very bytes the run wrote: an edit a person made while a hook ran is theirs, and is left and said.
 
 A write to the main checkout while another step's legs read it would end those legs `inputs-moved`, so
@@ -5395,7 +5397,10 @@ name (`--explicit on`) after a change here. Why a question was withdrawn for ano
 the engine and by the command. Two fixes of one issue two steps stopped on stay two: the later waits, and is told what the first
 built, under whichever title (`source.builtBefore`, `BuiltBefore`, over `LastFixBefore`, which a visit's thread reads too), which it
 checks and never builds again; what a workaround built before its solution is told so too. An issue is said to stop its
-step where the triage's answer and the step's own report both say so (`Blocks`), for the run waits by the report. A triage
+step where the triage's answer and the step's own report both say so (`Blocks`), for the run waits by the report. So where the report alone says so
+and the triage asks, the step waits for the answer: the question's last line names what stands still for it, read from what each step waits for and never from the
+triage's answer (`FlowQuestion.WhatWaits`, `FlowCoordinator.SayWhatWaitsForAnswers`), and is said again as that turns while the question is open. The work an answer asks for stands beside the rest and holds up a step that says `alone`
+as any other does, a fix's plan too: its agent changes no code, and may still have a leg configured, built and listed, so the question says it (`FlowQuestion.WhatItMeans`). A triage
 that says `blocks` or `critical` beside `ask` or `list` is `fix`, and an answer whose issue is
 fixed with nobody asked is held to its solution and its days (`FixRefusal`), which the recovery starts from; the workaround is
 taken by a person's answer alone. One that repeats or joins an asked issue and says either withdraws the question, which says
@@ -5518,18 +5523,27 @@ so wherever the process ends a person is asked once: that report stops the step 
 fix, and where it meets the issue again a new triage takes it. Told to run again while something else that stopped it is still open, or
 fixed since, it stands stopped by that as before (`WaitsForWhatElseStoppedIt`) and runs again once the last is settled, for what was
 fixed - or, where nothing was, as a plain retry. The agent such a step works in, or
-that its work item was given, is paused (`FlowCoordinator.Seats.cs`, `JudgeTheSeats`) once nothing in it runs or is ready to:
+that its work item was given, is paused (`FlowCoordinator.Seats.cs`, `JudgeTheSeats`) once nothing in it runs or is ready to
+work in it (`WorksInASeat`: a deletion that waits, as an always step does till no fix is at work, keeps no seat from that fix):
 it keeps its worktree and its conversation, and gives back its seat of `maxOpenAgents` - the run's pool, or a use's own - so
 more worktrees than that limit are a run's ordinary state, and what counts against it is every open agent that is not paused.
 Whoever makes an agent of that orchestrator by hand is held to the same count, and the listing says it (`FlowStatus.CountsBeside`):
 neither a paused agent nor one of a use that counts its own, which its create-agent step's record says (`ownPool`), is in it.
 So is the agent of a visit of the recovery that is over, its fix given up: nobody works in it, and it stays to be looked at.
 Its create-agent step's record says what it waits for (`waitsOn`, `FlowInstance.PausedFor`), which a session that takes the
-run up reads; no count is kept. A step that is to run in a paused agent takes a seat first (`SeatFor`), and free seats are
+run up reads; no count is kept. A visit that takes over the paused agent of the one before it says so in the write that ends it
+(`DrawToRun`), and each agent paused or seated since its step's own record said last (`FlowInstance.PausedSaid`) has it said there as the next walk is made
+(`TellTheSeats`), whatever other write said it in the run's state meanwhile - never while a session's start holds its writes,
+for a refused start drops them. A step that is to run in a paused agent takes a seat first (`SeatFor`), and free seats are
 given at each admission walk (`GiveSeats`): to the fix a stopped step waits for, then to the paused agents in the order they
 were paused, then to what else makes an agent. A paused agent waits for a seat only while others work: where nothing at all
 runs and one of the first two waits, the idle agent made last gives its own up (`LetASeatGo`), its record saying why, so no
-run stands still over the seats. Where neither waits, the limit holds as it is. Each pool's line is kept in that order as a
+run stands still over the seats. Where neither waits, the limit holds as it is, save over an agent with nothing left but
+always steps - its deletion, or one that works in it, by the group around it too (`FlowScope.Always`) and drawn or not - held while a fix is at work: where the session could only fail a step that
+waits for a seat, the agent leaves its own (`LetGoOfWhatWaitsForTheIssues`, asked by `FailStalled`; which always
+steps are of which agent is read once of the definition, `MakersOutside`, those still to come are kept as steps are drawn and end,
+and an agent is looked at only as something of it turned), for the fix may be that very
+step, and takes one again as a step is to work in it. Each pool's line is kept in that order as a
 step joins or leaves it, parted by what may hold its steps whole (`LinePart`), and its seated agents by when each was made: a
 walk looks at the first in line for each seat it gives, never at those that wait on. Whether a step waits for a fix is a
 count kept as each issue is judged (`CountWhoWaits`), so what makes the fix's agent is asked again as the first step comes to
@@ -6938,9 +6952,11 @@ and any run handed none - the run's prompt as the task). The run context is a re
 (`StepRunContext.Of`, the part the shipped prompts call "your run context"): whether the step may ask, said in every case by
 what its answer's envelope offers (`AgentEnvelope.Offers`), for a step told nothing assumes where a person would have
 answered; the legs, what is alike in all of them once and on a leg's line only what differs, so it grows by a line a leg;
-the anchor registry's files, by the rule the `orient` step tells a flow of one by (`AnchorCitationService.RootsOf`); the
-mutation arms' registry, what an arm is and whether a step of the run drives them, or that there is none and what the work says in an arm's place; and that
-the step's messages hold whole what binds it. A shipped sentence that names a fact it does not say is refused by a test. The
+the anchor registry's files, by the rule the `orient` step tells a flow of one by (`AnchorCitationService.RootsOf`), and
+that the run's agents change them by their tools alone (`KeptIssueWords.Short`; the whole of it, each tool as the registry
+of tools says it, is the orient step's `issueTools`, `KeptIssueWords.Whole`, which the planner's and the plan audit's prompts give); the
+mutation arms' registry, what an arm is and whether a step of the run drives them, or that there is none and what the work says in an arm's place; that
+the step's messages hold whole what binds it; and that a call's number is written only where a member asks for one. A shipped sentence that names a fact it does not say is refused by a test. The
 record is made only where a first message sends it, by the
 one gate of the continuation (`AgentPromptParts.ContinuationSent`, which a compaction in the first message's place shuts
 too; `AgentContinuationText.WhenRead`, made once whoever reads it first): before the run begins where its first launch
@@ -8380,8 +8396,8 @@ one says so. So `git add`, commit and fetch write the objects, the index and the
 checkout and in an agent's repository, while `git worktree add`, `move`, `remove` and
 `prune` and a `git gc` that expires another worktree's reflog fail in a main checkout. The refs so written are those
 of a repository whose git directory the work writes whole, every branch, tag, stash and remote-tracking ref and their
-reflogs; the push step sends the commit the run's
-commit steps recorded, never what the branch names later - an execution's own temporary directory, under the
+reflogs; the push step sends the newest commit the
+run's records hold, never what the branch names later - an execution's own temporary directory, under the
 isolation's own (`UserState.IsolationDirectory`, then `tmp/`, `IsolationCaches.TempDirectory`, taken away when it
 ends; none where the mechanism gives one, `OwnTemp`), a launch keeping none, for no agent runs a command - and the
 declared
@@ -9886,7 +9902,9 @@ handler's `then` may send the run back over it, until the ending that handler an
 (`FlowCoordinator.MayBeSentBack`) - looking only at the agents that may have become over since it looked last: an agent whose own
 visits are over is kept under the one thing that keeps it (`FlowCoordinator.KeeperOf`), and is asked of again only once that
 turned (`FlowCoordinator.KeepsNoMore`), so a look costs what turned and never every step that made an agent; what turned says
-when an agent is looked at, and the look decides anew whether it is over - each agent once - `FlowRunKept.AgentDeleted`, the session's one holder of the agents it deleted, which a plan update's raise asks (`FlowRunKept.IsDeleted`) to plan in a fresh agent where the one its planning goes on with is gone - through
+when an agent is looked at, and the look decides anew whether it is over; none is made before a session goes on from where the
+run stood (`FlowCoordinator.GoOnWhereTheRunStood`), for only then is it read which steps an issue stops: an answer the start
+carries out ends a step before that, and one that waits for an issue's fix would read as over - each agent once - `FlowRunKept.AgentDeleted`, the session's one holder of the agents it deleted, which a plan update's raise asks (`FlowRunKept.IsDeleted`) to plan in a fresh agent where the one its planning goes on with is gone - through
 the `deleteAgent` the service wires to `IAgentService.DeleteAsync` - `FlowService.DeleteReadingAgentAsync` - which
 removes its tree and folds nothing, writes a refusal and a throw alike in the agent's log - a failure whose line the
 log will not take warned, naming the failure and the log, and a place the log's write met raised in those words, the
@@ -10018,7 +10036,16 @@ and the run's reasoning (`FlowBudgetSpent.Charge`): a turn whose cost cannot be 
 kind it used - is handed on with no cost and why (`IFlowRunEvents.Used`'s `uncounted`), never as nothing, and leaves the
 run's dollars known only as at least the counted sum - `flow.json`'s `spent.uncounted` (`FlowBudgetRecord.Uncounted`,
 absent where every part was counted, a record without it read as counted whole), said by status, the report and every
-`--json` (`FlowDollars.Said`, `spent.uncounted`, an ask's `cost.uncounted`). In a run budgeted in dollars such a part
+`--json` (`FlowDollars.Said`, `spent.uncounted`, an ask's `cost.uncounted`). A report says so too of what it does not hold
+(`UsageReported.Unsaid`): a request left, or an answer cut by a stop, a time limit or a fault before its provider had said all
+it used, by either client, and a run whose stream has no end, for the engine's process went (`AgentRunSpend.LeftWithItsProcess`).
+What was said of it is counted, so it reaches no reserve and asks nobody (`FlowTurnSpend.Usd` given beside `Uncounted`; an
+advice's `CutShort`). The Claude Code client tells each answer of the model's as it stops, read of the answer's own pieces
+(`message_start` what it read, `message_delta` all of it), and at the turn's result only what they did not tell, read of Claude
+Code's own account of the launch by model (`modelUsage`, `ClaudeLine.ModelUsed`), which holds what an answer the turn's cut ended
+used, and what Claude Code asked of another model beside its agent, told as that model's (`UsageReported.Model`): a turn that is
+stopped has no result, one cut on its budget says it used nothing in it, and a price is chosen by one request's prompt, which a
+whole turn's sum is not. In a run budgeted in dollars a part no price counts
 reaches the reserve for the grant that stands as a launch its share ended does (`FlowCoordinator.Charge`), so the run
 asks, and a grant of more goes on with each launch held to what is left as far as the dollars were counted. Either mark
 is kept with what was spent, never in the engine's memory alone (`FlowBudgetSpent.ReserveMetAt`, `flow.json`'s
@@ -10056,7 +10083,8 @@ at, copied as they were (`parts[]`: a conversation that crosses `largePrompt.ove
 and one at the large-prompt set's, a turn that searched the web one whose price holds the search's too, and a turn no
 entry priced stands in one of its model that names no price; a price changed in the configuration later never changes what
 a past turn cost, and the report sums a model's parts together), the uncounted
-reason where a part could not be counted, how many usage reports it was charged (`reports`), the turns (the model's
+reason where a part could not be counted, how many usage reports of its stream it was charged (`reports`, what the engine says of itself no one of them,
+`FlowTurnSpend.Unreported`), the turns (the model's
 answers, one response each, on every client: each run's own count as its end says it, `RunFinished.Turns`, and for a
 run a crash cut before its end the answers its ended turns held, `TurnFinished.AnswersHeld` -
 `AgentRunSpend.TurnsTaken`), the tool calls by name with their failures and denials (a denied call is a call and a denial, never a failure), the compactions, what
@@ -10713,7 +10741,16 @@ read the run is looked at once after (`OrchestrationStore.RecordsOfTheRunAsync`)
 whatever the new one holds - as it is listed passed over by a listing of every run and refusing (13) a listing of it by
 name as gone - and the one hold of all of these takes a failure no place made (`KnownCauses.Unplaced`) that a read met
 over a run gone - its agents' directory, an agent's evidence or transcripts, listed as the run went - as the run gone,
-exactly as a refusal, and over a run that stands raises either as it came (`OrchestrationStore.HeldAsync`) - its look
+exactly as a refusal, and over a run that stands raises either as it came (`OrchestrationStore.HeldAsync`), which a listing
+of every run takes as that run's alone: it names the run with why and the way on beside every one that reads, in lines and in
+its document's `unreadable`, and ends in the highest code one was left with (`ListedUnread`, the one owner of it, which
+`list-side-tasks` says its own by too). The way on is `ListedUnread.WayOn`'s: one this process could not read just now (16) is
+looked at again, never deleted; one refused for what it holds is put right, or deleted where nothing may hold it
+(`FlowRunOwner.MayBeLive`) and no place kept the look from it; a start refused over such a run says the same. One bad record never hides or stops the rest: orient names such a run among the
+open agents, a graph's first sync seeds past it, a side-task's look for the live run passes over it, a run whose record
+cannot be looked at is among the repository's for its own read to say why (`OrchestrationStore.Orchestrators`), and only a
+start is refused over it, by its name with why and the ways on, for it may hold work in the tree
+(`FlowSessions.Unfinished`) - its look
 whether the run went is the one owner's, never "cannot tell": what that look meets looking for the record and its
 deletion's mark, a place raised as it came, a failure no place made in a file failure's code (16), is raised, beside what
 a read raised where one did, by the one owner of a look beside what was raised (`OrchestrationStore.Beside`) - and a
@@ -11188,7 +11225,9 @@ answer made; where that rule refuses the round all the same - only of records a 
 is given up with why, each owed piece never carried out, `FlowCoordinator.GiveUpWhatIsOwed`, never left owed). Each ends again once the work in it has: it takes a failure of that work by its own
 policy and draws the new visit of a group in it that is run again, it gathers its members' lists and reads a use's outputs
 anew, its handlers are raised anew, and what depends on it waits until then. What it had ended with is undone - the failure
-a member had handed it stays passed over, as the group's was. Until the
+a member had handed it stays passed over, as the group's was - and what that failure had left never run (`GroupFailed`) stays so, but a step
+written off for a failed dependency that blocks it no more (`DependencyFailed`) is drawn before the group ends again, once, as no group ends
+over one (`FlowCoordinator.DrawsAgainWhatNothingBlocks`). Until the
 plan stands no group around the planning ends, and nothing that depends on one is drawn (`FlowCoordinator.HeldScopes`). A
 loop the work is done in too judges the work, not the plan - its `until` waits for what the plan places - so there the plan
 stands between the loop's iterations, and only a plan the check `then` names refuses has it go round under the hold. A loop
@@ -11655,7 +11694,9 @@ skip-worktree - which the commit reads and so does whether a fold is committed a
 before the repository's section where another run's ledger owes a path, a path git ignores left out as the commit
 leaves it out), so a commit made by hand ends a stopped run's hold as the run's own does. The texts of what a run
 checked - `{run.ran}`, `{run.notRun}`, `{run.red}`, and `{carried.*}` of one commit - are `FlowChecks`', over the
-step records the coordinator hands it; a check is a type `WorkflowStepTypes.StepType.Checks` marks or an independent
+step records the coordinator hands it; where the run's commits stand - `{run.commits}`: the branch it started on, its
+newest commit there, whichever step made it (`FoldLedger.NewestCommit`), and what of it a step of the run pushed - is said of its records too (`FlowCoordinator.CommitsSaid`), for
+an agent's worktree is on no branch, and one that read it there told a person no branch held the work; a check is a type `WorkflowStepTypes.StepType.Checks` marks or an independent
 reason step. A red result stands until a later visit or iteration of the same step of the same work item ends green
 checking the same (`FlowCheck.Work`): within the recovery, a visit for the same failure or issue, so another issue's
 green never hides it from the visit that is to put it right. A deletion run
@@ -11674,8 +11715,9 @@ which a failure and a retry put off - and is the first target from then on, so a
 start works in (`StartTarget`).
 `PushStepRunner` and `PullRequestStepRunner` read the main checkout as a run's start does (`FlowCheckout`),
 each refused where it is not on the run's branch (`FlowRunPlace.OffItsBranch`):
-the push sends the commit the run's commit steps recorded last in its ledger (`OrchestrationStore.ReadFolds`, the last
-`FlowCommitEntry.Committed` entry's `Sha`), else the one the run started on (`FlowRunPlace.StartCommit`) - never what
+the push sends the newest commit the run made, by its ledger (`FoldLedger.NewestCommit`, the one owner of it: a commit step's,
+or one of config.json alone, which settles no fold - `FoldLedger.OwnAsync`; newest by git's history, each held to the newest
+before it as it is written, never by when it was written down), else the one the run started on (`FlowRunPlace.StartCommit`) - never what
 HEAD names by then, which a hook or a build working in the main checkout's git directory, written whole, could have
 moved - to the main checkout's branch on the step's remote, else `FlowCheckout.Remote` - one, which the definition's check
 holds every push step that names a remote to - through `IGitPublisher.PushAsync` -
@@ -11691,7 +11733,7 @@ step's own directory - the tool's state, which no work writes - with `GIT_CEILIN
 repository, never the main checkout's, whose git directory a side-task's work may write - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
 started (`WorkflowNamedFiles.ReadText`, the one rule the definition's check holds a named file to) and the runner wrote
 to the step's directory; `FlowReports.LeftForAPerson` names each older issue whose fix was given up and that no fix of it
-mended since (`FlowGivenUp`, which reads the engine's own word of it, kept in the record of the triage that met the issue last, `leavesItsIssue`, `SayWhatIsLeft`: its title, place, solution and estimate, and who gave it up), each pull request the run opened or found, and each path
+mended since (`FlowGivenUp`, which reads the engine's own word of it, kept in the record of the triage that met the issue last, `leavesItsIssue`, `SayWhatIsLeft`: its title, place, solution and estimate, and who gave it up), what each workaround chosen leaves unsolved and each fix plan made - but of an older issue solved all the same since, the engine's word again, `solvedSince` -, each pull request the run opened or found, and each path
 its folds changed that git ignores, as its commits answered them. Every command a
 publishing step runs is one of `PublisherCommands.All`, over `IGitClient.RunWithinAsync` and `GhProcess` - the commit
 and the push over `IGitClient.RunWithHooksAsync`, the repository's hooks run inside the isolation their step asked -
@@ -19744,7 +19786,7 @@ from the report.
 | `unwitnessed` | Exited 0, but its success pattern never matched; or its tests passed and prove nothing of the leg: `dotnet test` ran what its build did not make, or not all of it, or what it made is not the leg's alone, or they ran without building and nothing proves the last build of their project there; or a mutation arm's build, or its paired control's, passed with an object that depends on a site not rebuilt | **yes** |
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
 | `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or, for a leg on a copy of its tree, a file of the tree or of the copy is there and could not be read - another program holds it, this account may not read it, the system ended the call - or the copy could not be written, here or at a host - its root, its marker, a piece of its history, a file, a piece of one, one put in place from its pieces, or the removal of a file, an emptied directory, a file's pieces or an earlier pack - for another program's hold on what is there, a full disk or the system's refusal - so the copy could not be made or compared, and nothing of the leg ran; or git did not answer what the harness asked it for the leg, or the system had no room to start a program of it (`Unanswered`); or what a phase printed could not be read back from its log where a verdict was to be read from it, or what a phase's child wrote could be read no more as it ran, so it was stopped; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
-| `contended` | Another process used the leg's build directory while it ran | **yes** |
+| `contended` | Another process used the leg's build directory while it ran, or one that the stop of an earlier build there could not end still runs | **yes** |
 | `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm; or a leg given a work item's ask whose changes chose none of its tests, or none its runner runs | no |
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it; or its ssh host was lost under its work on every try | warning |
 | `skipped-tool-missing` | A required tool is not installed, or every copy of it is older than its `minVersion`, or the one that meets it is behind an older one a directory raised for another tool holds | warning |
@@ -19753,7 +19795,7 @@ from the report.
 | `log-held` | Another live run owns this leg's log path | **yes** |
 | `poisoned` | The harness could not produce a verdict; one an exception ended names it, and how much memory the harness held as it gave the leg up; a host's DssHarness failed as a defect with no line for the leg, after one more start where it failed before anything ran there. A mutation arm whose site could not be put back as it was, or whose driving ended in a failure nobody named | **yes** |
 | `file-failed` | The harness could not carry the leg for a failure of a file it met itself as the leg's work ran - a full disk, a denied path, a pipe that closed, the system's abort of a call - said in its own words; or its own memory ran out, said with how much it held; or its build directory could not be cleared after its host restarted under its run. A mutation arm whose driving, a worker whose making, or a binary whose control ended so | **yes** |
-| `stopped` | Its work was begun or due and was stopped before it reached a verdict of its own: something stopped its build from outside before it finished - ninja, which says why whenever it ends a build itself, said nothing of why, or said it was interrupted; read only where ninja ran the build - or a filesystem a heavy leg's build fills had less free than its machine's `minFreeGiB`; or a refusal of the run, or an interruption, ended the leg's clean once something of it had gone, the line saying what went; or a mutation arm was not driven to a verdict: its sweep stopped, or ended by a refusal of the run, while it was driven or before; its own build, or its paired control's, stopped from outside; no worker left to run it; or the unmutated run of its test binary not passing | no: incomplete |
+| `stopped` | Its work was begun or due and was stopped before it reached a verdict of its own: something stopped its build from outside before it finished - ninja, which says why whenever it ends a build itself, said nothing of why, or said it was interrupted; or dotnet, likewise; or any build tool whose exit code says it was killed - or a filesystem a heavy leg's build fills had less free than its machine's `minFreeGiB`; or a refusal of the run, or an interruption, ended the leg's clean once something of it had gone, the line saying what went; or a mutation arm was not driven to a verdict: its sweep stopped, or ended by a refusal of the run, while it was driven or before; its own build, or its paired control's, stopped from outside; no worker left to run it; or the unmutated run of its test binary not passing | no: incomplete |
 | `violated` | A mutation arm's declaration did not hold: a site or a cited text is not there, or a site is spelt otherwise than the tree spells it or is no file the sweep's reading of the tree holds; its before-text is not in its site exactly once, or is replaced by itself; its target or its runner is not built, or no object they build depends on a site; its mutation reddened other cases than its C rows, ran another number of cases, left a G row's case unrun or skipped, or left out its diagnostic; a mutation declared to redden a test does not compile; or one declared to stop the build built, or its paired control did not | **yes** |
 | `survived` | A mutation arm's mutation built and ran, and no case reddened | **yes** |
 | `unattributed` | A mutation arm's run failed, and nothing ties the failure to a case: no report, one that is no JUnit report, a failing exit whose report names no failing case, or a run stopped for passing its bound, or as hung for printing nothing for `defaults.stallSeconds` | **yes** |
@@ -19775,8 +19817,16 @@ killed part way exits 1, as a failed build does, and says nothing more (measured
 names no failed step as ninja does, and says everything under the name it was started by - the
 file CMake's cache records - so that name is read as ninja's is. Running a failed build again
 repeats the failure; running a stopped one again finishes it. A build the harness itself stopped
-for hanging is `failed`, saying it hung, and so is a build under another build tool either way,
-since only ninja's lines are read for this.
+for hanging is `failed`, saying it hung. Ninja's exit code is never asked: from 1.13 it is that of
+the step that failed, which `cmake --build` hands on, so a test program run as a step that exits
+137 would read as a killed ninja (measured with 1.13.2; 1.12 exits 1, make 2, MSBuild 1 and dart
+255 whatever their steps exit with). Under any other build tool, a build whose tool's own exit code
+says that something outside killed it - 128 and SIGHUP, SIGINT, SIGTERM or SIGKILL, -1, or Windows'
+code for Ctrl+C (`ChildEnd.Killed`) - is `stopped` too, and so is one of dotnet's that exits 1
+having said neither an error nor that it ended; both of dotnet only once MSBuild had begun, for
+what dotnet refuses before that it says in words of its own, and with such codes too
+(`MSBuildEnd`). A crash is `failed`, for the code can be what crashed it. Any other build under
+another tool than ninja is `failed`.
 
 `refused-locked` and `log-held` are deliberately distinct, though both mean another run got
 there first. A lock is taken for the duration of the work and is released by the run that
@@ -21153,10 +21203,27 @@ it. So:
     where what it said cannot be read, that what it made cannot be told, naming the record and why,
     which every build after it says until the directory starts from clean: a record that a build
     that ended unfinished left not saying all of it is of a build stopped as it said it, and is said
-    to be - and a mark says, while it runs, that it began. A build of another project there that
-    began and never ended - its harness was stopped with it - leaves what it made untold, so the
-    tests of the one that reads it are `unwitnessed` and the next build starts from clean; its own
-    next build, which finds its mark, tells it so too. All of it has the one owner of what the
+    to be - and a mark says, while it runs, that it began. A build
+    that was cut - stopped by a person, a time limit, its silence or a disk that filled, or killed,
+    or its harness was - keeps that mark: it can have left a file half written and newer than its
+    sources, which MSBuild takes as made (`MSBuildWitness.Ended`). The mark is there from when the
+    phase has its process slot, before dotnet starts, for a project's own target can write before
+    any of the harness's: one cut as it restored, or that dotnet refused, starts the next from clean
+    for nothing, which nothing tells; a dotnet that could not be started leaves no mark. Where the harness lives and only dotnet, a node of MSBuild's or a compiler was
+    killed, that is told from a build that failed (`MSBuildEnd`): by the exit code (`ChildEnd`), by
+    MSBuild's own errors for a node that is gone and for a tool's exit, and by the time it took,
+    which MSBuild says last of every build it ends itself, whatever its language and verbosity - but
+    with its terminal logger, whose words differ, so a build starts with that one off unless its own
+    configuration asks for it (`DotnetAdapter.TerminalLogger`), and so does `dotnet test`, for it says
+    neither `Passed!` nor `Total:` of VSTest's tests, which a leg's patterns read. A
+    build from clean its bound stops is from clean again the next time, so the second in a row says
+    that it needs more than its bound, and which key to raise. And while a process that a stop could
+    not end still runs, no build of any kind begins in that directory: it is `contended`, naming it
+    (`LeftRunning`), for whatever is removed under it, it can write again. The next
+    build there, of any project, finds a mark, or a record cut as it was said, before it begins,
+    starts from clean at once and says why (`MSBuildWitness.WhyUntold`), so its tests are judged by
+    what it says itself. Found only as it ended, a build that passed all its tests proved nothing,
+    and a run's step failed for a stop of the run before. All of it has the one owner of what the
     builds said (`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as
     it is removed, and where nothing records a build there, first of all that goes: it is then of
     things that are gone.

@@ -6066,6 +6066,118 @@ public sealed class FlowPlanToldTests
     }
 
     /// <summary>
+    /// A step written off for a failure that its group has since gone past runs once a plan update puts that group in progress again: the failure
+    /// ended the run, the group failed over another step in flight, and that was settled with its visit kept - by its policy, a handler, or a
+    /// person's answer that skipped it. What the step waited for has passed by the
+    /// time the group ends again, so it is drawn before that end, once. Red where the group's end reads nothing written off: the group ends
+    /// done again, and the step stays never run.
+    /// </summary>
+    /// <param name="settled">What settled the group's failure.</param>
+    /// <param name="resumed">Whether another engine takes the run up from its records.</param>
+    [Theory]
+    [InlineData("onFailure: continue", false)]
+    [InlineData("onFailure: continue", true)]
+    [InlineData("a handler", false)]
+    [InlineData("a handler", true)]
+    [InlineData("a person's skip", false)]
+    [InlineData("a person's skip", true)]
+    public async Task AStepWrittenOffInAGroupThatFailed_RunsOnce_BeforeThatGroupPutInProgressAgainForAnUpdateEnds(string settled, bool resumed)
+    {
+        using var temp = new TempDirectory();
+        var skipped = settled == "a person's skip";
+        var flow = FailingAroundTheRound().Replace(
+            "      - name: side\n        type: orient\n        dependsOn: [items]\n",
+            "      - name: side\n        type: orient\n        dependsOn: [items]\n        onFailure: stop\n      - name: after\n        type: orient\n        dependsOn: [side]\n",
+            StringComparison.Ordinal);
+        flow = settled == "a handler"
+            ? flow + "\n  - name: mend\n    type: orient\n    on:\n      step: rounds\n      outcome: failure"
+            : flow.Replace(
+                "  - name: rounds\n    dependsOn: [planning]\n",
+                "  - name: rounds\n    dependsOn: [planning]\n    onFailure: " + (skipped ? "pause\n    skippable: true\n" : "continue\n"),
+                StringComparison.Ordinal);
+        var definition = Parse(flow);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var broken = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke");
+        var runner = AddingThree([]);
+        var mended = new StepStarts.Gate(runner.Starts);
+        _ = runner.OnAsync("side", async (run, over) =>
+        {
+            if (run.Attempt == 1)
+            {
+                return broken;
+            }
+
+            await mended.Hand(over);
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        });
+        var slow = runner.Hold("slow");
+        FlowCoordinator CoordinatorOver(IFlowRecords over, FlowResumeState? resume = null)
+            => TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: over, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout), resume: resume);
+
+        FlowCoordinator coordinator;
+
+        using (records)
+        {
+            coordinator = CoordinatorOver(records);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            var session = Task.Run(() => coordinator.RunAsync(Token), Token);
+
+            // The step is written off as the run stops, and only then does another step fail, which its group takes.
+            await UntilStepAsync(harness, layout, "rounds.after", nameof(FlowInstanceState.NotRun));
+            _ = slow.TrySetResult(broken);
+            Assert.Equal(FlowRunStatus.Failed, (await coordinator.Ends(session)).Status);
+            Assert.Equal(
+                (FlowInstanceState.Failed, FlowNotRunCause.DependencyFailed),
+                (coordinator.Instances["rounds.slow"].State, coordinator.Instances["rounds.after"].NotRunCause));
+
+            if (!resumed)
+            {
+                await UpdatedAsync(coordinator);
+            }
+        }
+
+        if (resumed)
+        {
+            var (_, _, taken) = Records("r1", temp.Path, definition);
+
+            using (taken)
+            {
+                coordinator = CoordinatorOver(taken, new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+                await UpdatedAsync(coordinator);
+            }
+        }
+
+        var steps = coordinator.Instances.Values.ToDictionary(step => step.Spelling, StringComparer.Ordinal);
+        Assert.Equal(
+            (FlowInstanceState.Done, FlowInstanceState.Done, FlowInstanceState.Done),
+            (steps["rounds.items+2"].State, steps["rounds.after"].State, steps["rounds"].State));
+        Assert.Equal(1, runner.Started.Count(step => step == "rounds.after"));
+        Assert.True(steps["rounds.after"].EndedIn < steps["rounds"].EndedIn, "the step ran before its group ended");
+
+        async Task UpdatedAsync(FlowCoordinator over)
+        {
+            var session = Task.Run(() => over.RunAsync(Token), Token);
+            await UntilStepAsync(harness, layout, "rounds.side", nameof(FlowInstanceState.Running));
+
+            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await over.Weighed(over.OfferAmendmentAsync("add the registry too")));
+            _ = await UntilAsync(harness, layout, FlowUpdateStates.Done);
+            mended.TrySetResult();
+            var end = await over.Ends(session);
+
+            if (skipped)
+            {
+                // Nothing of it runs while a person is asked over the group.
+                Assert.Equal((FlowInstanceState.Paused, FlowNotRunCause.DependencyFailed), (over.Instances["rounds"].State, over.Instances["rounds.after"].NotRunCause));
+                Assert.True(over.TryAnswer(over.OpenQuestions.Single(question => question.Kind == "failure").Id, "skip", null, out var refused), refused);
+                end = await over.EndsAsync(Token);
+            }
+
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+    }
+
+    /// <summary>
     /// A round added inside a handler's group whose <c>then</c> asked, taken up from records a release up to 0.7.2 left, which
     /// wrote the update's entry naming the round before it put the group in progress again: the group ended, the redirect it
     /// decided owed and its question open. The session that takes the run up puts the group in progress again and lets go of

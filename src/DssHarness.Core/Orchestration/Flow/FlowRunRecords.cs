@@ -2278,6 +2278,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             AdmissionOwed = step.AdmissionOwed,
             SkippedOverItsFailure = step.SkippedOverItsFailure,
             LeavesItsIssue = step.LeavesItsIssue,
+            SolvedSince = step.SolvedSince,
             WaitsCut = step.WaitsCut,
             OwnPool = step.OwnPool,
             TookOut = step.TookOut,

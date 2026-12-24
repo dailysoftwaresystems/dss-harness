@@ -283,6 +283,14 @@ public sealed class ClaudeLineTests
         Assert.Equal(("stop", (int?)null, "refusal:cyber"), Piece("""{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}}}"""));
         Assert.Equal(("message_delta", (int?)null, (string?)null), Piece("""{"type":"message_delta","delta":{}}"""));
 
+        Assert.Equal(new AgentUsage(2, 1, 40, 5, 0, 0), Used("""{"type":"message_start","message":{"model":"m","usage":{"input_tokens":2,"output_tokens":1,"cache_read_input_tokens":40,"cache_creation_input_tokens":5}}}"""));
+        Assert.Equal(new AgentUsage(2, 15, 40, 5, 0, 0), Used("""{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":2,"output_tokens":15,"cache_read_input_tokens":40,"cache_creation_input_tokens":5}}"""));
+        Assert.Null(Used("""{"type":"message_start","message":{"model":"m"}}"""));
+        Assert.Null(Used("""{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"""));
+
+        static AgentUsage? Used(string @event)
+            => Assert.IsType<ClaudeLine.Piece>(ClaudeLine.Read($$"""{"type":"stream_event","event":{{@event}}}""")).Usage is { } usage ? ClaudeLine.UsageOf(usage) : null;
+
         static (string, int?, string?) Piece(string @event)
         {
             var piece = Assert.IsType<ClaudeLine.Piece>(ClaudeLine.Read($$"""{"type":"stream_event","event":{{@event}}}"""));

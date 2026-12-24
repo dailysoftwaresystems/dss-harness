@@ -938,6 +938,28 @@ public sealed class DotnetAdapter : IBuildAdapter
     /// <summary>The program that builds one, and runs its tests.</summary>
     public const string ProgramName = "dotnet";
 
+    /// <summary>
+    /// What says whether MSBuild uses its terminal logger, over what it finds of its output and over
+    /// <c>MSBUILDLIVELOGGER</c>; an argument of the command or of a response file goes over it.
+    /// </summary>
+    internal const string TerminalLogger = "MSBUILDTERMINALLOGGER";
+
+    /// <summary>
+    /// <paramref name="environment"/> with MSBuild's terminal logger off, unless it says of that logger itself: a build's
+    /// output is captured, never on a terminal, and is read by line - by <see cref="MSBuildEnd"/>, a digest, a timing - where
+    /// that logger draws for a person, with words that differ by language. Off is what MSBuild comes to by itself of an
+    /// output that is captured, so nothing changes but where the shell the harness runs in forces it on. Measured with the
+    /// .NET SDKs 10.0.116 and 11.0.101, as is that <c>-tl</c> among the arguments a project configures still goes over it.
+    /// So with a leg's tests that dotnet runs: through VSTest, that logger says neither <c>Passed!</c> nor <c>Total:</c>,
+    /// which a leg's patterns read, so tests that all passed proved nothing. Microsoft.Testing.Platform's own words do not
+    /// change with it.
+    /// </summary>
+    /// <param name="environment">What the leg's configuration has dotnet start with.</param>
+    internal static IReadOnlyDictionary<string, string?> WithItsLines(IReadOnlyDictionary<string, string?> environment)
+        => environment.Keys.Any(name => EnvironmentVariables.ConfiguredNames.Equals(name, TerminalLogger))
+            ? environment
+            : PhaseEnvironment.WithOwn(environment, new KeyValuePair<string, string?>(TerminalLogger, "off"));
+
     /// <inheritdoc/>
     public string Type => "dotnet";
 
@@ -1577,7 +1599,7 @@ public sealed class DotnetAdapter : IBuildAdapter
             FileName = Program,
             Arguments = CommandLine(config, request, buildDirectory, overlay),
             WorkingDirectory = StartsIn(request),
-            Environment = environment,
+            Environment = WithItsLines(environment),
             LogFile = BuildAdapters.LogFor(request, BuildAdapters.BuildPhase),
             ProgramDirectories = request.ProgramDirectories,
         };

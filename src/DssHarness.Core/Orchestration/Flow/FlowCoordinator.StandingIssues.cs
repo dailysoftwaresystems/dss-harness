@@ -34,7 +34,7 @@ public sealed partial class FlowCoordinator
                     var held = StandsAs(triage);
 
                     KeepAsOne(_stands, triage);
-                    _stands.Read(triage, held, held is null ? default : HoldsBy(held), held is null ? 0 : FirstFixedIn(held), held is not null && _kept.Names(triage) && Urgent(triage), IsGivenUp(triage));
+                    _stands.Read(triage, held, held is null ? default : HoldsBy(held), held is null ? 0 : FirstFixedIn(held), held is not null && _kept.Names(triage) && Urgent(triage), IsGivenUp(triage), LeavesByAChoice(triage));
                 }
 
                 _standsTurned.Clear();
@@ -174,9 +174,13 @@ public sealed partial class FlowCoordinator
     private bool DidNotHoldFor(FlowInstance held, FlowInstance triage)
         => triage.ReportedIn is > 0 ? FixedBeforeItWasMet(held, triage) : triage.RaisedBy is { } reporter && IssuesTaken.FixDidNotHold(held, reporter, triage.ReportedIn);
 
-    /// <summary>The triage whose fix <paramref name="held"/>, one that holds an issue, goes with: the one its join leads to, else itself.</summary>
+    /// <summary>
+    /// The triage whose fix <paramref name="held"/>, one that holds an issue, goes with: the one its join leads to, else itself - a
+    /// join given a fix of its own (<see cref="StandsJoined"/>) among them, which holds the issue by that, whatever becomes of the
+    /// one it joined: that one's own fix given up takes nothing of it back.
+    /// </summary>
     private FlowInstance FixedBy(FlowInstance held)
-        => held.State == FlowInstanceState.Done && CourseOf(held) == JoinCourse && RootOf(held) is { } root ? root : held;
+        => held.State == FlowInstanceState.Done && StandsJoined(held) && RootOf(held) is { } root ? root : held;
 
     /// <summary>
     /// Has the answer of <paramref name="triage"/> name what stands for its issue, before it ends. A repeat names the triage
@@ -321,11 +325,21 @@ public sealed partial class FlowCoordinator
         => triage.State == FlowInstanceState.Skipped && triage.Issue is not null && (triage.SkippedOverItsFailure || CourseOf(triage) is "fix" or JoinCourse);
 
     /// <summary>
+    /// Whether a workaround or a plan was chosen of the issue of <paramref name="triage"/>, which leaves it to a person - said still
+    /// where it is fixed after all for one that is urgent (<see cref="WasCourse"/>), or follows the one that is.
+    /// </summary>
+    private static bool LeavesByAChoice(FlowInstance triage)
+        => triage.Issue is not null && triage.State is FlowInstanceState.Done or FlowInstanceState.Skipped
+            && (IsWorkaround(triage) || CourseOf(triage) == FlowQuestions.Plan || TextOf(triage.Output?[WasCourse]) is FlowQuestions.Workaround or FlowQuestions.Plan);
+
+    /// <summary>
     /// Has the record of each triage that was given up say whether its issue is there still for a person to see to
     /// (<see cref="FlowStepRecord.LeavesItsIssue"/>): of each issue the one that met it last, unless its solution was built and
-    /// holds for that report (<see cref="DidNotHoldFor"/>), whichever triage had it built and by whichever of its names. Judged
+    /// holds for that report (<see cref="DidNotHoldFor"/>), whichever triage had it built and by whichever of its names. And has the record of each
+    /// whose issue a workaround or a plan was chosen of (<see cref="LeavesByAChoice"/>) say whether such a solution has it solved all
+    /// the same (<see cref="FlowStepRecord.SolvedSince"/>). Judged
     /// again, for each issue, only where what holds it turned (<see cref="StandingIssues.TakeTurnedForWhatIsLeft"/>). The one
-    /// reading of it: what a person is told is left (<see cref="FlowGivenUp"/>) reads the record alone.
+    /// reading of it: what a person is told is left (<see cref="FlowGivenUp"/>, <see cref="FlowReports.LeftForAPerson"/>) reads the record alone.
     /// </summary>
     private void SayWhatIsLeft()
     {
@@ -336,9 +350,9 @@ public sealed partial class FlowCoordinator
 
         foreach (var issue in IssuesStanding.TakeTurnedForWhatIsLeft())
         {
-            foreach (var given in IssuesStanding.GivenUpOf(issue, holds: (fix, given) => !DidNotHoldFor(fix, given)))
+            foreach (var told in IssuesStanding.TellWhatIsLeftOf(issue, holds: (fix, triage) => !DidNotHoldFor(fix, triage)))
             {
-                WriteStepRecordOf(given);
+                WriteStepRecordOf(told);
             }
         }
     }
@@ -448,7 +462,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>Whether <paramref name="join"/> joined an issue whose fix was done since <paramref name="asked"/>'s was met: that fix is of the asked one's cause too, whose question is then withdrawn for it (<see cref="FollowWhatStands"/>).</summary>
     private bool SharesAFixSince(FlowInstance join, FlowInstance asked)
-        => CourseOf(join) == JoinCourse && FixedBy(join) is var root && !ReferenceEquals(root, join) && !DidNotHoldFor(root, asked);
+        => CourseOf(join) == JoinCourse && RootOf(join) is { } root && !DidNotHoldFor(root, asked);
 
     /// <summary>
     /// The leave to start a fix, which every start takes (<see cref="FixOf"/>): the table's answer for the issue as it stands
@@ -832,14 +846,15 @@ public sealed partial class FlowCoordinator
             return [.. turned.DistinctBy(StandingOf)];
         }
 
-        /// <summary>Has each given-up triage of <paramref name="issue"/> say whether the issue is there still (<see cref="SayWhatIsLeft"/>).</summary>
+        /// <summary>Has each given-up triage of <paramref name="issue"/> say whether the issue is there still, and each a workaround or a plan was chosen of whether it was solved since (<see cref="SayWhatIsLeft"/>).</summary>
         /// <param name="issue">An issue, by its title at its place.</param>
-        /// <param name="holds">Whether a fix holds for one given up.</param>
+        /// <param name="holds">Whether a fix holds for one of them.</param>
         /// <returns>Those that say other than they did.</returns>
-        public IReadOnlyList<FlowInstance> GivenUpOf((string Title, string Where) issue, Func<FlowInstance, FlowInstance, bool> holds)
+        public IReadOnlyList<FlowInstance> TellWhatIsLeftOf((string Title, string Where) issue, Func<FlowInstance, FlowInstance, bool> holds)
         {
             Work.Step();
-            return StandingOf(issue).SayWhatIsLeft(holds);
+            var kept = StandingOf(issue);
+            return [.. kept.SayWhatIsLeft(holds), .. kept.SayWhatWasSolved(holds)];
         }
 
         private void Turned((string Title, string Where) issue)
@@ -862,7 +877,8 @@ public sealed partial class FlowCoordinator
         /// <param name="firstFixedIn">Where its fix was first done.</param>
         /// <param name="urgent">Whether <paramref name="triage"/> names another's issue, and stops a step or is critical.</param>
         /// <param name="givenUp">Whether <paramref name="triage"/> was given up.</param>
-        public void Read(FlowInstance triage, FlowInstance? held, Holding by, long firstFixedIn, bool urgent, bool givenUp)
+        /// <param name="chosen">Whether a workaround or a plan was chosen of its issue.</param>
+        public void Read(FlowInstance triage, FlowInstance? held, Holding by, long firstFixedIn, bool urgent, bool givenUp, bool chosen)
         {
             Work.Step();
 
@@ -875,6 +891,7 @@ public sealed partial class FlowCoordinator
             var kept = StandingOf(key);
             Turned(key);
             kept.IsGivenUp(triage, givenUp);
+            kept.IsChosen(triage, chosen);
 
             if (_by.Remove(triage, out var was))
             {
@@ -916,6 +933,12 @@ public sealed partial class FlowCoordinator
         /// <summary>Those that say the issue is there still: one at most, save where two issues were found to be one, or a session reads back what the one before had not said yet.</summary>
         private readonly HashSet<FlowInstance> _saying = new(ReferenceEqualityComparer.Instance);
 
+        /// <summary>Those of its triages a workaround or a plan was chosen of and that no solution has solved since, in the same order.</summary>
+        private readonly SortedSet<FlowInstance> _leftByAChoice = new(Comparer<FlowInstance>.Create((one, other) => (one.ReportedIn, one.MadeAt).CompareTo((other.ReportedIn, other.MadeAt))));
+
+        /// <summary>The others of those: each says that a solution has.</summary>
+        private readonly SortedSet<FlowInstance> _solvedSince = new(Comparer<FlowInstance>.Create((one, other) => (one.ReportedIn, one.MadeAt).CompareTo((other.ReportedIn, other.MadeAt))));
+
         /// <summary>Every title of the issue, at its place.</summary>
         public List<(string Title, string Where)> Titles { get; } = [issue];
 
@@ -937,6 +960,46 @@ public sealed partial class FlowCoordinator
             {
                 _ = _saying.Add(triage);
             }
+        }
+
+        /// <summary>Keeps whether a workaround or a plan was chosen of <paramref name="triage"/>, one of the issue's: as one solved since where it says so.</summary>
+        public void IsChosen(FlowInstance triage, bool chosen)
+        {
+            var into = triage.SolvedSince ? _solvedSince : _leftByAChoice;
+            Size += chosen ? into.Add(triage) ? 1 : 0 : into.Remove(triage) ? -1 : 0;
+        }
+
+        /// <summary>
+        /// Has each triage a workaround or a plan was chosen of say whether a solution done since has the issue solved: of the fixes the
+        /// one first done last, which holds for each that met the issue before it was. So those that turn are the earliest of the ones
+        /// left, or the latest of the ones solved, and only they are looked at, with one more of each.
+        /// </summary>
+        /// <param name="holds">Whether a fix holds for one of them.</param>
+        /// <returns>Those that say other than they did.</returns>
+        public IReadOnlyList<FlowInstance> SayWhatWasSolved(Func<FlowInstance, FlowInstance, bool> holds)
+        {
+            var solution = _fixed.Count > 0 ? _fixed.Max.Triage : null;
+            List<FlowInstance> turned = [];
+
+            while (_leftByAChoice.Min is { } left && solution is not null && holds(solution, left))
+            {
+                Work.Step();
+                _ = _leftByAChoice.Remove(left);
+                _ = _solvedSince.Add(left);
+                left.SolvedSince = true;
+                turned.Add(left);
+            }
+
+            while (_solvedSince.Max is { } solved && (solution is null || !holds(solution, solved)))
+            {
+                Work.Step();
+                _ = _solvedSince.Remove(solved);
+                _ = _leftByAChoice.Add(solved);
+                solved.SolvedSince = false;
+                turned.Add(solved);
+            }
+
+            return turned;
         }
 
         /// <summary>
@@ -1005,6 +1068,8 @@ public sealed partial class FlowCoordinator
 
             _givenUp.UnionWith(Work.Each(other._givenUp));
             _saying.UnionWith(Work.Each(other._saying));
+            _leftByAChoice.UnionWith(Work.Each(other._leftByAChoice));
+            _solvedSince.UnionWith(Work.Each(other._solvedSince));
 
             foreach (var (held, leading, urgents) in Work.Each(other._holds.Values))
             {

@@ -1334,7 +1334,7 @@ public sealed class ToolLoop(
             else if (sent)
             {
                 var unsaid = $"a request to '{Now.Model}' on {Now.Key!.Name} was left before its provider said what it used";
-                await TalliedAsync(Now.Model, AgentUsage.None, new AgentCost(MissingPrice: unsaid)).ConfigureAwait(false);
+                await TalliedAsync(Now.Model, AgentUsage.None, new AgentCost(MissingPrice: unsaid), unsaid).ConfigureAwait(false);
                 _unknown ??= unsaid;
             }
 
@@ -2028,13 +2028,14 @@ public sealed class ToolLoop(
 
         /// <summary>
         /// Adds what a request used to the turn's, the run's and <paramref name="model"/>'s part on the key it was signed
-        /// with, with what it cost - null where nothing counted it - and says it.
+        /// with, with what it cost - null where nothing counted it - and says it, with why more was used than that where
+        /// <paramref name="unsaid"/> says so.
         /// </summary>
-        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null)
+        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null, string? unsaid = null)
         {
             _turnUsage = _turnUsage.Plus(usage);
             _used.Add(model, usage, _turns, Now.Key?.Name, cost);
-            await Emit(new UsageReported(usage, _used.Total)).ConfigureAwait(false);
+            await Emit(new UsageReported(usage, _used.Total, unsaid)).ConfigureAwait(false);
         }
 
         /// <summary>

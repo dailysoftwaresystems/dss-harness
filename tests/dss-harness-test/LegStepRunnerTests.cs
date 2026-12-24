@@ -275,7 +275,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         reader.ReadAsync(Arg.Any<BuildOutputsAsk>(), Arg.Any<CancellationToken>()).Returns(new BuildOutputsProposal([], "the-model"));
         var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
         git.ResolveCommitAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<string?>(DssHarness.Core.Git.GitFailure.Of("git could not say where HEAD is")));
-        var fill = new BuildOutputsFill(reader, harness.ConfigStore, git, harness.GitPublisher, harness.FileSystem, new TestIsolation());
+        var fill = new BuildOutputsFill(reader, harness.ConfigStore, git, harness.GitPublisher, harness.FileSystem, new TestIsolation(), new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System));
         var runner = new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, fill);
 
         var result = await runner.RunAsync(Run(new WorkflowStep { Name = "checks", Type = "build" }, repository.Path), Token);
@@ -2771,7 +2771,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
                 LegExit.Unwitnessed,
                 "unwitnessed"),
         };
-        var fill = new BuildOutputsFill(new NoModel(), harness.ConfigStore, harness.GitClient, harness.GitPublisher, harness.FileSystem, new TestIsolation());
+        var fill = new BuildOutputsFill(new NoModel(), harness.ConfigStore, harness.GitClient, harness.GitPublisher, harness.FileSystem, new TestIsolation(), new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System));
         var runner = new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, fill);
 
         var result = await runner.RunAsync(Run(new WorkflowStep { Name = "checks", Type = "build", In = inAnAgent ? "make" : null }, repository.Path, worksIn: inAnAgent ? "a1" : null), Token);

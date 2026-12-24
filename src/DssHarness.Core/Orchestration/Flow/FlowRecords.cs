@@ -548,6 +548,13 @@ public sealed record FlowStepRecord(
     public bool? LeavesItsIssue { get; init; }
 
     /// <summary>
+    /// True for a triage of whose issue a person, or the workflow, chose a workaround or a plan, and which the run has solved all
+    /// the same since that report was made, whichever triage had it built. What a person is told such a choice leaves them is read
+    /// of it (<see cref="FlowReports.LeftForAPerson"/>). Null for every other record: one whose solution is not built, or was given up, among them.
+    /// </summary>
+    public bool? SolvedSince { get; init; }
+
+    /// <summary>
     /// The id of each triage of its own whose issue it waits for no more: the fix of each waited, round, for the visit of the
     /// recovery this step is in, so the step was failed for it, and its next attempt goes on without that fix. Said in the write
     /// that says it failed, so a person asked of that failure is asked once, wherever the engine's process ends. Null where
@@ -704,6 +711,8 @@ public sealed record FlowStepRecord(
             : SkippedOverItsFailure is not null && State != nameof(FlowInstanceState.Skipped) ? "it says a person's answer to its failure skipped it, and only a skipped visit does"
             : LeavesItsIssue == false ? "it says its issue is not left there, which a record says by saying nothing"
             : LeavesItsIssue is not null && (State != nameof(FlowInstanceState.Skipped) || Issue is null) ? "it says its issue is there still, given up, and only a skipped triage's does"
+            : SolvedSince == false ? "it says its issue was not solved since, which a record says by saying nothing"
+            : SolvedSince is not null && Issue is null ? "it says its issue was solved since it was decided on, and only a triage's record does"
             : WaitsCut is not null && (Group || WaitsCut.Count == 0) ? "it says which issues it waits for no more, and names none, or is a group, which waits for none"
             : OwnPool == false ? "it says its agent counts in no use's own pool, which a record says by saying nothing"
             : OwnPool is not null && (Type != "create-agent" || Made is null) ? "it says its agent counts in a use's own pool, and only a create-agent step that made one does"
@@ -5695,6 +5704,9 @@ public sealed record FlowSnapshotStep(
 
     /// <summary>A triage given up whose issue is there still (<see cref="FlowStepRecord.LeavesItsIssue"/>); null for every other.</summary>
     public bool? LeavesItsIssue { get; init; }
+
+    /// <summary>A triage whose issue was solved though a workaround or a plan of it was chosen (<see cref="FlowStepRecord.SolvedSince"/>); null for every other.</summary>
+    public bool? SolvedSince { get; init; }
 
     /// <summary>The triages whose issues a step waits for no more (<see cref="FlowStepRecord.WaitsCut"/>); null where there is none.</summary>
     public IReadOnlyList<string>? WaitsCut { get; init; }

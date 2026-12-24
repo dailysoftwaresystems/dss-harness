@@ -98,7 +98,7 @@ public sealed class AdvisorRunner(
     /// <param name="spend">The asking's count; null where none was made.</param>
     private static FlowAdvice SpentBy(FlowAdvice advice, AgentRunSpend? spend)
         => spend?.Spent is { } spent
-            ? advice with { Usd = spent.Dollars.Counted, Tokens = spent.Tokens, Uncounted = spent.Dollars.Uncounted }
+            ? advice with { Usd = spent.Dollars.Counted, Tokens = spent.Tokens, Uncounted = spent.Dollars.Uncounted, CutShort = spent.Dollars.Uncounted is not null && !spend.Unpriced }
             : advice;
 
     /// <summary>The asking itself, saying the count of its spend and its directory as each is made, for an ending part way to read them.</summary>
@@ -371,6 +371,8 @@ public sealed class AdvisorRunner(
         {
             _ = spend.EmitAsync(happened);
         }
+
+        spend.LeftWithItsProcess();
 
         return spend;
     }

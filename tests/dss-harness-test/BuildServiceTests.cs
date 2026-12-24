@@ -2160,6 +2160,457 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A .NET build cut part way - one project of it built, the next only begun - is made good by the one run after it, whose own
+    /// record its tests are then judged by: stopped by its caller, by its bound, as it said what it makes, however early, or
+    /// killed, whichever project it was of, the next starts from clean before it begins, saying why, for what was cut can be
+    /// half written. So it is where the harness lives and dotnet alone was killed, a node of MSBuild's, or a compiler, which
+    /// is told from a build that failed: that one ended itself, and the next goes on from it, as from one stopped as it
+    /// waited for its slot, which never began. Red where what was cut is found only as the next build ends, and where a
+    /// killed dotnet is read as a failed build.
+    /// </summary>
+    /// <param name="cut">How the build was cut.</param>
+    /// <param name="exitCode">What dotnet exited with, where it did.</param>
+    /// <param name="last">What it said last.</param>
+    /// <param name="verdict">The verdict of the build that was cut; null where none was reached.</param>
+    /// <param name="why">Why the next starts from clean; null where it goes on.</param>
+    [Theory]
+    [InlineData("stopped", 0, "", null, Stopped)]
+    [InlineData("stopped as it said it", 0, "", null, Stopped)]
+    [InlineData("stopped at once", 0, "", null, Stopped)]
+    [InlineData("stopped as it waited", 0, "", null, null)]
+    [InlineData("stopped by its bound", 0, "", LegVerdict.Failed, Stopped)]
+    [InlineData("harness killed", 0, "", null, Stopped)]
+    [InlineData("harness killed, of another project", 0, "", null, "a build of '{tree}Other.slnx' there began and has not ended, so what it made cannot be told")]
+    [InlineData("exited", 137, "", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", -1, "", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", 1, "", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", 139, "", LegVerdict.Failed, Stopped)]
+    [InlineData("exited", unchecked((int)0xC0000005), "", LegVerdict.Failed, Stopped)]
+    [InlineData("exited", 1, "/t/a.cs(1,1): error CS0029: no", LegVerdict.Failed, Stopped)]
+    [InlineData("exited", 1, "MSBUILD : error MSB4166: Child node \"2\" exited prematurely.\n    1 Error(s)\n\nTime Elapsed 00:00:01.32", LegVerdict.Failed, Stopped)]
+    [InlineData("exited", 1, "/s/x.targets(9,5): error MSB6006: \"csc\" exited with code 137. [/t/a 3.csproj]\n\nVerstrichene Zeit 00:00:01.32", LegVerdict.Failed, Stopped)]
+    [InlineData("exited", 1, "/s/x.targets(9,5): error MSB6006: \"csc\" exited with code 1. [/t/a137.csproj]\n\nVerstrichene Zeit 00:00:01,32", LegVerdict.Failed, null)]
+    [InlineData("exited", 1, "/t/a.cs(1,1): error CS0029: no\n\nTime Elapsed 00:00:01.32", LegVerdict.Failed, null)]
+    public async Task ABuildCutPartWay_IsMadeGoodByTheOneRunAfterIt(string cut, int exitCode, string last, LegVerdict? verdict, string? why)
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var (factory, tracked) = await TrackedTreeAsync(temp, TestContext.Current.CancellationToken);
+        var request = Dotnet(tracked);
+        var cutting = true;
+        Seeing? runner = null;
+
+        void Stops()
+        {
+            stop.Cancel();
+            throw new ProcessStoppedException(stop.Token);
+        }
+
+        runner = new Seeing(started =>
+        {
+            var made = MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal)));
+
+            if (cutting && cut == "stopped at once")
+            {
+                Stops();
+            }
+
+            MSBuildWords.Say(made, temp.Combine("a", "A.csproj"), Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "A.dll")));
+
+            if (!cutting)
+            {
+                MSBuildWords.Say(made, temp.Combine("b", "B.csproj"), Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "B.dll")));
+                return;
+            }
+
+            var makes = $"project {temp.Combine("b", "B.csproj")}\npath {Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "B.dll"))}\nobjects {Path.GetFullPath(Path.Combine(request.BuildDirectory, "obj", "B"))}{Path.DirectorySeparatorChar}\n";
+            File.WriteAllText(Path.Combine(made, "b.makes"), cut == "stopped as it said it" ? makes[..(makes.Length / 2)] : makes);
+
+            if (cut.StartsWith("harness killed", StringComparison.Ordinal))
+            {
+                // No end of it is told, as where the harness goes with it.
+                throw new InvalidOperationException("killed");
+            }
+
+            if (verdict is null)
+            {
+                Stops();
+            }
+
+            runner!.TimedOut = cut == "stopped by its bound";
+            runner.ExitCode = exitCode;
+            runner.Last = last;
+        });
+
+        Task<BuildResult> BuildAsync(BuildRequest of, CancellationToken token) => BuildOnceAsync(factory, of, token, Service(factory, exitCode: 0, phases: runner));
+
+        var first = cut switch
+        {
+            "harness killed, of another project" => request with { Project = new ProjectConfig { Name = "other", Type = "dotnet", Path = "Other.slnx", BuildOutputs = tracked.Project.BuildOutputs } },
+            "stopped as it waited" => request with
+            {
+                ProcessSlot = (_, _) =>
+                {
+                    stop.Cancel();
+                    throw new OperationCanceledException(stop.Token);
+                },
+            },
+            _ => request,
+        };
+        LegVerdict? reached = null;
+        var ended = await Record.ExceptionAsync(async () => reached = (await BuildAsync(first, stop.Token)).Verdict.Verdict);
+
+        Assert.Equal(cut.StartsWith("harness killed", StringComparison.Ordinal), ended is InvalidOperationException);
+        Assert.Equal(verdict, reached);
+        cutting = runner.TimedOut = false;
+        runner.ExitCode = 0;
+
+        var said = why?.Replace("{tree}", temp.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        var next = await BuildAsync(request, TestContext.Current.CancellationToken);
+        var witness = new MSBuildWitness(factory.FileSystem, request.TreeRoot, request.BuildDirectory, DotnetAdapter.Built(request.TreeRoot, request.Project));
+
+        Assert.Equal((said, null, null), (next.RebuiltFromClean, witness.MadeOfAnother(), witness.NotKept()));
+        Assert.Equal(said is not null, (factory.StandardOutput.ToString() + factory.StandardError).Contains($"{Leg}: rebuilding from clean, because {said}", StringComparison.Ordinal));
+        Assert.Null((await BuildAsync(request, TestContext.Current.CancellationToken)).RebuiltFromClean);
+    }
+
+    /// <summary>Why a build after one that was cut starts from clean.</summary>
+    private const string Stopped = "a build that was stopped did not say all it made";
+
+    /// <summary>The same leg's build, of a .NET solution.</summary>
+    private static BuildRequest Dotnet(BuildRequest tracked)
+        => tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+
+    /// <summary>
+    /// A .NET build its bound stops starts the next from clean, so one that needs more than its bound from clean never ends:
+    /// the second in a row from clean says so, and which key to raise, and so does each after it; one that ends between them
+    /// starts the count again. Red where each says only that it hung.
+    /// </summary>
+    [Fact]
+    public async Task ABuildItsBoundStopsFromCleanTwiceInARow_SaysThatItNeedsMoreThanItsBound()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = Dotnet(tracked);
+        var runner = new Seeing(started => MSBuildWords.Say(
+            MSBuildWords.In(request.BuildDirectory, started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal))),
+            temp.Combine("a", "T.csproj"),
+            Path.GetFullPath(Path.Combine(request.BuildDirectory, "bin", "T.dll"))));
+        var said = new List<bool>();
+
+        foreach (var bounded in new[] { true, true, true, false, true, true, true })
+        {
+            runner.TimedOut = bounded;
+
+            var built = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner));
+
+            Assert.Equal(bounded ? LegVerdict.Failed : LegVerdict.Passed, built.Verdict.Verdict);
+            said.Add(built.Verdict.Detail.EndsWith(
+                "; the build before it, from clean too, was stopped so as well, and the next will be: where it is not hung, it needs more than "
+                + $"{Config().Defaults.StallSeconds}s from clean, so raise defaults.stallSeconds",
+                StringComparison.Ordinal));
+        }
+
+        // The first builds in an empty directory, from clean as any that starts so; the fifth goes on from one that passed.
+        Assert.Equal([false, true, true, false, false, false, true], said);
+    }
+
+    /// <summary>
+    /// While a process that the stop of a build could not end runs, no build begins in that directory, whatever builds it:
+    /// it is contended, naming the process, and nothing there is removed under it; once it has ended, the next build begins,
+    /// a .NET one from clean. Red where the next starts from clean under it.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", true)]
+    [InlineData("dotnet", false)]
+    [InlineData("cmake", true)]
+    public async Task ABuildWhoseStopLeftAProcessRunning_HasNoneBeginUnderIt(string type, bool byItsCaller)
+    {
+        using var temp = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var (factory, tracked) = await TrackedTreeAsync(temp, TestContext.Current.CancellationToken);
+        var request = type == "dotnet" ? Dotnet(tracked) : tracked;
+        var alive = new Alive(factory.Identity, 4242);
+        var stopping = true;
+        Seeing? runner = null;
+
+        runner = new Seeing(_ =>
+        {
+            if (stopping && byItsCaller)
+            {
+                stop.Cancel();
+                throw new ProcessStoppedException("pid 4242 could not be ended", stop.Token) { Unended = [4242] };
+            }
+
+            runner!.TimedOut = stopping;
+            runner.Unended = stopping ? [4242] : [];
+        });
+
+        Task<BuildResult> BuildAsync(CancellationToken token) => BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, identity: alive));
+
+        Assert.Equal(byItsCaller, await Record.ExceptionAsync(() => BuildAsync(stop.Token)) is OperationCanceledException);
+        stopping = false;
+
+        var left = Path.Combine(MSBuildWitness.SavedOf(request.TreeRoot, request.BuildDirectory), "left-running");
+        var kept = temp.WriteFile(Path.GetRelativePath(temp.Path, Path.Combine(request.BuildDirectory, "half.obj")));
+        var under = await BuildAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (LegVerdict.Contended, "pid 4242, which the stop of an earlier build here could not end, still runs and can write what this build makes: end it, "
+                + $"then build again; where it has ended, or its id is another's now, remove '{left}'"),
+            (under.Verdict.Verdict, under.Verdict.Detail));
+        Assert.Equal(byItsCaller ? 0 : 1, runner.Started.Count);
+        Assert.True(File.Exists(kept));
+
+        alive.Ended = true;
+
+        var next = await BuildAsync(TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(LegVerdict.Contended, next.Verdict.Verdict);
+        Assert.False(File.Exists(left));
+        Assert.Equal(type == "dotnet", next.RebuiltFromClean is not null);
+    }
+
+    /// <summary>
+    /// Ninja, from 1.13, ends with the code of the step that failed, and cmake hands it on: a step that exits as a killed
+    /// child does is a failed build, by ninja's own words, whatever the code. Make ends with a code of its own, and is read
+    /// as killed where that one says so. The words are those of ninja 1.13.2 and of make 4.4.1 for a step that exits 137.
+    /// Red where the code is asked of ninja too.
+    /// </summary>
+    [Theory]
+    [InlineData("Ninja", 129, LegVerdict.Failed)]
+    [InlineData("Ninja", 130, LegVerdict.Failed)]
+    [InlineData("Ninja", 137, LegVerdict.Failed)]
+    [InlineData("Ninja", 143, LegVerdict.Failed)]
+    [InlineData("Ninja", -1, LegVerdict.Failed)]
+    [InlineData("Unix Makefiles", 2, LegVerdict.Failed)]
+    [InlineData("Unix Makefiles", 137, LegVerdict.Stopped)]
+    public async Task AStepThatExitsAsAKilledChildDoes_IsAFailedBuildOfNinjas(string generator, int exitCode, LegVerdict verdict)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var words = generator == "Ninja"
+            ? $"[1/1] cmd /c exit {exitCode}\nFAILED: [code={unchecked((uint)exitCode)}] a \ncmd /c exit {exitCode}\nninja: build stopped: subcommand failed.\n"
+            : "gmake[1]: *** [CMakeFiles/Makefile2:86: CMakeFiles/a.dir/all] Error 2\ngmake: *** [Makefile:90: all] Error 2\n";
+
+        var built = await Service(
+            factory,
+            exitCode: 0,
+            phases: new ScriptedPhases(
+                configuring: () => File.WriteAllText(
+                    Path.Combine(request.BuildDirectory, BuildDirectoryGuard.CMakeCacheFileName),
+                    $"CMAKE_GENERATOR:INTERNAL={generator}\nCMAKE_GENERATOR_INSTANCE:INTERNAL=\n"),
+                buildExitCode: exitCode,
+                buildOutput: words)).BuildAsync(Config(), request, token);
+
+        Assert.Equal((verdict, true), (built.Verdict.Verdict, built.Verdict.Detail.StartsWith($"build exited {exitCode}", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// What dotnet refuses before MSBuild begins, in words of its own and with codes a killed child has too, is a failed
+    /// build each time; so is one MSBuild ended with an error that has no code, which the terminal logger says without a
+    /// colon, and the next goes on from that one. Killed once MSBuild had begun, as its restore says, it is stopped. The
+    /// words are those of the .NET SDK 11.0.101. Red where each that says no error with a code is read as killed.
+    /// </summary>
+    /// <param name="exitCode">What dotnet exited with: 129 is its host's own code for a bad argument, and 155 for no such SDK, on Linux and macOS.</param>
+    /// <param name="words">What it said.</param>
+    /// <param name="verdict">The verdict.</param>
+    /// <param name="ended">Whether MSBuild ended it itself.</param>
+    [Theory]
+    [InlineData(-2147450725, NoSdk, LegVerdict.Failed, false)]
+    [InlineData(155, NoSdk, LegVerdict.Failed, false)]
+    [InlineData(129, NoSdk, LegVerdict.Failed, false)]
+    [InlineData(1, "Required argument missing for option: '--configuration'.\n\nDescription:\n  .NET Builder", LegVerdict.Failed, false)]
+    [InlineData(1, "MSBUILD : error MSB1009: Project file does not exist.\nSwitch: x.csproj", LegVerdict.Failed, false)]
+    [InlineData(1, "Restore complete (0.0s)\n  a net10.0 failed with 1 error(s) (0.1s)\n    /t/a.csproj(1,152): error plain words\n\nBuild failed with 1 error(s) in 0.2s", LegVerdict.Failed, true)]
+    [InlineData(1, "/t/a.csproj(1,152): error : plain words\n\nBuild FAILED.\n    1 Error(s)\n\nTime Elapsed 00:00:00.17", LegVerdict.Failed, true)]
+    [InlineData(1, "  Determining projects to restore...\n/t/a.csproj(1,152): error : plain words", LegVerdict.Failed, false)]
+    [InlineData(1, "  Determining projects to restore...", LegVerdict.Stopped, false)]
+    [InlineData(137, "  Determining projects to restore...\n  a slow step took 1.2s", LegVerdict.Stopped, false)]
+    public async Task WhatDotnetRefusesBeforeMSBuildBegins_IsAFailedBuild_NeverOneSomethingKilled(int exitCode, string words, LegVerdict verdict, bool ended)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var runner = new Seeing(_ => { }) { ExitCode = exitCode, Last = words };
+
+        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, Dotnet(tracked), token, Service(factory, exitCode: 0, phases: runner));
+
+        var built = await BuildAsync();
+
+        Assert.Equal((verdict, true), (built.Verdict.Verdict, built.Verdict.Detail.StartsWith($"build exited {exitCode}", StringComparison.Ordinal)));
+
+        runner.ExitCode = 0;
+        Assert.Equal(ended ? null : Stopped, (await BuildAsync()).RebuiltFromClean);
+    }
+
+    /// <summary>
+    /// A .NET build starts with MSBuild's terminal logger off, whatever the shell the harness runs in says, for what it
+    /// prints is read by line; a leg whose own variables say of it keeps what they say, in any case, and no other kind of
+    /// build is given it. Red where the variable is not set, or set over the leg's own.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", null, "off")]
+    [InlineData("dotnet", "MSBUILDTERMINALLOGGER", "on")]
+    [InlineData("dotnet", "MsBuildTerminalLogger", "on")]
+    [InlineData("cmake", null, null)]
+    public async Task ADotnetBuild_StartsWithTheTerminalLoggerOff_UnlessItsLegSaysOfIt(string type, string? named, string? started)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var runner = new Seeing(_ => { });
+        var request = (type == "dotnet" ? Dotnet(tracked) : tracked) with
+        {
+            LegEnvironment = new LegEnvironment(named is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [named] = "on" }, []),
+        };
+
+        await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner));
+
+        Assert.NotEmpty(runner.Started);
+        Assert.All(runner.Started, phase => Assert.Equal(
+            started is null ? [] : [(named ?? "MSBUILDTERMINALLOGGER", started)],
+            phase.Environment.Where(pair => pair.Key.Equals("MSBUILDTERMINALLOGGER", StringComparison.OrdinalIgnoreCase)).Select(pair => (pair.Key, pair.Value!))));
+    }
+
+    /// <summary>
+    /// Where whether a project had begun cannot be looked for as a build ends, its result stays what the build said, and
+    /// that is said. Red where the failure of the file is raised in the result's place.
+    /// </summary>
+    [Fact]
+    public async Task ABuildThatFailed_WhoseRecordsCannotBeListed_KeepsItsResult_SayingSo()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = Dotnet(tracked);
+        string? made = null;
+        var files = new UnlistedOnce(factory.FileSystem, () => made);
+        var runner = new Seeing(started => made = MSBuildWords.In(
+            request.BuildDirectory,
+            started.Arguments.Single(argument => argument.StartsWith("-p:DssHarnessMade=", StringComparison.Ordinal)))) { ExitCode = 1 };
+
+        var built = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, fileSystem: files));
+
+        Assert.True(files.Raised);
+        Assert.Equal((LegVerdict.Failed, true), (built.Verdict.Verdict, built.Verdict.Detail.StartsWith("build exited 1", StringComparison.Ordinal)));
+        Assert.Contains(
+            $"{Leg}: whether a project of its build had begun could not be looked for, so what it printed alone says whether it was stopped or failed: held",
+            factory.StandardOutput.ToString() + factory.StandardError,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>The files <paramref name="inner"/> holds, but that the first listing of the directory <paramref name="of"/> says, once it says one, fails.</summary>
+    private sealed class UnlistedOnce(IFileSystem inner, Func<string?> of) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Whether it has failed.</summary>
+        public bool Raised { get; private set; }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        {
+            if (!Raised && of() is { } directory && Path.GetFullPath(path) == Path.GetFullPath(directory))
+            {
+                Raised = true;
+                throw new IOException("held.");
+            }
+
+            return base.EnumerateFiles(path, recursive);
+        }
+    }
+
+    /// <summary>What dotnet says where a global.json asks for an SDK that is not there.</summary>
+    private const string NoSdk = "The command could not be loaded, possibly because:\n  * You intended to execute a .NET application:\n"
+        + "      The application 'build' does not exist or is not a managed .dll or .exe.\n  * You intended to execute a .NET SDK command:\n"
+        + "      A compatible .NET SDK was not found.\n\nRequested SDK version: 3.0.999\nglobal.json file: /t/global.json\n\nInstalled SDKs:\n";
+
+    /// <summary>
+    /// A dotnet that could not be started made nothing, so the next build goes on from what is there; where a file failed as
+    /// it was started, it can have run, and the next starts from clean. Red where each leaves the mark of a build that began.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADotnetThatCouldNotBeStarted_LeavesNoMarkOfABuildThatBegan(bool aFileFailed)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var starts = true;
+        var runner = new Seeing(_ =>
+        {
+            if (!starts)
+            {
+                throw new ProgramStartException("dotnet", "'dotnet' could not be started", aFileFailed ? new IOException("full") : new System.ComponentModel.Win32Exception(5));
+            }
+        });
+
+        Task<BuildResult> BuildAsync() => BuildOnceAsync(factory, Dotnet(tracked), token, Service(factory, exitCode: 0, phases: runner));
+
+        Assert.Equal(LegVerdict.Passed, (await BuildAsync()).Verdict.Verdict);
+        starts = false;
+        await Assert.ThrowsAsync<ProgramStartException>(BuildAsync);
+        starts = true;
+        Assert.Equal(aFileFailed ? Stopped : null, (await BuildAsync()).RebuiltFromClean);
+    }
+
+    /// <summary>
+    /// A build stopped for want of room keeps which processes its stop could not end, as every stop does: the next one there
+    /// is contended while one runs. Red where that stop loses them.
+    /// </summary>
+    [Fact]
+    public async Task ABuildItsFloorStops_WhoseStopLeftAProcessRunning_HasNoneBeginUnderIt()
+    {
+        using var temp = new TempDirectory();
+        using var tick = new SemaphoreSlim(0);
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new UntilStopped(
+                () =>
+                {
+                    rooms.Space = _ => new DiskSpace(1L << 30, 200L << 30, "/data");
+                    tick.Release();
+                },
+                unended: 4242),
+            (_, cancel) => tick.WaitAsync(cancel),
+            token,
+            identity: new Alive(factory.Identity, 4242));
+        var request = Request(temp, [App]) with { Floor = RoomFloor.Of(Leg, 2L << 30) };
+
+        Assert.Equal(LegVerdict.Stopped, (await service.BuildAsync(Config(), request, token)).Verdict.Verdict);
+
+        var under = await service.BuildAsync(Config(), request, token);
+
+        Assert.Equal((LegVerdict.Contended, true), (under.Verdict.Verdict, under.Verdict.Detail.StartsWith("pid 4242, which the stop of an earlier build here", StringComparison.Ordinal)));
+    }
+
+    /// <summary>This machine's processes, and <paramref name="id"/>, which runs until it is said to have ended.</summary>
+    private sealed class Alive(IProcessIdentity real, int id) : IProcessIdentity
+    {
+        public bool Ended { get; set; }
+
+        public int CurrentId => real.CurrentId;
+
+        public string CurrentMachine => real.CurrentMachine;
+
+        public string CurrentSystem => real.CurrentSystem;
+
+        public string? Current => real.Current;
+
+        public bool IsAlive(int processId, string? stamp) => processId == id ? !Ended && stamp == "then" : real.IsAlive(processId, stamp);
+
+        public string? StampOf(int processId) => processId == id ? Ended ? null : "then" : real.StampOf(processId);
+
+        public bool IsSame(int processId, string stamp) => processId == id ? !Ended && stamp == "then" : real.IsSame(processId, stamp);
+    }
+
+    /// <summary>
     /// A build starts from clean where a file of its tree is gone, git tracking it or not, and its directory holds one with
     /// its name, in any case, and a size it had at any build since the directory was started, as a step of the project's
     /// own copied there: what it built, and its tests, would go on reading that. One of another size there is another file;
@@ -7257,7 +7708,7 @@ public sealed partial class BuildServiceTests
         Assert.Null(await UnprovedAsync(tool));
         Assert.Null(await UnprovedAsync(app));
 
-        await BuildOnceAsync(factory, app, token, Service(factory, exitCode: 2));
+        await BuildOnceAsync(factory, app, token, Service(factory, exitCode: 0, phases: new Seeing(_ => { }) { ExitCode = 2 }));
         Assert.Null((await BuildOnceAsync(factory, tool, token)).RebuiltFromClean);
         Assert.Null(await UnprovedAsync(tool));
         Assert.StartsWith("the last build of project 'app' where they run came to 'failed', ", await UnprovedAsync(app), StringComparison.Ordinal);
@@ -7747,8 +8198,8 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
-    /// Only a CMake build is read for what ninja said: a dotnet build that exits 1 without a word is failed, though a
-    /// CMake cache in the directory it builds in names ninja.
+    /// Only a CMake build is read for what ninja said: a dotnet build that exits 1 without a word of ninja's, as MSBuild ends
+    /// one that failed, is failed, though a CMake cache in the directory it builds in names ninja.
     /// </summary>
     [Fact]
     public async Task ABuildOfAnotherKind_IsFailed_ThoughACMakeCacheWhereItBuildsNamesNinja()
@@ -7759,16 +8210,12 @@ public sealed partial class BuildServiceTests
         var request = Request(temp, [App]);
         var buildDirectory = request.Variant.DirectoryUnder(temp.Path);
 
-        // A dotnet build has no configure phase: its one phase, which is not cmake --build, is the one these phases call
-        // configuring.
         var building = Service(
             factory,
             exitCode: 0,
-            phases: new ScriptedPhases(
-                configuring: () => File.WriteAllText(
-                    Path.Combine(buildDirectory, BuildDirectoryGuard.CMakeCacheFileName),
-                    "CMAKE_GENERATOR:INTERNAL=Ninja\n"),
-                configureExitCode: 1));
+            phases: new Seeing(_ => File.WriteAllText(
+                Path.Combine(buildDirectory, BuildDirectoryGuard.CMakeCacheFileName),
+                "CMAKE_GENERATOR:INTERNAL=Ninja\n")) { ExitCode = 1 });
 
         var built = await building.BuildAsync(Config(), request, token);
 
@@ -7859,12 +8306,17 @@ public sealed partial class BuildServiceTests
 
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
-            IProcessRunner stopped = type == "cmake"
-                ? new ConfiguringRunner("GNU", "13.2.0", building: limit.Cancel) { Reads = [] }
-                : new ScriptedPhases(configuring: limit.Cancel);
+            // One of .NET's as it waits for its process slot: once begun, it is started from clean whatever changed.
+            async Task<Admission?> Waiting(string phase, CancellationToken stop)
+            {
+                await limit.CancelAsync();
+                stop.ThrowIfCancellationRequested();
+                return null;
+            }
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => Service(factory, exitCode: 0, phases: stopped).BuildAsync(Config(), request, limit.Token));
+                () => Service(factory, exitCode: 0, phases: new ConfiguringRunner("GNU", "13.2.0", building: limit.Cancel) { Reads = [] })
+                    .BuildAsync(Config(), type == "cmake" ? request : request with { ProcessSlot = Waiting }, limit.Token));
         }
 
         if (changed)
@@ -8856,7 +9308,7 @@ public sealed partial class BuildServiceTests
             temp,
             factory,
             rooms,
-            new FailingAfter(() => rooms.Space = _ => new DiskSpace(full ? 1L << 30 : 100L << 30, 200L << 30, "/data")),
+            new Seeing(_ => rooms.Space = _ => new DiskSpace(full ? 1L << 30 : 100L << 30, 200L << 30, "/data")) { ExitCode = 1 },
             (_, cancel) => Task.Delay(Timeout.Infinite, cancel),
             token);
         var request = Request(temp, [App]) with { Leg = $"{Leg}/workers/1", Floor = RoomFloor.Of(Leg, 2L << 30) };
@@ -9276,13 +9728,14 @@ public sealed partial class BuildServiceTests
         TimeProvider? wallClock = null,
         string tracked = "src.cs",
         IHarnessOutput? phaseOutput = null,
-        IFileSystem? phaseFiles = null)
+        IFileSystem? phaseFiles = null,
+        IProcessIdentity? identity = null)
     {
         await factory.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
         await File.WriteAllTextAsync(temp.Combine(tracked), "class App;" + Environment.NewLine, cancellationToken);
         await factory.CommitAllAsync(temp.Path, "initial", cancellationToken);
 
-        return Service(factory, 0, phases: phases, fileSystem: rooms, wallClock: wallClock, floorWait: wait, phaseOutput: phaseOutput, phaseFiles: phaseFiles);
+        return Service(factory, 0, phases: phases, fileSystem: rooms, wallClock: wallClock, floorWait: wait, phaseOutput: phaseOutput, phaseFiles: phaseFiles, identity: identity);
     }
 
     /// <summary>What a write says where its disk has no room left.</summary>
@@ -9757,7 +10210,8 @@ public sealed partial class BuildServiceTests
         IWatchKind? watch = null,
         IProcessRunner? globs = null,
         IHarnessOutput? phaseOutput = null,
-        IFileSystem? phaseFiles = null)
+        IFileSystem? phaseFiles = null,
+        IProcessIdentity? identity = null)
         => new(
             new PhaseRunner(new Leaving(phases ?? new QuietRunner(exitCode), leaves ?? [App]), phaseFiles ?? factory.FileSystem, phaseOutput ?? factory.Output, wallClock ?? new SteppingClock()),
             new BuildDirectoryGuard(fileSystem ?? factory.FileSystem, factory.Platform, factory.FilePermissions),
@@ -9780,6 +10234,7 @@ public sealed partial class BuildServiceTests
             fileSystem ?? factory.FileSystem,
             factory.Windows,
             factory.Platform,
+            identity ?? factory.Identity,
             factory.Output,
 
             // The same clock its phases are timed against, so which build wrote a file is decided here by a
@@ -10255,7 +10710,7 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>Each phase does <paramref name="starting"/> as it starts, and then runs until it is stopped - for 30 seconds at most.</summary>
-    private sealed class UntilStopped(Action starting, string? left = null, Exception? metBeside = null) : IProcessRunner
+    private sealed class UntilStopped(Action starting, string? left = null, Exception? metBeside = null, int? unended = null) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -10264,6 +10719,10 @@ public sealed partial class BuildServiceTests
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            catch (OperationCanceledException) when (unended is not null)
+            {
+                throw new ProcessStoppedException($"pid {unended} could not be ended", cancellationToken) { Unended = [unended.Value] };
             }
             catch (OperationCanceledException stopped) when (left is not null || metBeside is not null)
             {
@@ -10298,21 +10757,6 @@ public sealed partial class BuildServiceTests
             }
 
             return new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
-        }
-
-        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
-
-        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
-    }
-
-    /// <summary>Each phase does <paramref name="happening"/>, then fails, having printed nothing.</summary>
-    private sealed class FailingAfter(Action happening) : IProcessRunner
-    {
-        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
-        {
-            happening();
-
-            return Task.FromResult(new ProcessResult(1, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
@@ -10446,12 +10890,26 @@ public sealed partial class BuildServiceTests
         /// <summary>What each phase from here on exits with.</summary>
         public int ExitCode { get; set; }
 
+        /// <summary>Whether each phase from here on is stopped by its bound.</summary>
+        public bool TimedOut { get; set; }
+
+        /// <summary>What each phase from here on says where it does not exit 0: as MSBuild ends a build that failed, unless told.</summary>
+        public string Last { get; set; } = "    1 Error(s)\n\nTime Elapsed 00:00:01.32";
+
+        /// <summary>What a stop of each phase from here on could not end.</summary>
+        public IReadOnlyList<int> Unended { get; set; } = [];
+
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             seen(request);
             Started.Add(request);
 
-            return Task.FromResult(new ProcessResult(ExitCode, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
+            foreach (var line in ExitCode == 0 ? [] : Last.Split('\n'))
+            {
+                request.OnOutputLine?.Invoke(line);
+            }
+
+            return Task.FromResult(new ProcessResult(ExitCode, string.Empty, string.Empty, TimeSpan.Zero, TimedOut) { Unended = Unended });
         }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);

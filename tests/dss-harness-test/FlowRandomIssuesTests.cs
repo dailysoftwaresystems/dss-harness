@@ -359,6 +359,18 @@ public sealed class FlowRandomIssuesTests
     // The handler of a handler the run's end had left was never decided once the first was put back: its group stood still, or ended done over a step never run.
     [InlineData(4000006)]
     [InlineData(4000013)]
+
+    // The agent of a fix that was over kept its seat for a deletion that waited for the next fix, which waited for the seat: nothing went on.
+    [InlineData(3504429)]
+
+    // A step that went on, one issue of it ignored and the other not proved, was held to be owed a rerun, for the unproved one was fixed for another step since.
+    [InlineData(3004431)]
+
+    // A fix given up of an issue that a join of it, given a fix of its own, had fixed: a person was told that it is still there.
+    [InlineData(3004997)]
+
+    // An issue given up that the solution of what it was joined to fixed since, a workaround of that one built before it was met.
+    [InlineData(3004627)]
     public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>

@@ -9,7 +9,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// A <c>push</c> step: pushes the commit the run's commit steps recorded last in its ledger
+/// A <c>push</c> step: pushes the newest commit the run made, by its ledger
 /// (<see cref="FlowCommitEntry.Committed"/>), else the one the run started on (<see cref="FlowRunPlace.StartCommit"/>) -
 /// never whatever the branch names now, which a hook or a build working in the main checkout could have moved - to the
 /// branch the main checkout is on, on the remote - the one the step names, else the one the run's branch goes to
@@ -60,9 +60,9 @@ public sealed class PushStepRunner(
             return Refused(off);
         }
 
-        // What the run committed - the commit its commit step held to the folds it took - else what it started on: never what
+        // What the run committed last - a commit step's, held to the folds it took, or one of config.json alone - else what it started on: never what
         // HEAD names now, which anything that wrote the main checkout's git directory since could have moved.
-        if ((LastCommitted(OrchestratorLayout.Of(context.Layout, place.Run)) ?? place.StartCommit) is not { } commit)
+        if ((FoldLedger.NewestCommit(store.ReadFolds(OrchestratorLayout.Of(context.Layout, place.Run))) ?? place.StartCommit) is not { } commit)
         {
             return Refused($"'{run.Spelling}' pushes the commit the run made on '{branch}', and it has made none there and started on none. Nothing was pushed.");
         }
@@ -103,10 +103,6 @@ public sealed class PushStepRunner(
             HarnessExit.Success,
             output: new JsonObject { ["pushed"] = pushed, ["remote"] = remote, ["branch"] = branch, ["sha"] = commit, ["isolation"] = hooks.Record.ToOutput() });
     }
-
-    /// <summary>The commit the run's commit steps recorded last in its ledger; null where they recorded none.</summary>
-    private string? LastCommitted(OrchestratorLayout layout)
-        => store.ReadFolds(layout)?.NewestCommits().FirstOrDefault()?.Sha;
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);
 }

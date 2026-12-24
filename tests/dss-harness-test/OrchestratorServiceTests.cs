@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -1089,6 +1090,105 @@ public sealed class OrchestratorServiceTests
     }
 
     /// <summary>
+    /// list-orchestrator lists every orchestrator it can read beside those it cannot - a run whose step log is of an older
+    /// shape, a record that does not read - each named with why and the way on, in lines and in the document's
+    /// <c>unreadable</c>, and ends in the code they do; a listing of such a run by its name is refused with that why. Red
+    /// where the first that does not read ends the listing (OrchestratorService.ListAsync).
+    /// </summary>
+    [Fact]
+    public async Task TheListing_NamesARunThatDoesNotRead_BesideEveryOneThatDoes()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var service = kit.Harness.OrchestratorService;
+
+        foreach (var name in new[] { "o0", "o2", "o3" })
+        {
+            var created = await service.CreateAsync(kit.Main, name, "model-a", null, session: null, Token);
+            Assert.True(created.Succeeded, OrchestrationKit.Describe(created));
+        }
+
+        var older = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o0");
+        kit.Harness.OrchestrationStore.WriteFlow(older, new FlowFile(1, "o0", "flow", "digest", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+        var log = File.ReadAllText(older.StepsFile);
+        var shape = $"\"schema\":{FlowStepsLog.Schema}";
+        Assert.Contains(shape, log, StringComparison.Ordinal);
+        File.WriteAllText(older.StepsFile, log.Replace(shape, $"\"schema\":{FlowStepsLog.Schema - 1}", StringComparison.Ordinal));
+        var broken = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o2");
+        File.WriteAllText(broken.RecordFile, "not a record");
+
+        var byName = await Assert.ThrowsAsync<HarnessException>(() => service.ListAsync(kit.Main, "o0", steps: false, questions: false, json: false, Token));
+        var lines = await service.ListAsync(kit.Main, null, steps: false, questions: false, json: false, Token);
+        var json = await service.ListAsync(kit.Main, null, steps: false, questions: false, json: true, Token);
+
+        Assert.Equal(HarnessExit.Refused, byName.ExitCode);
+        const string Summary = "2 orchestrator(s); 2 orchestrator(s) could not be read: 'o2', 'o0'";
+        Assert.Equal((HarnessExit.Refused, Summary), (lines.ExitCode, lines.Message));
+        Assert.Equal((HarnessExit.Refused, Summary), (json.ExitCode, json.Message));
+        Assert.Equal(["o1", "o3"], lines.Details!.Where(line => line.Contains("  model ", StringComparison.Ordinal)).Select(line => line.Split(' ')[0]));
+        var next = $"put right what it names, or {OrchestrationReports.Line(OrchestratorService.DeleteCommand, "o0")} deletes it";
+        Assert.Equal($"o0  unreadable: {byName.Message} Next: {next}", lines.Details![^1]);
+
+        var document = JsonNode.Parse(Assert.Single(json.Data))!;
+        Assert.Equal(["o1", "o3"], document["orchestrators"]!.AsArray().Select(one => (string?)one!["name"]));
+        var unread = document["unreadable"]!.AsArray();
+        Assert.Equal(["o2", "o0"], unread.Select(one => (string?)one!["name"]));
+        Assert.Contains($"'{broken.RecordFile}'", (string?)unread[0]!["why"], StringComparison.Ordinal);
+        Assert.Equal((older.Directory, byName.Message, next, HarnessExit.Refused), ((string?)unread[1]!["directory"], (string?)unread[1]!["why"], (string?)unread[1]!["next"], (int)unread[1]!["exitCode"]!));
+    }
+
+    /// <summary>
+    /// What a listing offers for a run it could not read: its deletion only where what its records hold does not read and no
+    /// engine holds it; a record this process could not read just now - another program's hold of it - is looked at again, and
+    /// one a live engine holds is put right, never deleted. Red where every run that did not read is offered its deletion
+    /// (ListedUnread.WayOn, FlowRunOwner.MayBeLive).
+    /// </summary>
+    /// <param name="how">What keeps the run's state from being read.</param>
+    [Theory]
+    [InlineData("its content")]
+    [InlineData("its content, an engine live")]
+    [InlineData("its content, its owner unread")]
+    [InlineData("another program's hold")]
+    [InlineData("another program's hold, an engine live")]
+    public async Task ARunThatCouldNotBeReadJustNow_OrAnEngineHolds_IsNeverOfferedItsDeletion(string how)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var harness = kit.Harness;
+        var layout = kit.Layout;
+        harness.OrchestrationStore.WriteFlow(layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+        var hold = how.StartsWith("another", StringComparison.Ordinal);
+
+        if (!hold)
+        {
+            File.WriteAllText(layout.FlowFile, "not a state");
+        }
+
+        if (how.EndsWith("an engine live", StringComparison.Ordinal))
+        {
+            DssHarness.Core.FileSystem.JsonStateFile.Write(harness.FileSystem, layout.OwnerFile, new RunOwner(harness.Identity.CurrentMachine, harness.Identity.CurrentId, DateTimeOffset.UtcNow, harness.Identity.Current), Token);
+        }
+        else if (how.EndsWith("its owner unread", StringComparison.Ordinal))
+        {
+            File.WriteAllText(layout.OwnerFile, "not an owner");
+        }
+
+        DssHarness.Core.FileSystem.IFileSystem files = hold ? new UnreadableRecord(harness.FileSystem, layout.FlowFile) : harness.FileSystem;
+        var service = new OrchestratorService(harness.ContextLoader, harness.GitClient, files, harness.Platform, harness.Output, harness.WorktreeService, harness.HostCopies, new OrchestrationStore(files, harness.Output), harness.OrchestrationLog, harness.ChildSessions, harness.Identity, TimeProvider.System);
+
+        var listed = await service.ListAsync(kit.Main, null, steps: false, questions: false, json: true, Token);
+
+        var unread = Assert.Single(JsonNode.Parse(Assert.Single(listed.Data))!["unreadable"]!.AsArray())!;
+        var again = OrchestrationReports.Line(OrchestratorService.ListCommand, "o1");
+        Assert.Equal(hold ? HarnessExit.FileFailed : HarnessExit.Refused, listed.ExitCode);
+        Assert.Equal(
+            hold ? $"it could not be read just now, as while another program holds it: {again} looks at it again"
+                : how == "its content" ? $"put right what it names, or {OrchestrationReports.Line(OrchestratorService.DeleteCommand, "o1")} deletes it"
+                : $"put right what it names, then {again} looks at it again",
+            (string?)unread["next"]);
+    }
+
+    /// <summary>
     /// list-orchestrator's JSON names each orchestrator and each agent with where it stands and where its records are, the
     /// directory the bytes of what it shares are kept in among them.
     /// </summary>
@@ -1635,11 +1735,11 @@ public sealed class OrchestratorServiceTests
         var entered = Assert.Throws<HarnessException>(() => store.IntoTheRun(kit.Layout, () => written = true));
         var created = await Assert.ThrowsAsync<HarnessException>(() => service.CreateAsync(kit.Main, "o1", "opus", parallel: 3, session: null, Token));
         var deleted = await Assert.ThrowsAsync<HarnessException>(() => service.DeleteAsync(kit.Main, "o1", deleteEvidence: true, Token));
-        var listed = await Assert.ThrowsAsync<HarnessException>(() => service.ListAsync(kit.Main, null, steps: false, questions: false, json: false, Token));
+        var listed = await UnreadAsync(service, kit.Main);
 
         Assert.Equal(failure, (gone.ExitCode, gone.Message));
         // A held read whose look at the run meets the very failure its read raised says it once.
-        Assert.Equal(failure, (listed.ExitCode, listed.Message));
+        Assert.Equal(failure, listed);
         Assert.Equal(failure, (entered.ExitCode, entered.Message));
         Assert.Equal(failure, (created.ExitCode, created.Message));
         Assert.Equal(failure, (deleted.ExitCode, deleted.Message));
@@ -1728,11 +1828,11 @@ public sealed class OrchestratorServiceTests
         var entered = Assert.Throws<HarnessException>(() => store.IntoTheRun(kit.Layout, () => written = true));
         var created = await Assert.ThrowsAsync<HarnessException>(() => service.CreateAsync(kit.Main, "o1", "model-a", parallel: null, session: null, Token));
         var deleted = await Assert.ThrowsAsync<HarnessException>(() => service.DeleteAsync(kit.Main, "o1", deleteEvidence: false, Token));
-        var listed = await Assert.ThrowsAsync<HarnessException>(() => service.ListAsync(kit.Main, null, steps: false, questions: false, json: false, Token));
+        var listed = await UnreadAsync(service, kit.Main);
 
         Assert.Equal(
             [failure, failure, failure, failure, failure],
-            new[] { gone, entered, created, deleted, listed }.Select(raised => (raised.ExitCode, raised.Message)));
+            new[] { gone, entered, created, deleted }.Select(raised => (raised.ExitCode, raised.Message)).Append(listed));
         Assert.False(written);
         Assert.Equal((unread, "null"), (File.ReadAllText(kit.Layout.RecordFile), File.ReadAllText(kit.Layout.DeletionMarkFile)));
 
@@ -1774,13 +1874,22 @@ public sealed class OrchestratorServiceTests
         var held = Assert.Throws<HarnessException>(() => store.OfTheRun(kit.Layout, () => store.ReadStanding(kit.Layout)));
         var created = await Assert.ThrowsAsync<HarnessException>(() => service.CreateAsync(kit.Main, "o1", "model-a", parallel: null, session: null, Token));
         var deleted = await Assert.ThrowsAsync<HarnessException>(() => service.DeleteAsync(kit.Main, "o1", deleteEvidence: false, Token));
-        var listed = await Assert.ThrowsAsync<HarnessException>(() => service.ListAsync(kit.Main, null, steps: false, questions: false, json: false, Token));
+        var listed = await UnreadAsync(service, kit.Main);
 
         Assert.Equal(
             [failure, failure, failure, failure, failure, failure, failure],
-            new[] { gone, entered, taken, held, created, deleted, listed }.Select(raised => (raised.ExitCode, raised.Message)));
+            new[] { gone, entered, taken, held, created, deleted }.Select(raised => (raised.ExitCode, raised.Message)).Append(listed));
         Assert.False(written);
         Assert.Equal((record, mark), (File.ReadAllText(kit.Layout.RecordFile), File.ReadAllText(kit.Layout.DeletionMarkFile)));
+    }
+
+    /// <summary>The code and the why a listing of every run says the one run it could not read by, the listing ending in that code.</summary>
+    private static async Task<(int Code, string Why)> UnreadAsync(IOrchestratorService service, string main)
+    {
+        var listed = await service.ListAsync(main, null, steps: false, questions: false, json: true, Token);
+        var unread = Assert.Single(JsonNode.Parse(Assert.Single(listed.Data))!["unreadable"]!.AsArray())!;
+        Assert.Equal((int)unread["exitCode"]!, listed.ExitCode);
+        return (listed.ExitCode, (string)unread["why"]!);
     }
 
     /// <summary>A file system on which whether a run's record is there cannot be looked at: access denied.</summary>

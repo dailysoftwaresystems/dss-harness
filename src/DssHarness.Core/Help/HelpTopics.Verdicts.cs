@@ -94,7 +94,10 @@ public static partial class HelpTopics
         builder.AppendLine("failed: run again, it finishes, where a failed one fails again. Read under the name");
         builder.AppendLine("it says it under, which for samurai, run by CMake for ninja where it is installed,");
         builder.AppendLine("is its file's. A build the harness stopped for hanging stays failed, saying it hung,");
-        builder.AppendLine("and so does one under any other build tool, since only ninja's lines are read. A");
+        builder.AppendLine("and so does one its compiler or its build tool failed by crashing. Under any other");
+        builder.AppendLine("build tool, one whose exit code says it was killed is stopped, and so is one of");
+        builder.AppendLine("dotnet's that ended, once MSBuild had begun, saying neither an error nor that it");
+        builder.AppendLine("had. A");
         builder.AppendLine("heavy leg's build stopped for leaving less room than its machine's minFreeGiB is");
         builder.AppendLine("stopped too ('help admission'). A leg whose clean a refusal of the run, or an");
         builder.AppendLine("interruption, ended once something of it had gone is stopped, its line saying what");

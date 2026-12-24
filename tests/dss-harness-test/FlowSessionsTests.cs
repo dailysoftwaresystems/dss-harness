@@ -2283,6 +2283,28 @@ public sealed class FlowSessionsTests
     }
 
     /// <summary>
+    /// A start over another run whose state does not read is refused naming that run, why, and the ways on, for it may hold
+    /// work in the tree. Red where the state's own refusal ends the start, naming neither (FlowSessions.Unfinished).
+    /// </summary>
+    [Fact]
+    public async Task AnotherRunWhoseStateDoesNotRead_RefusesTheStart_NamingItAndTheWaysOn()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var sessions = new FlowSessions(harness.OrchestrationStore, harness.FileSystem, harness.Identity, harness.GitClient, harness.Platform);
+        var (other, _) = await sessions.CreateAsync(layout, Definition(), () => ChildSweep.None, FlowService.RunCommand, InputGround(layout), cancellationToken: Token);
+        Released(harness, other);
+        File.WriteAllText(other.FlowFile, "not a state");
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => sessions.CreateAsync(layout, Definition(), () => ChildSweep.None, FlowService.RunCommand, InputGround(layout), wantedName: "second", cancellationToken: Token));
+
+        Assert.Equal(HarnessExit.Refused, raised.ExitCode);
+        Assert.StartsWith($"whether run 'r1' of this repository is unfinished cannot be told: '{other.FlowFile}'", raised.Message, StringComparison.Ordinal);
+        Assert.EndsWith($"The way on: put right what it names, or {OrchestrationReports.Line(OrchestratorService.DeleteCommand, "r1")} deletes it", raised.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A start over another unfinished run removed between the look at its agents' directory and the listing of it goes on:
     /// what the other run holds is read as one held to it, and a run gone as it is read is no unfinished run - never its
     /// removal failing this start. Red where the start reads the other run's agents bare (FlowSessions.Unfinished not held

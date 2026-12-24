@@ -504,6 +504,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         var placed = false;
         string? started = null;
         string? uncontained = null;
+        IReadOnlyList<int> unendedIds = [];
 
         if (status is not null)
         {
@@ -528,7 +529,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
             {
                 stopped = true;
-                uncontained = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
+                (uncontained, unendedIds) = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
@@ -599,7 +600,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 // it goes: a descendant left running keeps the pipes, and whatever it was building, busy - and a
                 // contained child is ended through its container, which reaches what detached itself
                 // from its parent as surely as what did not.
-                uncontained = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
+                (uncontained, unendedIds) = await StopAsync(request, resolved, grouped, job, process, Left(), program.Handle).ConfigureAwait(false);
             }
         }
 
@@ -683,7 +684,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             StopBeside(
                 uncontained is null
                     ? new ProcessStoppedException(cancellationToken)
-                    : new ProcessStoppedException(uncontained, cancellationToken),
+                    : new ProcessStoppedException(uncontained, cancellationToken) { Unended = unendedIds },
                 handlersFailed);
         }
 
@@ -704,6 +705,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         {
             BeatLost = beatLost,
             Uncontained = uncontained,
+            Unended = unendedIds,
             ProcessId = process.Id,
             OutputLog = request.OutputLog,
             ErrorLog = request.ErrorLog,
@@ -851,9 +853,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// </param>
     /// <returns>
     /// What the container could not reach, and what of the child's tree the stop could not end; <see langword="null"/>
-    /// where it reached and ended all it was to.
+    /// where it reached and ended all it was to; with the id of each process of the tree that could not be ended.
     /// </returns>
-    private async Task<string?> StopAsync(ProcessRequest request, string resolved, bool grouped, SafeWaitHandle? job, Process process, TimeSpan? bound, SafeProcessHandle? program)
+    private async Task<(string? Unreached, IReadOnlyList<int> Unended)> StopAsync(ProcessRequest request, string resolved, bool grouped, SafeWaitHandle? job, Process process, TimeSpan? bound, SafeProcessHandle? program)
     {
         using var ended = new EndedProcesses(Ends);
         string? unreached = null;
@@ -878,7 +880,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // Read once the wait is over, which looked at the tree again: what a look again passed over is the stop's too.
         var unended = Unended(process, ended);
 
-        return unreached is null ? unended : unended is null ? unreached : $"{unreached}, and {unended}";
+        return (
+            unreached is null ? unended : unended is null ? unreached : $"{unreached}, and {unended}",
+            [.. ended.Refused.OfType<ProcessUnendedException>().Select(refusal => refusal.Id)]);
     }
 
     /// <summary>
@@ -1026,7 +1030,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // it, whatever kept the record from being written, and what the stop could not end is said with what did.
         async Task<string?> UnrecordedStoppedAsync()
         {
-            var unended = await StopAsync(request, resolved, grouped, job, process, request.Timeout, program: null).ConfigureAwait(false);
+            var (unended, _) = await StopAsync(request, resolved, grouped, job, process, request.Timeout, program: null).ConfigureAwait(false);
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
 
             return unended;

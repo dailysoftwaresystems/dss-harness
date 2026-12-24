@@ -765,6 +765,9 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(
             (AgentUsage.None, new AgentCost(MissingPrice: $"a request to '{FakeChat.Model}' on WORK_KEY was left before its provider said what it used")),
             (unknown.Usage!.Total, unknown.Usage.Cost));
+        Assert.Equal(
+            [null, $"a request to '{FakeChat.Model}' on WORK_KEY was left before its provider said what it used"],
+            _events.All.OfType<UsageReported>().Select(told => told.Unsaid));
         Assert.Single(silent.Requests);
 
         // Begins, says what it used and a piece of its answer, then says nothing more - doing what then says once it has.

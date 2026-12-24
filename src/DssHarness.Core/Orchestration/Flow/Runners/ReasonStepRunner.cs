@@ -1069,6 +1069,8 @@ public sealed class ReasonStepRunner(
             _ = spend.EmitAsync(happened);
         }
 
+        spend.LeftWithItsProcess();
+
         return new FlowCutAttempt(spend.Account(), spend.Turns, window[^1].At) { LaunchBeganAt = spend.BeganAt };
     }
 

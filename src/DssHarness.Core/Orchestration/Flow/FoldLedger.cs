@@ -488,7 +488,9 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <summary>
     /// Records that the commit <paramref name="sha"/> took the staged set <paramref name="id"/>: the entry is committed,
     /// and each of its paths is marked taken by it in every fold it names that owes it - one change of the ledger, so a
-    /// crash never leaves a commit made with a fold it took still owed.
+    /// crash never leaves a commit made with a fold it took still owed. A set staged before a commit the ledger holds made is
+    /// kept as unstaged, and what took it as an entry of its own after that one, for the ledger's commits stand in the order
+    /// git's history holds them (<see cref="NewestCommit"/>) and HEAD, which took it, stands on every one before.
     /// </summary>
     /// <param name="layout">The run's orchestrator.</param>
     /// <param name="id">The staged set's id, as <see cref="Staging"/> gave it.</param>
@@ -502,14 +504,67 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         {
             var entry = StagedOf(ledger, id);
             var paths = entry.Paths.Select(path => path.Path).ToHashSet(StringComparer.Ordinal);
+            var late = ledger.NewestCommits().FirstOrDefault() is { } newest
+                && OrchestrationRules.PlaceOf(newest.Id, FlowCommitEntry.IdPrefix) > OrchestrationRules.PlaceOf(id, FlowCommitEntry.IdPrefix);
+            var by = late ? FlowCommitEntry.IdOf(ledger.Commits.Count + 1) : id;
+            var now = clock.GetUtcNow();
             var taken = entry.Folds.Select(ledger.Of).OfType<FlowFoldEntry>().Where(fold => fold.Paths.Any(Takes)).ToList();
 
             return new FlowFoldChange(
-                taken.Count == 0 ? null : [.. taken.Select(fold => fold with { Paths = [.. fold.Paths.Select(path => Takes(path) ? path with { Committed = id } : path)] })],
-                [entry with { State = FlowCommitEntry.Committed, SettledAt = clock.GetUtcNow(), Sha = sha }]);
+                taken.Count == 0 ? null : [.. taken.Select(fold => fold with { Paths = [.. fold.Paths.Select(path => Takes(path) ? path with { Committed = by } : path)] })],
+                [
+                    .. late ? [entry with { State = FlowCommitEntry.Unstaged, SettledAt = now }] : Array.Empty<FlowCommitEntry>(),
+                    entry with { Id = by, State = FlowCommitEntry.Committed, SettledAt = now, Sha = sha },
+                ]);
 
             bool Takes(FlowFoldPath path) => path.Owed && paths.Contains(path.Path);
         });
+    }
+
+    /// <summary>
+    /// The newest commit the run made, whatever made it - a commit step, or a step that wrote config.json (<see cref="OwnAsync"/>);
+    /// null where it made none. The one owner of it, for a push and for what a template is told of the run's commits. Newest
+    /// by git's history, never by when it was written down: each is held to the newest before it as it is written
+    /// (<see cref="Committed"/>, <see cref="OwnAsync"/>), so the last one held is the one, and asking costs no walk of the history.
+    /// </summary>
+    /// <param name="ledger">The run's ledger; null where it holds none.</param>
+    public static string? NewestCommit(FlowFoldLedgerFile? ledger) => ledger?.NewestCommits().FirstOrDefault()?.Sha;
+
+    /// <summary>
+    /// Records a commit the run made of config.json alone, which no fold brought: by the step that made it, or by the one that
+    /// finds it made after a stop between the two. Nothing is written where the run's newest commit is that one, or stands on
+    /// it by git's history - another step committed before it was found - for it goes wherever that one does. Asked under the
+    /// main tree's lock, which every commit of the run is made under.
+    /// </summary>
+    /// <param name="layout">The run's orchestrator.</param>
+    /// <param name="git">Tells what the newest commit stands on.</param>
+    /// <param name="main">The main tree's root.</param>
+    /// <param name="instance">The step's instance.</param>
+    /// <param name="attempt">Its attempt.</param>
+    /// <param name="head">The commit it was made on; null where the branch had none, or that is not known any more.</param>
+    /// <param name="content">What config.json holds in it.</param>
+    /// <param name="sha">The commit.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    public async Task OwnAsync(OrchestratorLayout layout, IGitClient git, string main, string instance, int attempt, string? head, byte[] content, string sha, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(git);
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sha);
+
+        // One git holds no more - its branch put back, its objects gone - stands on nothing.
+        if (NewestCommit(store.ReadFolds(layout)) is { } newest
+            && (newest == sha
+                || (await git.ResolveCommitAsync(main, newest, cancellationToken).ConfigureAwait(false) is not null
+                    && await git.CountCommitsAsync(main, [sha, $"^{newest}"], cancellationToken).ConfigureAwait(false) == 0)))
+        {
+            return;
+        }
+
+        var digest = FileContentHash.Of(content);
+
+        store.UpdateFolds(layout, ledger => new FlowFoldChange(
+            Commits: [new FlowCommitEntry(FlowCommitEntry.IdOf(ledger.Commits.Count + 1), instance, attempt, FlowCommitEntry.Committed, head, [new FlowCommitPath(FlowCommitEntry.OwnPath, digest)], [], clock.GetUtcNow(), clock.GetUtcNow(), sha)]));
     }
 
     /// <summary>

@@ -256,6 +256,18 @@ public sealed partial class FlowCoordinator
                     }
                 }
 
+                if (turning.Count == 0 && run._stoppedTurned.Count == 0 && run._answersTurned.Count == 0)
+                {
+                    foreach (var asks in run._kept.Triages.Where(triage => run.OpenAskOf(triage) is not null).ToList())
+                    {
+                        var waiting = run._kept.Triages.Where(triage => ReferenceEquals(run.AnswerWaitedFor(triage), asks)).Select(triage => triage.RaisedBy!).Distinct<FlowInstance>(ReferenceEqualityComparer.Instance).OrderBy(step => step.MadeAt).ToList();
+                        said.Add((
+                            $"what stands still for the answer {asks.Spelling} asks for",
+                            run.QuestionOf(run.OpenAskOf(asks)!)!.Problem.Split('\n')[^1],
+                            FlowQuestion.WhatWaits(waiting.FirstOrDefault()?.Spelling, Math.Max(0, waiting.Count - 1))));
+                    }
+                }
+
                 var leading = new HashSet<FlowInstance>(run.NamedAround(run._leadsTurned), ReferenceEqualityComparer.Instance);
 
                 foreach (var naming in run._kept.Triages.ToList())

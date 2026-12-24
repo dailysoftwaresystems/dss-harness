@@ -662,14 +662,13 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// A run's first sync looking for a graph to seed from, over another run beside which a mark of a deletion begun is down
-    /// that this process could not read at all, fails as the mark's read fails (16), naming the mark: whether that run is
-    /// being deleted cannot be told, so it is never seeded from, nor passed over as gone - and no graph is written for the
-    /// run synced. Red where the seed's look at the other runs swallows what the look at the mark met
-    /// (CodebaseGraphService's Previous through OrchestrationStore.Gone), which seeds from what a removal under way may be
-    /// taking away.
+    /// that this process could not read at all, ends well and seeds nothing from that run: whether it is being deleted cannot
+    /// be told, so what a removal under way may be taking away is never copied, and another run's record never ends this
+    /// one's sync. Its graph is the one built from nothing. Red where the mark's failure ends the sync, and where that run is
+    /// taken for one that stands (CodebaseGraphService's Previous through OrchestrationStore.Gone).
     /// </summary>
     [Fact]
-    public async Task AFirstSync_OverARunWhoseMarkCouldNotBeReadAtAll_FailsInTheMarksFailure_SeedingFromNone()
+    public async Task AFirstSync_OverARunWhoseMarkCouldNotBeReadAtAll_SeedsNothingFromIt_AndEndsWell()
     {
         using var graph = await Graph.CreateAsync();
         graph.Write("src/a.toy", "class A\n");
@@ -682,12 +681,17 @@ public sealed class CodebaseGraphServiceTests
         graph.Store.MarkDeleting(bravo, record, deleteEvidence: false);
         var mike = graph.ForRun("mike").WithFiles(new Held(graph.Harness.FileSystem, bravo.DeletionMarkFile));
 
-        var failed = await Assert.ThrowsAsync<HarnessException>(() => mike.SyncAsync());
+        var synced = await mike.SyncAsync();
+        var made = Whole();
+        var again = await mike.SyncAsync(rebuild: true);
 
-        Assert.Equal(
-            (HarnessExit.FileFailed, $"'{bravo.DeletionMarkFile}', {OrchestrationStore.DeletionMarkKind}, could not be read: {Held.Why}. Nothing was changed."),
-            (failed.ExitCode, failed.Message));
-        Assert.False(File.Exists(mike.Run.GraphManifestFile));
+        Assert.Equal((null, 0, 2), (synced.SeededFrom, synced.Reused, synced.Extracted));
+        Assert.Equal(2, again.Extracted);
+        Assert.Equal(Whole(), made);
+        Assert.Contains("toy:A", made, StringComparison.Ordinal);
+
+        // The graph as its records hold it: what each file came to, its extracts and its link.
+        string Whole() => string.Join('\n', JsonSerializer.Serialize(mike.Manifest().Files, JsonStateFile.LineOptions), string.Join(' ', mike.Extracts()), JsonSerializer.Serialize(mike.Symbols(), JsonStateFile.LineOptions));
     }
 
     /// <summary>
@@ -3504,6 +3508,59 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((1, 2, 0), (synced.Extracted, synced.Reused, synced.Removed));
         Assert.Equal(reads + 1, graph.Toy.Reads);
         Assert.Equal(3, graph.Extracts().Count);
+    }
+
+    /// <summary>
+    /// A run's first sync seeds past an earlier run of which nothing can tell whether it stands - its record does not read
+    /// beside a mark of its deletion. Red where that run's refusal ends this run's sync (CodebaseGraphService's Previous).
+    /// </summary>
+    [Fact]
+    public async Task AFirstSync_SeedsPastARunThatCannotBeToldToStand()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.ForRun("alpha").SyncAsync();
+        graph.Clock.Advance(TimeSpan.FromMinutes(1));
+        await graph.ForRun("bravo").SyncAsync();
+        File.WriteAllText(graph.Run.RecordFile, "not a record");
+        File.WriteAllText(graph.Run.DeletionMarkFile, "not a mark");
+
+        var synced = await graph.ForRun("mike").SyncAsync();
+
+        Assert.Equal("alpha", synced.SeededFrom);
+    }
+
+    /// <summary>
+    /// A run's first sync seeds past an earlier run whose manifest this process could not read at all. Red where that
+    /// failure ends this run's sync (CodebaseGraphService's read of another run's manifest).
+    /// </summary>
+    [Fact]
+    public async Task AFirstSync_SeedsPastAManifestThisProcessCannotRead()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("src/a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.ForRun("alpha").SyncAsync();
+        graph.Clock.Advance(TimeSpan.FromMinutes(1));
+        await graph.ForRun("bravo").SyncAsync();
+        var denied = graph.Run.GraphManifestFile;
+        var met = 0;
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.ForRun("mike");
+        watch.Before = (_, arguments) =>
+        {
+            if (arguments is [string path, ..] && path == denied)
+            {
+                met++;
+                throw new UnauthorizedAccessException("Access to the path is denied.");
+            }
+        };
+
+        var synced = await graph.WithFiles(files).SyncAsync();
+
+        Assert.True(met > 0, "the denied manifest was asked for");
+        Assert.Equal("alpha", synced.SeededFrom);
     }
 
     /// <summary>A repository with no commit yet is graphed from its index and files, naming no commit, and dirty.</summary>

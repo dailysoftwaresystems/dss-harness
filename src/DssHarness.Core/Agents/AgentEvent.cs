@@ -172,6 +172,37 @@ public sealed record AgentUsage(long InputTokens, long OutputTokens, long CacheR
             CacheWrite1hTokens + other.CacheWrite1hTokens,
             Searches + other.Searches);
 
+    /// <summary>The larger of this and <paramref name="other"/>, member by member: of two counts of the same work, each kind as the one that says more of it.</summary>
+    /// <param name="other">Another count of the same work.</param>
+    public AgentUsage Most(AgentUsage other)
+        => new(
+            Math.Max(InputTokens, other.InputTokens),
+            Math.Max(OutputTokens, other.OutputTokens),
+            Math.Max(CacheReadTokens, other.CacheReadTokens),
+            Math.Max(CacheWriteTokens, other.CacheWriteTokens),
+            Math.Max(CacheWrite1hTokens, other.CacheWrite1hTokens),
+            Math.Max(Searches, other.Searches));
+
+    /// <summary>
+    /// What this says was used past <paramref name="told"/>, member by member, nothing where that told as much: this a sum whose
+    /// cache writes are whole, with no lifetime said (<see cref="CacheWriteTokens"/>), <paramref name="told"/> one that says them.
+    /// </summary>
+    /// <param name="told">What was told of it.</param>
+    /// <param name="forAnHour">Whether what it wrote past that is kept for the hour, as what was told says.</param>
+    public AgentUsage Past(AgentUsage told, bool forAnHour)
+    {
+        ArgumentNullException.ThrowIfNull(told);
+        var written = Math.Max(0, CacheWriteTokens + CacheWrite1hTokens - told.CacheWriteTokens - told.CacheWrite1hTokens);
+
+        return new(
+            Math.Max(0, InputTokens - told.InputTokens),
+            Math.Max(0, OutputTokens - told.OutputTokens),
+            Math.Max(0, CacheReadTokens - told.CacheReadTokens),
+            forAnHour ? 0 : written,
+            forAnHour ? written : 0,
+            Math.Max(0, Searches - told.Searches));
+    }
+
     /// <summary><paramref name="other"/> taken from this, member by member: a sum with one of the parts it was made of taken out.</summary>
     /// <param name="other">A usage this was made with.</param>
     public AgentUsage Less(AgentUsage other)
@@ -569,7 +600,9 @@ public sealed record WebRequested(string QueryOrAddress, AgentToolRunner Runner,
 /// <summary>What the run has used, as the client reported it.</summary>
 /// <param name="Turn">This turn's usage.</param>
 /// <param name="Cumulative">The run's, as it stands.</param>
-public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative) : AgentEvent;
+/// <param name="Unsaid">Why more was used than is said here, how much not known: a request left, or an answer cut, before its provider said all it used; null where this is all of it.</param>
+/// <param name="Model">The model that used it, where it is none that serves the run: one a client's program asked beside its agent; null for the one serving.</param>
+public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative, string? Unsaid = null, string? Model = null) : AgentEvent;
 
 /// <summary>A failure that will be retried, after a delay.</summary>
 /// <param name="Cause">What failed.</param>

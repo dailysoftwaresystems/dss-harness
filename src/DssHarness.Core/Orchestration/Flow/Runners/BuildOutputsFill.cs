@@ -39,7 +39,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="publisher">Commits the configuration.</param>
 /// <param name="fileSystem">Reads the lists, and keeps what was found.</param>
 /// <param name="isolation">Decides the isolation the commit's hooks run inside.</param>
-public sealed class BuildOutputsFill(IBuildOutputsReader reader, IConfigStore configs, IGitClient git, IGitPublisher publisher, IFileSystem fileSystem, IAgentIsolation isolation)
+/// <param name="ledger">Keeps the commit among the run's.</param>
+public sealed class BuildOutputsFill(IBuildOutputsReader reader, IConfigStore configs, IGitClient git, IGitPublisher publisher, IFileSystem fileSystem, IAgentIsolation isolation, FoldLedger ledger)
 {
     /// <summary>How many files of a list a question shows; the list it names holds every one.</summary>
     private const int Shown = 30;
@@ -47,10 +48,10 @@ public sealed class BuildOutputsFill(IBuildOutputsReader reader, IConfigStore co
     /// <summary>Why no file the build tool keeps for itself is taken.</summary>
     private const string ToolsOwn = "it is one the build tool keeps for itself, there whatever was built";
 
-    private readonly ConfigCommit _commit = new(configs, git, publisher, fileSystem, isolation);
+    private readonly ConfigCommit _commit = new(configs, git, publisher, fileSystem, isolation, ledger);
 
     /// <summary>What a run does where CMake configured a build with another compiler than its toolchain declares.</summary>
-    internal CompilerIdFill Compilers { get; } = new(new ConfigCommit(configs, git, publisher, fileSystem, isolation), configs, fileSystem);
+    internal CompilerIdFill Compilers { get; } = new(new ConfigCommit(configs, git, publisher, fileSystem, isolation, ledger), configs, fileSystem);
 
     /// <summary>One at a time in this process, for two steps may build one project side by side and only one is to ask of it.</summary>
     private readonly SemaphoreSlim _turn = new(1, 1);

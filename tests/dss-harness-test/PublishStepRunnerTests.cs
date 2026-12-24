@@ -158,6 +158,70 @@ public sealed class PublishStepRunnerTests
         Assert.Equal(committed, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
+    /// <summary>
+    /// A commit of config.json alone, which a step of the run made after its commit step, is the run's newest and is pushed.
+    /// Red where only a commit step's is kept (FoldLedger.OwnAsync).
+    /// </summary>
+    [Fact]
+    public async Task APush_SendsTheCommitOfConfigJson_ThatAStepMadeLast()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        var kit = await PushingToAsync(temp, remote);
+        var start = await HeadAsync(kit);
+        await kit.Harness.RunGitAsync(kit.Main, ["commit", "--quiet", "--allow-empty", "-m", "the commit step's"], Token);
+        var committed = await HeadAsync(kit);
+        await RecordedAsync(kit, start, committed);
+        await kit.Harness.RunGitAsync(kit.Main, ["commit", "--quiet", "--allow-empty", "-m", "config.json's"], Token);
+        var own = await HeadAsync(kit);
+        var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
+        await ledger.OwnAsync(kit.Layout, kit.Harness.GitClient, kit.Main, "build", 1, committed, [1], own, Token);
+        await ledger.OwnAsync(kit.Layout, kit.Harness.GitClient, kit.Main, "build", 2, committed, [1], own, Token);
+
+        var pushed = await Push(kit).RunAsync(Run(kit, PushStep(), start: start), Token);
+
+        Assert.Equal((true, own), (pushed.Passed, pushed.Output!["sha"]!.GetValue<string>()));
+        Assert.Equal([committed, own], kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits.Select(commit => commit.Sha));
+    }
+
+    /// <summary>
+    /// The newest commit is the one git's history holds last, however late another is written down: a commit of config.json
+    /// found after another step committed on it, and a set staged before a commit made meanwhile, which HEAD took since. Red
+    /// where the order they are written in, or staged in, says it (FoldLedger.OwnAsync, FoldLedger.Committed).
+    /// </summary>
+    [Fact]
+    public async Task APush_SendsTheNewestCommitByGitsHistory_NotTheOneWrittenDownLast()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        var kit = await PushingToAsync(temp, remote);
+        var start = await HeadAsync(kit);
+        var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+        var early = ledger.Staging(kit.Layout, "early", 1, start, [new FlowCommitPath("b.txt", null)], [fold]);
+
+        var own = await MadeAsync("config.json's, just before a stop");
+        var later = await MadeAsync("another step's, on it");
+        await RecordedAsync(kit, own, later);
+        await ledger.OwnAsync(kit.Layout, kit.Harness.GitClient, kit.Main, "build", 1, start, [1], own, Token);
+        var first = await Push(kit).RunAsync(Run(kit, PushStep(), start: start), Token);
+
+        var last = await MadeAsync("the early set's, by hand");
+        ledger.Committed(kit.Layout, early, last);
+        var second = await Push(kit).RunAsync(Run(kit, PushStep(), start: start), Token);
+
+        Assert.Equal([(true, later), (true, last)], new[] { first, second }.Select(pushed => (pushed.Passed, pushed.Output!["sha"]!.GetValue<string>())));
+        Assert.Equal(
+            [("c1", "early", FlowCommitEntry.Unstaged, null), ("c2", "commit", FlowCommitEntry.Committed, later), ("c3", "early", FlowCommitEntry.Committed, last)],
+            kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits.Select(commit => (commit.Id, commit.Instance, commit.State, commit.Sha)));
+
+        async Task<string> MadeAsync(string message)
+        {
+            await kit.Harness.RunGitAsync(kit.Main, ["commit", "--quiet", "--allow-empty", "-m", message], Token);
+            return await HeadAsync(kit);
+        }
+    }
+
     /// <summary>A push goes to the remote the step names, where it names one, not to the one the run's branch goes to.</summary>
     [Fact]
     public async Task APush_GoesToTheRemoteTheStepNames()

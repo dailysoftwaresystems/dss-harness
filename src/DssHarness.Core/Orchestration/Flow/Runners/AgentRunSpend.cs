@@ -39,6 +39,9 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
     // opened their sessions (BeganAt).
     private bool _earlierBegan;
     private bool _launchBegan;
+
+    // Whether the run whose events are read has ended, as its own end says.
+    private bool _ended;
     private DateTimeOffset? _earlierOpened;
     private DateTimeOffset? _launchOpened;
 
@@ -73,6 +76,9 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
     /// not be - the price missing, or the model no provider lists - where a turn's could not.
     /// </summary>
     public FlowDollars Dollars { get; private set; }
+
+    /// <summary>Whether a turn's cost could not be counted at all, for want of a price: one counted as far as a cut answer said is none.</summary>
+    public bool Unpriced { get; private set; }
 
     /// <summary>Whether any turn's usage was reported: where none was, nothing is known of what the run spent.</summary>
     public bool Reported { get; private set; }
@@ -152,6 +158,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 // The session says what it started on - the model and the effort - so a run read back from its stream
                 // alone knows both as the run that wrote it did.
                 (_launchBegan, _launchOpened) = (true, started.At);
+                _ended = false;
                 events?.LaunchBegan(Began);
                 _serving = started.Model;
                 Effort = started.Effort ?? Effort;
@@ -224,6 +231,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 // The run's own count stands for what its ended turns held: it holds a launch cut before its turn's end too.
                 _runsTurns += finished.Turns ?? _endedTurns;
                 _endedTurns = 0;
+                _ended = true;
 
                 // A run ends so where its last launch never worked: the session that launch opened is none its agent began
                 // in - an earlier launch's beginning stands.
@@ -285,40 +293,71 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 break;
 
             case UsageReported used:
-                var entry = _serving is { } model ? providers.Of(model) : null;
-                var usd = entry is { } priced ? AgentPrices.CostOf(priced.Provider, priced.Model, used.Turn) : null;
-                var uncounted = usd is not null ? null
-                    : entry is { } listed ? AgentPrices.UnknownOf(listed.Provider, listed.Model, used.Turn)
-                    : $"no provider lists '{_serving ?? "the run's model"}', whose prices the cost is counted at";
-
-                // The price is copied as the turn is counted, from the configuration as it stands now: one changed later
-                // never changes what a past turn cost, for the copy stands in the attempt's record.
-                // The keys that priced it are kept with it too, so a refusal of a sum it passes names the large-prompt set's
-                // where that set priced it.
-                var turn = entry is { } costed
-                    ? FlowTurnSpend.Priced(used.Turn, usd, uncounted, _serving, costed.Provider, costed.Model)
-                    : new FlowTurnSpend(used.Turn, usd, uncounted, _serving);
-
-                // The run's dollars are held exactly; a sum past the largest number a cost is counted in is refused before
-                // anything of the turn is counted, naming the prices it was counted at.
-                var dollars = Dollars.Plus(FlowDollars.Of(usd, uncounted));
-                _ = AgentPrices.InDecimal(dollars.Counted, "what the agent's run spent", turn.PricedAt);
-
-                if (turn.Price is { } price)
-                {
-                    Provider = price.Provider;
-                }
-
-                Tokens += used.Turn.AllTokens;
-                Usage = Usage.Plus(used.Turn);
-                Dollars = dollars;
-                Reported = true;
-                _turns.Add(turn);
-                events?.Used(turn);
+                Count(used, unreported: false);
                 break;
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>Counts one report of what was used, at the price of the model that used it.</summary>
+    /// <param name="used">The report.</param>
+    /// <param name="unreported">Whether no event of the run's stream holds it.</param>
+    private void Count(UsageReported used, bool unreported)
+    {
+        var serving = used.Model ?? _serving;
+        var entry = serving is { } model ? providers.Of(model) : null;
+        var usd = used is { Unsaid: not null } && used.Turn == AgentUsage.None ? 0
+            : entry is { } priced ? AgentPrices.CostOf(priced.Provider, priced.Model, used.Turn)
+            : null;
+
+        // What is counted of a request left, or an answer cut, is not all of it: its dollars are at least these.
+        var uncounted = usd is not null ? used.Unsaid
+            : entry is { } listed ? AgentPrices.UnknownOf(listed.Provider, listed.Model, used.Turn)
+            : $"no provider lists '{serving ?? "the run's model"}', whose prices the cost is counted at";
+
+        // A model the client's program asked beside the agent is none the configuration chose, so nobody is asked for its
+        // price: nothing is counted of it, and the run's dollars say so.
+        usd ??= used.Model is null ? null : 0;
+
+        // The price is copied as the turn is counted, from the configuration as it stands now: one changed later
+        // never changes what a past turn cost, for the copy stands in the attempt's record.
+        // The keys that priced it are kept with it too, so a refusal of a sum it passes names the large-prompt set's
+        // where that set priced it.
+        var turn = entry is { } costed
+            ? FlowTurnSpend.Priced(used.Turn, usd, uncounted, serving, costed.Provider, costed.Model)
+            : new FlowTurnSpend(used.Turn, usd, uncounted, serving);
+        turn = turn with { Beside = used.Model is not null, Unreported = unreported };
+
+        // The run's dollars are held exactly; a sum past the largest number a cost is counted in is refused before
+        // anything of the turn is counted, naming the prices it was counted at.
+        var dollars = Dollars.Plus(FlowDollars.Of(usd, uncounted));
+        _ = AgentPrices.InDecimal(dollars.Counted, "what the agent's run spent", turn.PricedAt);
+
+        if (turn is { Price: { } price, Beside: false })
+        {
+            Provider = price.Provider;
+        }
+
+        Tokens += used.Turn.AllTokens;
+        Usage = Usage.Plus(used.Turn);
+        Dollars = dollars;
+        Reported = true;
+        Unpriced |= usd is null;
+        _turns.Add(turn);
+        events?.Used(turn);
+    }
+
+    /// <summary>
+    /// Counts what no event of a run says, read back from its stream, where the engine's process ended while it went on: a
+    /// launch of it began, the run's end was never written, and more may have been used than was said.
+    /// </summary>
+    public void LeftWithItsProcess()
+    {
+        if (_launchBegan && !_ended)
+        {
+            Count(new UsageReported(AgentUsage.None, Usage, "the engine's process ended before all that its agent used was said"), unreported: true);
+        }
     }
 
     /// <summary>
@@ -397,11 +436,11 @@ public readonly record struct FlowDollars
     /// <summary>What the parts whose cost was counted cost together, exactly.</summary>
     internal ExactSum Sum { get; }
 
-    /// <summary>One part's dollars: its cost where it was counted, else nothing counted of it and why.</summary>
-    /// <param name="usd">The part's cost; null where it could not be counted.</param>
-    /// <param name="why">Why it could not be counted, where it could not.</param>
+    /// <summary>One part's dollars: its cost where it was counted, with why that is not all of it where <paramref name="why"/> says so; else nothing counted of it and why.</summary>
+    /// <param name="usd">The part's cost, as far as it was counted; null where it could not be.</param>
+    /// <param name="why">Why it, or the rest of it, could not be counted, where it could not.</param>
     public static FlowDollars Of(double? usd, string? why)
-        => usd is { } counted ? new(counted) : new(0, why is { Length: > 0 } ? why : "a part came with no cost said or counted of it");
+        => usd is { } counted ? new(counted, why is { Length: > 0 } ? why : null) : new(0, why is { Length: > 0 } ? why : "a part came with no cost said or counted of it");
 
     /// <summary>
     /// What a change of a measure's spend from <paramref name="before"/> to <paramref name="after"/> adds to the run's

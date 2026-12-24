@@ -56,16 +56,32 @@ public sealed partial class FlowCoordinator
     private bool _agentsLookedAt;
 
     /// <summary>
+    /// Whether the run goes on from where it stood, so which of its steps an issue stops is read (<see cref="GoOnWhereTheRunStood"/>):
+    /// till then such a step reads as over, and no agent is looked at.
+    /// </summary>
+    private bool _goesOnWhereItStood;
+
+    /// <summary>Whether a look at the agents was asked for before that, which is made once it is so.</summary>
+    private bool _agentsLookOwed;
+
+    /// <summary>
     /// Every read-only agent of the run whose work is over, as an ending settles what can still go on with it: each
     /// agent a reason step of this run made as its own, where its making step has ended past going on, nothing keeps what that
     /// step made (<see cref="KeeperOf"/>), no visit is still to be drawn that goes on in it (<see cref="GoesOnInItsNextVisit"/>),
     /// and whose deletion this run has not begun already. The run going on - not pausing, not stopping - is the ground: a run that
-    /// failed, was paused or was stopped leaves every agent live for the resume.
+    /// failed, was paused or was stopped leaves every agent live for the resume. What a session's start ends before it goes on from
+    /// where the run stood - a step whose answer it carries out - has the look made once it does (<see cref="_goesOnWhereItStood"/>).
     /// </summary>
     private IReadOnlyList<string> ReadOnlyAgentsOver()
     {
         if (_deleteAgent is null || StartsNothing || _hardStop)
         {
+            return [];
+        }
+
+        if (!_goesOnWhereItStood)
+        {
+            _agentsLookOwed = true;
             return [];
         }
 

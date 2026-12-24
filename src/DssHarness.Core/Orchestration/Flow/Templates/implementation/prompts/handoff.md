@@ -14,6 +14,7 @@ work now, not a log.
 
 {run.ran}
 
+- Where the commits stand: {run.commits}
 - What was not checked:
 
 {run.notRun}
@@ -39,14 +40,22 @@ work now, not a log.
 - What was put off, where the repository keeps a registry: {deferrals.summary}
 - The issues found that were there before the run, each with its id, what became of it, its title and where: {run.preExisting}
 
+  Those ids are this run's alone, and another run gives them to other issues: write each issue by its title and where it is.
+
   One said to be fixed, and closed when its fix's last steps end, is fixed: say so, by its commit. The run closes it
   itself, so it is never left to do, and settling what became of it is no next step.
+
+The run commits this handoff after this step, and then pushes, where the repository has a remote (it has one:
+{orient.hasRemote}). So write of the push as it stood when you wrote.
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
 ## What to write
 
-1. Where the work stands: what this run built, and what state the tree is in.
+1. Where the work stands: what this run built, on which branch, and what state the tree is in. Of branches, commits
+   and what was pushed, write only what the line above on the commits says. Your own worktree is on no branch, by
+   design, and does not show the main checkout's: that no branch is named there says nothing of the work, and no
+   branch has to be made for it.
 2. Where it has to get: what the request asked that is not there yet, including any work item a person chose to skip;
    and each issue listed above as found before the run and left.
 3. What comes next, in order, with the reason for the order.

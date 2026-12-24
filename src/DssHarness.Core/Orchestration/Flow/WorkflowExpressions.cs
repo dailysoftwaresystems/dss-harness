@@ -132,16 +132,23 @@ public static class WorkflowExpressions
     /// <summary>
     /// The run's texts after <c>run</c>, written by the engine from its step records for a template - what it checked,
     /// what it has not yet, what it knows to be red, what its loops left, what its agents assumed, the pre-existing
-    /// issues it took, each item's class record as its closure check judged it, each class's closing claim alone, the
+    /// issues it took, where its commits stand, each item's class record as its closure check judged it, each class's closing claim alone, the
     /// hotspots of those checks, the classes its reviews reopened with how many rounds, each item's counts, and what its
     /// record of affected tests holds, of every entry and of the work item the read is made in - never values for an
     /// expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>), and what an
     /// entry of affected tests says by another (<see cref="FlowAffectedTests.Told"/>).
     /// </summary>
-    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunLeftover, "assumptions", "preExisting", RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
+    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
 
     /// <summary>The run's text of what each of its loops that ended with its until still false left.</summary>
     public const string RunLeftover = "leftover";
+
+    /// <summary>
+    /// The run's text of where its commits stand: the branch it commits to, its newest commit there and what of it a step of
+    /// the run pushed, as the run's own records say it - for a template whose reader would otherwise read it of an agent's
+    /// tree, which is on no branch.
+    /// </summary>
+    public const string RunCommits = "commits";
 
     /// <summary>The run's text of every entry of its record of affected tests, each as it reads (<see cref="FlowAffectedTests.Told"/>), one to a line - for the self-audit.</summary>
     public const string RunAffected = "affected";

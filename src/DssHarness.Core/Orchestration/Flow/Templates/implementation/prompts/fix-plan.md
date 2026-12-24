@@ -22,6 +22,9 @@ What the run is for - empty where it chose its own work:
 
 {input.request}
 
+What it says of how to work holds for this plan too: where it says that no web search is needed, make none. What it
+leaves out of its own work is no limit here, for the person has asked for this plan since.
+
 Your tree is the run's last commit, with what it has folded and committed.
 
 ## What to do

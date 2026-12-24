@@ -4040,6 +4040,42 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// Tests dotnet runs start with MSBuild's terminal logger off, whatever the shell the harness runs in says: through
+    /// VSTest, that logger says neither <c>Passed!</c> nor <c>Total:</c>, which a leg's patterns read, and tests that all
+    /// passed were unwitnessed. Variables the leg or the invocation sets go over that, in any case; another runner is given
+    /// nothing. Red where the variable is not set, or set over theirs.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", null, false, "off")]
+    [InlineData("dotnet", "MsBuildTerminalLogger", false, "on")]
+    [InlineData("dotnet", "MSBUILDTERMINALLOGGER", true, "on")]
+    [InlineData("/opt/sdk/dotnet", null, false, "off")]
+    [InlineData("dotnet.exe", null, false, "off")]
+    [InlineData("pytest", null, false, null)]
+    public async Task TestsDotnetRuns_StartWithTheTerminalLoggerOff_UnlessTheirOwnVariablesSayOfIt(string runner, string? named, bool byTheInvocation, string? started)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Fixture, "fixture");
+        var phase = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var env = new EnvironmentVariables();
+        var legs = new Dictionary<string, string>();
+
+        if (named is not null)
+        {
+            ((IDictionary<string, string>)(byTheInvocation ? env : legs))[named] = "on";
+        }
+
+        await Service(new HarnessFactory(), phase).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = runner, Args = ["test"], Env = env, SuccessPattern = "tests passed" }) with { LegEnvironment = new LegEnvironment(legs, []) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            started is null ? [] : [(named ?? "MSBUILDTERMINALLOGGER", started)],
+            phase.Started!.Environment.Where(pair => pair.Key.Equals("MSBUILDTERMINALLOGGER", StringComparison.OrdinalIgnoreCase)).Select(pair => (pair.Key, pair.Value!)));
+    }
+
+    /// <summary>
     /// A leg tool's run of a leg's tests in the tree (TestRequest.Committed) starts its runner, in the directory it starts
     /// in, with each word of its line and each value of its own env and of its host's beneath it, read from the commit the
     /// tree's HEAD named as a leg tool's call began, before its check, as a runner's step is: a runner, a word begun by

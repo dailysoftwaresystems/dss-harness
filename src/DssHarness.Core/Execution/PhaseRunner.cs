@@ -627,6 +627,7 @@ public sealed class PhaseRunner(
             // In the order the lines came, masked as each came, whichever stream carried each.
             LastLines = reading.LastLines,
             Uncontained = result.Uncontained,
+            Unended = result.Unended,
             WorkingDirectory = request.WorkingDirectory,
         };
 
@@ -695,8 +696,10 @@ public sealed class PhaseRunner(
                 ExceptionDispatchInfo.Throw(met.Count == 1 ? met[0] : KnownCauses.Together(met));
             }
 
+            var stop = KnownCauses.FirstEnd(ex) as ProcessStoppedException;
+
             return (
-                new ProcessResult(-1, string.Empty, string.Empty, clock.Elapsed, TimedOut: true) { Uncontained = (KnownCauses.FirstEnd(ex) as ProcessStoppedException)?.Uncontained },
+                new ProcessResult(-1, string.Empty, string.Empty, clock.Elapsed, TimedOut: true) { Uncontained = stop?.Uncontained, Unended = stop?.Unended ?? [] },
                 PhaseStop.Silence);
         }
         finally

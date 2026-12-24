@@ -593,12 +593,24 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// <summary>Why <paramref name="other"/> is unfinished and holds work in the tree, or cannot be told not to; null where it is not the run this test refuses.</summary>
     private string? Unfinished(OrchestratorLayout other, IReadOnlySet<string>? differing)
     {
-        if (new FlowRunOwner(_store, _identity, _clock).Live(other) is not null)
-        {
-            return "running; owned by a live engine";
-        }
+        FlowState? state;
+        var owner = new FlowRunOwner(_store, _identity, _clock);
 
-        var state = _store.ReadFlowState(other);
+        try
+        {
+            if (owner.Live(other) is not null)
+            {
+                return "running; owned by a live engine";
+            }
+
+            state = _store.ReadFlowState(other);
+        }
+        catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+        {
+            // It may hold work in the tree, so it refuses the start too, named with why and the ways on.
+            throw KnownCauses.InOtherWords(met, unread => $"whether run '{other.Name}' of this repository is unfinished cannot be told: {ReportText.Sentence(unread)} The way on: "
+                + ListedUnread.WayOn(met, OrchestrationReports.Line(OrchestratorService.ListCommand, other.Name), owner.MayBeLive(other) ? null : $"{OrchestrationReports.Line(OrchestratorService.DeleteCommand, other.Name)} deletes it"));
+        }
 
         if (state is null || state.Status is not (nameof(FlowRunStatus.Running) or nameof(FlowRunStatus.Paused) or nameof(FlowRunStatus.Stopped) or nameof(FlowRunStatus.Failed)))
         {

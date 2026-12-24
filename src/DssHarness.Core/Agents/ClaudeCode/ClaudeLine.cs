@@ -61,7 +61,13 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="Index">The content block it is of, where it names one.</param>
     /// <param name="Text">What it adds: the text, the thinking, the input's piece; the tool's name for a call's start; the model for a message's start; the stop reason for a message's stop, its category after it where the provider names one (<c>refusal:cyber</c>).</param>
     /// <param name="CallId">The call's id, for a call's start.</param>
-    public sealed record Piece(JsonObject Node, string Kind, int? Index, string? Text, string? CallId) : ClaudeLine(Node);
+    /// <param name="Usage">What its start and its stop say the message used, as the API says it - each count of the stop's standing for the message whole, read over the start's; null where it says none.</param>
+    public sealed record Piece(JsonObject Node, string Kind, int? Index, string? Text, string? CallId, JsonObject? Usage = null) : ClaudeLine(Node);
+
+    /// <summary>What one model has used of a launch so far, as a turn's end says it (<c>modelUsage</c>).</summary>
+    /// <param name="Usage">What it used, its cache writes whole: how long each is kept is not said.</param>
+    /// <param name="CostUsd">What that cost, as Claude Code reports it.</param>
+    public sealed record ModelUsed(AgentUsage Usage, decimal CostUsd);
 
     /// <summary>A turn's end (<c>result</c>), which ends the turn and not the process.</summary>
     /// <param name="Node">The line.</param>
@@ -75,6 +81,7 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="CostUsd">What the launch has cost so far, as Claude Code reports it.</param>
     /// <param name="Usage">What the turn used.</param>
     /// <param name="Turns">How many requests the turn made, as Claude Code counts them.</param>
+    /// <param name="Models">What each model has used of the launch so far, by its name: every request Claude Code made, one it cut and one of its own beside the agent's among them; null where it says none.</param>
     public sealed record Result(
         JsonObject Node,
         string Subtype,
@@ -86,7 +93,8 @@ public abstract record ClaudeLine(JsonObject Node)
         string? StopReason,
         decimal? CostUsd,
         AgentUsage Usage,
-        int Turns) : ClaudeLine(Node);
+        int Turns,
+        IReadOnlyDictionary<string, ModelUsed>? Models = null) : ClaudeLine(Node);
 
     /// <summary>A control request the launch makes of its host: a call it asks about, a message of an MCP server the host serves, among others.</summary>
     /// <param name="Node">The line.</param>
@@ -149,6 +157,9 @@ public abstract record ClaudeLine(JsonObject Node)
 
     /// <summary>The model a message Claude Code wrote itself names: no model wrote it.</summary>
     public const string Synthetic = "<synthetic>";
+
+    /// <summary>Why a turn ended that was cut while the model wrote an answer, or was asked for one (<see cref="Result.TerminalReason"/>).</summary>
+    public const string CutInAnAnswer = "aborted_streaming";
 
     /// <summary>One call an assistant message made.</summary>
     /// <param name="Id">The call's id.</param>
@@ -370,9 +381,9 @@ public abstract record ClaudeLine(JsonObject Node)
             },
             "content_block_start" when TextOf(@event?["content_block"]?["type"]) == "tool_use"
                 => new Piece(node, "call", index, TextOf(@event?["content_block"]?["name"]), TextOf(@event?["content_block"]?["id"])),
-            "message_start" => new Piece(node, "start", index, TextOf(@event?["message"]?["model"]), null),
+            "message_start" => new Piece(node, "start", index, TextOf(@event?["message"]?["model"]), null, @event?["message"]?["usage"] as JsonObject),
             "message_delta" when TextOf(@event?["delta"]?["stop_reason"]) is { } stop
-                => new Piece(node, "stop", index, TextOf(@event?["delta"]?["stop_details"]?["category"]) is { } category ? $"{stop}:{category}" : stop, null),
+                => new Piece(node, "stop", index, TextOf(@event?["delta"]?["stop_details"]?["category"]) is { } category ? $"{stop}:{category}" : stop, null, @event?["usage"] as JsonObject),
             _ => new Piece(node, kind, index, null, null),
         };
     }
@@ -389,7 +400,21 @@ public abstract record ClaudeLine(JsonObject Node)
             TextOf(node["stop_reason"]),
             node["total_cost_usd"] is JsonValue cost && cost.TryGetValue<decimal>(out var usd) ? usd : null,
             UsageOf(node["usage"]),
-            (int)Number(node["num_turns"]));
+            (int)Number(node["num_turns"]),
+            node["modelUsage"] is JsonObject { Count: > 0 } models
+                ? models.ToDictionary(
+                    model => model.Key,
+                    model => new ModelUsed(
+                        new AgentUsage(
+                            Number(model.Value?["inputTokens"]),
+                            Number(model.Value?["outputTokens"]),
+                            Number(model.Value?["cacheReadInputTokens"]),
+                            Number(model.Value?["cacheCreationInputTokens"]),
+                            0,
+                            Number(model.Value?["webSearchRequests"])),
+                        model.Value?["costUSD"] is JsonValue spent && spent.TryGetValue<decimal>(out var cost) ? cost : 0),
+                    StringComparer.Ordinal)
+                : null);
 
     private static Retry RetryOf(JsonObject node)
         => new(

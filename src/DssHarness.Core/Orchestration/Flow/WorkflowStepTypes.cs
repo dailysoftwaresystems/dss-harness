@@ -126,7 +126,7 @@ public static class WorkflowStepTypes
         new("onFailure", "what a failure nothing handles does: stop, pause, continue, or recover - give it to the workflow's recover; absent, its group's, and at the top pause where the run's workflow declares a recover, else stop; never back to the step itself, which says retries"),
         new("retries", "retries the step is given where it ends incomplete - a reasoning step also where its agent failed, on each model it may use; absent, maxRetries"),
         new("always", "run even where the dependencies did not reach this step - in a run a failure ended, whatever it left unfinished of them - once a session after the rest of it - one in a group's visit that has ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it"),
-        new("alone", "run with nothing beside it"),
+        new("alone", "run with nothing beside it: it waits until no step is at work, a reasoning step that changes no code among them, whose agent may still build, and none starts until it ends"),
         new("skippable", "a question about the step's failure offers skip, which ends it skipped and lets what depends on it go on"),
         new("answers", "answers this step gives to question kinds, beforehand") { Keys = AnswerKeys },
         new("on", "the ending of another step that raises this one; it is never started by the schedule") { Keys = OnKeys },
@@ -694,7 +694,7 @@ public static class WorkflowStepTypes
     /// <summary>
     /// What an <c>orient</c> step answers: the run's branch and the one its pull request goes to, the commit it started
     /// on, and what the repository has - a remote and whether it is on a forge, legs and how each tests, those whose tests
-    /// the workflow runs in shards and nothing says how to split, anchors, CI, mutation arms - with what is dirty, which
+    /// the workflow runs in shards and nothing says how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which
     /// agents are open and what is in flight.
     /// </summary>
     private static string OrientOutput => ObjectOf(
@@ -706,6 +706,7 @@ public static class WorkflowStepTypes
         ("hasLegs", Flag),
         ("legCount", WholeNumber),
         ("anchors", Flag),
+        ("issueTools", Text),
         ("ciConfigured", Flag),
         ("hasMutations", Flag),
         ("tests", ListOf(ObjectOf(("name", Text), ("program", Text), ("filterArg", TextOrNull), ("exclude", ListOf(Text)), ("remoteExcludes", ListOf(Text))))),

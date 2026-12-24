@@ -590,7 +590,14 @@ public sealed partial class FlowCoordinator
         var was = step.StoppedByAnIssue;
         var unsettled = UnsettledOf(step);
         var stays = (was || takenUp) && SettlesFirst;
+        var waited = step.WaitsForIssues is not null;
         step.WaitsForIssues = IssuesWaitedFor(step, unsettled, stays);
+
+        if (waited != step.WaitsForIssues is not null)
+        {
+            // What it waits for a person's answer about, or no more, though none of its issues turned.
+            _answersTurned.UnionWith(Work.Each(unsettled));
+        }
 
         if (stays && unsettled.Count == 0 && step.WaitsForIssues is not null)
         {
@@ -706,6 +713,7 @@ public sealed partial class FlowCoordinator
             }
 
             CountWhoWaits(triage);
+            _ = _answersTurned.Add(triage);
         }
     }
 

@@ -833,9 +833,16 @@ public sealed partial class FlowCoordinator
         {
             var undrawn = at.Wiring.Scheduled[step] && !at.Scope.Instantiated.Contains(at.Wiring.Steps[step].Name);
 
-            if ((undrawn ? at.Undrawn.Add(step) : at.Undrawn.Remove(step)) && RunsAfterItsGroup(at.Wiring.Steps[step], at.Scope))
+            var turned = undrawn ? at.Undrawn.Add(step) : at.Undrawn.Remove(step);
+
+            if (turned && RunsAfterItsGroup(at.Wiring.Steps[step], at.Scope))
             {
                 at.UndrawnAfterTheGroup += undrawn ? 1 : -1;
+            }
+
+            if (turned && undrawn)
+            {
+                ToCome(at, step);
             }
 
             _ = at.Undrawn.Count > 0 ? _undrawnIn.Add(at.Scope.Number!.Value) : _undrawnIn.Remove(at.Scope.Number!.Value);
@@ -852,8 +859,27 @@ public sealed partial class FlowCoordinator
         private void Drawing(Standing at)
         {
             var number = at.Scope.Number!.Value;
-            _ = at.Undrawn.Count > 0 && (ScopeLive(at.Scope) || at.UndrawnAfterTheGroup > 0) ? _drawing.Add(number) : _drawing.Remove(number);
+
+            var live = ScopeLive(at.Scope);
+            var goesOn = live && !at.Live;
+            at.Live = live;
+
+            if (at.Undrawn.Count == 0 || !live && at.UndrawnAfterTheGroup == 0)
+            {
+                _ = _drawing.Remove(number);
+            }
+            else if (_drawing.Add(number) || goesOn)
+            {
+                foreach (var step in Core.Work.Each(at.Undrawn))
+                {
+                    ToCome(at, step);
+                }
+            }
         }
+
+        /// <summary>Tells the run that a step of the scope is to be drawn (<see cref="FlowCoordinator.AlwaysToCome"/>).</summary>
+        private void ToCome(Standing at, int step)
+            => run.AlwaysToCome(at.Scope, at.Wiring.Steps[step].Name, run.PlaceOf(at.Scope, at.Wiring.Steps[step]));
 
         /// <summary>Has <paramref name="scope"/> itself looked at, where it is one something is read of before its steps are drawn.</summary>
         private void OwnLook(Scope scope)
@@ -1085,6 +1111,9 @@ public sealed partial class FlowCoordinator
 
             /// <summary>How many of <see cref="Undrawn"/> run after the group's ending (<see cref="RunsAfterItsGroup"/>): what a scope whose group's visit ended may still draw.</summary>
             public int UndrawnAfterTheGroup { get; set; }
+
+            /// <summary>Whether the scope's visit was live as its undrawn steps were last read (<see cref="Drawing"/>).</summary>
+            public bool Live { get; set; }
 
             /// <summary>The steps an always step of the scope depends on, by where each stands as declared, read once as the scope is taken: what the rest of the run coming to rest for the always steps turns (<see cref="AlwaysFreed"/>).</summary>
             public int[] AlwaysNeeds { get; set; } = [];

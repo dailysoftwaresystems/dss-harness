@@ -461,6 +461,12 @@ public sealed class FlowInstance(string id, FlowScope.Placed place, FlowInstance
         }
     }
 
+    /// <summary>
+    /// What this step's own record said last of <see cref="PausedFor"/>, which a session that takes the run up reads: set as that record
+    /// is written (<c>FlowCoordinator.Record</c>) - never where its write is held and dropped - and read back, and asked by what has it say a pause (<c>FlowCoordinator.TellTheSeats</c>).
+    /// </summary>
+    internal string? PausedSaid { get; set; }
+
     /// <summary>When its agent was paused, counted from the first the session paused or read back; what no record says, for the order of the steps that made them says it there.</summary>
     internal long PausedAt;
 
@@ -795,6 +801,9 @@ public sealed class FlowInstance(string id, FlowScope.Placed place, FlowInstance
 
     /// <summary>Whether this triage, given up, is the one a person is told of its issue by, which is there still (<see cref="FlowStepRecord.LeavesItsIssue"/>).</summary>
     internal bool LeavesItsIssue { get; set => Set(ref field, value); }
+
+    /// <summary>Whether the issue of this triage, of which a workaround or a plan was chosen, was solved all the same since (<see cref="FlowStepRecord.SolvedSince"/>).</summary>
+    internal bool SolvedSince { get; set => Set(ref field, value); }
 
     /// <summary>The id of each triage of its own whose issue it waits for no more, for that wait closed a circle and was cut (<see cref="FlowStepRecord.WaitsCut"/>).</summary>
     internal IReadOnlyList<string> WaitsCut { get; set => Set(ref field, value); } = [];
@@ -1426,6 +1435,9 @@ public sealed partial class FlowCoordinator
     /// (<see cref="FlowRunKept.IsDeleted"/>).
     /// </summary>
     private readonly Func<string, bool>? _agentLive;
+
+    /// <summary>The newest commit the run made, as its records hold it (<see cref="FoldLedger.NewestCommit"/>); null for a run that holds none.</summary>
+    private readonly Func<string?>? _newestCommit;
 
     /// <summary>
     /// Whether a path from the repository's root names a directory of the run's start tree, as the paths an issue
@@ -2296,6 +2308,7 @@ public sealed partial class FlowCoordinator
     /// fixed holds and those a work item owns are read for whether they meet (<see cref="Repository.TreeDirectories.Meeting"/>);
     /// null where the session answers none, and no path then names one.
     /// </param>
+    /// <param name="newestCommit">The newest commit the run made, whatever step made it (<see cref="FoldLedger.NewestCommit"/>), read as a template asks where they stand; null for a run that keeps none.</param>
     /// <exception cref="HarnessException">An input the run needs is missing, or a value is outside the ones its input takes.</exception>
     public FlowCoordinator(
         WorkflowDefinition definition,
@@ -2316,7 +2329,8 @@ public sealed partial class FlowCoordinator
         Func<string, string?>? workflowFileIfThere = null,
         Func<FlowInstance, string, string?>? runFacts = null,
         Func<string, bool>? agentLive = null,
-        Func<string, bool>? startTreeDirectories = null)
+        Func<string, bool>? startTreeDirectories = null,
+        Func<string?>? newestCommit = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(runner);
@@ -2379,6 +2393,7 @@ public sealed partial class FlowCoordinator
         _workflowFileIfThere = workflowFileIfThere;
         _runFacts = runFacts;
         _agentLive = agentLive;
+        _newestCommit = newestCommit;
         _startTreeDirectories = startTreeDirectories ?? (_ => false);
         _deleteAgent = deleteAgent;
         _advisor = advisor;
@@ -3490,6 +3505,12 @@ public sealed partial class FlowCoordinator
             if (!stopPending)
             {
                 GoOnWhereTheRunStood();
+
+                if (_agentsLookOwed)
+                {
+                    _agentsLookOwed = false;
+                    DeleteTheReadOnlyAgentsOver();
+                }
             }
 
             // What the session before left is gone on from, or stays as the stop left it, among what the run keeps: no later
@@ -4180,6 +4201,8 @@ public sealed partial class FlowCoordinator
     {
         // Which step an issue stops is read of the run as it stands, before anything is drawn past one.
         WaitForTheIssuesAnew(takenUp: true);
+        WeighEveryOpenAsk();
+        _goesOnWhereItStood = true;
 
         // What a pause or a stop stopped, runs again: a new attempt of its visit, as a retry is, its handoff
         // spent. What the pause left owed - the policies of failures recorded while it recorded what it left
@@ -5196,7 +5219,7 @@ public sealed partial class FlowCoordinator
         // holds a turn the run's spent does not.
         var measure = instance.Measure ?? new FlowStepMeasure();
         var charged = measure.Charged(attempt, turn);
-        Spend(measure, charged, turn.Usage.AllTokens, FlowDollars.Of(turn.Usd, turn.Uncounted), turn.PricedAt);
+        Spend(measure, charged, turn.Usage.AllTokens, FlowDollars.Of(turn.Usd, turn.Uncounted), turn.PricedAt, unpriced: turn.Usd is null);
         instance.Measure = charged;
 
         if (instance.State is not FlowInstanceState.Running || attempt != instance.Attempt)
@@ -5234,7 +5257,7 @@ public sealed partial class FlowCoordinator
 
         // The run is charged first and the measure after, as a turn is (Charge): a run's sum refused leaves the step's or the
         // run's own measure as it was.
-        Spend(measure, advised, advice.Tokens ?? 0, advice.Dollars, () => Agents.AgentPrices.PricedAt(null, advice.Model, []));
+        Spend(measure, advised, advice.Tokens ?? 0, advice.Dollars, () => Agents.AgentPrices.PricedAt(null, advice.Model, []), unpriced: !advice.CutShort);
 
         if (instance is null)
         {
@@ -5459,7 +5482,7 @@ public sealed partial class FlowCoordinator
     {
         if (cut?.Unread is { } unread)
         {
-            Charge(instance, entry.N, new FlowTurnSpend(Agents.AgentUsage.None, Usd: null, Uncounted: $"what attempt {entry.N.ToString(System.Globalization.CultureInfo.InvariantCulture)} of '{instance.Spelling}' spent past its record is not known: {unread}"));
+            Charge(instance, entry.N, new FlowTurnSpend(Agents.AgentUsage.None, Usd: null, Uncounted: $"what attempt {entry.N.ToString(System.Globalization.CultureInfo.InvariantCulture)} of '{instance.Spelling}' spent past its record is not known: {unread}") { Unreported = true });
         }
         else if (cut is not null)
         {
@@ -5686,7 +5709,8 @@ public sealed partial class FlowCoordinator
     /// the sum of its instances' to the bit. A part whose cost could not
     /// be counted, in a run budgeted in dollars, reaches the reserve for the grant that stands, as a launch its share
     /// ended does: dollars not all counted are not known to be short of it, so the run asks, saying at least what was
-    /// counted and why the rest is not known, and a grant of more lets it go on. A run budgeted in dollars never starts a
+    /// counted and why the rest is not known, and a grant of more lets it go on. One counted as far as it was said - an answer
+    /// a stop cut - is short of the whole by that answer alone: the run's dollars say they are at least these, and nobody is asked. A run budgeted in dollars never starts a
     /// model it cannot price, so this is a part that came with no cost said of it. The mark is kept with what was spent
     /// (<see cref="FlowBudgetSpent.ReserveMetAt"/>), so whatever write first holds the part holds the mark too, and a
     /// resume after a crash before the budget's check asks as this session would have.
@@ -5696,11 +5720,12 @@ public sealed partial class FlowCoordinator
     /// <param name="tokens">The tokens it used.</param>
     /// <param name="part">What it cost, or why that could not be counted.</param>
     /// <param name="pricedAt">The prices it was counted at, as a refusal of a sum past the largest double names them.</param>
-    private void Spend(FlowStepMeasure before, FlowStepMeasure after, long tokens, FlowDollars part, Func<string> pricedAt)
+    /// <param name="unpriced">Whether it is one whose cost could not be counted, rather than one counted as far as it was said.</param>
+    private void Spend(FlowStepMeasure before, FlowStepMeasure after, long tokens, FlowDollars part, Func<string> pricedAt, bool unpriced)
     {
         var dollars = _spent.Charged(before, after, tokens, part, pricedAt);
 
-        if (dollars.Uncounted is not null && _definition.Budget is { Usd: not null })
+        if (unpriced && dollars.Uncounted is not null && _definition.Budget is { Usd: not null })
         {
             _spent.ReserveMetAt = _budgetGranted;
         }
@@ -9274,6 +9299,7 @@ public sealed partial class FlowCoordinator
             changed |= !EndsHere && DrainPendingFixes();
             changed |= !EndsHere && RaiseThePlans();
             changed = RunTheReportersAgain() || changed;
+            SayWhatWaitsForAnswers();
             changed = changed || (!EndsHere && GiveUpWhatNothingPlans());
         }
 
@@ -12109,6 +12135,9 @@ public sealed partial class FlowCoordinator
             var made = Create(scope, declaration, FlowInstanceState.NotStarted, made: made => (made.Made, made.MadeModel) = (live.Made, live.MadeModel), memberName: memberName);
             var paused = live.PausedFor;
             _agentsOpen.TakeOut(live);
+
+            // Said by the very write that says it done, which a session that takes the run up reads: no later one says it again.
+            made.PausedFor = paused;
             End(made, FlowInstanceState.Done, HarnessExit.Success, null);
 
             if (paused is not null)
@@ -22978,6 +23007,11 @@ public sealed partial class FlowCoordinator
         {
             // Ended done before, and stopped by an issue: it waits for none as it ends otherwise.
             instance.WaitsForIssues = null;
+
+            if (_unsettled.TryGetValue(instance, out var waited))
+            {
+                _answersTurned.UnionWith(Work.Each(waited));
+            }
         }
 
         Record(FlowChangeKind.Step, instance, from: was, to: state, attempt: instance.Attempt);
@@ -23610,8 +23644,9 @@ public sealed partial class FlowCoordinator
     /// One that waits for another step to end (<see cref="FlowHolds{TStep}.HeldBy"/>) is failed only where every step left
     /// waits so: a step this session runs again, as it does each always step, may be the one that cannot start, and its
     /// failure lets what waited for it go on, or decides it - so what waits so is gone over once, never as each other fails.
-    /// The agent of a fix that a stopped step came to wait for since it was asked what holds it is asked again (<see cref="SeatFor"/>), never failed.
-    /// Answers whether it failed any, or had one asked again.
+    /// The agent of a fix that a stopped step came to wait for since it was asked what holds it is asked again (<see cref="SeatFor"/>), never failed,
+    /// and none fails for the seat of an agent whose steps wait for that very fix (<see cref="LetGoOfWhatWaitsForTheIssues"/>).
+    /// Answers whether it failed any, or had one asked again or a seat let go.
     /// </summary>
     private bool FailStalled()
     {
@@ -23636,6 +23671,11 @@ public sealed partial class FlowCoordinator
                 _holds.Track(decision.Instance, kept: true);
             }
 
+            return true;
+        }
+
+        if (stalled.Exists(decision => decision.WaitsOn is [FlowWaits.OpenAgents]) && LetGoOfWhatWaitsForTheIssues())
+        {
             return true;
         }
 
@@ -25514,6 +25554,7 @@ public sealed partial class FlowCoordinator
                 .Select(hotspot => $"'{hotspot.Class}' home '{hotspot.Path}' touched {ReportText.Times(hotspot.Touches)}")),
             WorkflowExpressions.RunReopened => Lines(FlowClosureRecords.ReopenedOf(Closing(), Making())
                 .Select(@class => $"'{@class.Class}' reopened in {@class.Rounds.ToString(System.Globalization.CultureInfo.InvariantCulture)} round(s)")),
+            WorkflowExpressions.RunCommits => CommitsSaid(),
             WorkflowExpressions.RunCounts => CountsSaid(FlowClosureRecords.ItemsOf(Closing(), Making())),
             WorkflowExpressions.RunAffected => _affected.Count > 0 ? string.Join("\n", _affected.All.Select(entry => entry.Told())) : FlowChecks.None,
             WorkflowExpressions.RunItemAffected => ItemAffectedText(scope, RunItems),
@@ -27482,6 +27523,32 @@ public sealed partial class FlowCoordinator
     internal static string? PushedBy(FlowInstance push) => TextOf(push.Output?["sha"]);
 
     /// <summary>
+    /// Where the run's commits stand, as <c>run.commits</c> says it (<see cref="WorkflowExpressions.RunCommits"/>): the branch
+    /// the run started on, which alone its commits go to (<see cref="FlowRunPlace.OffItsBranch"/>), the newest of them,
+    /// whatever step made it (<see cref="FoldLedger.NewestCommit"/>), and what a push of the run's took to a remote - from the
+    /// run's own records, never from a tree, for an agent's is on no branch.
+    /// </summary>
+    private string CommitsSaid()
+    {
+        var began = _place?.StartCommit is { } start ? $"started at commit {start}" : "started at a commit its records do not name";
+        var on = _place?.Branch is { } branch
+            ? $"the run {began}, and commits its work in the main checkout on branch '{branch}', which it started on"
+            : $"the run {began}, and commits its work in the main checkout; its records name no branch";
+
+        if (_newestCommit?.Invoke() is not { } commit)
+        {
+            return $"{on}. It has made no commit yet.";
+        }
+
+        var push = _kept.Pushed.Newest.FirstOrDefault();
+
+        return $"{on}. Its newest commit there is {commit}. "
+            + (push is null ? "No step of the run has pushed any of it yet."
+                : $"Pushed to branch '{TextOf(push.Output?["branch"])}' of remote '{TextOf(push.Output?["remote"])}': "
+                    + (PushedBy(push) == commit ? "that commit." : $"up to commit {PushedBy(push)}, and nothing the run committed after it."));
+    }
+
+    /// <summary>
     /// The name the run gives the next agent it makes, by the one owner of the rule (<see cref="IFlowRecords.NameAgent"/>),
     /// which refuses a link at the agents' directory or at the name it would give; a run held in memory alone reckons by the
     /// names it holds and gave.
@@ -27870,6 +27937,7 @@ public sealed partial class FlowCoordinator
             // a session is driven - between sessions it reads the standing as it is. Its snapshot is taken all the same
             // where something looks at each (Taken).
             var unwritten = Taken is null ? null : Snapshot(instance);
+            instance?.PausedSaid = instance.PausedFor;
 
             if (_driven)
             {
@@ -27880,9 +27948,12 @@ public sealed partial class FlowCoordinator
         }
 
         var snapshot = Snapshot(instance);
+        var paused = instance?.PausedFor;
         var id = instance?.Id;
         Put(records =>
         {
+            // Said once the write is made, as it stood when the write was asked for: one that a start refused drops said nothing.
+            instance?.PausedSaid = paused;
             var written = AsWritten(records, snapshot);
             records.Write(kind, written, id, from?.ToString(), to?.ToString(), attempt, detail);
             Show(written.Status);
@@ -28297,6 +28368,7 @@ public sealed partial class FlowCoordinator
             AdmissionOwed = instance.AdmissionOwed ? true : null,
             SkippedOverItsFailure = instance.SkippedOverItsFailure ? true : null,
             LeavesItsIssue = instance.LeavesItsIssue ? true : null,
+            SolvedSince = instance.SolvedSince ? true : null,
             WaitsCut = instance.WaitsCut.Count == 0 ? null : instance.WaitsCut,
             OwnPool = instance is { Step.Type: "create-agent", Made: not null } && GoverningOf(instance, FlowUseKey.MaxOpenAgents) is not null ? true : null,
             TookOut = instance.TookOut,
@@ -30153,8 +30225,10 @@ public sealed partial class FlowCoordinator
             instance.AdmissionOwed = record.AdmissionOwed == true;
             instance.SkippedOverItsFailure = record.SkippedOverItsFailure == true;
             instance.LeavesItsIssue = record.LeavesItsIssue == true;
+            instance.SolvedSince = record.SolvedSince == true;
             instance.WaitsCut = record.WaitsCut ?? [];
             instance.PausedFor = record is { Type: "create-agent", State: nameof(FlowInstanceState.Done), WaitsOn: [var paused] } ? paused : null;
+            instance.PausedSaid = instance.PausedFor;
             instance.Joined = record.Joined;
 
             if (record.Failing is { } failing)

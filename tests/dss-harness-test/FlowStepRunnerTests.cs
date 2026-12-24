@@ -160,7 +160,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("""["loose.txt"]""", output["dirtyPaths"]!.ToJsonString());
         Assert.Equal("[]", output["openAgents"]!.ToJsonString());
         Assert.Equal("[]", output["inFlight"]!.ToJsonString());
-        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "legCount", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
+        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "issueTools", "legCount", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
         Assert.Equal("[]", output["unsharded"]!.ToJsonString());
     }
 
@@ -270,6 +270,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.True((bool)onForge.Output!["ciConfigured"]!);
         Assert.Equal("trunk", (string?)onForge.Output!["baseBranch"]);
         Assert.True((bool)output["anchors"]!);
+        Assert.Contains("no step of this run is given the tools that change them", (string?)output["issueTools"], StringComparison.Ordinal);
         Assert.True((bool)output["hasMutations"]!);
         Assert.Equal("""[{"run":"r9","agent":"a4"}]""", output["openAgents"]!.ToJsonString());
         Assert.Contains("running 'build'", (string?)output["inFlight"]![0], StringComparison.Ordinal);
@@ -355,6 +356,41 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.True(result.Passed, result.Error);
         Assert.Equal("""[{"run":"r1","agent":"a"},{"run":"r3","agent":"a"}]""", result.Output!["openAgents"]!.ToJsonString());
         Assert.Equal([r2.RecordFile, r2.DeletionMarkFile], Directory.EnumerateFileSystemEntries(r2.Directory).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Orient over another run that cannot be read - its record does not read beside a mark of its deletion, so whether it
+    /// stands cannot be told - names that run with why among the open agents, says every other run's, and passes. Red where
+    /// that run's refusal fails this run's step (OrientRunner.OpenAgents).
+    /// </summary>
+    [Fact]
+    public async Task Orient_OverAnotherRunThatDoesNotRead_NamesIt_AndSaysEveryOthersAgents()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        using var disposed = repository;
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var runs = new[] { "r1", "r2", "r3" };
+
+        foreach (var name in runs)
+        {
+            harness.OrchestrationStore.WriteOrchestrator(OrchestratorLayout.Of(context.Layout, name), new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
+        }
+
+        var r2 = OrchestratorLayout.Of(context.Layout, "r2");
+        File.WriteAllText(r2.RecordFile, "not a record");
+        File.WriteAllText(r2.DeletionMarkFile, "not a mark");
+        IReadOnlyList<WorktreeListing> listed = [.. runs.Select(name => new WorktreeListing(WorktreeAddress.Nested(name, "a").Name, null))];
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.ListAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(listed));
+        var orient = new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, harness.FileSystem, harness.OrchestrationStore, worktrees, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity));
+
+        var result = await orient.RunAsync(Run(OrientStep, repository.Path), Token);
+
+        Assert.True(result.Passed, result.Error);
+        var open = result.Output!["openAgents"]!.AsArray();
+        Assert.Equal(["r1", "r2", "r3"], open.Select(one => (string?)one!["run"]));
+        Assert.Equal(["a", null, "a"], open.Select(one => (string?)one!["agent"]));
+        Assert.Contains($"'{r2.RecordFile}'", (string?)open[1]!["unreadable"], StringComparison.Ordinal);
     }
 
     /// <summary>Orient on a detached HEAD fails, refused, saying a run commits on a branch.</summary>

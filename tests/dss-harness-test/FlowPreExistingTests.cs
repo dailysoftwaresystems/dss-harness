@@ -504,10 +504,11 @@ public sealed class FlowPreExistingTests
         Assert.Equal(
             "An older problem was found beside this work. What should become of it?\n"
                 + "What is wrong: a hole in the parser. what it is.\n"
-                + "Where: src/Parser.cs. It was there before this run, and stops nothing of it.\n"
+                + "Where: src/Parser.cs.\n"
                 + "Best long-term solution: Parse each line once. Estimate: 2.5 days of a person's work.\n"
                 + "Size: 2 file(s) (src/Parser.cs, src/Lines.cs).\n"
-                + "A quick win, which is a workaround and not a solution: Skip the second parse. Estimate: 0.5 days of a person's work. It leaves unsolved: The last line is still dropped.",
+                + "A quick win, which is a workaround and not a solution: Skip the second parse. Estimate: 0.5 days of a person's work. It leaves unsolved: The last line is still dropped.\n"
+                + "It was there before this run, and no step waits for this answer: the run goes on, and only its end waits for it.",
             asked.Problem);
         Assert.Equal(["fix", "workaround", "plan", "ignore", "abort", "idea"], asked.Held.Select(option => option.Answer));
         Assert.Equal([(2.5m, null), (0.5m, "The last line is still dropped")], asked.Held.Take(2).Select(option => (option.Days, option.Leaves)));
@@ -1037,6 +1038,202 @@ public sealed class FlowPreExistingTests
         Assert.Equal(blocks, flow.Engine.Instances.ContainsKey("second+2"));
         Assert.All(flow.Listed, listed => Assert.Null(listed.Decided));
         Assert.Empty(FlowBlocker.Holding(flow.Flow, FlowInstanceTree.Of(flow.Flow)).Concat(FlowBlocker.Critical(flow.Flow)));
+    }
+
+    /// <summary>
+    /// A person had a workaround or a plan made of an issue that a later step stops on, so its solution is built after all. What the
+    /// choice leaves them is told while the solution is not done, and for good where that is given up; once it is done nothing is, in
+    /// that session as in one that takes the run up. Red where a choice is told by its answer alone: the run says it leaves unsolved what it solved.
+    /// </summary>
+    /// <param name="choice">What was chosen of the issue.</param>
+    /// <param name="built">Whether the solution is built; else it fails, and is given up.</param>
+    [Theory]
+    [InlineData("workaround", true)]
+    [InlineData("workaround", false)]
+    [InlineData("plan", true)]
+    [InlineData("plan", false)]
+    public async Task WhatAChoiceLeavesAPerson_IsToldUntilTheIssueIsSolvedAllTheSame(string choice, bool built)
+    {
+        const string hole = "a hole in the parser";
+        var repeat = Naming("duplicate", hole, "duplicates", "triage");
+        repeat.Output!["blocks"] = true;
+        repeat.Output["solution"] = "Read each line whole";
+        repeat.Output["days"] = 4;
+        var solving = false;
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue(hole)]))
+            .On("second", run => run.Visit > 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success) : StoppedBy(hole))
+            .On("mend", (int _) => solving && !built ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it is red") : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("plans", APlan)
+            .On("triage", run => run.Spelling switch
+            {
+                "triage" => AsksAbout(hole, workaround: true),
+                "triage+2" => repeat,
+                _ => Course("unproven", hole),
+            });
+        using var flow = new OverSessions(
+            Parse(TwoReporters
+                .Replace("  onFailure: pause\n", "  onFailure: pause\n  maxVisits: 1\n", StringComparison.Ordinal)
+                .Replace("  - name: second\n", "  - name: hold\n    type: pause\n    dependsOn: [first]\n    question: go on?\n    options: [ok]\n  - name: second\n    dependsOn: [hold]\n", StringComparison.Ordinal)
+                .Replace("  - name: triage\n", "  - name: plans\n    type: reason\n    prompt: plan.md\n    outputs: plan.json\n    raised: plan\n  - name: triage\n", StringComparison.Ordinal)
+                .Replace("onAddress: recover", $"onAddress: recover\n    skippable: true\n    commit: abc123\n    answers:\n      olderIssue: {choice}", StringComparison.Ordinal)),
+            runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.True(IsTold());
+        solving = true;
+        _ = flow.Answer("pause", "hold", "ok");
+
+        if (!built)
+        {
+            Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+            Assert.True(IsTold());
+            _ = flow.Answer("failure", choice == "plan" ? "recover" : "recover+2", "retry");
+            Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+            Assert.True(IsTold());
+            _ = flow.Answer("recoveryBound", "triage", "skip");
+        }
+
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(choice == "plan" ? ["triage"] : ["triage", "triage"], flow.VisitsRaisedBy());
+        Assert.Equal(!built, IsTold());
+        flow.Resume();
+        Assert.Equal(!built, IsTold());
+
+        bool IsTold() => flow.LeftForAPerson.Any(line => line.StartsWith(choice == "plan" ? "the fix plan question " : "a workaround was chosen for question ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The same is chosen twice of one issue: before its solution is built for a step it stops, and again of a report that met it after
+    /// that, for which the solution did not hold. A person is told what the second choice leaves them, and nothing of the first, in that
+    /// session as in one that takes the run up. Red where the solution is taken to settle every choice of the issue, or none.
+    /// </summary>
+    /// <param name="choice">What was chosen of the issue, both times.</param>
+    [Theory]
+    [InlineData("workaround")]
+    [InlineData("plan")]
+    public async Task WhatAChoiceLeavesAPerson_IsToldOfTheOneMadeAfterTheSolutionAlone(string choice)
+    {
+        const string hole = "a hole in the parser";
+        var repeat = Naming("duplicate", hole, "duplicates", "triage");
+        repeat.Output!["blocks"] = true;
+        repeat.Output["solution"] = "Read each line whole";
+        repeat.Output["days"] = 4;
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue(hole)]))
+            .On("second", run => run.Visit > 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success) : StoppedBy(hole))
+            .On("third", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue(hole)]))
+            .On("plans", APlan)
+            .On("triage", run => run.Spelling == "triage+2" ? repeat : AsksAbout(hole, workaround: true));
+        static string Hold(string name, string after) => $"  - name: {name}\n    type: pause\n    dependsOn: [{after}]\n    question: go on?\n    options: [ok]\n";
+        using var flow = new OverSessions(
+            Parse(TwoReporters
+                .Replace("  - name: second\n", Hold("hold", "first") + "  - name: second\n    dependsOn: [hold]\n", StringComparison.Ordinal)
+                .Replace("  - name: triage\n", Hold("late", "second") + "  - name: third\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n    dependsOn: [late]\n  - name: plans\n    type: reason\n    prompt: plan.md\n    outputs: plan.json\n    raised: plan\n  - name: triage\n", StringComparison.Ordinal)
+                .Replace("onAddress: recover", $"onAddress: recover\n    commit: abc123\n    answers:\n      olderIssue: {choice}", StringComparison.Ordinal)),
+            runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.Equal(["triage"], ToldOf());
+        _ = flow.Answer("pause", "hold", "ok");
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.Empty(ToldOf());
+        _ = flow.Answer("pause", "late", "ok");
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(["triage", "triage+3"], flow.Engine.Questions.Where(question => question.Kind == FlowQuestions.OlderIssue).Select(AskedBy));
+        Assert.Equal(["triage+3"], ToldOf());
+        flow.Resume();
+        Assert.Equal(["triage+3"], ToldOf());
+
+        string AskedBy(FlowQuestion question) => question.AskedBy(flow.Engine)!;
+        IEnumerable<string> ToldOf() => flow.Engine.Questions
+            .Where(question => flow.LeftForAPerson.Any(line => line.StartsWith($"{(choice == "plan" ? "the fix plan question" : "a workaround was chosen for question")} {question.Id} ", StringComparison.Ordinal)))
+            .Select(AskedBy);
+    }
+
+    /// <summary>
+    /// An issue that stops nothing joined one a workaround is built of, too late for that visit, and has a fix of its own. A step then
+    /// stops on that issue too, and its triage repeats the join: the solution of the one worked around is built too, once, after the
+    /// join's own fix, the step runs again once, and nobody is asked again or told that anything is left. Red where the join's own fix
+    /// has the solution left out, or asked for a second time.
+    /// </summary>
+    /// <param name="resumed">Whether another engine takes the run up at every pause.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUrgentRepeatOfAJoinWithAFixOfItsOwn_HasTheSolutionOfTheOneWorkedAroundBuiltOnce(bool resumed)
+    {
+        const string hole = "a hole in the parser";
+        const string line = "the last line is dropped";
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue(hole)]))
+            .On("second", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue(line)]))
+            .On("third", run => run.Visit > 1 ? done : StoppedBy(line))
+            .On("triage", run =>
+            {
+                var answer = run.Spelling switch
+                {
+                    "triage" => AsksAbout(hole, workaround: true),
+                    "triage+2" => Joins(line, "triage"),
+                    _ => Naming("duplicate", line, "duplicates", "triage+2"),
+                };
+
+                if (run.Spelling != "triage")
+                {
+                    answer.Output!["solution"] = "Read each line whole";
+                    answer.Output["days"] = 4;
+                    answer.Output["blocks"] = run.Issue!.Blocks;
+                }
+
+                return answer;
+            });
+        using var flow = new OverSessions(
+            Parse(AroundAWorkaround("workaround", holds: true)
+                .Replace("  - name: triage\n", "  - name: late\n    type: pause\n    dependsOn: [second]\n    question: go on?\n    options: [ok]\n  - name: third\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n    dependsOn: [late]\n  - name: triage\n", StringComparison.Ordinal)),
+            runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        await GoesOnAsync("hold", FlowRunStatus.Paused);
+        Assert.Equal("join", flow.Engine.Instances["triage+2"].Output!["course"]!.GetValue<string>());
+
+        // The join came as the workaround was being built: once that is done it has a fix of its own.
+        await GoesOnAsync("recover.mend", FlowRunStatus.Paused);
+        Assert.Equal(["triage", "triage+2"], flow.VisitsRaisedBy());
+
+        // What the workaround leaves is a person's while its solution is not built.
+        Assert.StartsWith("a workaround was chosen for question ", Assert.Single(flow.LeftForAPerson, line => line.Contains("workaround", StringComparison.Ordinal)), StringComparison.Ordinal);
+
+        // The step stops on the join's issue while that fix is at work.
+        await GoesOnAsync("late", FlowRunStatus.Paused);
+        Assert.Equal((FlowInstanceState.Done, "duplicate"), (flow.Engine.Instances["triage+3"].State, flow.Engine.Instances["triage+3"].Output!["course"]!.GetValue<string>()));
+        Assert.Equal("fix", flow.Engine.Instances["triage"].Output!["course"]!.GetValue<string>());
+
+        // What stopped the step is the join's issue, which that one's own fix has fixed: it runs again then, and does not wait for the
+        // solution of the one worked around.
+        Assert.False(flow.Engine.Instances.ContainsKey("third+2"));
+        await GoesOnAsync("recover+2.mend", FlowRunStatus.Paused);
+        Assert.Equal("Parse each line once closes []", Assert.Single(flow.Engine.OpenQuestions).Problem);
+
+        await GoesOnAsync("recover+3.mend", FlowRunStatus.Done);
+        Assert.Equal(["triage", "triage+2", "triage"], flow.VisitsRaisedBy());
+        Assert.True(flow.Engine.Instances.ContainsKey("third+2"));
+        Assert.False(flow.Engine.Instances.ContainsKey("third+3"));
+        Assert.Single(flow.Questions, question => question.Kind == FlowQuestions.OlderIssue);
+        Assert.All(flow.Listed, listed => Assert.Null(listed.Decided));
+        Assert.Empty(FlowBlocker.Holding(flow.Flow, FlowInstanceTree.Of(flow.Flow)));
+        Assert.Empty(flow.LeftForAPerson);
+
+        async Task GoesOnAsync(string step, FlowRunStatus to)
+        {
+            if (resumed)
+            {
+                flow.Resume();
+            }
+
+            _ = flow.Answer("pause", step, "ok");
+            Assert.Equal(to, await flow.SessionAsync());
+        }
     }
 
     /// <summary>
@@ -2704,12 +2901,10 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
-    /// An issue joined to another whose own fix a person gave up at its bound is told and counted no more, whatever becomes of the
-    /// one it joined - in the session that was answered, and in one that takes the run up. Red where its words go on with that
-    /// one's fix: the run tells it as being fixed, and what it keeps of its issues misses the turn (held by the read of the whole as the test ends).
+    /// A run in which a step the issue stops joins it to another's fix that was done already (<c>triage+3</c>), and one more it stops joins
+    /// it to that join (<c>triage+4</c>): each is owed a fix of its own, and the recovery is at its bound for both.
     /// </summary>
-    [Fact]
-    public async Task AJoinWhoseOwnFixWasGivenUp_IsToldNoMore_WhateverBecomesOfTheIssueItJoined()
+    private static OverSessions TwoJoinsAtTheirBounds()
     {
         OverSessions flow = null!;
         const string hole = "a hole in the parser";
@@ -2726,12 +2921,23 @@ public sealed class FlowPreExistingTests
                 "triage+4" => Joins(hole, "triage+3"),
                 _ => Course("fix", run.Issue!.Title),
             });
-        using var made = flow = new OverSessions(
+        return flow = new OverSessions(
             Parse(TwoReporters
                 .Replace("  onFailure: pause\n", "  onFailure: pause\n  maxVisits: 1\n", StringComparison.Ordinal)
                 .Replace("  - name: second\n", "  - name: wait\n    type: orient\n  - name: third\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n    dependsOn: [wait]\n  - name: second\n    dependsOn: [wait]\n", StringComparison.Ordinal)
                 .Replace("onAddress: recover", "onAddress: recover\n    skippable: true\n    commit: abc123", StringComparison.Ordinal)),
             runner);
+    }
+
+    /// <summary>
+    /// An issue joined to another whose own fix a person gave up at its bound is told and counted no more, whatever becomes of the
+    /// one it joined - in the session that was answered, and in one that takes the run up. Red where its words go on with that
+    /// one's fix: the run tells it as being fixed, and what it keeps of its issues misses the turn (held by the read of the whole as the test ends).
+    /// </summary>
+    [Fact]
+    public async Task AJoinWhoseOwnFixWasGivenUp_IsToldNoMore_WhateverBecomesOfTheIssueItJoined()
+    {
+        using var flow = TwoJoinsAtTheirBounds();
 
         Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
         _ = flow.Answer("recoveryBound", "triage+4", "skip");
@@ -2748,6 +2954,30 @@ public sealed class FlowPreExistingTests
         Assert.Empty(flow.LeftForAPerson);
 
         IEnumerable<string> Told() => new FlowCoordinator.ScheduleView(flow.Engine).IssuesTold.Select(line => line[..line.IndexOf(" - ", StringComparison.Ordinal)].Split(',')[0]);
+    }
+
+    /// <summary>
+    /// An issue that was fixed since it was met is not there still, though the fix of the triage that met it was given up: one that
+    /// joined that triage's issue, given a fix of its own, had it fixed. Red where a join is read as going with the fix of the one it
+    /// joined for good, so a person is told of an issue that the run fixed.
+    /// </summary>
+    [Fact]
+    public async Task AnIssueGivenUp_IsLeftForNobody_WhereAJoinOfItHadItFixedByItsOwn()
+    {
+        using var flow = TwoJoinsAtTheirBounds();
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        _ = flow.Answer("recoveryBound", "triage+4", "more");
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        _ = flow.Answer("recoveryBound", "triage+3", "skip");
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal((FlowInstanceState.Skipped, FlowInstanceState.Done), (flow.Engine.Instances["triage+3"].State, flow.Engine.Instances["triage+4"].State));
+        Assert.Contains("triage+4", flow.VisitsRaisedBy());
+        Assert.Empty(flow.LeftForAPerson);
+
+        // Nor where another session reads it back.
+        flow.Resume();
+        Assert.Empty(flow.LeftForAPerson);
     }
 
     /// <summary>
@@ -3382,6 +3612,189 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
+    /// A step that reported it cannot go on past an issue waits for the answer a person is asked for, though the triage found the issue in no step's way:
+    /// the question says so, in the run's records too, and never that nothing waits. The answer has it go on. Red where the question is worded by the triage's answer.
+    /// </summary>
+    /// <param name="answer">The answer.</param>
+    /// <param name="resumed">Whether another engine takes the run up before the answer.</param>
+    [Theory]
+    [InlineData("ignore", false)]
+    [InlineData("ignore", true)]
+    [InlineData("fix", false)]
+    [InlineData("fix", true)]
+    public async Task AQuestionOfAnIssueItsReporterCannotGoOnPast_SaysWhatStandsStillForTheAnswer(string answer, bool resumed)
+    {
+        var runner = new FakeRunner()
+            .On("think", asked => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: asked == 1 ? [Issue("a hole in the parser", blocks: true)] : []))
+            .On("triage", run => AsksAbout(run.Issue!.Title));
+        using var flow = new OverSessions(Parse(AsksAPerson.Replace("  - name: notes\n    type: create-agent\n    agent: scribe\n    takesIssues: true\n", "  - name: notes\n    type: orient\n", StringComparison.Ordinal)), runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+
+        if (resumed)
+        {
+            flow.Resume();
+        }
+
+        const string Waits = "\nIt was there before this run. 'think' reported that it cannot go on past it, so it and everything that comes after it stand still at least until this is answered; only what does not come after it goes on meanwhile.";
+        Assert.Equal(["think", "triage"], runner.Started.Select(started => started.Instance));
+        Assert.EndsWith(Waits, Assert.Single(flow.Engine.OpenQuestions).Problem, StringComparison.Ordinal);
+        var kept = Assert.Single(flow.Questions).ProblemShown!;
+        Assert.EndsWith(Waits, kept.Happened, StringComparison.Ordinal);
+        Assert.Equal("As far as this issue goes, 'think' goes on once the fix or the workaround you ask for is built, and at once where you ask for neither. The run's end waits for your answer too, and for the plan where you ask for one. What you ask for is work of this run beside the rest: a step that runs alone waits until no agent is at work, the one that makes a plan too, for it may build.", kept.Means);
+
+        _ = flow.Answer(FlowQuestions.OlderIssue, "triage", answer);
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(
+            answer == "fix" ? ["recover.mend", "think+2", "goes-on", "notes", "tell"] : ["goes-on", "notes", "tell"],
+            runner.Started.Skip(2).Select(started => started.Instance));
+    }
+
+    /// <summary>
+    /// A step whose group fails beside it waits for the answer no more, and the question says so: wherever the process ends, at each write of a step or of the
+    /// questions in turn, the session that takes the run up leaves the same words. Red where a question only what turned in this session counted is said again:
+    /// one the process ended before it wrote names, for good, a step that waits no more.
+    /// </summary>
+    [Fact]
+    public async Task AQuestionOfAnOlderIssue_NamesNoStepThatWaitsNoMore_WhereverACrashCutsTheRunsWrites()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: work
+                onFailure: continue
+                steps:
+                  - name: think
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                    onPreExisting: triage
+                  - name: broke
+                    type: orient
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+            """);
+
+        for (var cut = 0; ; cut++)
+        {
+            OverSessions flow = null!;
+            var runner = new FakeRunner()
+                .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)]))
+                .On("triage", run => AsksAbout(run.Issue!.Title))
+                .OnAsync("broke", (_, over) => flow.AfterAsync(over, "triage", FlowInstanceState.Paused, FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed)));
+            using var made = flow = new OverSessions(definition, runner);
+            flow.CutAt(cut, questionsToo: true);
+            var status = await flow.SessionAsync();
+            var wasCut = flow.Cut;
+            var stood = flow.Questions.SingleOrDefault()?.ProblemShown!.Happened;
+
+            if (wasCut)
+            {
+                flow.Resume();
+                _ = runner.On("broke", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed));
+                status = await flow.SessionAsync();
+            }
+
+            var said = Assert.Single(flow.Questions).ProblemShown!.Happened;
+            Assert.True(
+                status == FlowRunStatus.Paused && said.EndsWith("\nIt was there before this run, and no step waits for this answer: the run goes on, and only its end waits for it.", StringComparison.Ordinal),
+                $"cut at write {cut}: {status}, it stood '{stood}', and says '{said}'; {string.Join(", ", flow.Engine.Instances.Values.Select(step => $"{step.Spelling} {step.State} {step.WaitsForIssues}"))}");
+
+            if (cut > 0 && !wasCut)
+            {
+                Assert.True(cut > 8, $"{cut}");
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A step that runs alone waits for the agent that makes the plan of a fix, which may build though it changes no code: the question says so before it is
+    /// answered, whether a step waits for the answer or none does. Red where the question says only that the run goes on.
+    /// </summary>
+    /// <param name="blocks">Whether the step that reported the issue cannot go on past it.</param>
+    /// <param name="resumed">Whether another engine takes the run up before the answer.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AQuestionOfAnOlderIssue_SaysThatAStepThatRunsAloneWaitsForThePlan(bool blocks, bool resumed)
+    {
+        var runner = new FakeRunner()
+            .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: blocks)]))
+            .On("triage", run => AsksAbout(run.Issue!.Title));
+        runner.Hold("plans");
+        _ = runner.On("goes-on", (FlowStepRun run) =>
+        {
+            _ = runner.Release("plans", APlan);
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        });
+        using var flow = new OverSessions(Parse(AsksAPerson.Replace("  - name: notes\n    type: create-agent\n    agent: scribe\n    takesIssues: true\n", "  - name: notes\n    type: orient\n    alone: true\n", StringComparison.Ordinal)), runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+
+        if (resumed)
+        {
+            flow.Resume();
+        }
+
+        Assert.EndsWith(" What you ask for is work of this run beside the rest: a step that runs alone waits until no agent is at work, the one that makes a plan too, for it may build.", Assert.Single(flow.Questions).ProblemShown!.Means, StringComparison.Ordinal);
+
+        _ = flow.Answer(FlowQuestions.OlderIssue, "triage", "plan");
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+
+        if (blocks)
+        {
+            Assert.Equal(["goes-on", "notes", "plans", "tell", "think", "triage"], runner.Started.Select(started => started.Instance).Order(StringComparer.Ordinal));
+            Assert.True(flow.Engine.Instances["plans"].EndedIn < flow.Engine.Instances["notes"].AttemptBegan);
+        }
+    }
+
+    /// <summary>
+    /// A question that says no step waits for its answer says so no more once a step stops on a repeat of its issue, whose triage finds it in no step's way: it names
+    /// that step, or the first that waits and how many more. Red where it is worded once, as it is asked.
+    /// </summary>
+    /// <param name="first">Whether the step that reported the issue first cannot go on past it either.</param>
+    /// <param name="resumed">Whether another engine takes the run up before it is read.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AQuestionOfAnOlderIssue_NamesAStepThatStopsOnARepeatOfIt_WhileItIsOpen(bool first, bool resumed)
+    {
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: first)]))
+            .On("second", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("the parser stops here", blocks: true)]))
+            .On("triage", run => run.Spelling == "triage" ? AsksAbout(run.Issue!.Title) : Naming("duplicate", run.Issue!.Title, "duplicates", "triage"));
+        using var flow = new OverSessions(Parse(TwoReporters), runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+
+        if (resumed)
+        {
+            flow.Resume();
+        }
+
+        var said = Assert.Single(flow.Questions).ProblemShown!;
+        Assert.EndsWith(
+            first
+                ? "'first' and 1 more step(s) reported that they cannot go on past it, so they and everything that comes after them stand still at least until this is answered; only what does not come after them goes on meanwhile."
+                : "'second' reported that it cannot go on past it, so it and everything that comes after it stand still at least until this is answered; only what does not come after it goes on meanwhile.",
+            said.Happened,
+            StringComparison.Ordinal);
+        Assert.Equal(said.Happened, Assert.Single(flow.Engine.OpenQuestions).Problem);
+
+        _ = flow.Answer(FlowQuestions.OlderIssue, "triage", "ignore");
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(["first", "second"], runner.Started.Select(started => started.Instance).Where(started => !started.StartsWith("triage", StringComparison.Ordinal)).Take(2));
+    }
+
+    /// <summary>
     /// An issue asked of a person is fixed at once, its question withdrawn, where a step then stops on the same issue: the
     /// later triage names it, as its duplicate or as one of the same cause. Red where the stopped step would wait for a
     /// person nobody has to ask any more.
@@ -3408,8 +3821,7 @@ public sealed class FlowPreExistingTests
         Assert.Equal(("withdrawn", "second"), (withdrawn.State, withdrawn.Blocks?.Step));
         const string Told = "This blocks the work: it has to be fixed before the run can go on. It holds 'second': not related to the work. The run fixes it at once, by its long-term solution: Parse each line once. Estimate: 2.5 days of a person's work.";
         Assert.StartsWith($"{Told}\nAn older problem", withdrawn.ProblemShown!.Happened, StringComparison.Ordinal);
-        Assert.Contains("It was there before this run.\n", withdrawn.ProblemShown.Happened, StringComparison.Ordinal);
-        Assert.DoesNotContain("stops nothing", withdrawn.ProblemShown.Happened, StringComparison.Ordinal);
+        Assert.EndsWith("\nIt was there before this run.", withdrawn.ProblemShown.Happened, StringComparison.Ordinal);
         Assert.Contains(flow.Said.Details, said => said.Detail.StartsWith($"the parser stops here. {Told} the issue 'triage' was sent to fix", StringComparison.Ordinal));
         Assert.Equal("fix", flow.Engine.Instances["triage"].Output!["course"]!.GetValue<string>());
         Assert.Equal(["triage"], flow.VisitsRaisedBy().Distinct());
@@ -8540,10 +8952,8 @@ public sealed class FlowPreExistingTests
                     var runner = OfOneIssue(size);
                     var mended = new StepStarts.Gate(runner.Starts);
                     var open = new StepStarts.Gate(runner.Starts);
-                    var triaged = new StepStarts.Gate(runner.Starts);
                     var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
                     var failed = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
-                    var triages = 0;
                     var deleted = new List<string>();
                     OverSessions flow = null!;
                     var definition = Parse(OneIssueMetByMany(
@@ -8584,18 +8994,10 @@ public sealed class FlowPreExistingTests
                             await mended.Hand(over);
                             return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "red");
                         })
-                        .On("triage", run =>
-                        {
-                            if (Interlocked.Increment(ref triages) == size)
-                            {
-                                triaged.SetResult();
-                            }
-
-                            return run.Visit == 1 ? Course("fix", run.Issue!.Title) : Naming("duplicate", run.Issue!.Title, "duplicates", "triage");
-                        })
                         .OnAsync("mend", async (_, over) =>
                         {
-                            await triaged.Hand(over);
+                            // Once the run itself has taken the end of every triage, not only its runner's answer.
+                            await flow.Watched.Until(snapshot => Core.Work.Uncounted(() => snapshot.Steps.Count(step => step is { Place.Name: "triage", State: FlowInstanceState.Done }) == size)).WaitAsync(over);
                             return done;
                         })
                         .OnAsync("base", async (run, over) =>
@@ -8763,6 +9165,153 @@ public sealed class FlowPreExistingTests
         Assert.Equal(0, flow.Engine.Instances["one1"].PausedAt);
         Assert.DoesNotContain(flow.Said.Details, said => said.Detail.StartsWith("its agent ", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// A step that made an agent is visited again while that agent is paused: the new visit holds it paused, as its own record says, so
+    /// the session that takes the run up gives it no seat beside the one another agent holds. Red where the visit's record is
+    /// written before the agent it takes over is paused in it (FlowCoordinator.DrawToRun): the run has more agents in a seat than its limit.
+    /// </summary>
+    [Fact]
+    public async Task AStepVisitedAgainWhileItsAgentIsPaused_HoldsItPaused_AsTheRunIsTakenUp()
+    {
+        OverSessions flow = null!;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner()
+            .On("check", asked => asked > 1 ? done : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "red"))
+            .On("think", (FlowStepRun run) => run.Visit > 1 ? done : FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)]))
+            .On("triage", run => Course("fix", run.Issue!.Title))
+            .OnAsync("mend", async (run, over) =>
+            {
+                if (run.Spelling != "recover.mend")
+                {
+                    return done;
+                }
+
+                // The fix's agent holds the one seat: the run is sent back past the step that made the paused one meanwhile.
+                Assert.Equal(FlowHandedOver.Taken, (await flow.Engine.Weighed(flow.Engine.OfferAnswerAsync(flow.Engine.OpenQuestions.Single(asked => asked.Kind == "pause").Id, "ok")).WaitAsync(over)).How);
+                var broke = await flow.AfterAsync(over, "one1+2", FlowInstanceState.Done, FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke"));
+                flow.Engine.RequestPause("interrupt");
+                return broke;
+            });
+        using var made = flow = new OverSessions(Parse(SentBackPastAnAgent()), runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.Equal(["recover.fixer"], Seated());
+        flow.Resume();
+        Assert.Equal(["recover.fixer"], Seated());
+        Assert.NotNull(flow.Engine.Instances["one1+2"].PausedFor);
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        _ = flow.Answer("failure", "recover", "retry");
+        Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
+
+        IEnumerable<string> Seated() => SeatedIn(flow);
+    }
+
+    /// <summary>
+    /// An idle agent gives its seat up as nothing runs, and a pause is asked for before admission walks again: the engine that goes
+    /// on after that pause gives the seat to another agent, and says by then, in the first one's own record, that it is paused, so the engine that
+    /// takes the run up later seats the one alone. Red where a pause is told only while no other write said it in the run's
+    /// state (FlowCoordinator.TellTheSeats): the run taken up has more agents in a seat than its limit.
+    /// </summary>
+    [Fact]
+    public async Task ASeatGivenUpAsAPauseIsAsked_IsSaidGivenUp_AsTheRunIsTakenUpLater()
+    {
+        OverSessions flow = null!;
+        var (asked, done) = (false, FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var runner = new FakeRunner()
+            .On("check", at => at > 1 ? done : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "red"))
+            .On("think", (FlowStepRun run) =>
+            {
+                if (run.Visit == 1)
+                {
+                    return FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)]);
+                }
+
+                // So its agent is open still as the session ends.
+                flow.Engine.RequestPause("interrupt");
+                return done;
+            })
+            .On("triage", run => Course("fix", run.Issue!.Title))
+            .OnAsync("mend", async (run, over) =>
+            {
+                Assert.Equal(FlowHandedOver.Taken, (await flow.Engine.Weighed(flow.Engine.OfferAnswerAsync(flow.Engine.OpenQuestions.Single(open => open.Kind == "pause").Id, "ok")).WaitAsync(over)).How);
+                return await flow.AfterAsync(over, "one1+2", FlowInstanceState.Done, FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke"));
+            });
+        using var made = flow = new OverSessions(Parse(SentBackPastAnAgent()), runner);
+
+        // On the loop's own thread, in the pass after the seat was given up and before admission's next walk.
+        flow.HeldAsked = () =>
+        {
+            if (!asked && flow.Engine.Instances.GetValueOrDefault("recover.fixer") is { PausedFor: FlowWaits.SeatGivenUp })
+            {
+                asked = true;
+                flow.Engine.RequestPause("interrupt");
+            }
+        };
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.True(asked);
+        Assert.Empty(SeatedIn(flow));
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.Equal(FlowInstanceState.Done, flow.Engine.Instances["think+2"].State);
+        Assert.Equal(["one1+2"], SeatedIn(flow));
+        flow.Resume();
+        Assert.Equal(["one1+2"], SeatedIn(flow));
+    }
+
+    /// <summary>
+    /// A run whose records never said an agent paused is taken up beside a question nothing goes on without: the start pauses the
+    /// agent, and is refused, so nothing it said is written. The same engine, started again once the question is answered, says the
+    /// pause in the step's own record, and the engine that takes the run up later gives that agent no seat. Red where the refused
+    /// start's word counts as written (FlowCoordinator.Record, FlowCoordinator.TellTheSeats): one agent too many is seated.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentPausedInARefusedStart_IsSaidPaused_OnceTheSameEngineGoesOn()
+    {
+        OverSessions flow = null!;
+        var mends = 0;
+        var runner = new FakeRunner()
+            .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)]))
+            .On("triage", run => Course("fix", run.Issue!.Title))
+            .On("mend", (FlowStepRun _) =>
+            {
+                if (++mends > 1)
+                {
+                    flow.Engine.RequestPause("interrupt");
+                }
+
+                return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke");
+            });
+        using var made = flow = new OverSessions(Parse(PastTheAgents(1, "think")), runner);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.NotNull(flow.Engine.Instances["one1"].PausedFor);
+        flow.LetGo();
+        flow.Rewrite("one1", own => own with { WaitsOn = [] });
+        flow.Resume();
+        Assert.Contains("one1", SeatedIn(flow));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(flow.SessionAsync);
+        Assert.StartsWith("nothing of this run can run until the question of step", refused.Message, StringComparison.Ordinal);
+        Assert.NotNull(flow.Engine.Instances["one1"].PausedFor);
+
+        _ = flow.Answer("failure", "recover", "retry");
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Assert.Equal(2, mends);
+        var seated = SeatedIn(flow).ToList();
+        Assert.DoesNotContain("one1", seated);
+        flow.Resume();
+        Assert.Equal(seated, SeatedIn(flow));
+    }
+
+    /// <summary>The steps whose agent holds a seat in the run <paramref name="flow"/> drives.</summary>
+    private static IEnumerable<string> SeatedIn(OverSessions flow)
+        => new FlowCoordinator.ScheduleView(flow.Engine).AgentsOpen.Where(holder => holder.PausedFor is null).Select(holder => holder.Spelling);
+
+    /// <summary>A flow of one agent at once whose step an issue stops, and which a red check, let on by a person's answer, sends back past the step that made it.</summary>
+    private static string SentBackPastAnAgent()
+        => PastTheAgents(1, "think")
+            .Replace("steps:\n  - name: one1\n    type: create-agent\n    agent: worker.md\n", "steps:\n  - name: first\n    type: orient\n  - name: hold\n    type: pause\n    question: go on?\n    options: [ok]\n  - name: check\n    type: orient\n    dependsOn: [first, hold]\n  - name: amend\n    type: orient\n    on: {step: check, outcome: failure, codes: [20]}\n    then: first\n  - name: one1\n    type: create-agent\n    agent: worker.md\n    dependsOn: [first]\n", StringComparison.Ordinal);
 
     /// <summary>A run whose triage takes one issue to its fix and finds every other report of it the same, and whose recovery is <paramref name="fix"/>.</summary>
     /// <param name="limits">The run's limits, a line each.</param>
@@ -12511,6 +13060,348 @@ public sealed class FlowPreExistingTests
                 flow.Flow.Steps.Where(step => asked.ContainsKey(step.Instance)).Select(step => (step.Instance, step.Question)));
     }
 
+    /// <summary>
+    /// A reason step an older issue stopped goes on in its own agent and conversation once that issue is fixed, wherever the run was
+    /// taken up in between: an answer the start of a session carries out - of another issue's question - ends that issue's triage
+    /// before the start reads which steps an issue stops, and no agent is let go of by what it does not know yet. Red where that end
+    /// deletes the agent of the step that waits, which then runs again in a new one and pays for all it had read.
+    /// </summary>
+    /// <param name="handed">Whether the answer is the next engine's to carry out, given to the one before it, or given to that next engine.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepAnIssueStopped_GoesOnInItsAgent_WhereASessionsStartCarriesOutAnAnswer(bool handed)
+    {
+        var deleted = new List<string>();
+        var gone = new List<string>();
+        var runner = new FakeRunner()
+            .On("think", run =>
+            {
+                if (run.Visit > 1)
+                {
+                    gone.AddRange(deleted);
+                }
+
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Visit == 1 ? [Issue("a hole in the parser", blocks: true), Issue("a slow start")] : null);
+            })
+            .On("triage", run => run.Issue!.Title == "a slow start" ? AsksAbout("a slow start") : Course("fix", run.Issue.Title))
+            .On("mend", asked => asked == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke") : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var flow = new OverSessions(Parse(AsksAPerson), runner, deleted: deleted.Add);
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        var made = flow.Engine.Instances["think"].Made;
+        Assert.NotNull(made);
+        Assert.DoesNotContain(made, deleted);
+
+        if (!handed)
+        {
+            flow.Resume();
+        }
+
+        _ = flow.Answer("failure", "recover", "retry");
+        _ = flow.Answer(FlowQuestions.OlderIssue, "triage+2", "ignore");
+
+        if (handed)
+        {
+            flow.Resume();
+        }
+
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(made, flow.Engine.Instances["think+2"].Made);
+        Assert.DoesNotContain(made, gone);
+    }
+
+    /// <summary>
+    /// The agent of a visit of the recovery that is over leaves its seat though the always step that deletes it waits: that step, held
+    /// till no issue's fix is at work, works in no agent, and the next fix takes the seat. Red where a deletion ready to run
+    /// keeps its agent seated: the fix waits for the seat, the deletion for the fix, and the run fails both as stalled.
+    /// </summary>
+    [Fact]
+    public async Task TheAgentOfAVisitThatIsOver_LeavesItsSeat_WhileItsDeletionWaitsForTheIssues()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 1
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: fixer
+                  type: create-agent
+                  agent: builder
+                - name: mend
+                  type: orient
+                  dependsOn: [fixer]
+                - name: mended
+                  type: delete-agent
+                  of: fixer
+                  always: true
+                  dependsOn: [mend]
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+            """);
+        var runner = new FakeRunner()
+            .On("think", asked => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: asked == 1 ? [Issue("a hole in the parser"), Issue("a slow start")] : null))
+            .On("triage", run => Course("fix", run.Issue!.Title))
+            .On("mend", asked => FlowStepResult.Ended(passed: asked > 1, asked > 1 ? HarnessExit.Success : HarnessExit.CommandFailed));
+        using var flow = new OverSessions(definition, runner);
+
+        // The first visit is over once a person has its fix tried again, in a visit of its own, its deletion ready by then.
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        _ = flow.Answer("failure", "recover", "retry");
+
+        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
+        Assert.Equal(
+            ["recover+2.fixer", "recover+2.mend", "recover+2.mended", "recover+3.fixer", "recover+3.mend", "recover+3.mended", "recover.fixer", "recover.mended"],
+            flow.Engine.Instances.Values.Where(step => step is { State: FlowInstanceState.Done, Step.IsGroup: false } && step.Spelling.StartsWith("recover", StringComparison.Ordinal)).Select(step => step.Spelling).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The fix of an issue no step waits for never fails for the seat of an agent whose deletion waits for that very fix, as an always
+    /// step does: the agent has nothing but that deletion left, and leaves its seat, live and wherever another engine takes the run
+    /// up. Red where it keeps it: the fix waits for the seat, the deletion for the fix, and the fix fails.
+    /// </summary>
+    /// <param name="first">
+    /// The always step the deletion waits for: none, one that works in that agent, or one that works beside it; that one with the
+    /// deletion in a group that always runs, neither saying so itself; that group behind another always step, so not open yet; the
+    /// deletion alone in a group that does not always run, and has ended before it; and no deletion, but a step that goes on with one
+    /// that worked in the agent.
+    /// </param>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("in")]
+    [InlineData("beside")]
+    [InlineData("in a group")]
+    [InlineData("in a group behind another")]
+    [InlineData("in a group that ends before it")]
+    [InlineData("resumes")]
+    public async Task AFixNoStepWaitsFor_HasTheSeatOfAnAgentWhoseDeletionWaitsForIt(string first)
+    {
+        var text = """
+            name: flow
+            maxOpenAgents: 1
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: fixer
+                  type: create-agent
+                  agent: builder
+                - name: mend
+                  type: orient
+                  dependsOn: [fixer]
+                - name: mended
+                  type: delete-agent
+                  of: fixer
+                  dependsOn: [mend]
+            steps:
+              - name: make
+                type: create-agent
+                agent: builder
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+                dependsOn: [make]
+              - name: release
+                type: delete-agent
+                of: make
+                always: true
+                dependsOn: [make]
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+            """;
+        const string Release = "  - name: release\n    type: delete-agent\n    of: make\n    always: true\n    dependsOn: [make]\n";
+        Assert.Contains(Release, text, StringComparison.Ordinal);
+        var grouped = first.StartsWith("in a group", StringComparison.Ordinal);
+        var ended = first == "in a group that ends before it";
+        var definition = Parse(ended
+            ? text.Replace(Release, "  - name: over\n    dependsOn: [make]\n    steps:\n      - name: report\n        type: orient\n      - name: release\n        type: delete-agent\n        of: make\n        always: true\n", StringComparison.Ordinal)
+                .Replace("    onPreExisting: triage\n    dependsOn: [make]\n", "    onPreExisting: triage\n    dependsOn: [over]\n", StringComparison.Ordinal)
+            : first == "resumes"
+            ? text.Replace(Release, "  - name: told\n    type: reason\n    in: make\n    prompt: work.md\n    outputs: work.json\n    dependsOn: [make]\n  - name: release\n    type: reason\n    resume: told\n    prompt: work.md\n    outputs: work.json\n    always: true\n    dependsOn: [told]\n", StringComparison.Ordinal)
+                .Replace("    onPreExisting: triage\n    dependsOn: [make]\n", "    onPreExisting: triage\n    dependsOn: [told]\n", StringComparison.Ordinal)
+            : grouped
+            ? text.Replace(
+                Release,
+                (first == "in a group" ? string.Empty : "  - name: ahead\n    type: orient\n    always: true\n    dependsOn: [make]\n")
+                + $"  - name: over\n    always: true\n    dependsOn: [{(first == "in a group" ? "make" : "ahead")}]\n    steps:\n      - name: report\n        type: orient\n      - name: release\n        type: delete-agent\n        of: make\n        dependsOn: [report]\n",
+                StringComparison.Ordinal)
+            : first != "none"
+            ? text.Replace("    always: true\n    dependsOn: [make]\n", "    always: true\n    dependsOn: [report]\n  - name: report\n    type: reason\n" + (first == "in" ? "    in: make\n" : string.Empty) + "    prompt: work.md\n    outputs: work.json\n    always: true\n    dependsOn: [make]\n", StringComparison.Ordinal)
+            : text);
+
+        for (var write = 0; ; write++)
+        {
+            var runner = new FakeRunner()
+                .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a slow start")]))
+                .On("triage", run => Course("fix", run.Issue!.Title));
+            using var flow = new OverSessions(definition, runner);
+            flow.CutAt(write);
+            var end = await flow.SessionAsync();
+            var cut = flow.Cut;
+
+            if (cut)
+            {
+                flow.Resume();
+                end = await flow.SessionAsync();
+            }
+
+            var standing = $"cut at write {write}: {OlderIssueRules.Standing(flow.Engine)}";
+            Assert.True(end == FlowRunStatus.Done, standing);
+            Assert.True(((string[])["recover.fixer", "recover.mend", "recover.mended", .. grouped ? ["over.report", "over.release"] : first is "none" or "resumes" ? (string[])["release"] : ["report", "release"]]).All(step => flow.Engine.Instances[step].State == FlowInstanceState.Done), standing);
+
+            if (write > 0 && !cut)
+            {
+                Assert.True(write > 10, standing);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The fix of an issue no step waits for has the seat of an agent the alternative that does a changed item again made, where a step
+    /// that always runs deletes it by the name of the step it was made in the place of: live and wherever another engine takes the run
+    /// up. Red where such an agent is told by the place that made it alone: it keeps its seat, and the fix fails.
+    /// </summary>
+    [Fact]
+    public async Task AFixNoStepWaitsFor_HasTheSeatOfAnAgentMadeInAnothersPlace_WhoseDeletionWaitsForIt()
+    {
+        const string Entry = "      - name: make\n        type: create-agent\n        agent: builder\n";
+        var from = ItemsBesideAFix.IndexOf(Entry, StringComparison.Ordinal);
+        var definition = Parse((ItemsBesideAFix[..from]
+            + Entry + Entry.Replace("make", "remake", StringComparison.Ordinal) + Entry.Replace("make", "unmake", StringComparison.Ordinal)
+            + "      - name: drop\n        type: delete-agent\n        of: make\n        dependsOn: [make]\n        when: item.turn == 'first'\n"
+            + "      - name: release\n        type: delete-agent\n        of: make\n        always: true\n        dependsOn: [make]\n        when: item.turn == 'again'\n"
+            + "  - name: hold\n    type: pause\n    dependsOn: [items]\n    question: go on?\n    options: [ok]\n"
+            + ItemsBesideAFix[ItemsBesideAFix.IndexOf("  - name: triage\n", StringComparison.Ordinal)..])
+            .Replace("maxOpenAgents: 3", "maxOpenAgents: 1", StringComparison.Ordinal)
+            .Replace("- name: diagnose\n      type: orient", "- name: fixer\n      type: create-agent\n      agent: builder\n    - name: mended\n      type: delete-agent\n      of: fixer\n      dependsOn: [fixer]\n    - name: diagnose\n      type: orient", StringComparison.Ordinal)
+            .Replace("    dependsOn: [think]\n", "", StringComparison.Ordinal)
+            .Replace("    onPreExisting: triage\n", "    onPreExisting: triage\n    dependsOn: [items, hold]\n", StringComparison.Ordinal)) with
+        {
+            Amend = new FlowAmend("request", 5, null, "replan", null, "replan.latest.scope", "items.make", "items.remake", "items.unmake", null),
+        };
+        Assert.NotNull(FlowScope.Of(definition).All.Single(placed => placed.Name == "fixer"));
+
+        for (var write = 0; ; write++)
+        {
+            var runner = new FakeRunner()
+                .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray(Turn("first")) }))
+                .On("replan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+                {
+                    ["items"] = new JsonArray(Turn("again")),
+                    ["scope"] = new JsonArray(new JsonObject { ["kind"] = "changed", ["item"] = Turn("again"), ["changed"] = "what the request says now", ["keep"] = "what stays", ["undo"] = "what is taken back", ["instead"] = "what is done instead" }),
+                }))
+                .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a slow start")]))
+                .On("triage", run => Course("fix", run.Issue!.Title))
+                .On("diagnose", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray() }))
+                .On("remedy-check", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = true, ["problems"] = new JsonArray(), ["items"] = new JsonArray() }));
+            using var flow = new OverSessions(definition, runner);
+            Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+            Assert.True(FlowHandedOver.Taken == flow.Engine.AmendmentHandedOver("build it otherwise", "amend-orchestrator-request", out var problem), problem);
+            _ = flow.Answer("pause", "hold", "ok");
+            flow.CutAt(write);
+            var ended = await flow.SessionAsync();
+            var cut = flow.Cut;
+
+            if (cut)
+            {
+                flow.Resume();
+                ended = await flow.SessionAsync();
+            }
+
+            var standing = $"cut at write {write}: {OlderIssueRules.Standing(flow.Engine)}";
+            Assert.True(ended == FlowRunStatus.Done, standing);
+            Assert.True(flow.Engine.Instances.Values.Any(step => step is { Step.Name: "remake", HeldAs: "make", State: FlowInstanceState.Done }), standing);
+            Assert.True(flow.Engine.Instances["recover.fixer"].State == FlowInstanceState.Done, standing);
+            Assert.True(cut || flow.SeatsLetGo == 1, standing);
+
+            if (write > 0 && !cut)
+            {
+                Assert.True(write > 5, standing);
+                return;
+            }
+        }
+
+        static JsonObject Turn(string turn)
+        {
+            var item = WorkItem("one", "src/a/**");
+            item["turn"] = turn;
+            return item;
+        }
+    }
+
+    /// <summary>
+    /// The agents, by the steps that made them, that a standstill lets go of by the whole rule, read of the run as it stands: each in a
+    /// seat that a drawn always step waits to delete or work in, or that a step not drawn yet, or a member of a group not open yet, is to
+    /// delete or work in always, and that no other step waits in. It goes over every step and every scope, as the engine never does.
+    /// </summary>
+    /// <param name="engine">The run's engine.</param>
+    /// <param name="definition">Its flow.</param>
+    private static List<string> LetGoOfByTheWholeRule(FlowCoordinator engine, WorkflowDefinition definition)
+    {
+        var tree = FlowScope.Of(definition);
+        var steps = engine.Instances.Values.ToList();
+        var gone = steps.Where(step => step is { Step.Type: "delete-agent", State: FlowInstanceState.Done }).Select(step => step.WorksIn).ToHashSet();
+        var seated = steps.Where(step => step is { Step.Type: "create-agent", State: FlowInstanceState.Done, Made: { } made, PausedFor: null } && !gone.Contains(made)).ToList();
+        var waiting = steps.Where(step => step.State == FlowInstanceState.NotStarted && step.WorksIn is not null).ToLookup(step => step.IsAlways, step => step.WorksIn);
+        var toDraw = new HashSet<FlowInstance>(ReferenceEqualityComparer.Instance);
+
+        foreach (var scope in steps.SelectMany(step => new[] { step.DeclaredScope, step.OwnScope, step.ScopeOf }).OfType<Scope>().Distinct())
+        {
+            var state = (scope.OwnGroupInstance ?? scope.GroupInstance)?.State;
+
+            foreach (var placed in tree.MembersOf(scope.Place is { } place ? tree.All[place.Index] : null).Where(placed => !placed.Step.IsRaised && !scope.Instantiated.Contains(placed.Name)))
+            {
+                if (scope.Parent is null || state is FlowInstanceState.Running or FlowInstanceState.Paused
+                    || state is FlowInstanceState.Done or FlowInstanceState.Failed && FlowScope.Always(placed.Step, around: false) && !scope.AlwaysAround)
+                {
+                    Look(scope, placed, scope.AlwaysAround);
+                }
+            }
+        }
+
+        return [.. seated.Where(holder => (waiting[true].Contains(holder.Made) || toDraw.Contains(holder)) && !waiting[false].Contains(holder.Made)).Select(holder => holder.Spelling).Order(StringComparer.Ordinal)];
+
+        void Look(Scope scope, FlowScope.Placed placed, bool around)
+        {
+            var always = FlowScope.Always(placed.Step, around);
+
+            if (always && placed.Step.AgentStep is { } named)
+            {
+                for (var at = scope; at is not null; at = at.Parent)
+                {
+                    if (at.Members.TryGetValue(named, out var maker) && maker.Step.Type == "create-agent")
+                    {
+                        _ = tree.Resolve(named, placed)?.Index == maker.Place.Index && toDraw.Add(maker);
+                        break;
+                    }
+                }
+            }
+
+            foreach (var member in placed.Members)
+            {
+                Look(scope, member, always);
+            }
+        }
+    }
+
     /// <summary>One run over its sessions: an engine that keeps its records on disk, and the next made from them alone.</summary>
     private sealed class OverSessions : IDisposable
     {
@@ -12542,6 +13433,18 @@ public sealed class FlowPreExistingTests
             _layout = OrchestratorLayout.Of(new HarnessLayout(_temp.Path, _temp.Path), "r1");
             (_records, _crashing, Said, Watched, Engine) = Made(resume: null);
         }
+
+        /// <summary>
+        /// Each standstill at which an engine of the run let go of other agents than the whole rule says of the run as it stood
+        /// (<see cref="LetGoOfByTheWholeRule"/>): held to none as each session ends.
+        /// </summary>
+        private readonly List<string> _otherwise = [];
+
+        /// <summary>How many agents an engine of the run let go of at a standstill.</summary>
+        public int SeatsLetGo { get; private set; }
+
+        /// <summary>What is done as an engine of the run asks what holds its steps, on its loop's thread; null for nothing.</summary>
+        public Action? HeldAsked { get; set; }
 
         /// <summary>Whether the process that held the run ended where <see cref="CutAt"/> said: nothing its engine does since reaches the disk.</summary>
         public bool Cut => _crashing.Ended;
@@ -12588,6 +13491,15 @@ public sealed class FlowPreExistingTests
         {
             LetGo();
             return new FlowResume(_store, _layout, _harness.FileSystem).Load(_definition, _store.ReadDefinition(_layout)!);
+        }
+
+        /// <summary>Writes <paramref name="step"/>'s own record as <paramref name="rewritten"/> makes it, no engine holding the run (<see cref="LetGo"/>).</summary>
+        /// <param name="step">The step, as it is spelled.</param>
+        /// <param name="rewritten">Makes the record.</param>
+        public void Rewrite(string step, Func<FlowStepRecord, FlowStepRecord> rewritten)
+        {
+            var file = _layout.OwnStepRecordFile(Engine.Instances[step].Id);
+            _store.WriteStepRecord(file, rewritten(_store.ReadStepRecord(file)!));
         }
 
         /// <summary>The engine that holds the run now.</summary>
@@ -12641,7 +13553,9 @@ public sealed class FlowPreExistingTests
             var cancel = TestContext.Current.CancellationToken;
             try
             {
-                return (await Engine.EndsAsync(cancel)).Status;
+                var status = (await Engine.EndsAsync(cancel)).Status;
+                Assert.Empty(_otherwise);
+                return status;
             }
             catch (Xunit.Sdk.FailException quiet)
             {
@@ -12699,7 +13613,19 @@ public sealed class FlowPreExistingTests
             var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (_, _) => _cutAt > 0 && ++_writes == _cutAt, picksQuestions: _ => _questionsToo && _cutAt > 0 && ++_writes == _cutAt);
             var said = new Said(crashing);
             var watched = new Watched(_runner.Starts, said, _ => false);
-            return (records, crashing, said, watched, TestAdvice.Coordinator(_definition, _runner, _facts, _clock, records: watched, resume: resume, updates: () => _store.ReadFlowUpdates(_layout), deleteAgent: _deleted is null ? null : Deletes));
+            return (records, crashing, said, watched, TestAdvice.Coordinator(_definition, _runner, _facts, _clock, records: watched, resume: resume, updates: () => _store.ReadFlowUpdates(_layout), deleteAgent: _deleted is null ? null : Deletes, heldAsked: _ => HeldAsked?.Invoke(), seatsLetGo: LetGoOf));
+
+            void LetGoOf(IReadOnlyList<FlowInstance> let)
+            {
+                var whole = LetGoOfByTheWholeRule(Engine, _definition);
+                var said = let.Select(holder => holder.Spelling).Order(StringComparer.Ordinal).ToList();
+                SeatsLetGo += said.Count;
+
+                if (!said.SequenceEqual(whole))
+                {
+                    _otherwise.Add($"let go of [{string.Join(", ", said)}] where the whole rule says [{string.Join(", ", whole)}]");
+                }
+            }
 
             Task<CommandOutcome> Deletes(string run, string agent, CancellationToken cancel)
             {
@@ -15002,6 +15928,174 @@ public sealed class FlowPreExistingTests
             },
             10,
             operations: true);
+
+    /// <summary>
+    /// The k steps of an issue's fix that wait for a seat fail in work linear in k beside k always steps that work in an agent of the
+    /// run's own and a group, not open yet, of k steps the last of which deletes it: that agent leaves its seat once, to the first of
+    /// them, and an agent nothing deletes keeps its own. Red where each stall goes over the always steps, or over the members of that
+    /// group, to find which agents they are of (FlowCoordinator.LetGoOfWhatWaitsForTheIssues).
+    /// </summary>
+    [Fact]
+    public async Task AFixesStepsThatWaitForSeats_FailInWorkLinearInThem_BesideTheAlwaysStepsOfAnAgentAndTheMembersOfAGroupNotOpen()
+        => _ = await LinearWork.HoldsAsync(
+            size =>
+            {
+                var runner = new FakeRunner()
+                    .On("audit", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole")]))
+                    .On("triage", run => Course("fix", run.Issue!.Title));
+                var definition = Parse(string.Join('\n',
+                [
+                    "name: flow",
+                    "maxOpenAgents: 2",
+                    "recover:",
+                    "  onSuccess: failed-step",
+                    "  onFailure: pause",
+                    "  steps:",
+                    .. Enumerable.Range(1, size).Select(at =>
+                        $"    - {{ name: make-{at}, type: create-agent, agent: mender.md, onFailure: continue{(at > 1 ? $", dependsOn: [make-{at - 1}]" : "")} }}"),
+                    "steps:",
+                    "  - { name: keep, type: create-agent, agent: keeper.md }",
+                    "  - { name: work, type: create-agent, agent: worker.md }",
+                    "  - { name: audit, type: reason, always: true, prompt: work.md, outputs: work.json, onPreExisting: triage }",
+                    .. Enumerable.Range(1, size).Select(at =>
+                        $"  - {{ name: told-{at}, type: reason, always: true, in: work, prompt: told.md, outputs: told.json, dependsOn: [work, {(at > 1 ? $"told-{at - 1}" : "audit")}] }}"),
+                    "  - name: over",
+                    "    always: true",
+                    $"    dependsOn: [work, told-{size}]",
+                    "    steps:",
+                    .. Enumerable.Range(1, size).Select(at => $"      - {{ name: beside-{at}, type: orient }}"),
+                    "      - { name: release, type: delete-agent, of: work }",
+                    "  - { name: triage, type: reason, prompt: triage.md, outputs: pre-existing.json, raised: preExisting, onAddress: recover }",
+                ]));
+                var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+                return async () =>
+                {
+                    var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+                    _ = Core.Work.Uncounted(() =>
+                    {
+                        Assert.Equal(FlowRunStatus.Done, end.Status);
+                        Assert.Equal(
+                            [FlowInstanceState.Done, .. Enumerable.Repeat(FlowInstanceState.Failed, size - 1)],
+                            Enumerable.Range(1, size).Select(at => coordinator.Instances[$"recover.make-{at}"].State));
+                        Assert.All(["keep", "work", $"told-{size}", "over.release"], step => Assert.Equal(FlowInstanceState.Done, coordinator.Instances[step].State));
+                        return true;
+                    });
+                };
+            },
+            10,
+            operations: true);
+
+    /// <summary>
+    /// k agents that a group's k always steps are to delete, each in turn, leave their seats to a fix and are deleted after it in work
+    /// linear in k, the group ending before those steps or with them. Red where each turn of the group, or of a step of it, puts each
+    /// of the agents its members name again (FlowCoordinator.AlwaysToCome).
+    /// </summary>
+    /// <param name="always">Whether the group itself always runs.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheAgentsAGroupsAlwaysStepsDelete_LeaveTheirSeatsToAFix_InWorkLinearInThem(bool always)
+        => _ = await LinearWork.HoldsAsync(
+            size =>
+            {
+                var runner = new FakeRunner()
+                    .On("audit", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole")]))
+                    .On("triage", run => Course("fix", run.Issue!.Title));
+                var definition = Parse(string.Join('\n',
+                [
+                    "name: flow",
+                    $"maxOpenAgents: {size}",
+                    "recover:",
+                    "  onSuccess: failed-step",
+                    "  onFailure: pause",
+                    "  steps:",
+                    "    - { name: mend, type: create-agent, agent: mender.md }",
+                    "steps:",
+                    .. Enumerable.Range(1, size).Select(at => $"  - {{ name: work-{at}, type: create-agent, agent: worker.md }}"),
+                    "  - name: over",
+                    $"    dependsOn: [{string.Join(", ", Enumerable.Range(1, size).Select(at => $"work-{at}"))}]",
+                    .. always ? ["    always: true"] : (string[])[],
+                    "    steps:",
+                    "      - { name: beside, type: orient }",
+                    .. Enumerable.Range(1, size).Select(at =>
+                        $"      - {{ name: release-{at}, type: delete-agent, of: work-{at}, always: true{(at > 1 ? $", dependsOn: [release-{at - 1}]" : "")} }}"),
+                    $"  - {{ name: audit, type: reason, dependsOn: [work-{size}], prompt: work.md, outputs: work.json, onPreExisting: triage }}",
+                    "  - { name: triage, type: reason, prompt: triage.md, outputs: pre-existing.json, raised: preExisting, onAddress: recover }",
+                ]));
+                var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+                return async () =>
+                {
+                    var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+                    _ = Core.Work.Uncounted(() =>
+                    {
+                        Assert.Equal(FlowRunStatus.Done, end.Status);
+                        Assert.All(["recover.mend", .. Enumerable.Range(1, size).Select(at => $"over.release-{at}")], step => Assert.Equal(FlowInstanceState.Done, coordinator.Instances[step].State));
+                        return true;
+                    });
+                };
+            },
+            10,
+            operations: true);
+
+    /// <summary>
+    /// The agent an always step k groups deep is to delete leaves its seat to a fix, and is deleted after it; and what that costs over
+    /// the same flow where the step deletes nothing and the fix has a seat is linear in k: what k nested groups cost the run
+    /// themselves, whatever stands in them, is not this row's. Red where each group, as it opens, goes through all those around it to
+    /// find where the agent was made (FlowCoordinator.ScopeMaking).
+    /// </summary>
+    [Fact]
+    public async Task TheAgentAStepDeepInGroupsDeletes_LeavesItsSeatToAFix_InWorkLinearInTheirDepth()
+    {
+        var more = new long[3];
+
+        for (var at = 0; at < 3; at++)
+        {
+            var size = (at + 1) * 10;
+            more[at] = await Core.Work.CountedAsync(Run(size, deletes: true), operations: true) - await Core.Work.CountedAsync(Run(size, deletes: false), operations: true);
+        }
+
+        Assert.True(more[0] > 0 && more[1] - more[0] == more[2] - more[1], $"what the deletion costs at depths 10, 20 and 30 grows unevenly: {string.Join(", ", more)}");
+
+        static Func<Task> Run(int size, bool deletes)
+        {
+            var runner = new FakeRunner()
+                .On("audit", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole")]))
+                .On("triage", run => Course("fix", run.Issue!.Title));
+            var definition = Parse(string.Join('\n',
+            [
+                "name: flow",
+                $"maxOpenAgents: {(deletes ? 1 : 2)}",
+                "recover:",
+                "  onSuccess: failed-step",
+                "  onFailure: pause",
+                "  steps:",
+                "    - { name: mend, type: create-agent, agent: mender.md }",
+                "steps:",
+                "  - { name: work, type: create-agent, agent: worker.md }",
+                "  - { name: audit, type: reason, dependsOn: [in-1], prompt: work.md, outputs: work.json, onPreExisting: triage }",
+                "  - { name: triage, type: reason, prompt: triage.md, outputs: pre-existing.json, raised: preExisting, onAddress: recover }",
+                $"  - {string.Concat(Enumerable.Range(1, size).Select(at => $"{{ name: in-{at}, {(at == 1 ? "dependsOn: [work], " : "")}steps: ["))}"
+                    + $"{{ name: last, {(deletes ? "type: delete-agent, of: work" : "type: orient")}, always: true }}" + string.Concat(Enumerable.Repeat("] }", size)),
+            ]));
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+            return async () =>
+            {
+                var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+                _ = Core.Work.Uncounted(() =>
+                {
+                    Assert.Equal(FlowRunStatus.Done, end.Status);
+                    Assert.All(coordinator.Instances.Values, step => Assert.Equal(FlowInstanceState.Done, step.State));
+                    return true;
+                });
+            };
+        }
+    }
 
     /// <summary>
     /// Runs <paramref name="text"/> until the triage of "another hole" runs and <paramref name="held"/> waits to start, pauses

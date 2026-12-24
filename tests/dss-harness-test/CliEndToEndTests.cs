@@ -1533,7 +1533,7 @@ public sealed partial class CliEndToEndTests
         string? started = null;
 
         await EventuallyAsync(
-            () => (started = Written(watched)) is { } text && text.StartsWith("started ", StringComparison.Ordinal) && text.EndsWith('\n'),
+            () => (started = TestFiles.Written(watched)) is { } text && text.StartsWith("started ", StringComparison.Ordinal) && text.EndsWith('\n'),
             token);
 
         var holder = int.Parse(started!["started ".Length..].Trim(), CultureInfo.InvariantCulture);
@@ -1557,22 +1557,6 @@ public sealed partial class CliEndToEndTests
             catch (ArgumentException)
             {
                 return false;
-            }
-        }
-
-        // What another process has written to the file so far, read as its writer allows; nothing where it is not there
-        // yet, or is held as it is written.
-        static string? Written(string path)
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd();
-            }
-            catch (IOException)
-            {
-                return null;
             }
         }
     }
@@ -1826,7 +1810,7 @@ public sealed partial class CliEndToEndTests
 
         // In line behind the slot, and given a few of its looks there - each past the second it may wait - before the slot
         // is given back.
-        await EventuallyAsync(() => Read(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
+        await EventuallyAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
         await Task.Delay(TimeSpan.FromSeconds(3), token);
         held.Dispose();
 
@@ -1844,21 +1828,6 @@ public sealed partial class CliEndToEndTests
 
         using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, Nonce));
         Assert.Equal("passed", Assert.Single(answer.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("verdict").GetString());
-
-        // What the record holds as the CLI writes it; nothing where it is not there yet, or is held as it is written.
-        static string? Read(string path)
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd();
-            }
-            catch (IOException)
-            {
-                return null;
-            }
-        }
     }
 
     /// <summary>

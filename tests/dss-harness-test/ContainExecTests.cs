@@ -1089,10 +1089,11 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => File.Exists(middleRefused) && File.Exists(last)), $"the tree of {root.Id} never stood");
+            var (middleId, holderId) = ((int?)null, (int?)null);
+            Assert.True(Until(() => (middleId = TestFiles.IdWritten(middleRefused)) is not null && (holderId = TestFiles.IdWritten(last)) is not null), $"the tree of {root.Id} never stood");
 
-            middle = LearnedProcess.Of(int.Parse(File.ReadAllText(middleRefused), CultureInfo.InvariantCulture));
-            holder = LearnedProcess.Of(int.Parse(File.ReadAllText(last), CultureInfo.InvariantCulture));
+            middle = LearnedProcess.Of(middleId!.Value);
+            holder = LearnedProcess.Of(holderId!.Value);
 
             var refusing = !RefusedEnd.MayEnd(root.Id) && !RefusedEnd.MayEnd(middle.Id);
 

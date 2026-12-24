@@ -12,7 +12,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>
 /// The run context of a reason step (<see cref="AgentStepRequest.RunContext"/>): the facts of the run no prompt holds and
 /// every agent otherwise opens the configuration and the workflow's own files for - whether it may ask the person, the legs
-/// the repository builds and tests on, where its anchor and arms registries are, and that what binds the step is in its messages whole.
+/// the repository builds and tests on, where its anchor and arms registries are, that what binds the step is in its messages whole, and that a call's number says nothing to a reader.
 /// The one owner of its words, which the shipped prompts name as "your run context". It is part of every first message, so
 /// it says each fact once: what is alike in every leg on one line, and on a leg's own line only what tells it from another.
 /// </summary>
@@ -29,10 +29,10 @@ public static class StepRunContext
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var said = new StringBuilder(Asking(output)).Append("\n\n").Append(Legs(config)).Append("\n\n").Append(Anchors(config.Anchors)).Append("\n\n").Append(Arms(config, definition));
+        var said = new StringBuilder(Asking(output)).Append("\n\n").Append(Legs(config)).Append("\n\n").Append(Anchors(config.Anchors, definition)).Append("\n\n").Append(Arms(config, definition));
 
         return said.Append("\n\n").Append(
-            $"Your instructions and these messages hold whole what binds this step, the schema of its answer among it: the workflow's own files under {HarnessLayout.WorkflowsDirectoryRelative} tell the other steps their work, and add nothing to yours.").ToString();
+            $"Your instructions and these messages hold whole what binds this step, the schema of its answer among it: the workflow's own files under {HarnessLayout.WorkflowsDirectoryRelative} tell the other steps their work, and add nothing to yours. The number a call's answer begins with is asked for by name where it is wanted; whoever reads anything else you write has none of your calls, so say there what the call showed and never its number.").ToString();
     }
 
     /// <summary>
@@ -100,11 +100,11 @@ public static class StepRunContext
         ];
     }
 
-    /// <summary>The anchor registry, by the rule the orient step tells a flow of one by: where it is, or that there is none.</summary>
-    private static string Anchors(AnchorSettings anchors)
+    /// <summary>The anchor registry, by the rule the orient step tells a flow of one by: where it is and how the run's agents change it, or that there is none.</summary>
+    private static string Anchors(AnchorSettings anchors, WorkflowDefinition? definition)
         => Core.Anchors.AnchorCitationService.RootsOf(anchors).Count == 0
             ? "This repository keeps no anchor registry of deferred work."
-            : $"This repository keeps an anchor registry of deferred work: what is open in {anchors.PendingAnchorsPath}, what is closed in {anchors.DoneAnchorsPath}.";
+            : $"This repository keeps an anchor registry of deferred work: what is open in {anchors.PendingAnchorsPath}, what is closed in {anchors.DoneAnchorsPath}.{KeptIssueWords.Short(definition)}";
 
     /// <summary>
     /// The mutation arms: what an arm is and where they are kept, or that there are none and what the work says in an arm's

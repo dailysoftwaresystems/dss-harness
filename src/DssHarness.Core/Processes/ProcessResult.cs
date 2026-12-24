@@ -54,6 +54,12 @@ public sealed record ProcessResult(
     public string? Uncontained { get; init; }
 
     /// <summary>
+    /// The id of each process of the child's tree a stop could not end, of those <see cref="Uncontained"/> names, for whoever
+    /// is to know whether one still runs; empty where there is none, and where what was not reached has no id to name.
+    /// </summary>
+    public IReadOnlyList<int> Unended { get; init; } = [];
+
+    /// <summary>
     /// The id of the process the runner started for the request - the program itself, or, for a contained, bound or
     /// isolated child, <c>contain-exec</c>, which runs it - or <see langword="null"/> where the runner names none: what a
     /// caller that started a program to read the machine's processes knows it by among them

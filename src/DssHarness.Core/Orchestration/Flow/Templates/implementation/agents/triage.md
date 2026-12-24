@@ -40,7 +40,8 @@ everything at once. The person who answers was not there, so write each question
 what you ask; what is open; where you looked for the answer before you asked; what depends on it; the choices there
 are, with what each leads to; the one you recommend, with how many of a person's working days it takes; and why. Ask a
 yes or no question only where you propose one thing and ask whether to do it; every other question asks how to go on.
-Recommend by the bar your task gives for recommendations: it is the repository's own.
+Recommend by the bar your task gives for recommendations: it is the repository's own. The person does not have it, so
+say what decides in its own words, and never name the bar or a number of it.
 
 Where you may not ask, or the person says to decide, take what you would have recommended and record each assumption:
 what was open, what you took, and why. An assumption nobody can see is the one that goes wrong.
