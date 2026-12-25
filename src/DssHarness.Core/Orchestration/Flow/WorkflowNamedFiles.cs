@@ -1,4 +1,5 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -19,7 +20,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// Where a remote workflow's files are read: a run's own copy of the remote workflows it began with; null where the reader
 /// serves a definition whose workflows are local only.
 /// </param>
-public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison pathComparison, WorkflowCache? cache = null)
+/// <param name="planned">Whether a file, every link along its path followed, is one about to be written, which is taken as there; null where none is.</param>
+public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison pathComparison, WorkflowCache? cache = null, Func<string, bool>? planned = null)
 {
     /// <summary>Where a remote workflow's files are read; null where none is read here.</summary>
     private readonly WorkflowCache? _cache = cache;
@@ -50,18 +52,22 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
 
     /// <summary>
     /// The one problem with one file the definition names: that it is spelt as a path inside the workflow's own directory,
-    /// that it stays there once every link along it is followed, and that it is there; null where it is.
+    /// that it stays there once every link along it is followed, and that it is there; null where it is. A walk or a look
+    /// the disk would not give is no problem of the definition's: raised, in the code of a file failure the harness met
+    /// (<see cref="KnownCauses.UnwalkedProblem"/>).
     /// </summary>
     /// <param name="named">The file, as the definition names it.</param>
     /// <param name="directory">The workflow's directory, every link along it followed (<see cref="Directory"/>).</param>
     /// <param name="name">The workflow.</param>
     /// <param name="what">What names the file, as a problem says it.</param>
     /// <param name="path">The file with every link along it followed, where it could be resolved.</param>
-    public string? Problem(string named, string directory, string name, string what, out string path)
+    /// <exception cref="UntoldPathException">Where the file leads met a place the walk could not see past: raised, naming the place.</exception>
+    /// <exception cref="HarnessException">Its walk or its look met a file failure: in that failure's code (<see cref="HarnessExit.FileFailed"/>).</exception>
+    public string? Problem(string named, string directory, string name, Said what, out string path)
         => Problem(named, directory, name, what, out path, out _);
 
     /// <summary>
-    /// <see cref="Problem(string, string, string, string, out string)"/>, saying beside it whether the one problem is
+    /// <see cref="Problem(string, string, string, Said, out string)"/>, saying beside it whether the one problem is
     /// that the file is not there - looked for, inside the workflow's directory, and not found - never where it could not
     /// be looked at.
     /// </summary>
@@ -71,7 +77,7 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
     /// <param name="what">What names the file, as a problem says it.</param>
     /// <param name="path">The file with every link along it followed, where it could be resolved.</param>
     /// <param name="missing">Whether the problem is that the file is not there.</param>
-    private string? Problem(string named, string directory, string name, string what, out string path, out bool missing)
+    private string? Problem(string named, string directory, string name, Said what, out string path, out bool missing)
     {
         ArgumentNullException.ThrowIfNull(named);
         ArgumentNullException.ThrowIfNull(directory);
@@ -96,9 +102,13 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
         {
             path = fileSystem.ResolveLinks(Path.GetFullPath(Path.Combine(directory, named)));
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception) || exception is ArgumentException)
         {
-            return $"'{named}', {what}, could not be resolved inside '{directory}': {exception.Message}";
+            // Links that lead round to themselves, or a path this platform cannot express: nothing can say which file the
+            // definition names, and that is its problem; any other failure of the walk is a file failure the harness met,
+            // raised in its own code. An untold place - a link that could not be read or followed among them - never comes
+            // here: FileFailure lets it through, raised naming the place.
+            return KnownCauses.UnwalkedProblem(exception, why => $"'{named}', {what}, could not be resolved inside '{directory}': {why}");
         }
 
         if (!PathContainment.IsStrictlyInside(directory, path, pathComparison))
@@ -106,7 +116,7 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
             return $"'{named}', {what}, leads to '{path}', which is outside '{directory}'; every file a workflow names is relative to '{relative}', as an action's are to its own directory";
         }
 
-        if (IsFile(path, out var unlooked))
+        if (planned?.Invoke(path) == true || fileSystem.IsFile(path, out var unlooked))
         {
             return null;
         }
@@ -114,20 +124,22 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
         missing = unlooked is null;
 
         return unlooked is null
-            ? $"'{named}', {what}, is not at '{relative}{named.Replace('\\', '/')}'; write it there, beside the definition that names it"
-            : $"'{named}', {what}, could not be looked at: {unlooked}";
+            ? $"'{named}', {what}, is not at '{relative}{PathPatterns.Slashed(named)}'; write it there, beside the definition that names it"
+            : KnownCauses.UnwalkedProblem(unlooked, why => $"'{named}', {what}, could not be looked at: {why.TrimEnd('.')}");
     }
 
     /// <summary>
-    /// The text of a file the definition names, as a run reads it where it needs it, held to <see cref="Problem(string, string, string, string, out string)"/>'s rule.
+    /// The text of a file the definition names, as a run reads it where it needs it, held to <see cref="Problem(string, string, string, Said, out string)"/>'s rule.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
     /// <param name="name">The workflow.</param>
     /// <param name="named">The file, as the definition names it.</param>
     /// <param name="what">What names the file, as a refusal says it.</param>
     /// <exception cref="HarnessException">
-    /// It breaks the rule, or could not be read (<see cref="HarnessExit.ConfigInvalid"/>), saying why; or, for a remote
-    /// workflow, a record or a blob of the cache it is read from could not be read (<see cref="WorkflowCache.FailedExit"/>).
+    /// It breaks the rule (<see cref="HarnessExit.ConfigInvalid"/>), saying why; or could not be looked at or read, a file
+    /// failure the harness met (<see cref="HarnessExit.FileFailed"/>), as a record or a blob of the cache a remote workflow is
+    /// read from that the disk would not give is; or, for a remote workflow, a record of the cache's own does not read as it
+    /// writes it (<see cref="WorkflowCache.FailedExit"/>).
     /// </exception>
     public string ReadText(HarnessLayout layout, string name, string named, string what)
         => Read(layout, name, named, what, missingIsNone: false)!;
@@ -135,7 +147,7 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
     /// <summary>
     /// The text of a file the workflow may hold and owes none of, as a run reads it where it needs it: null where it is
     /// not there - looked for inside the workflow's directory and not found - and held to
-    /// <see cref="Problem(string, string, string, string, out string)"/>'s rule otherwise, so a file that could not be
+    /// <see cref="Problem(string, string, string, Said, out string)"/>'s rule otherwise, so a file that could not be
     /// looked at or read is never taken for one that is not there.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
@@ -143,8 +155,10 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
     /// <param name="named">The file, as the workflow's own folder names it.</param>
     /// <param name="what">What names the file, as a refusal says it.</param>
     /// <exception cref="HarnessException">
-    /// It breaks the rule but for not being there, or could not be read (<see cref="HarnessExit.ConfigInvalid"/>), saying
-    /// why; or, for a remote workflow, a record or a blob of the cache it is read from could not be read (<see cref="WorkflowCache.FailedExit"/>).
+    /// It breaks the rule but for not being there (<see cref="HarnessExit.ConfigInvalid"/>), saying why; or could not be looked at
+    /// or read, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>), as a record or a blob of the cache a remote
+    /// workflow is read from that the disk would not give is; or, for a remote workflow, a record of the cache's own does not
+    /// read as it writes it (<see cref="WorkflowCache.FailedExit"/>).
     /// </exception>
     public string? ReadTextIfThere(HarnessLayout layout, string name, string named, string what)
         => Read(layout, name, named, what, missingIsNone: true);
@@ -173,7 +187,7 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
 
             // A blob gone or changed on disk is refused as a file of the workflow's that is not whole, and one that could
             // not be read ends as the cache's own failure - each by WorkflowCache.ReadBytes, naming the blob.
-            return _cache.ReadText(entry, $"{parts.Directory}/{named.Replace('\\', '/')}")
+            return _cache.ReadText(entry, $"{parts.Directory}/{PathPatterns.Slashed(named)}")
                 ?? (missingIsNone ? null : throw new HarnessException(
                     HarnessExit.ConfigInvalid,
                     $"'{named}', {what}, is not in the workflow '{name}': the commit it was fetched at holds no such file in its directory"));
@@ -185,12 +199,16 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
         {
             directory = Directory(layout, name);
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception) || exception is ArgumentException)
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"'{named}', {what}, could not be read: the workflow's directory '{layout.WorkflowDirectory(name)}' could not be resolved: {exception.Message}");
+            // A name no path takes, or links that lead nowhere, are the definition's own fault; any other failure of the
+            // walk is a file failure the harness met, in that failure's code.
+            string Words(string why) => $"'{named}', {what}, could not be read: the workflow's directory '{layout.WorkflowDirectory(name)}' could not be resolved: {why}";
+
+            throw KnownCauses.Unwalked(exception, HarnessExit.ConfigInvalid, Words);
         }
 
-        if (Problem(named, directory, name, what, out var path, out var missing) is { } problem)
+        if (Problem(named, directory, name, Said.Of(what), out var path, out var missing) is { } problem)
         {
             return missingIsNone && missing ? null : throw new HarnessException(HarnessExit.ConfigInvalid, problem);
         }
@@ -199,38 +217,9 @@ public sealed class WorkflowNamedFiles(IFileSystem fileSystem, StringComparison 
         {
             return fileSystem.ReadAllText(path);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"'{named}', {what}, could not be read: {exception.Message}");
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"'{named}', {what}, could not be read: {why}");
         }
-    }
-
-    /// <summary>
-    /// Whether a file is at <paramref name="path"/>; where none is, <paramref name="unlooked"/> says why the file system
-    /// would not look, or is <see langword="null"/> where it looked and found nothing - a file that could not be looked
-    /// at is never reported as missing, and the person is not sent to write one that may be there.
-    /// </summary>
-    /// <param name="path">The file.</param>
-    /// <param name="unlooked">Why the file system would not look; null where it looked.</param>
-    public bool IsFile(string path, out string? unlooked)
-    {
-        unlooked = null;
-
-        if (fileSystem.FileExists(path))
-        {
-            return true;
-        }
-
-        // FileExists answers false where it could not look; the kind of what is there raises instead.
-        try
-        {
-            _ = fileSystem.KindOf(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            unlooked = exception.Message.TrimEnd('.');
-        }
-
-        return false;
     }
 }

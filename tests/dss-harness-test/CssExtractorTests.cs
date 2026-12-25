@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Languages.Scanning;
@@ -193,7 +192,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     /// Each simple part of each selector is a rule over its own rule's lines - inside an <c>@media</c> block too, and
     /// past one - named as CSS reads it, escapes read; each custom property and <c>@property</c> a style variable; a
     /// <c>@keyframes</c> and a <c>@font-face</c> a member of their own kind; a comment above a rule its summary; a
-    /// <c>var(--x)</c> a use of the variable made from the rule that holds it; an <c>@import</c> of a file an import of it; and no
+    /// <c>var(--x)</c> a use of the variable made from the rule that holds it; an <c>@import</c> of a file, and a font's, an import of it; and no
     /// pseudo-class, <c>:not()</c> or combinator a part, though an <c>:is()</c>'s selectors are.
     /// </summary>
     [Fact]
@@ -214,7 +213,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal(
             [("css:site.css#.btn", CodeEdgeKinds.Uses, "--gap", 11, CodeQualifierKinds.StyleVariable), ("css:site.css#.after", CodeEdgeKinds.Uses, "--angle", 41, CodeQualifierKinds.StyleVariable)],
             extract.References.Select(reference => (reference.From.Whole(), reference.Kind, reference.Name, reference.Line, reference.Qualifier?.Kind)));
-        Assert.Equal([("base.css", 2), ("print.css", 3)], extract.Imports.Select(import => (import.Target, import.Line)));
+        Assert.Equal([("base.css", 2), ("print.css", 3), ("inter.woff2", 34)], extract.Imports.Select(import => (import.Target, import.Line)));
         Assert.Empty(extract.Dynamic);
     }
 
@@ -283,13 +282,17 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     [Fact]
     public void BlocksSelectorsAndInterpolationsNestedToAnyDepth_AreReadWhole_AndTheSheetGoesOnPastThem()
     {
+        static (FileExtract Blocks, FileExtract Selectors, FileExtract Interpolations) Sheets(int depth)
+            => (
+                Read("a.scss", string.Concat(Enumerable.Range(0, depth).Select(at => $".n{at} {{ $v{at}: 1; a: $v0 $v{at} $out;\n")) + new string('}', depth) + "\n.after {}\n"),
+                Read("a.css", string.Concat(Enumerable.Repeat(":is(", depth)) + "a" + new string(')', depth) + " {}\n.b {}\n"),
+                Read("a.scss", ".a { b: \"" + string.Concat(Enumerable.Repeat("#{\"", depth)) + "#{$deep}" + string.Concat(Enumerable.Repeat("\"}", depth)) + "\"; }\n.c {}\n"));
+
+        // Each block walked, each token scanned and each reference read is a step: linear in the depth, whatever a stack would cost.
+        LinearWork.Holds(depth => () => Sheets(depth), 500, "sheets nested deep");
+
         const int Depth = 50_000;
-        var nested = string.Concat(Enumerable.Range(0, Depth).Select(depth => $".n{depth} {{ $v{depth}: 1; a: $v0 $v{depth} $out;\n")) + new string('}', Depth) + "\n.after {}\n";
-        var watch = Stopwatch.StartNew();
-        var blocks = Read("a.scss", nested);
-        var selectors = Read("a.css", string.Concat(Enumerable.Repeat(":is(", Depth)) + "a" + new string(')', Depth) + " {}\n.b {}\n");
-        var interpolations = Read("a.scss", ".a { b: \"" + string.Concat(Enumerable.Repeat("#{\"", Depth)) + "#{$deep}" + string.Concat(Enumerable.Repeat("\"}", Depth)) + "\"; }\n.c {}\n");
-        watch.Stop();
+        var (blocks, selectors, interpolations) = Sheets(Depth);
 
         Assert.Equal([.. Enumerable.Range(0, Depth).Select(depth => $".n{depth}"), ".after"], blocks.Nodes.Select(node => node.Name));
         Assert.Equal([.. Enumerable.Range(0, Depth).Select(depth => ($"css:a.scss#.n{depth}", "$out"))], blocks.References.Select(reference => (reference.From.Whole(), reference.Name)));
@@ -297,10 +300,6 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal([".a", ".c"], interpolations.Nodes.Select(node => node.Name));
         Assert.Equal([("css:a.scss#.a", "$deep", 1)], interpolations.References.Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
         Assert.Empty(blocks.Dynamic.Concat(selectors.Dynamic).Concat(interpolations.Dynamic));
-
-        // The slowest runner of the matrix - a shared two-core macOS under the suite's own load - read these three
-        // sheets in twenty seconds; a wrong read, one that walks its stack for every depth, is minutes past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"reading nesting {Depth} deep took {watch.Elapsed}");
     }
 
     /// <summary>A selector written over several lines counts each line once: the rules after it keep their own lines.</summary>
@@ -407,11 +406,11 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     {
         var linked = Link(("base.scss", ".base { color: red; }\n%raised { x: y; }\n"), ("child.scss", ".child {\n  @extend .base;\n  @extend %raised;\n}\n"));
 
-        // Neither sheet imports the other: the repository's rule, found by its name alone.
+        // Neither sheet imports the other: the repository's rule, by its name alone, a doubt at the site and no link.
         Assert.Equal(
             [
-                new CodeEdge("css:child.scss#.child", "css:base.scss#.base", CodeEdgeKinds.Inherits, 2, CodeConfidences.Unique),
-                new CodeEdge("css:child.scss#.child", "css:base.scss#%raised", CodeEdgeKinds.Inherits, 3, CodeConfidences.Unique),
+                new CodeEdge("css:child.scss#.child", "css:base.scss#%raised", CodeEdgeKinds.Inherits, 3, CodeConfidences.Doubted),
+                new CodeEdge("css:child.scss#.child", "css:base.scss#.base", CodeEdgeKinds.Inherits, 2, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
     }
@@ -537,7 +536,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             new CodeGraphFile("a.css", "css", extract),
             new CodeGraphFile("spin.css", "css", Read("spin.css", "spin { a: b; }\n")),
             new CodeGraphFile("spin.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("spin.js", "export const spin = 1;\n"))),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [new CodeEdge("css:a.css#.spinner", "css:a.css#@keyframes spin", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact)],
@@ -562,16 +561,16 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         [
             new CodeGraphFile("src/Button.module.css", "css", module),
             new CodeGraphFile("src/app.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("src/app.js", "import styles from './Button.module.css';\nimport { btn, btnPrimary as primary, main } from './Button.module.css';\nexport function f() {\n  return styles.btn + styles.btnPrimary;\n}\nexport function g() {\n  return btn + primary + main;\n}\n"))),
-        ]);
+        ], TreeRoots.Any);
 
         // A named import binds as the default import's member does, by a name the module exports the node by.
         Assert.Equal(
             [
                 new CodeEdge("javascript:src/app.js.f", "css:src/Button.module.css#.btn", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
                 new CodeEdge("javascript:src/app.js.f", "css:src/Button.module.css#.btn-primary", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
+                new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css##main", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
                 new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css#.btn", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
                 new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css#.btn-primary", CodeEdgeKinds.Uses, 7, CodeConfidences.Exact),
-                new CodeEdge("javascript:src/app.js.g", "css:src/Button.module.css##main", CodeEdgeKinds.Uses, 7, CodeConfidences.Unique),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
     }
@@ -587,7 +586,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         var sheet = Read("src/Button.css", "button { a: b; }\n.button { a: b; }\n");
         var script = new JavaScriptExtractor().Extract(new CodeFileInput("src/app.js", "import styles from './Button.css';\nexport function f() {\n  return styles.button;\n}\n"));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.css", "css", sheet), new CodeGraphFile("src/app.js", "javascript", script)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.css", "css", sheet), new CodeGraphFile("src/app.js", "javascript", script)], TreeRoots.Any);
 
         Assert.Equal(
             [new CodeEdge(CodeGraphIds.FileId("src/app.js"), CodeGraphIds.FileId("src/Button.css"), CodeEdgeKinds.Imports, 1, CodeConfidences.Exact)],
@@ -618,36 +617,46 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal(
             [
                 new CodeEdge("css:a.scss#.q", "css:a.scss#.card&__title&--big", CodeEdgeKinds.Inherits, 7, CodeConfidences.Exact),
-                new CodeEdge("css:b.scss#.z", "css:a.scss#.card&__title", CodeEdgeKinds.Inherits, 1, CodeConfidences.Unique),
+                new CodeEdge("css:b.scss#.z", "css:a.scss#.card&__title", CodeEdgeKinds.Inherits, 1, CodeConfidences.Doubted),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
     }
 
     /// <summary>
     /// Lists nested in lists are as many nodes as the sheet writes, never the product of every list: twenty levels of a
-    /// two-way list - a million names - are forty-two nodes, read and linked at once, each a suffix written onto the
+    /// two-way list - a million names - are forty-two nodes, read and linked in work linear in the levels (each a counted
+    /// step, <see cref="LinearWork.Holds"/>), each a suffix written onto the
     /// level's above; a name they write links to the deepest that writes it, nothing is said dynamic, and a list that
     /// writes one selector twice is one.
     /// </summary>
     [Fact]
     public void ListsNestedInLists_AreAsManyNodesAsTheSheetWrites_EachNameTheyWriteLinked()
     {
+        static (string Sheet, string Deepest) Nested(int levels)
+            => (".a, .b {" + string.Concat(Enumerable.Range(0, levels).Select(level => $" &-x{level}, &-y{level} {{")) + " c: d;" + new string('}', levels + 1) + "\n",
+                ".b" + string.Concat(Enumerable.Range(0, levels).Select(level => level % 2 == 0 ? $"-x{level}" : $"-y{level}")));
+
+        static void ReadAndLinked(int levels)
+        {
+            var (written, deepest) = Nested(levels);
+            Linked(("a.scss", Read("a.scss", written)), ("b.scss", Read("b.scss", $".z {{ @extend {deepest}; @extend {deepest}-x; @extend .c-x0; }}\n")));
+        }
+
+        // From twenty levels, whose names are all as long: a level's text must be the same at every size for its steps to be told.
+        LinearWork.Holds(levels => () => ReadAndLinked(levels), 20, "lists nested in lists, read and linked");
+
         const int Levels = 20;
-        var sheet = ".a, .b {" + string.Concat(Enumerable.Range(0, Levels).Select(level => $" &-x{level}, &-y{level} {{")) + " c: d;" + new string('}', Levels + 1) + "\n";
-        var deepest = ".b" + string.Concat(Enumerable.Range(0, Levels).Select(level => level % 2 == 0 ? $"-x{level}" : $"-y{level}"));
-        var watch = Stopwatch.StartNew();
+        var (sheet, deepest) = Nested(Levels);
         var extract = Read("a.scss", sheet);
         var linked = Linked(("a.scss", extract), ("b.scss", Read("b.scss", $".z {{ @extend {deepest}; @extend {deepest}-x; @extend .c-x0; }}\n")));
-        watch.Stop();
 
         Assert.Equal(2 + (2 * Levels), extract.Nodes.Count);
         Assert.Equal(["css:a.scss#.a&-x0&-x1", "css:a.scss#.a&-x0&-y1"], extract.Nodes.Where(node => node.Name is "&-x1" or "&-y1").Select(node => node.Id.Whole()));
         Assert.All(extract.Nodes.Skip(4), node => Assert.Equal(2, node.SuffixOf!.Count));
         Assert.Empty(extract.Dynamic);
         Assert.Equal(
-            [new CodeEdge("css:b.scss#.z", Assert.Single(extract.Nodes, node => node.Name == $"&-y{Levels - 1}").Id.Whole(), CodeEdgeKinds.Inherits, 1, CodeConfidences.Unique)],
+            [new CodeEdge("css:b.scss#.z", Assert.Single(extract.Nodes, node => node.Name == $"&-y{Levels - 1}").Id.Whole(), CodeEdgeKinds.Inherits, 1, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"reading and linking {Levels} levels took {watch.Elapsed}");
 
         Assert.Equal([".a", ".a-x"], Read("a.scss", ".a, .a { &-x, &-x { c: d; } }\n").Nodes.Select(node => node.Name));
     }
@@ -679,7 +688,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
               return q;
             }
             """));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.module.scss", "css", module), new CodeGraphFile("src/app.js", "javascript", script)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Button.module.scss", "css", module), new CodeGraphFile("src/app.js", "javascript", script)], TreeRoots.Any);
 
         Assert.Equal(
             [
@@ -747,7 +756,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     {
         var extract = Read("a.css", "@import \"theme\\2d dark.css\";\n@import 'it\\'s.css';\n.a { content: \"hello\\A world\"; background: url( img/a.png ); }\n");
 
-        Assert.Equal(["theme-dark.css", "it's.css"], extract.Imports.Select(import => import.Target));
+        Assert.Equal(["theme-dark.css", "it's.css", "img/a.png"], extract.Imports.Select(import => import.Target));
         Assert.Equal([("hello\nworld", 3, "css:a.css#.a"), ("img/a.png", 3, "css:a.css#.a")], LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Line, literal.Node)));
     }
 
@@ -766,8 +775,8 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             extract.Nodes.Select(node => (node.Id.Whole(), node.SubKind!)));
         Assert.Equal(
             [
-                new CodeEdge("css:a.scss#@mixin fade-in", "css:a.scss#@keyframes fade-in", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("css:a.scss#.modal", "css:a.scss#@mixin fade-in", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact),
+                new CodeEdge("css:a.scss#@mixin fade-in", "css:a.scss#@keyframes fade-in", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("css:a.scss#button", "css:a.scss#@mixin button", CodeEdgeKinds.Uses, 5, CodeConfidences.Exact),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
@@ -812,8 +821,8 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
 
         Assert.Equal(
             [
-                new CodeEdge("css:src/Button.module.css#.btn", "css:src/base.module.css#.base", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
                 new CodeEdge("css:src/Button.module.css#.btn", "css:src/Button.module.css#.own", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
+                new CodeEdge("css:src/Button.module.css#.btn", "css:src/base.module.css#.base", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact),
                 new CodeEdge("file:src/Button.module.css", "file:src/base.module.css", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
             ],
             composed.Edges.Where(edge => edge.Kind is CodeEdgeKinds.Uses or CodeEdgeKinds.Imports));
@@ -831,7 +840,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             new CodeGraphFile("src/x.module.css", "css", module),
             new CodeGraphFile("Card.vue", "vue", Component("Card.vue")),
             new CodeGraphFile("Other.vue", "vue", Component("Other.vue")),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [("vue:Card.vue#.box", "vue:Card.vue#.box"), ("vue:Other.vue#.box", "vue:Other.vue#.box")],
@@ -939,20 +948,20 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
     }
 
-    /// <summary>A sheet of many rules is read in time that grows with its rules alone: one node a name, found by its name.</summary>
+    /// <summary>
+    /// A sheet of many rules is read in work that grows with its rules alone - each block, token and reference a counted
+    /// step (<see cref="LinearWork.Holds"/>): one node a name, found by its name.
+    /// </summary>
     [Fact]
-    public void ASheetOfManyRules_IsReadInTimeThatGrowsWithItsRules()
+    public void ASheetOfManyRules_IsReadInWorkThatGrowsWithItsRules()
     {
-        var sheet = string.Concat(Enumerable.Range(0, 40_000).Select(at => $".r{at} {{ color: red; }}\n"));
-        var watch = Stopwatch.StartNew();
-        var extract = Read("big.css", sheet);
-        watch.Stop();
+        static string Sheet(int rules) => string.Concat(Enumerable.Range(0, rules).Select(at => $".r{at} {{ color: red; }}\n"));
+
+        LinearWork.Holds(rules => () => Read("big.css", Sheet(rules)), 2_000, "a sheet of many rules");
+
+        var extract = Read("big.css", Sheet(40_000));
 
         Assert.Equal(40_000, extract.Nodes.Count);
-
-        // As above: the bound holds on the matrix's slowest runner, and a wrong read - one that walks its rules for
-        // each rule - is far past it.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"reading 40,000 rules took {watch.Elapsed}");
     }
 
     private static string Dir(string target) => target[..(target.LastIndexOf('/') + 1)];
@@ -965,5 +974,5 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         => Linked([.. files.Select(file => (file.Path, Read(file.Path, file.Text)))]);
 
     private static CodeGraphLinked Linked(params (string Path, FileExtract Extract)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "css", file.Extract))]);
+        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "css", file.Extract))], TreeRoots.Any);
 }

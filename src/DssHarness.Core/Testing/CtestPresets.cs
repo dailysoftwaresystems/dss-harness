@@ -1,6 +1,8 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Results;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Testing;
@@ -57,7 +59,7 @@ internal static class CtestPresets
         {
             var load = Loading(fileSystem, presets);
 
-            foreach (var file in Files.Select(file => Path.GetFullPath(Path.Combine(directory, file))).Where(fileSystem.FileExists))
+            foreach (var file in Files.Select(file => Path.GetFullPath(Path.Combine(directory, file))).Where(fileSystem.IsFileOrUnlooked))
             {
                 _ = load.Of(file);
             }
@@ -104,7 +106,7 @@ internal static class CtestPresets
             return (filters, null);
         }
         // An include naming a path the runtime rejects - a NUL in it - is as unreadable as one that is not there.
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {
             return (null, $"the preset files in '{directory}' could not be read: {ex.Message.TrimEnd('.')}");
         }
@@ -171,7 +173,7 @@ internal static class CtestPresets
                 throw new InvalidOperationException($"'{file}' includes '{path}', whose macros only CMake expands");
             }
 
-            included.Add(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, path)));
+            included.Add(SpeltPath.WholeOrThrow(path, Path.GetDirectoryName(file)!));
         }
 
         return included;

@@ -6,6 +6,9 @@ namespace DssHarness.Core.Git;
 /// <param name="ObjectId">The object git holds the entry in.</param>
 public sealed record GitEntry(string Mode, string Type, string ObjectId)
 {
+    /// <summary>The mode of a file that cannot be run.</summary>
+    public const string FileMode = "100644";
+
     /// <summary>The mode of a file that can be run.</summary>
     public const string ExecutableMode = "100755";
 
@@ -23,7 +26,15 @@ public sealed record GitEntry(string Mode, string Type, string ObjectId)
 
     /// <summary>Whether the entry is a symbolic link.</summary>
     public bool IsLink => Mode == LinkMode;
+
+    /// <summary>Whether the entry is a submodule's: a commit of another repository.</summary>
+    public bool IsSubmodule => Type == "commit";
 }
+
+/// <summary>A file a commit holds, by its path from the repository's root, with its entry.</summary>
+/// <param name="Name">The file's path, from the repository's root.</param>
+/// <param name="Entry">Its entry: its mode, which says whether it can be run and whether it is a symbolic link, and its object.</param>
+public sealed record GitTreeFile(GitName Name, GitEntry Entry);
 
 /// <summary>What <c>git check-attr</c> answers for an attribute that is not given a value of its own.</summary>
 public static class GitAttributes

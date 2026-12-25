@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -40,15 +42,16 @@ public sealed class ActionValues : ILineMask
     /// <remarks>
     /// Ordinal, unlike the environment these same values are handed over in. A name in a run line is
     /// matched exactly because the text around it belongs to a program: an action declaring an input
-    /// called <c>home</c> must not have a step's <c>${HOME}</c> replaced with its value.
+    /// called <c>home</c> must not have a step's <c>${HOME}</c> replaced with its value. Read-only whatever it is cast to,
+    /// as <see cref="Values"/> is.
     /// </remarks>
     public IReadOnlyDictionary<string, string> Supplied =>
-        _supplied ??= new Dictionary<string, string>(_values, StringComparer.Ordinal);
+        _supplied ??= new Dictionary<string, string>(_values, StringComparer.Ordinal).AsReadOnly();
 
-    private Dictionary<string, string>? _supplied;
+    private ReadOnlyDictionary<string, string>? _supplied;
 
-    private readonly Dictionary<string, string> _values;
-    private readonly Dictionary<string, string> _secrets;
+    private readonly EnvironmentVariables _values;
+    private readonly EnvironmentVariables _secrets;
     private readonly IReadOnlyList<string> _secretTexts;
 
     /// <summary>
@@ -59,27 +62,29 @@ public sealed class ActionValues : ILineMask
     private readonly IReadOnlyDictionary<string, string> _maskedAs;
 
     /// <summary>
-    /// Builds the values an action reads.
+    /// Builds the values an action reads: each an environment, as the step is handed them in one, whose names compare by
+    /// the rule a configured environment's do (<see cref="EnvironmentVariables.ConfiguredNames"/>).
     /// </summary>
     /// <param name="values">Plain values, by name.</param>
     /// <param name="secrets">Secret values, by name. Never exposed as a property.</param>
     public ActionValues(
-        IReadOnlyDictionary<string, string> values,
-        IReadOnlyDictionary<string, string> secrets)
+        EnvironmentVariables values,
+        EnvironmentVariables secrets)
         : this(values, secrets, new Dictionary<string, string>(StringComparer.Ordinal))
     {
     }
 
     private ActionValues(
-        IReadOnlyDictionary<string, string> values,
-        IReadOnlyDictionary<string, string> secrets,
+        EnvironmentVariables values,
+        EnvironmentVariables secrets,
         IReadOnlyDictionary<string, string> maskedAs)
     {
         ArgumentNullException.ThrowIfNull(values);
         ArgumentNullException.ThrowIfNull(secrets);
 
-        _values = new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase);
-        _secrets = new Dictionary<string, string>(secrets, StringComparer.OrdinalIgnoreCase);
+        _values = new EnvironmentVariables(values);
+        Values = new ReadOnlyDictionary<string, string>(_values);
+        _secrets = new EnvironmentVariables(secrets);
         _maskedAs = maskedAs;
 
         // Longest first, so a secret that contains a shorter one does not leave its tail behind
@@ -105,8 +110,8 @@ public sealed class ActionValues : ILineMask
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        var values = new Dictionary<string, string>(_values, StringComparer.OrdinalIgnoreCase);
-        var secrets = new Dictionary<string, string>(_secrets, StringComparer.OrdinalIgnoreCase);
+        var values = new EnvironmentVariables(_values);
+        var secrets = new EnvironmentVariables(_secrets);
 
         foreach (var (name, value) in other._values)
         {
@@ -147,7 +152,7 @@ public sealed class ActionValues : ILineMask
     /// </summary>
     public ActionValues ReadByteForByte()
     {
-        var secrets = new Dictionary<string, string>(_secrets, StringComparer.OrdinalIgnoreCase);
+        var secrets = new EnvironmentVariables(_secrets);
         var maskedAs = new Dictionary<string, string>(_maskedAs, StringComparer.Ordinal);
         System.Text.Encoding[] encodings = [System.Text.Encoding.UTF8, System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode];
 
@@ -180,14 +185,19 @@ public sealed class ActionValues : ILineMask
     }
 
     /// <summary>No values at all, for a repository that declares none.</summary>
-    public static ActionValues Empty { get; } = new(
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+    public static ActionValues Empty { get; } = new(new EnvironmentVariables(), new EnvironmentVariables());
 
-    /// <summary>The plain values, by name. Safe to print.</summary>
-    public IReadOnlyDictionary<string, string> Values => _values;
+    /// <summary>
+    /// The plain values, by name, compared as a configured environment's are (<see cref="EnvironmentVariables.ConfiguredNames"/>).
+    /// Safe to print. A view no caller can write through, whatever it is cast to, so the values this mask holds never move
+    /// apart from <see cref="Supplied"/>, the copy a run line names them by.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Values { get; }
 
-    /// <summary>The names of the secret values. The names are safe to print; the values are not.</summary>
+    /// <summary>
+    /// The names of the secret values, compared as a configured environment's are. The names are safe to print; the values are
+    /// not.
+    /// </summary>
     public IReadOnlyCollection<string> SecretNames => _secrets.Keys;
 
     /// <summary>Whether <paramref name="name"/> came from the secrets directory.</summary>
@@ -308,8 +318,7 @@ public sealed class ActionValues : ILineMask
     /// environment, where the value has to be the real one. Anything that formats text calls
     /// <see cref="Redact(string?)"/> instead.
     /// </remarks>
-    public IReadOnlyDictionary<string, string> RevealSecrets()
-        => new Dictionary<string, string>(_secrets, StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables RevealSecrets() => new(_secrets);
 
     /// <summary>How many values there are, and never what they are.</summary>
     public override string ToString()
@@ -338,9 +347,29 @@ public sealed class ActionValuesReader(IFileSystem fileSystem, IHarnessOutput ou
     /// <param name="secretsDirectory">The secret value directory. Absent means no secrets.</param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="HarnessException">
-    /// A file is malformed, or a name is defined more than once. Every problem is reported together.
+    /// A file is malformed, or a name is defined more than once (<see cref="HarnessExit.ConfigInvalid"/>, every problem
+    /// reported together); or a file cannot be read, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
+    /// <exception cref="UntoldPathException">The way to a file passes a place this process cannot see past.</exception>
     public Task<ActionValues> ReadAsync(
+        string envDirectory,
+        string secretsDirectory,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(Read(envDirectory, secretsDirectory, cancellationToken));
+
+    /// <summary>
+    /// Reads and merges both directories, as <see cref="ReadAsync"/> reads them: what an agent's leg tools read this
+    /// machine's values by, as the offer of its tools is made.
+    /// </summary>
+    /// <param name="envDirectory">The plain value directory. Absent means no plain values.</param>
+    /// <param name="secretsDirectory">The secret value directory. Absent means no secrets.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <exception cref="HarnessException">
+    /// A file is malformed, or a name is defined more than once (<see cref="HarnessExit.ConfigInvalid"/>, every problem
+    /// reported together); or a file cannot be read, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
+    /// <exception cref="UntoldPathException">The way to a file passes a place this process cannot see past.</exception>
+    public ActionValues Read(
         string envDirectory,
         string secretsDirectory,
         CancellationToken cancellationToken = default)
@@ -351,8 +380,28 @@ public sealed class ActionValuesReader(IFileSystem fileSystem, IHarnessOutput ou
         cancellationToken.ThrowIfCancellationRequested();
 
         var directories = new DotEnvDirectories(_fileSystem);
-        var values = directories.Read(envDirectory, cancellationToken);
-        var secrets = directories.Read(secretsDirectory, cancellationToken);
+        EnvironmentVariables values;
+        EnvironmentVariables secrets;
+
+        // The isolation hides both directories from the work, which is handed what they hold as values, a secret masked in
+        // all it says: read outside it, by the names this tool gives them, where that work writes nothing.
+        using (PhaseIsolation.Leave())
+        {
+            try
+            {
+                values = directories.Read(envDirectory, cancellationToken);
+                secrets = directories.Read(secretsDirectory, cancellationToken);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // A file this user may not read, one another process holds, a failing disk: the values cannot be read, which
+                // stops what reads them - a run of a leg here, the offer of an agent's leg tools - in the code of a file
+                // failure the harness met, never the configuration's nor a defect of this tool's. A place the walk to it could
+                // not see past is raised naming it.
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"the runner value directories could not be read: {why}");
+            }
+        }
+
         var origins = directories.Origins;
         var problems = new List<string>(directories.Problems);
 
@@ -381,6 +430,6 @@ public sealed class ActionValuesReader(IFileSystem fileSystem, IHarnessOutput ou
             "run",
             $"read {ReportText.Counted(values.Count, "value")} and {ReportText.Counted(secrets.Count, "secret")} for this action");
 
-        return Task.FromResult(new ActionValues(values, secrets));
+        return new ActionValues(values, secrets);
     }
 }

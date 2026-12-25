@@ -9,9 +9,10 @@ internal static class QueryCodebaseGraphCommand
 {
     internal const string Name = CodebaseGraphQueryService.CommandName;
 
-    private static readonly Argument<string> RunArgument = new("run")
+    private static readonly Argument<string?> RunArgument = new("run")
     {
-        Description = "The run whose codebase graph to read, as its orchestrator is named.",
+        Description = "The run whose codebase graph to read, as its orchestrator is named; the checkout's own graph, synced first, where it is left out.",
+        Arity = ArgumentArity.ZeroOrOne,
     };
 
     private static readonly Option<string> FindOption = new("--find")
@@ -34,9 +35,14 @@ internal static class QueryCodebaseGraphCommand
         Description = $"Which edge --related follows: one of {string.Join(", ", GraphRelations.All)}.",
     };
 
-    private static readonly Option<int?> DepthOption = new("--depth")
+    private static readonly Option<string> DepthOption = new("--depth")
     {
         Description = "How many hops --related walks, from 1.",
+    };
+
+    private static readonly Option<string> PathOption = new("--path")
+    {
+        Description = "Narrow the answer to a file or a directory of the tree, by its path from the root, where the operation reads one.",
     };
 
     private static readonly Option<string> OutlineOption = new("--outline")
@@ -52,7 +58,7 @@ internal static class QueryCodebaseGraphCommand
 
     private static readonly Option<string> ImpactOption = new("--impact")
     {
-        Description = "Give what a change of a node reaches: its callers at every distance, overrides both ways, implementations, dispatchers and derived types, and every test that reaches any of them, each with its path.",
+        Description = "Give what a change of a node reaches: its callers at every distance, overrides both ways, implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with its path.",
     };
 
     private static readonly Option<string[]> BodyOption = new("--body")
@@ -67,26 +73,31 @@ internal static class QueryCodebaseGraphCommand
         Description = "Every place that decides data - a name, a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a diagnostic id, or a quoted literal asked by its value alone: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it and every key it names, with the coverage lines.",
     };
 
-    private static readonly Option<int?> PageOption = new("--page")
+    private static readonly Option<string> PageOption = new("--page")
     {
         Description = "Which page of the answer to give, from 1; the first where it is left out.",
     };
 
     private static readonly Option<string> AgentOption = new("--agent")
     {
-        Description = "The agent whose view to read; the base where it is left out.",
+        Description = "The agent of the run whose view to read; the base where it is left out.",
+    };
+
+    private static readonly Option<bool> ServeOption = new(CodebaseGraphServer.Option)
+    {
+        Description = "Serve the checkout's own graph as an MCP server over standard input and output, for your own agent: one tool, graph, with its read operations, until the input is closed. Given alone.",
     };
 
     private static readonly Option<bool> JsonOption = new("--json")
     {
-        Description = "Write the answer as JSON: the run, the view, the commit, the digest of the graph answered from, the operation, the answer, and its page, pages, total and entries.",
+        Description = "Write the answer as JSON: the run, the view, the commit, the digest of the graph answered from, the directory it is kept in, the operation, the answer, and its page, pages, total and entries.",
     };
 
     internal static Command Create()
     {
         var command = new Command(
             Name,
-            "Read a run's codebase graph: one of the graph tool's read operations - find, node, related, outline, around, impact, body or sites - on the base or an agent's view, printing the answer an agent would be given, in pages of whole entries with any page asked by --page. It reads only: no sync, nothing written.");
+            "Read a codebase graph - the checkout's own, kept in it and synced before it answers, or with a run that run's: one of the graph tool's read operations - find, node, related, outline, around, impact, body or sites, printing the answer an agent would be given, in pages of whole entries with any page asked by --page. A run's graph, its base or an agent's view, is read only: no sync but of an agent's view left standing on a base that is gone, made again by the workflow as the run froze it and in the agent's worktree, or refused naming which of them is not there or does not read, nothing else written but an extract found that does not read, taken out and said, which the graph's next sync makes again, or said with why it could not be taken out, and marked for the graph's next sync to make again where the mark could be written (said why where it could not), as a stop (Ctrl+C) leaves it where its take-out waits while another program holds its file, each wait told.");
 
         command.Arguments.Add(RunArgument);
         command.Options.Add(FindOption);
@@ -94,6 +105,7 @@ internal static class QueryCodebaseGraphCommand
         command.Options.Add(RelatedOption);
         command.Options.Add(RelationOption);
         command.Options.Add(DepthOption);
+        command.Options.Add(PathOption);
         command.Options.Add(OutlineOption);
         command.Options.Add(AroundOption);
         command.Options.Add(ImpactOption);
@@ -101,26 +113,32 @@ internal static class QueryCodebaseGraphCommand
         command.Options.Add(SitesOption);
         command.Options.Add(PageOption);
         command.Options.Add(AgentOption);
+        command.Options.Add(ServeOption);
         command.Options.Add(JsonOption);
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(
             command,
-            (context, cancellationToken) => context.Get<CodebaseGraphQueryService>()
-                .QueryAsync(context.Directory, Query(context.ParseResult), context.Json, cancellationToken),
-            new JsonAnswer(JsonOption, (_, exitCode, summary, _, _) => CodebaseGraphQueryReports.Stopped(exitCode, summary)));
+            (context, cancellationToken) => context.ParseResult.GetValue(ServeOption)
+                ? context.Get<CodebaseGraphServer>()
+                    .ServeAsync(context.Directory, Query(context.ParseResult), context.Json, Console.OpenStandardInput(), Console.OpenStandardOutput(), cancellationToken)
+                : context.Get<CodebaseGraphQueryService>()
+                    .QueryAsync(context.Directory, Query(context.ParseResult), context.Json, cancellationToken),
+            new JsonAnswer(JsonOption, (_, exitCode, summary, _, _) => CodebaseGraphQueryReports.Stopped(exitCode, summary)),
+            serves: parseResult => parseResult.GetValue(ServeOption));
 
         return command;
     }
 
     private static CodebaseGraphQuery Query(ParseResult parseResult)
-        => new(parseResult.GetRequiredValue(RunArgument), parseResult.GetValue(AgentOption))
+        => new(parseResult.GetValue(RunArgument), parseResult.GetValue(AgentOption))
         {
             Find = parseResult.GetValue(FindOption),
             Node = parseResult.GetValue(NodeOption),
             Related = parseResult.GetValue(RelatedOption),
             Relation = parseResult.GetValue(RelationOption),
             Depth = parseResult.GetValue(DepthOption),
+            Path = parseResult.GetValue(PathOption),
             Outline = parseResult.GetResult(OutlineOption) is { Implicit: false },
             OutlineOf = parseResult.GetValue(OutlineOption),
             Around = parseResult.GetValue(AroundOption),

@@ -53,8 +53,7 @@ public sealed class SshSettings
             return null;
         }
 
-        var lines = result.StandardOutput
-            .Split('\n')
+        var lines = LineSplitter.LinesOf(result.StandardOutput)
             .Select(line => line.Trim())
             .Where(line => line.Length > 0)
             .Select(line => line.Split(' ', 2) is [var key, var value]

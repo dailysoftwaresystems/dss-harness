@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DssHarness.Core.Results;
 
@@ -55,169 +57,236 @@ public sealed record StackFrame(
             : null;
 }
 
+
 /// <summary>
-/// A thrown error, typed: its type, its message, the stack the tool printed for it, and its causes - the inner
-/// exceptions or cause chain, each an <see cref="ExceptionRecord"/> of its own, nested as the chain is. One shape is
-/// read by a test failure, by a run check's failure and by a step attempt of the engine's that ended in an error it did
-/// not expect.
+/// One level of a thrown error's chain, as every record of it keeps it: its type, its message and its own stack, every
+/// frame the tool printed. The error itself is level 0 (<see cref="ExceptionRecord"/>) and each cause is a row of its own
+/// (<see cref="ExceptionCause"/>), never a record nested inside another, so a chain of any depth is so many rows. What one
+/// level must hold is checked here, once, for both.
 /// </summary>
 /// <param name="Type">The exception's or error's type as printed (<c>InvalidOperationException</c>, <c>panic</c>); never empty.</param>
 /// <param name="Message">The message as printed, masked; empty where the error printed none, as a JVM's bare <c>NullPointerException</c> and a Python <c>AssertionError</c> may.</param>
-/// <param name="Stack">The stack the tool printed, innermost first, as the tool printed it, held to <see cref="StackTrace.FrameBound"/> with <see cref="StackCut"/> the frames left out; empty where none was.</param>
-/// <param name="CausedBy">
-/// The causes it names - an inner exception, a <c>Caused by:</c>, each of an aggregate's - each a record holding its own
-/// causes in turn, followed <see cref="CauseBound"/> deep with <see cref="CausesCut"/> the records left below; empty where
-/// it names none.
-/// </param>
-public sealed record ExceptionRecord(
-    string Type,
-    string Message,
-    IReadOnlyList<StackFrame> Stack,
-    IReadOnlyList<ExceptionRecord> CausedBy)
+/// <param name="Stack">The stack the tool printed for this level, innermost first, every frame of it as the tool printed it; empty where none was.</param>
+public abstract record ThrownLevel(string Type, string Message, IReadOnlyList<StackFrame> Stack)
 {
-    /// <summary>How many causes deep a chain is followed below its outermost record: the cause this many below it holds no causes of its own, and counts them.</summary>
-    public const int CauseBound = 8;
-
-    /// <summary>How many of the stack's frames <see cref="Held"/> left out of the middle - which the log still holds; 0 where none were.</summary>
+    /// <summary>
+    /// How many frames of <see cref="Stack"/> an earlier release's digest left out of its middle, after its first
+    /// <see cref="StackTrace.EarlierCutAfter"/> - which the log still holds: read from such a digest and said again, never
+    /// made by this build, which keeps every frame; 0 where none were.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int StackCut { get; init; }
 
-    /// <summary>How many cause records below <see cref="CauseBound"/> <see cref="Held"/> left out, every one below this record counted; 0 where none were.</summary>
+    /// <summary>
+    /// How many causes below this level an earlier release's digest left out, every one below it counted: read from such a
+    /// digest and said again, never made by this build, which keeps every cause; 0 where none were.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int CausesCut { get; init; }
 
-    /// <summary>What is wrong with this record; null when nothing is.</summary>
-    public string? Problem() => ProblemAt(0);
+    /// <summary>What is wrong with this level alone, its frames among it; null when nothing is.</summary>
+    internal string? LevelProblem()
+        => string.IsNullOrWhiteSpace(Type) ? "an exception names no type"
+            : StackCut < 0 || CausesCut < 0 ? "it says a negative cut"
+            : Stack.Select(frame => frame.Problem()).FirstOrDefault(wrong => wrong is not null);
+}
+
+/// <summary>
+/// A cause of a thrown error, one row of its chain (<see cref="ExceptionRecord.Causes"/>): an inner exception, a
+/// <c>Caused by:</c>, one of an aggregate's - its level, its type, its message and its own stack.
+/// </summary>
+/// <param name="Level">How far below the error it stands: 1 for a cause of the error itself, one more for each cause between them.</param>
+/// <param name="Type">The cause's type as printed; never empty.</param>
+/// <param name="Message">The cause's message as printed, masked; empty where it printed none.</param>
+/// <param name="Stack">The cause's own stack, innermost first, every frame of it; empty where none was printed.</param>
+public sealed record ExceptionCause(int Level, string Type, string Message, IReadOnlyList<StackFrame> Stack)
+    : ThrownLevel(Type, Message, Stack);
+
+/// <summary>
+/// A thrown error, typed: its type, its message, the stack the tool printed for it - the chain's level 0 - and its causes,
+/// the inner exceptions or cause chain, as rows of their own, each carrying its level (<see cref="ExceptionCause"/>). The
+/// rows stand in the chain's order, each cause after the error or cause it caused and before that one's next sibling, so
+/// an aggregate's causes stand side by side at one level and the chain is told whole by the levels alone; no row holds
+/// another, so a chain of any depth is so many rows and is read, written and checked in work linear in them. The one owner
+/// of the chain: it is made here (<see cref="Of"/>, <see cref="Chained"/>), each level changed here
+/// (<see cref="WithEachLevel"/>), and checked here (<see cref="Problem"/>). One shape is read by a test failure, by a run
+/// check's failure and by a step attempt of the engine's that ended in an error it did not expect.
+/// </summary>
+/// <param name="Type">The exception's or error's type as printed; never empty.</param>
+/// <param name="Message">The message as printed, masked; empty where the error printed none.</param>
+/// <param name="Stack">The stack the tool printed for it, innermost first, every frame of it as the tool printed it; empty where none was.</param>
+/// <param name="Causes">Its causes, one row each, in the chain's order, each carrying its level; empty where it names none.</param>
+[JsonConverter(typeof(ExceptionRecordJson))]
+public sealed record ExceptionRecord(string Type, string Message, IReadOnlyList<StackFrame> Stack, IReadOnlyList<ExceptionCause> Causes)
+    : ThrownLevel(Type, Message, Stack)
+{
+    /// <summary>
+    /// What is wrong with this record; null when nothing is: each level as <see cref="ThrownLevel.LevelProblem"/> holds it,
+    /// and each cause's level from 1 to one below the row before it - a cause below none, or one that skips a level, tells no
+    /// chain. One pass over the rows.
+    /// </summary>
+    public string? Problem()
+    {
+        var above = 0;
+
+        foreach (var row in Levels())
+        {
+            Work.Step();
+
+            if (row.LevelProblem() is { } wrong)
+            {
+                return wrong;
+            }
+
+            if (row is ExceptionCause cause)
+            {
+                if (cause.Level < 1 || cause.Level > above + 1)
+                {
+                    return $"a cause at level {cause.Level.ToString(CultureInfo.InvariantCulture)} follows a row at level {above.ToString(CultureInfo.InvariantCulture)}, where a cause stands at level 1 or more and at most one below the row before it";
+                }
+
+                above = cause.Level;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Every level of the chain in its order: this record's own, level 0, then each cause.</summary>
+    public IEnumerable<ThrownLevel> Levels()
+    {
+        yield return this;
+
+        foreach (var cause in Causes)
+        {
+            yield return cause;
+        }
+    }
 
     /// <summary>
-    /// This record held to the bounds every record a digest keeps is held to - its stack and each cause's to
-    /// <see cref="StackTrace.FrameBound"/>, its causes followed <see cref="CauseBound"/> deep - each cut counted where it
-    /// was made, never left out unsaid. The one place a record is held: a parser and the engine read a chain whole, and
-    /// the bound is applied here.
+    /// This chain with each level's stack made anew by <paramref name="stack"/> and, where it is given, each level's message
+    /// by <paramref name="message"/> - every level once, each keeping its place and its level.
     /// </summary>
-    public ExceptionRecord Held() => HeldAt(0);
+    /// <param name="stack">What a level's stack becomes.</param>
+    /// <param name="message">What a level's message becomes; none where messages stay as they are.</param>
+    public ExceptionRecord WithEachLevel(Func<IReadOnlyList<StackFrame>, IReadOnlyList<StackFrame>> stack, Func<string, string>? message = null)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+
+        return this with
+        {
+            Message = message is null ? Message : message(Message),
+            Stack = stack(Stack),
+            Causes = [.. Causes.Select(cause => cause with { Message = message is null ? cause.Message : message(cause.Message), Stack = stack(cause.Stack) })],
+        };
+    }
+
+    /// <summary>
+    /// The chain of <paramref name="outermostFirst"/>: the error, then its cause, then that one's cause - each level the cause
+    /// of the one before it, the first at level 0 and each after it one level further down. The one making of a chain read
+    /// as a run of causes, whichever form printed it.
+    /// </summary>
+    /// <param name="outermostFirst">The chain's levels, the error itself first; at least one.</param>
+    /// <exception cref="ArgumentException"><paramref name="outermostFirst"/> holds no level.</exception>
+    public static ExceptionRecord Chained(IReadOnlyList<(string Type, string Message, IReadOnlyList<StackFrame> Stack)> outermostFirst)
+    {
+        ArgumentNullException.ThrowIfNull(outermostFirst);
+
+        if (outermostFirst.Count == 0)
+        {
+            throw new ArgumentException("A chain holds no error.", nameof(outermostFirst));
+        }
+
+        var (type, message, stack) = outermostFirst[0];
+        var causes = new List<ExceptionCause>(outermostFirst.Count - 1);
+
+        for (var at = 1; at < outermostFirst.Count; at++)
+        {
+            causes.Add(new ExceptionCause(at, outermostFirst[at].Type, outermostFirst[at].Message, outermostFirst[at].Stack));
+        }
+
+        return new ExceptionRecord(type, message, stack, causes);
+    }
 
     /// <summary>
     /// The record of <paramref name="thrown"/>, as the engine keeps an error it did not expect: its type, its message, its
-    /// stack as the runtime prints it - read by the one owner of the .NET frame form - and each inner exception nested
-    /// under the one it caused, an aggregate's every one, held as every record is (<see cref="Held"/>). Its frames are the
-    /// tool's own and in no tree of the run's.
+    /// stack as the runtime prints it - read by the one owner of the .NET frame form - and each inner exception a row after
+    /// the one it caused, an aggregate's every one side by side at one level, every level and every frame kept. Its frames
+    /// are the tool's own and in no tree of the run's.
     /// </summary>
     /// <param name="thrown">The exception.</param>
     public static ExceptionRecord Of(Exception thrown)
     {
         ArgumentNullException.ThrowIfNull(thrown);
 
-        // Each exception once, however its chain loops back on itself - a cause already met is no deeper cause - and
-        // read a level at a time, so a chain of any depth is read whole before it is held: each record is made once its
-        // causes are, the innermost first.
+        // Each exception once, however its chain loops back on itself - a cause already met is no deeper cause - and the
+        // chain walked on a stack of its own, each cause taken after the one it caused and before that one's next sibling:
+        // a row a cause, at any depth, in one pass.
         var met = new HashSet<Exception>(ReferenceEqualityComparer.Instance) { thrown };
-        var open = new Stack<(Exception Exception, IReadOnlyList<Exception> Inner, List<ExceptionRecord> Made)>();
-        ExceptionRecord? made = null;
+        var waiting = new Stack<(Exception Exception, int Level)>();
+        var causes = new List<ExceptionCause>();
 
-        Open(thrown);
+        Wait(thrown, 1);
 
-        while (open.Count > 0)
+        while (waiting.TryPop(out var next))
         {
-            var (exception, inner, records) = open.Peek();
-
-            if (records.Count < inner.Count)
-            {
-                Open(inner[records.Count]);
-                continue;
-            }
-
-            open.Pop();
-            made = new ExceptionRecord(
-                exception.GetType().FullName ?? exception.GetType().Name,
-                exception.Message,
-                StackForms.DotNetFramesOf(Text.LineEnds.Lines(exception.StackTrace ?? string.Empty)),
-                records);
-
-            if (open.Count > 0)
-            {
-                open.Peek().Made.Add(made);
-            }
+            Work.Step();
+            causes.Add(new ExceptionCause(next.Level, TypeOf(next.Exception), next.Exception.Message, FramesOf(next.Exception)));
+            Wait(next.Exception, next.Level + 1);
         }
 
-        return made!.Held();
+        return new ExceptionRecord(TypeOf(thrown), thrown.Message, FramesOf(thrown), causes);
 
-        void Open(Exception exception)
+        void Wait(Exception exception, int level)
         {
             IEnumerable<Exception> inner = exception is AggregateException aggregate ? aggregate.InnerExceptions : exception.InnerException is { } one ? [one] : [];
+            IReadOnlyList<Exception> unmet = [.. inner.Where(met.Add)];
 
-            open.Push((exception, [.. inner.Where(met.Add)], []));
-        }
-    }
-
-    /// <summary>How many records are below this one, its causes and theirs, all the way down - counted a record at a time, however deep the chain.</summary>
-    private int Below
-    {
-        get
-        {
-            var count = 0;
-            var waiting = new Stack<ExceptionRecord>(CausedBy);
-
-            while (waiting.TryPop(out var cause))
+            for (var at = unmet.Count - 1; at >= 0; at--)
             {
-                count++;
-
-                foreach (var deeper in cause.CausedBy)
-                {
-                    waiting.Push(deeper);
-                }
+                waiting.Push((unmet[at], level));
             }
-
-            return count;
         }
+
+        static string TypeOf(Exception exception) => exception.GetType().FullName ?? exception.GetType().Name;
+
+        static IReadOnlyList<StackFrame> FramesOf(Exception exception) => StackForms.DotNetFramesOf(Text.LineEnds.Lines(exception.StackTrace ?? string.Empty));
     }
-
-    private ExceptionRecord HeldAt(int depth)
-    {
-        var stack = StackTrace.Held(Stack, out var cut);
-
-        return depth >= CauseBound
-            ? this with { Stack = stack, StackCut = StackCut + cut, CausedBy = [], CausesCut = CausesCut + Below }
-            : this with { Stack = stack, StackCut = StackCut + cut, CausedBy = [.. CausedBy.Select(cause => cause.HeldAt(depth + 1))] };
-    }
-
-    private string? ProblemAt(int depth)
-        => string.IsNullOrWhiteSpace(Type) ? "an exception names no type"
-            : Stack.Count > StackTrace.FrameBound ? $"its stack holds {Stack.Count.ToString(CultureInfo.InvariantCulture)} frames, over the bound of {StackTrace.FrameBound.ToString(CultureInfo.InvariantCulture)}"
-            : StackCut < 0 || CausesCut < 0 ? "it says a negative cut"
-            : Stack.Select(frame => frame.Problem()).FirstOrDefault(wrong => wrong is not null) is { } frameWrong ? frameWrong
-            : depth >= CauseBound && CausedBy.Count > 0 ? $"its cause chain is over {CauseBound.ToString(CultureInfo.InvariantCulture)} deep"
-            : CausedBy.Select(cause => cause.ProblemAt(depth + 1)).FirstOrDefault(wrong => wrong is not null);
 }
 
-/// <summary>The bounds every stack a digest holds is kept to.</summary>
+/// <summary>
+/// An exception record as every record that keeps one writes and reads it - a step attempt's, a run's failure's - through the
+/// digest's one writer and reader of a thrown error (<see cref="ResultDigest.Thrown"/>, <see cref="ResultDigest.ExceptionOf"/>):
+/// one shape everywhere, its causes written only where there are any, an earlier release's nested chain read into the rows,
+/// and a record whose levels tell no chain refused as it is read (<see cref="ExceptionRecord.Problem"/>).
+/// </summary>
+internal sealed class ExceptionRecordJson : JsonConverter<ExceptionRecord>
+{
+    /// <inheritdoc/>
+    public override ExceptionRecord Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var value = Json.JsonDepth.ParseValue(ref reader);
+        var read = ResultDigest.ExceptionOf(Json.JsonDepth.ParseNode(value.RootElement.GetRawText()) ?? throw new JsonException("an exception is null"), text => text);
+
+        return read.Problem() is { } wrong ? throw new JsonException(wrong) : read;
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, ExceptionRecord value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+
+        ResultDigest.Thrown(value).WriteTo(writer, options);
+    }
+}
+
+/// <summary>What a stack an earlier release's digest cut is read by.</summary>
 public static class StackTrace
 {
-    /// <summary>The most frames a stack holds.</summary>
-    public const int FrameBound = 64;
-
-    /// <summary>How many of a stack's first frames are kept.</summary>
-    public const int FirstKept = 48;
-
-    /// <summary>How many of a stack's last frames are kept.</summary>
-    public const int LastKept = 16;
-
     /// <summary>
-    /// <paramref name="frames"/> held to the bounds, with how many were left out: the first <see cref="FirstKept"/>
-    /// and the last <see cref="LastKept"/>, the middle cut - which the log still holds. The one owner of the frame bound:
-    /// every record of a digest is held through it, and says its cut.
+    /// Where an earlier release's digest cut a stack it held: after its first 48 frames, the last 16 kept after the cut. A
+    /// fact of that release's form, read to say the cut where it stood (<see cref="ThrownLevel.StackCut"/>); this build keeps
+    /// every frame and cuts none.
     /// </summary>
-    /// <param name="frames">The frames as the tool printed them.</param>
-    /// <param name="cut">How many were left out; 0 where none were.</param>
-    public static IReadOnlyList<StackFrame> Held(IReadOnlyList<StackFrame> frames, out int cut)
-    {
-        ArgumentNullException.ThrowIfNull(frames);
-
-        if (frames.Count <= FrameBound)
-        {
-            cut = 0;
-            return frames;
-        }
-
-        cut = frames.Count - FirstKept - LastKept;
-        return [.. frames.Take(FirstKept), .. frames.Skip(frames.Count - LastKept)];
-    }
+    public const int EarlierCutAfter = 48;
 }

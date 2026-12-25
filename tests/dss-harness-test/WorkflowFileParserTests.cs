@@ -1,5 +1,6 @@
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using YamlDotNet.RepresentationModel;
 
 namespace DssHarness.Tests;
 
@@ -199,15 +200,15 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
-    /// A step is raised by a pre-existing issue and nothing else, and sends one to fix to the recovery and nowhere else:
-    /// any other value of raised or onAddress is refused, naming the one it takes.
+    /// A step is raised by a pre-existing issue or by a question answered with a plan and by nothing else, and sends an issue
+    /// to fix to the recovery and nowhere else: any other value of raised or onAddress is refused, naming those it takes.
     /// </summary>
     [Fact]
-    public void RaisedAndOnAddress_TakeTheirOneValue()
+    public void RaisedAndOnAddress_TakeTheirOwnValuesAlone()
     {
         Assert.Equal(
             [
-                "'triage.raised' is 'failure', which is none of 'preExisting'.",
+                "'triage.raised' is 'failure', which is none of 'preExisting', 'plan'.",
                 "'triage.onAddress' is 'pause', which is none of 'recover'.",
             ],
             Problems(
@@ -365,6 +366,56 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
+    /// Each name a list of inputs, params or outputs declares is looked up among those before it by its key: a file of
+    /// 1,000, 2,000 and 3,000 inputs, as many params and as many outputs, each named once, is read whole in work linear in
+    /// them. Red where a name is looked up by going through the names read before it (WorkflowFileParser.ReadDeclarations).
+    /// </summary>
+    [Fact]
+    public void ManyDeclaredNames_AreEachLookedUpByKey_InWorkLinearInThem()
+        => LinearWork.Holds(
+            size =>
+            {
+                var root = new YamlMappingNode(
+                    new YamlScalarNode("name"), new YamlScalarNode("default"),
+                    new YamlScalarNode("inputs"), Declared(size, "i"),
+                    new YamlScalarNode("params"), Declared(size, "p"),
+                    new YamlScalarNode("outputs"), Declared(size, "o", ("from", "orient.title")),
+                    new YamlScalarNode("steps"), new YamlSequenceNode(new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("orient"), new YamlScalarNode("type"), new YamlScalarNode("orient"))));
+
+                return () =>
+                {
+                    var definition = WorkflowFileParser.Read(FilePath, root);
+
+                    Assert.Equal(new[] { size, size, size }, new[] { definition.Inputs.Count, definition.Params.Count, definition.Outputs.Count });
+                };
+            },
+            1_000,
+            "declared names looked up");
+
+    /// <summary>A list of <paramref name="count"/> declarations, each a mapping naming itself <paramref name="prefix"/> and its place, from 1, with <paramref name="keys"/> beside its name.</summary>
+    /// <param name="count">How many are declared.</param>
+    /// <param name="prefix">What each name begins with.</param>
+    /// <param name="keys">The other keys each declaration holds, with their values.</param>
+    private static YamlSequenceNode Declared(int count, string prefix, params (string Key, string Value)[] keys)
+    {
+        var declared = new YamlSequenceNode();
+
+        for (var at = 1; at <= count; at++)
+        {
+            var declaration = new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode($"{prefix}{at}"));
+
+            foreach (var (key, value) in keys)
+            {
+                declaration.Add(key, value);
+            }
+
+            declared.Add(declaration);
+        }
+
+        return declared;
+    }
+
+    /// <summary>
     /// Every section that is a mapping of keys, a list or a map of kinds is refused where it is written as another
     /// shape, naming the section and the shape it takes, with the line it was read at.
     /// </summary>
@@ -486,6 +537,43 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(["line 5, column 13: 'runner' is not a key of a test step; it is one of a run step."], problems);
+    }
+
+    /// <summary>
+    /// shards and isolatedShards are read on a test step as its command reads their options, and refused on every other
+    /// step that runs legs.
+    /// </summary>
+    [Fact]
+    public void Shards_AreReadOnATestStep_AndRefusedOnAnother()
+    {
+        var definition = WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: split
+                type: test
+                shards: 4
+                isolatedShards: false
+              - name: whole
+                type: test
+            """);
+
+        Assert.Equal([(4, false), ((int?)null, (bool?)null)], definition.Steps.Select(step => (step.Shards, step.IsolatedShards)));
+        Assert.Equal(
+            [
+                "line 5, column 13: 'shards' is not a key of a build step; it is one of a test step.",
+                "line 6, column 21: 'isolatedShards' is not a key of a build step; it is one of a test step.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: compile
+                    type: build
+                    shards: 4
+                    isolatedShards: true
+                """));
     }
 
     /// <summary>
@@ -614,7 +702,7 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(
-            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
+            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'shard-form', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'review-delta', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
             problems);
     }
 
@@ -664,6 +752,124 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(["line 3, column 5: closing names no 'in'; a class-closure step is refused without it."], problems);
+    }
+
+    /// <summary>
+    /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a Run(...) rule -
+    /// retired, for no agent runs a command - and a rule that does not read are each refused at their line, and a rule
+    /// that reads beside them is not.
+    /// </summary>
+    [Fact]
+    public void AStepsRestrictionThatDoesNotRead_IsRefusedWhereTheFileIsRead()
+    {
+        var problems = Problems(
+            """
+            name: default
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions:
+                  - Read(secrets/**)
+                  - Run(git push *)
+                  - Fly(away)
+            """);
+
+        Assert.Equal(
+            [
+                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 10, column 9: one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// A file an earlier release kept - a remote workflow at the commit a run began with - reads what this build retired as
+    /// the run's frozen definition does: a step's Run(...) rule, the advisor's kinds and the codebase graph's maxFileBytes
+    /// each dropped and said, in the file's order and never refused, the step's other rules kept in theirs; a rule that
+    /// never read is refused all the same. The same file a person edits is refused for each.
+    /// </summary>
+    [Fact]
+    public void AFileAnEarlierReleaseKept_DropsWhatThisBuildRetired_SayingEach_AndRefusesARuleThatNeverRead()
+    {
+        const string Text = """
+            name: default
+            advisor:
+              agent: advisor
+              prompt: prompts/advise.md
+              kinds: [failure]
+            codebaseGraph:
+              maxFileBytes: 8192
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions:
+                  - Read(secrets/**)
+                  - Run(git push *)
+                  - Write(gen/**)
+            """;
+        var kept = DefinitionReading.Kept();
+
+        var definition = WorkflowFileParser.Parse(FilePath, Text, kept);
+
+        Assert.True(kept.IsKept);
+        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition.Steps.Single().Restrictions);
+        Assert.Equal(
+            [
+                "'advisor' holds the key 'kinds', which this build no longer reads: every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds; it is dropped, and the run goes on without it",
+                "'codebaseGraph' holds the key 'maxFileBytes', which this build no longer reads: every file the graph claims is read whole, streamed, whatever its size, so no size is set; it is dropped, and the run goes on without it",
+                "step 'plan' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it",
+            ],
+            kept.Dropped);
+        Assert.Equal(3, Problems(Text).Count);
+        Assert.Empty(DefinitionReading.Edited.Dropped);
+
+        var never = Assert.Throws<HarnessException>(() => WorkflowFileParser.Parse(FilePath, Text.Replace("Write(gen/**)", "Fly(away)", StringComparison.Ordinal), DefinitionReading.Kept()));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, never.ExitCode);
+        Assert.Contains("one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads", never.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Run(git push *)", never.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A shard-form step's leg, shards and form are each read as the expression it is - its shards too, which a test step
+    /// gives as a number - and it is refused without any of them, or without the agent whose configuration holds the form.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_IsReadWithItsExpressions_AndRefusedWithoutOne()
+    {
+        var step = Assert.Single(WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: keep
+                type: shard-form
+                in: made
+                leg: 'input.leg'
+                shards: 'input.shards ?? 4'
+                form: 'find.latest.form'
+                failOn: never
+            """).Steps);
+
+        Assert.Equal(("made", "input.leg", "input.shards ?? 4", "find.latest.form", (int?)null), (step.In, step.Leg, step.ShardsYielded, step.Form, step.Shards));
+        Assert.Equal(
+            [
+                "line 3, column 5: keep names no 'in'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'leg'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'shards'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'form'; a shard-form step is refused without it.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: keep
+                    type: shard-form
+                """));
     }
 
     /// <summary>
@@ -1004,37 +1210,89 @@ public sealed class WorkflowFileParserTests
         Assert.Equal(new FlowAnswer("retry", 2, null), parsed.Answers["turnLimit"]);
     }
 
-    /// <summary>Steps nest no deeper than the bound the help states; the file that tries is refused at the level past it.</summary>
+    /// <summary>
+    /// Steps nest as deep as they are written, with no bound: a flow of groups each holding the next is read and resolved
+    /// whole in work linear in its depth - each step read once and resolved once, on stacks of the walks' own, none recursed
+    /// through - and checked with no problem at every depth, in work linear in it too: each step placed once in the
+    /// definition's tree (FlowScope.Tree) and looked up through it, its dotted path - as long as it is deep - made only where
+    /// a refusal says it, so here never. Counted from its YAML as the YAML reader gives it: the text of a file that deep is
+    /// no measure of the reading, for block nesting writes each level's indentation again on every line below it, and the
+    /// YAML reader scans flow nesting in time that grows faster than its depth (its text is read the same in
+    /// StepsNestedInTheirText_AreReadAsTheirNodesAre). Red where a depth is refused, recursed through or walked again for each
+    /// level (WorkflowFileParser.ReadSteps, WorkflowResolver.ResolveStepsAsync), or where the check makes a step's path for
+    /// each step, or keys or looks a step up by it (WorkflowValidator, FlowScope, FlowGraph).
+    /// </summary>
     [Fact]
-    public void StepsNestingPastTheBound_AreRefusedWhereTheBoundIsPassed()
+    public void StepsNestedAnyDepth_AreReadAndResolved_InWorkLinearInTheirDepth()
     {
-        var text = new System.Text.StringBuilder("name: default\nsteps:\n");
-        Step(1, WorkflowFileParser.MaxDepth + 1);
+        var leaf = new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode("leaf"), new YamlScalarNode("type"), new YamlScalarNode("orient"));
 
-        void Step(int depth, int deepest)
+        LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                var root = NestedSteps("implementation", size, leaf);
+
+                return () => Assert.Empty(WorkflowResolver.Resolve(WorkflowFileParser.Read(FilePath, root), "implementation", _ => null).Problems);
+            },
+            "a flow's steps read and resolved");
+
+        LinearWork.HoldsAtAnySize(
+            size =>
+            {
+                var (definition, problems) = WorkflowResolver.Resolve(WorkflowFileParser.Read(FilePath, NestedSteps("implementation", size, leaf)), "implementation", _ => null);
+                Assert.Empty(problems);
+                var named = TestAdvice.Named(definition);
+
+                return () => Assert.Empty(WorkflowValidator.Validate(named, hasCommitTemplate: false));
+            },
+            "a flow's steps checked");
+    }
+
+    /// <summary>
+    /// Steps nested in a file's text are read as the YAML nodes of the depth row give them
+    /// (StepsNestedAnyDepth_AreReadAndResolved_InWorkLinearInTheirDepth): each group named by its level, the deepest holding
+    /// the one step, and checked with no problem. Read at depths the YAML reader scans flow nesting at in a test's time: it
+    /// scans it in time that grows faster than the depth, so the depth row builds its nodes in code.
+    /// </summary>
+    /// <param name="depth">How many groups deep the flow's one step stands.</param>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1000)]
+    public void StepsNestedInTheirText_AreReadAsTheirNodesAre(int depth)
+    {
+        var text = $"name: implementation\nsteps: {string.Concat(Enumerable.Range(1, depth).Select(level => $"[{{name: g{level}, steps: "))}[{{name: leaf, type: orient}}]{string.Concat(Enumerable.Repeat("}]", depth))}\n";
+        var (definition, problems) = WorkflowResolver.Resolve(WorkflowFileParser.Parse(FilePath, text), "implementation", _ => null);
+        var step = definition.Steps[0];
+
+        for (var level = 1; level < depth; level++)
         {
-            var indent = new string(' ', depth * 2);
-            text.Append($"{indent}- name: step-{depth}\n");
-
-            if (depth < deepest)
-            {
-                text.Append($"{indent}  steps:\n");
-                Step(depth + 1, deepest);
-            }
-            else
-            {
-                text.Append($"{indent}  type: orient\n");
-            }
+            Assert.Equal($"g{level}", step.Name);
+            step = step.Steps[0];
         }
-        var problems = Problems(text.ToString());
 
-        // The tenth level's own steps are where the bound is passed: one line past each level's name, two below it.
-        var line = (WorkflowFileParser.MaxDepth * 2) + 3;
-        var column = (WorkflowFileParser.MaxDepth * 2) + 3;
+        Assert.Equal(($"g{depth}", "leaf"), (step.Name, Assert.Single(step.Steps).Name));
+        Assert.Empty(problems);
+        Assert.Empty(WorkflowValidator.Validate(TestAdvice.Named(definition), hasCommitTemplate: false));
+    }
 
-        Assert.Equal(
-            [$"line {line}, column {column}: step-{WorkflowFileParser.MaxDepth} holds steps {WorkflowFileParser.MaxDepth + 1} levels deep; steps nest at most {WorkflowFileParser.MaxDepth}."],
-            problems);
+    /// <summary>
+    /// The YAML, as the YAML reader gives it, of the workflow <paramref name="name"/> whose steps are <paramref name="groups"/>
+    /// groups each holding the next - each named g and its level, from 1 - the last holding <paramref name="deepest"/>: made
+    /// in a loop, so at any depth.
+    /// </summary>
+    /// <param name="name">The workflow's name.</param>
+    /// <param name="groups">How many groups deep <paramref name="deepest"/> stands.</param>
+    /// <param name="deepest">The one step of the deepest group, or of the flow where there are none.</param>
+    internal static YamlMappingNode NestedSteps(string name, int groups, YamlMappingNode deepest)
+    {
+        var steps = new YamlSequenceNode(deepest);
+
+        for (var level = groups; level > 0; level--)
+        {
+            steps = new YamlSequenceNode(new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode($"g{level}"), new YamlScalarNode("steps"), steps));
+        }
+
+        return new YamlMappingNode(new YamlScalarNode("name"), new YamlScalarNode(name), new YamlScalarNode("steps"), steps);
     }
 
     /// <summary>
@@ -1318,8 +1576,8 @@ public sealed class WorkflowFileParserTests
             [
                 "line 5, column 12: 'draft.agent' holds {input.agent}, and agent is no template: it is read as it is written, never filled; a reason step fills commit.",
                 "line 8, column 18: 'draft.description' holds {plan.title}, and description is no template: it is read as it is written, never filled; a reason step fills commit.",
-                "line 13, column 19: 'build.legs' holds {input.leg}, and legs is no template: it is read as it is written, never filled; a test step fills exclude, labels, affected and noTests.",
-                "line 16, column 13: 'build.on.step' holds {draft.next}, and on.step is no template: it is read as it is written, never filled; a test step fills exclude, labels, affected and noTests.",
+                "line 13, column 19: 'build.legs' holds {input.leg}, and legs is no template: it is read as it is written, never filled; a test step fills exclude, labels, filterFrom, affected and noTests.",
+                "line 16, column 13: 'build.on.step' holds {draft.next}, and on.step is no template: it is read as it is written, never filled; a test step fills exclude, labels, filterFrom, affected and noTests.",
                 "line 24, column 14: 'fold.within' holds {input.dir}, and within is no template: it is read as it is written, never filled; a fold step fills none of its keys.",
                 "line 27, column 17: 'fold.allow.settled' holds {input.settled}, and allow.settled is no template: it is read as it is written, never filled; a fold step fills none of its keys.",
             ],
@@ -1352,6 +1610,41 @@ public sealed class WorkflowFileParserTests
                     allow:
                       new: 'draft.rows'
                       settled: ['{input.settled}']
+                """));
+    }
+
+    /// <summary>
+    /// A key a step's runner reads as an expression where it starts is the grammar's to read, as when is: a class
+    /// closure's classes, record and arms, and a finding router's findings, each given one expression, take a placeholder
+    /// as every expression does; arms written out as a list are names, and refuse one.
+    /// </summary>
+    [Fact]
+    public void APlaceholderInAKeyReadAsAnExpressionWhereTheStepStarts_IsTheGrammarsToRead()
+    {
+        Assert.Equal(
+            ["line 20, column 12: 'sweep.arms' holds {input.arm}, and arms is no template: it is read as it is written, never filled; a check-mutations step fills base."],
+            Problems(
+                """
+                name: flow
+                steps:
+                  - name: make
+                    type: create-agent
+                    agent: worker
+                  - name: close
+                    type: class-closure
+                    in: make
+                    classes: '{plan.latest.classes}'
+                    record: '{item.record}'
+                    arms: '{item.arms}'
+                  - name: route
+                    type: route-findings
+                    in: make
+                    findings: '{review.findings}'
+                    classes: plan.latest.classes
+                    record: item.record
+                  - name: sweep
+                    type: check-mutations
+                    arms: ['{input.arm}']
                 """));
     }
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -134,7 +135,7 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
 
         return said.Length == 0
             ? $"{what} (it exited {result.ExitCode})"
-            : $"{what} (it exited {result.ExitCode}: {said.Split(Environment.NewLine)[0]})";
+            : $"{what} (it exited {result.ExitCode}: {LineSplitter.LinesOf(said)[0]})";
     }
 
     /// <summary>
@@ -296,7 +297,7 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
 
                 processes.Add(new SampledProcess(id, parent, CleanName(name), started, _kernel.CommandLine(id), _kernel.Program(id)));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // The process exited between the listing and the read, which is ordinary at this
                 // rate of change; the other entries in this sample are still what was running.
@@ -431,7 +432,7 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
     }
 
     private static IEnumerable<string> Lines(string text)
-        => text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0);
+        => LineSplitter.LinesOf(text).Where(line => line.Length > 0);
 
     /// <summary>The first <paramref name="count"/> whitespace-separated tokens, and the rest of the line unsplit.</summary>
     private static (IReadOnlyList<string> Fields, string Remainder) SplitLeading(string line, int count)

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -20,14 +22,18 @@ namespace DssHarness.Core.Hosts;
 /// <see cref="HostAgentProtocol.CommandName"/>, with the request on standard input.
 /// </summary>
 /// <remarks>
-/// What a run request starts never outlives the machine that asked for it. That machine has gone when the input it holds
+/// What a run request starts never outlives the machine that asked for it, but for a run asked with a hold of its own, which
+/// outlives it by that hold alone (below). That machine has gone when the input it holds
 /// open ends, when that input cannot be read, or when it stops writing the beat its request said it would write - the
 /// one sign that needs nothing of whatever carries the input in between. What the request started is then cancelled and
 /// waited for while anything it started still runs, however long that takes to stop; once nothing does and it still has
 /// not answered - it reads what something its child left behind holds open, or writes a line nobody reads - the agent
 /// ends its processes and itself, as it does where the agent is itself stopped meanwhile. A command past its point of no
 /// return is waited for to its end. A hold is no run request: the process that holds a host awake between commands is
-/// started to outlast the request that asked for it, and ends on its own seconds.
+/// started to outlast the request that asked for it, and ends on its own seconds. A run asked for with a hold of its own
+/// (<see cref="HostAgentRequest.HoldSeconds"/>) is served by a keeper apart from the connection (<see cref="KeepAsync"/>,
+/// <see cref="HostHeldRuns"/>): it outlives a connection that ends by that hold alone, so the machine that asked can take
+/// it up again, and is stopped as any other once that machine has not come back within it.
 /// </remarks>
 public sealed class HostAgentService(
     IHostPlatform platform,
@@ -43,7 +49,8 @@ public sealed class HostAgentService(
     HomeShorthand home,
     IHostAgentLastResort lastResort,
     Configuration.MachineSettingsFile machineSettings,
-    HostAgentPatience? patience = null) : DssHarness.Core.Application.IUseCase
+    HostAgentPatience? patience = null,
+    HostHeldRuns? held = null) : DssHarness.Core.Application.IUseCase
 {
     private readonly IHostPlatform _platform = platform;
     private readonly IToolIdentityProvider _identity = identity;
@@ -59,6 +66,10 @@ public sealed class HostAgentService(
     private readonly IHostAgentLastResort _lastResort = lastResort;
     private readonly Configuration.MachineSettingsFile _machineSettings = machineSettings;
     private readonly HostAgentPatience _patience = patience ?? new HostAgentPatience();
+    private readonly HostPlaces _places = new(fileSystem, platform);
+
+    /// <summary>The held runs this host keeps, and relays; <see langword="null"/> where it keeps none, and refuses a request for one.</summary>
+    private readonly HostHeldRuns? _held = held;
 
     /// <summary>
     /// What this machine's settings file says, as this machine answers it to itself: its path as it is, never with its home
@@ -69,8 +80,8 @@ public sealed class HostAgentService(
     /// <summary>Reads one request from <paramref name="input"/> and serves it.</summary>
     /// <param name="input">
     /// Where the request is read from: one line, after which the input stays open while the request is
-    /// served. Its end means the machine that asked has gone, and cancels what the request started; so does a run
-    /// request's beat falling silent on it.
+    /// served. What the command asks the machine that asked is answered there. Its end means that machine has gone, and
+    /// cancels what the request started; so does a run request's beat falling silent on it.
     /// </param>
     /// <param name="output">Where an info answer is written.</param>
     /// <param name="error">Where a refused request is explained, and where a run request's completion line is written.</param>
@@ -123,7 +134,7 @@ public sealed class HostAgentService(
         }
         catch (JsonException ex)
         {
-            return await RefuseAsync(error, HarnessExit.UsageError, $"the request is not valid: {ex.Message}").ConfigureAwait(false);
+            return await RefuseAsync(error, HarnessExit.UsageError, $"the request is not valid: {JsonRefusal.Said(ex).TrimEnd().TrimEnd('.')}").ConfigureAwait(false);
         }
 
         if (request is null)
@@ -144,6 +155,36 @@ public sealed class HostAgentService(
                 + "one of 0, for none, or of a second or more").ConfigureAwait(false);
         }
 
+        // A hold below none is refused as a beat below none is: held for it, a run would be stopped before its connection
+        // ended. Any count of seconds from one up is a hold a keeper keeps, watched in looks of its own (WatchHeldAsync).
+        if (request.HoldSeconds < 0)
+        {
+            return await RefuseAsync(
+                error,
+                HarnessExit.UsageError,
+                $"the request asks for its run to be held {request.HoldSeconds.ToString(CultureInfo.InvariantCulture)} s once its connection ends, and a "
+                + "host holds one 0 s, for not held, or a second or more").ConfigureAwait(false);
+        }
+
+        // What is no request's of its kind is refused, never ignored: served without it, the request would be one its machine
+        // did not mean (HostAgentRequest.Problem).
+        if (request.Problem() is { } stray)
+        {
+            return await RefuseAsync(error, HarnessExit.UsageError, stray).ConfigureAwait(false);
+        }
+
+        // A held run, and a request to take one up again, are relayed from the run's journal: the run's keeper serves it
+        // apart from this connection, so it goes on when the connection ends, and what is heard here is appended there.
+        if (request.Kind == HostAgentRequestKind.Resume || request is { Kind: HostAgentRequestKind.Run, HoldSeconds: > 0 })
+        {
+            if (_held is null)
+            {
+                return await RefuseAsync(error, HarnessExit.UsageError, "this host keeps no held runs").ConfigureAwait(false);
+            }
+
+            return await _held.RelayAsync(request, input, output, error, cancellationToken).ConfigureAwait(false);
+        }
+
         // The machine that asked holds its end open while the request is served, so the end of the input means
         // it has gone: its ssh or wsl.exe was stopped, or the connection dropped. What the request started is
         // then cancelled, rather than left running where nobody waits for it. An input that never ends says
@@ -152,17 +193,18 @@ public sealed class HostAgentService(
         using var served = new CancellationTokenSource();
         var gone = new Gone(abandoned, request.Kind == HostAgentRequestKind.Run ? error : null);
         var heard = new StrongBox<long>(_patience.Clock.GetTimestamp());
+        var answers = new HostAnswers();
 
-        _ = WatchInputAsync(input, heard, gone, _patience.Clock);
+        _ = WatchInputAsync(input, new AnswerLines(request.Nonce, answers), heard, gone, _patience.Clock);
 
-        if (request is { Kind: HostAgentRequestKind.Run, BeatSeconds: > 0 })
+        if (request.Kind == HostAgentRequestKind.Run && _patience.SilenceOf(request) is { } silence)
         {
-            _ = WatchBeatAsync(_patience.BeatUnit * ((long)request.BeatSeconds * HostAgentProtocol.BeatsMissed), heard, gone, _patience, served.Token);
+            _ = WatchBeatAsync(silence, heard, gone, _patience, served.Token);
         }
 
         try
         {
-            return await ServeAsync(request, output, error, run, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
+            return await ServeAsync(request, answers, output, error, run, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -175,6 +217,7 @@ public sealed class HostAgentService(
     /// <summary>Serves <paramref name="request"/>, once it is read and its input is watched.</summary>
     private async Task<int> ServeAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter output,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
@@ -213,8 +256,331 @@ public sealed class HostAgentService(
             return await HoldAsync(request, output, error).ConfigureAwait(false);
         }
 
-        return await WithinTheUnwindAsync(RunAsync(request, output, error, run, gone, abandoned), request, error, gone, abandoned, cancellationToken).ConfigureAwait(false);
+        // A run that is not held is recorded while it is served, so a machine that lost the connection to it and asks to
+        // take it up is answered gone only once this agent has ended - and, with it, what the run started. Once it is
+        // recorded and said served, the journals nothing serves any longer are swept, as a held run's relay sweeps them
+        // (HostHeldRuns.SweepAsync): what an agent killed outright left goes with the next run served here.
+        IDisposable? serving = null;
+
+        if (_held is not null && HostRunJournal.IsNonce(request.Nonce))
+        {
+            try
+            {
+                serving = _held.Serving(request.Nonce, cancellationToken);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return await RefuseAsync(error, HarnessExit.HostUnavailable, $"this host could not record the run it serves: {ex.Message.TrimEnd('.')}").ConfigureAwait(false);
+            }
+        }
+
+        using (serving)
+        {
+            return await WithinTheUnwindAsync(
+                    RunAsync(request, answers, output, error, run, gone, abandoned, swept: serving is null ? null : _held!.SweepAsync),
+                    request,
+                    error,
+                    gone,
+                    abandoned,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
+
+    /// <summary>
+    /// Serves the held run <paramref name="nonce"/> names as its keeper (<see cref="HostAgentProtocol.KeeperCommandName"/>),
+    /// started detached by the agent its request reached: the run's streams written to its journal, line by line, for each
+    /// agent that relays it, and its input read from there - the beat, the answers and the stop of the machine that asked,
+    /// and each relay's away and back.
+    /// </summary>
+    /// <remarks>
+    /// The run is stopped, as a run whose machine has gone is stopped, only once that machine has been away for the run's
+    /// hold (<see cref="HostAgentRequest.HoldSeconds"/>): from the away its relay wrote as its connection ended, or, where
+    /// no relay could write one, from the end of the silence its beat lets pass. A stop it writes stops the run at once. A
+    /// run stopped once nobody came back for it, or by a signal of this host's, is recorded abandoned, and one whose keeper's
+    /// end means a defect's code (70) recorded crashed - by the one rule of which failures are
+    /// (<see cref="HostRunRecorder.RecordsAsItsDefect"/>): a defect as it is met - a failure of the keeper's own raised in
+    /// that code among them (<see cref="KnownCauses.Meaning"/>) - its serving's before its way out runs - so the next agent
+    /// asked for it answers it as it is. Any other failure of its serving records nothing - its journal unable to take
+    /// the keeper up, its streams failing - so the run is found gone and started again, but where its way out then meets a
+    /// defect, recorded crashed as below where its journal can still take it: the run is then that defect, never started
+    /// again; where it cannot - removed, or refusing that record too - nothing is recorded, and the run is found gone and
+    /// started again (<see cref="HostRunRecorder.Crash(string)"/>). Where the journal cannot take
+    /// the record of the stop, or a defect is met making it, the stop is no result of the run's - the run stopped all the
+    /// same: the keeper's defect is recorded crashed in its place, where the journal can take that, the record's failure said
+    /// on the run's error stream (<see cref="HostAgentProtocol.UnrecordedStopLine"/>) and raised, a defect as the defect it
+    /// is. As it ends, the console is put back and the run's streams
+    /// let go of, each whatever the other met, and what either met is said beside what ended the keeper or what the run
+    /// answered, never in its place (<see cref="EachPart.AfterAsync"/>); a defect met so is recorded crashed however the serving
+    /// ended - its run answered, which the machine that asked says beside what the run came to, stopped, or its journal failing
+    /// - where its journal can still take it, else nothing is recorded: a run that answered and recorded no stop is read by its
+    /// completion line; a stopped one, and any other, is found gone and started again - but where a defect is recorded already,
+    /// which stands, and raised as it is, for no answer hides one.
+    /// A place the walk cannot see past, or a defect, met as a defect is recorded, is raised beside the defect, never in its place
+    /// (<see cref="HostRunRecorder.Crash(Exception)"/>).
+    /// Any other failure met so is recorded nowhere: the run's end is its completion line, or what ended its serving. The
+    /// keeper's end whole is recorded where it means a defect's code and no defect stands recorded - a defect's record its
+    /// journal refused as it was met among it - once the way out is done, in the words the keeper ends in.
+    /// </remarks>
+    /// <param name="nonce">The held run's nonce.</param>
+    /// <param name="console">
+    /// Points the process's console at the writers given: the run's streams while it is served, so what the command a run
+    /// request names writes reaches the journal; nothing once it is over.
+    /// </param>
+    /// <param name="run">Runs a DssHarness command line, as <see cref="ServeAsync(TextReader, TextWriter, TextWriter, Func{string, string[], Dispatch, CancellationToken, Task{int}}, CancellationToken)"/> runs it.</param>
+    /// <param name="cancellationToken">This host's own stop of the keeper.</param>
+    /// <returns>The exit code of the run's command.</returns>
+    /// <exception cref="HarnessException">
+    /// The console could not be put back, or the run's streams be let go of: what was met said after the run's own end, in that
+    /// end's code where the run did not succeed, else in the code of what was met. Or no such run is kept on this
+    /// host, or its request cannot be read; or, the host unavailable, its journal cannot take the keeper's record or open its
+    /// streams - the host's file failure, never recorded as the keeper's defect, so the run is found gone and started again,
+    /// but where its way out then meets a defect, recorded crashed where its journal can still take it (see the remarks). Or
+    /// the run's journal could not take the record of its stop, nor the defect in its place past a place the walk cannot see
+    /// past: the record's failure with the place beside it, refused (13) (<see cref="HostRunRecorder.Abandon"/>).
+    /// </exception>
+    /// <exception cref="IOException">
+    /// The run's journal could not take the record of its stop; or a stream of the run failed as it was served - the keeper's
+    /// own file failure, never recorded as its defect, so the run is found gone and started again.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// The run's journal could not take the record of its stop; or a stream of the run failed as it was served, as above.
+    /// </exception>
+    /// <exception cref="Exception">
+    /// A defect the keeper met serving the run, or on its way out, or making the record of its stop - recorded as its defect
+    /// where its journal can take it, and raised as it came.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// A defect met making the record of the run's stop whose own record failed, or the defect recorded in that record's place
+    /// that met a defect: the two raised together, read as the defect they are (<see cref="HostRunRecorder.Abandon"/>).
+    /// </exception>
+    public async Task<int> KeepAsync(
+        string nonce,
+        Action<TextWriter, TextWriter> console,
+        Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(console);
+        ArgumentNullException.ThrowIfNull(run);
+
+        var held = _held ?? throw new HarnessException(HarnessExit.UsageError, "this host keeps no held runs");
+        HostRunKept? kept = null;
+
+        // The one recorder of how the run ended, by what this keeper knows of it (HostRunRecorder): a defect it records stands.
+        var recorder = held.Recorder(nonce);
+
+        // A defect on any thread of this process's - which ends it, past every catch here - recorded whole first, where the
+        // next agent asked for the run reads it: the run is then its keeper's defect, never a machine's to start again, where
+        // its journal can still take it; else nothing is recorded: a run that answered and recorded no stop is read by its
+        // completion line; a stopped one, and any other, is found gone and started again.
+        using var defects = held.RecordsDefects(recorder);
+
+        try
+        {
+            return await EachPart.AfterAsync(ServedAsync, AnsweredBeside, WayOut).ConfigureAwait(false);
+        }
+        catch (Exception end) when (HostRunRecorder.RecordsAsItsDefect(end))
+        {
+            // The keeper's end whole, recorded as its defect where it ends the keeper in a defect's code - a defect whose record
+            // its journal refused as it was met, above all - but where a defect stands recorded already, which stands.
+            recorder.Crash(end);
+            throw;
+        }
+
+        // The console put back and the run's streams let go of, each whatever the other met (EachPart.Met): a defect either
+        // met recorded crashed, as one the serving met is, however the serving ended - its run answered, stopped, or its
+        // journal failing, none of which records anything a later agent reads as the keeper's end - where its journal can still
+        // take it, else nothing is recorded - a run that answered and recorded no stop read by its completion line, a stopped
+        // one and any other found gone and started again; a defect recorded before standing (HostRunRecorder.Crash); the
+        // keeper's own error stream is read by nobody once its run is over.
+        void WayOut()
+        {
+            if (EachPart.Met(null, () => console(TextWriter.Null, TextWriter.Null), () => kept?.Dispose()) is not { } met)
+            {
+                return;
+            }
+
+            if (HostRunRecorder.RecordsAsItsDefect(met))
+            {
+                recorder.Crash(met);
+            }
+
+            ExceptionDispatchInfo.Throw(met);
+        }
+
+        // What the way out met once the run answered: raised as it came where no answer takes it - a defect, recorded already
+        // (WayOut), above all; said after the run's own end otherwise, in that end's code where the run did not succeed, else in
+        // what was met's own.
+        int AnsweredBeside(int code, Exception met)
+        {
+            if (!KnownCauses.UnplacedOrPlace(met))
+            {
+                ExceptionDispatchInfo.Throw(met);
+            }
+
+            var ended = KnownCauses.MetOnTheWayOut(new CommandOutcome(code, $"The held run '{nonce}' ended with {code.ToString(CultureInfo.InvariantCulture)}."), met);
+            throw new HarnessException(ended.ExitCode, ended.Message, met);
+        }
+
+        async Task<int> ServedAsync()
+        {
+            try
+            {
+                // A journal the keeper cannot take up - its request unreadable, raised in a defect's code - is its defect too.
+                var keeping = held.Keep(nonce);
+                kept = keeping;
+
+                // Written from the run and from each thread that says why it stopped: one line at a time, each whole.
+                var output = TextWriter.Synchronized(keeping.Output);
+                var error = TextWriter.Synchronized(keeping.Error);
+                console(output, error);
+
+                using var scope = ProcessScope.Enter(keeping.Scope);
+                using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var served = new CancellationTokenSource();
+                var gone = new Gone(abandoned, error);
+                var answers = new HostAnswers();
+
+                // This host stopped the keeper: what the run reports then answers nobody, and the next agent asked for it says so.
+                using var signalled = cancellationToken.Register(() => _ = gone.BecauseAsync("this host stopped the run's keeper", say: false, settling: recorder.Abandon));
+
+                // The run's input is watched once the line that marks where the run's own lines begin is written: what the watch
+                // says - a stop the machine wrote before the keeper started, above all - stands after it, where a relay's reader
+                // reads it, and not before it, where that reader drops whatever it finds.
+                var serving = RunAsync(
+                    keeping.Request,
+                    answers,
+                    output,
+                    error,
+                    run,
+                    gone,
+                    abandoned.Token,
+                    watched: () => _ = WatchHeldAsync(keeping.Input, keeping.Request, nonce, answers, gone, recorder, served.Token),
+                    reported: recorder.Reported);
+
+                try
+                {
+                    return await WithinTheUnwindAsync(serving, keeping.Request, error, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    gone.Served();
+                    await served.CancelAsync().ConfigureAwait(false);
+                }
+            }
+            catch (HostHeldRuns.JournalFailedException ex)
+            {
+                // The host's file failure, never the keeper's defect: nothing recorded of it, so the next agent asked for the run
+                // finds its keeper ended with no end, and the run gone, to start again - but where the way out then meets a
+                // defect, recorded crashed (WayOut) where the journal can still take it.
+                throw new HarnessException(HarnessExit.HostUnavailable, ex.Message, ex);
+            }
+            catch (Exception ex) when (HostRunRecorder.RecordsAsItsDefect(ex))
+            {
+                // A defect - a request it cannot read among them, raised in a defect's code - recorded whole where the next agent
+                // asked for the run reads it, before the way out runs, and said by the program as any other is. Any other failure
+                // ends the keeper in its own code and records nothing: the run is found gone, to start again.
+                recorder.Crash(ex);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads a held run's input, kept in its journal, every <see cref="Waits.LooksAgainEvery"/> until <paramref name="served"/>:
+    /// each answer handed to <paramref name="answers"/>, a stop said and the run stopped at once, and the run stopped, and
+    /// recorded abandoned, once the machine that asked has been away for the run's hold (<see cref="HeldFor"/>).
+    /// </summary>
+    private async Task WatchHeldAsync(HostRunLines input, HostAgentRequest request, string nonce, HostAnswers answers, Gone gone, HostRunRecorder recorder, CancellationToken served)
+    {
+        var clock = _patience.Clock;
+        var heard = clock.GetTimestamp();
+        long? away = null;
+        var silence = _patience.SilenceOf(request);
+        var hold = TimeSpan.FromSeconds(request.HoldSeconds);
+
+        try
+        {
+            while (true)
+            {
+                IReadOnlyList<string> lines;
+
+                try
+                {
+                    lines = input.Next();
+                }
+                catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+                {
+                    // Input that can no longer be read has ended as surely as a connection that ended, and is this host's own
+                    // fault as likely as the other machine's going: said.
+                    await gone.BecauseAsync($"the input kept here for its run could not be read: {ex.Message.TrimEnd('.')}", say: true).ConfigureAwait(false);
+                    return;
+                }
+
+                foreach (var line in lines)
+                {
+                    if (HostAgentProtocol.TryReadControlLine(line, nonce, out var word))
+                    {
+                        if (word == HostRunControl.Stop)
+                        {
+                            await gone.BecauseAsync("it asked for this run to stop", say: true).ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (word == HostRunControl.Away)
+                        {
+                            away ??= clock.GetTimestamp();
+                            continue;
+                        }
+                    }
+                    else if (HostAgentProtocol.TryReadAnswerLine(line, nonce, out var question, out var text))
+                    {
+                        answers.Take(question, text);
+                    }
+
+                    heard = clock.GetTimestamp();
+                    away = null;
+                }
+
+                var sinceAway = away is { } awayAt ? clock.GetElapsedTime(awayAt) : (TimeSpan?)null;
+
+                if (HeldFor(clock.GetElapsedTime(heard), sinceAway, silence) >= hold)
+                {
+                    var seconds = Math.Ceiling(hold.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+                    var why = sinceAway is null && silence is { } beat
+                        ? $"it wrote nothing on the input it holds open for {Math.Ceiling(beat.TotalSeconds).ToString(CultureInfo.InvariantCulture)} s, "
+                            + $"where it writes a beat while it is there, nor came back for the run within the run's hold of {seconds} s after"
+                        : $"its connection to the run ended, and it did not come back for the run within the run's hold of {seconds} s";
+
+                    await gone.BecauseAsync(why, say: true, settling: recorder.Abandon).ConfigureAwait(false);
+                    return;
+                }
+
+                await _patience.Pause(Waits.LooksAgainEvery, served).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (KnownCauses.Stop(ex) || ex is ObjectDisposedException)
+        {
+            // The run was answered.
+        }
+        finally
+        {
+            _patience.Unwatched?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// How long the machine that asked a held run has been away from it, counted toward the run's hold: from the away a relay
+    /// wrote as its connection ended, where one was written since anything else was heard; otherwise, once the silence the
+    /// run's beat lets pass has passed with nothing heard, from the end of that silence; and nothing before.
+    /// </summary>
+    /// <param name="sinceHeard">How long ago anything but an away was last heard on the run's input.</param>
+    /// <param name="sinceAway">How long ago the first away since then was read; <see langword="null"/> where none was.</param>
+    /// <param name="silence">The silence the run's beat lets pass; <see langword="null"/> where its request writes no beat.</param>
+    internal static TimeSpan HeldFor(TimeSpan sinceHeard, TimeSpan? sinceAway, TimeSpan? silence)
+        => sinceAway is { } away ? away
+            : silence is { } beat && sinceHeard >= beat ? sinceHeard - beat
+            : TimeSpan.Zero;
 
     /// <summary>
     /// What <paramref name="serving"/> answers, where it answers before it is cancelled, or once cancelled while anything
@@ -257,8 +623,10 @@ public sealed class HostAgentService(
         }
 
         // From here the agent ends by its last resort: how the request finished is said there, once, and a run that answers
-        // after this says it to nobody.
+        // after this says it to nobody. Whether the stop was recorded is read once: the sign that cancelled the run settled
+        // before it did.
         gone.EndByLastResort();
+        var unrecorded = gone.Unrecorded;
 
         try
         {
@@ -270,16 +638,27 @@ public sealed class HostAgentService(
                     + "child left behind, or a line nobody reads"
                 : "and this agent was stopped before it had stopped";
 
-            var saying = Gone.SayingAsync(
-                error,
-                [
-                    FailureLine.For(
-                        HostAgentProtocol.CommandName,
-                        _home.Shown(
-                            $"what the request started here was cancelled{(gone.Why is { } why ? $" - {why}" : string.Empty)} - {still}: "
-                            + $"{ended}, and this process ends")),
-                    .. request.Nonce is { Length: > 0 } nonce ? [HostAgentProtocol.CompletionLine(nonce, HarnessExit.Cancelled)] : Array.Empty<string>(),
-                ]);
+            List<string> lines =
+            [
+                FailureLine.For(
+                    HostAgentProtocol.CommandName,
+                    _home.Shown(
+                        $"what the request started here was cancelled{(gone.Why is { } why ? $" - {why}" : string.Empty)} - {still}: "
+                        + $"{ended}, and this process ends")),
+            ];
+
+            // A stop whose record the run's journal could not take is no result of the run's: its failure is said in place of
+            // the completion line a later agent would read as the run's end, and the process ends as a defect.
+            if (unrecorded is not null)
+            {
+                lines.Add(_home.Shown(Gone.LineOf(unrecorded)));
+            }
+            else if (request.Nonce is { Length: > 0 } nonce)
+            {
+                lines.Add(HostAgentProtocol.CompletionLine(nonce, HarnessExit.Cancelled));
+            }
+
+            var saying = Gone.SayingAsync(error, lines);
 
             // The end stands behind the saying only where the stream can still take it, and no time of the code's own says
             // so: this agent was stopped meanwhile, so the lines are awaited - taken before this process ends, be the machine
@@ -295,9 +674,10 @@ public sealed class HostAgentService(
         finally
         {
             // Whatever the saying of it came to: a host held by a run nobody reads is what this is here to end.
-            _lastResort.End(HarnessExit.Cancelled);
+            _lastResort.End(unrecorded is null ? HarnessExit.Cancelled : HarnessExit.InternalError);
         }
 
+        unrecorded?.Throw();
         return HarnessExit.Cancelled;
     }
 
@@ -363,7 +743,7 @@ public sealed class HostAgentService(
             {
                 _holds.End();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return await RefuseAsync(error, HarnessExit.HostUnavailable, $"the hold here could not be ended: {ex.Message.TrimEnd('.')}").ConfigureAwait(false);
             }
@@ -384,12 +764,13 @@ public sealed class HostAgentService(
                 generation,
                 DateTimeOffset.UtcNow.AddSeconds(request.HoldAwakeSeconds),
                 [.. request.KeepAwake],
-                new Dictionary<string, string>(request.KeepAwakeEnvironment, StringComparer.OrdinalIgnoreCase),
+                new EnvironmentVariables(request.KeepAwakeEnvironment),
                 [.. request.KeepAwakeDirectories]));
 
-            _launcher.StartSelf([HoldAwakeService.CommandName, generation]);
+            // Nothing of the hold is read here: it runs on its own, let go of at once.
+            _launcher.StartSelf([HoldAwakeService.CommandName, generation]).Dispose();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ProgramStartException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ProgramStartException)
         {
             // Nothing holds the host: a state written for a process that never started is ended with it.
             _holds.End();
@@ -471,7 +852,7 @@ public sealed class HostAgentService(
 
         // Measured here, where the builds will write, and cheaply: the room is the filesystem's own count,
         // and what a build directory holds is what the build that last finished there recorded, never a walk.
-        var (space, unmeasured) = room.SpaceAt is { Length: > 0 } spaceAt ? DiskSpace.Measure(_fileSystem, ResolveDirectory(spaceAt)) : (null, null);
+        var space = room.SpaceAt is { Length: > 0 } spaceAt ? Carried(() => DiskSpace.Measure(_fileSystem, _places.Of(spaceAt))) : null;
 
         return new HostAgentInfo
         {
@@ -486,8 +867,10 @@ public sealed class HostAgentService(
             RaisedDirectories = [.. found.Directories.Raised],
             InDeveloperEnvironments = looked,
             Space = space,
-            SpaceUnmeasured = unmeasured,
             Builds = [.. room.Builds.Distinct(StringComparer.Ordinal).Select(BuildRoom)],
+
+            // Each held run still kept for the machine that asked it, which that machine reads its own left runs out of.
+            Held = _held is null ? [] : [.. _held.Asked()],
 
             // Read here, by the machine whose file it is, as it reads it to admit its legs: another machine's look at it
             // would be a second reading of a file only this one keeps.
@@ -525,13 +908,22 @@ public sealed class HostAgentService(
             Programs = [.. look.Programs.Select(Told)],
             Unestablished = Told(look.Unestablished),
         })],
-        Space = Told(info.Space),
-        SpaceUnmeasured = Told(info.SpaceUnmeasured),
-        Builds = [.. info.Builds.Select(build => build with { Disk = Told(build.Disk), Unmeasured = Told(build.Unmeasured) })],
+        Space = info.Space is { } space ? Told(space) : null,
+        Builds = [.. info.Builds.Select(build => build with { Room = Told(build.Room) })],
         MachineSettings = info.MachineSettings is { } settings ? settings with { Path = Told(settings.Path), Problem = Told(settings.Problem) } : null,
     };
 
     private string? Told(string? text) => text is null ? null : _home.Shown(text);
+
+    private RoomReading Told(RoomReading room) => room switch
+    {
+        RoomReading.Measured { Disk: var disk } => new RoomReading.Measured(Told(disk)!),
+        RoomReading.Unmeasured { Why: var why } => new RoomReading.Unmeasured(Told(why)!),
+        RoomReading.Untold { Place: var place } => new RoomReading.Untold(Told(place)!),
+        _ => room,
+    };
+
+    private UntoldPlace? Told(UntoldPlace? untold) => untold is null ? null : untold with { Path = _home.Shown(untold.Path), Place = _home.Shown(untold.Place) };
 
     private ProgramLocation Told(ProgramLocation program) => program with
     {
@@ -607,14 +999,41 @@ public sealed class HostAgentService(
 
     /// <summary>
     /// What the build directory <paramref name="asked"/> holds, as the build that last finished there recorded
-    /// it, and the room where it is: a record that cannot be read records nothing.
+    /// it, and the room where it is: a record that cannot be read records nothing. One reading, so a place any look of it
+    /// could not see past - whether the directory is there, what it holds, its room - is the whole answer of it
+    /// (<see cref="Carried"/>), said neither there nor to hold anything.
     /// </summary>
     private BuildDirectoryRoom BuildRoom(string asked)
     {
-        var directory = ResolveDirectory(asked);
-        var (space, unmeasured) = DiskSpace.Measure(_fileSystem, directory);
+        var directory = _places.Of(asked);
+        var (exists, recorded) = (false, default(long?));
 
-        return new BuildDirectoryRoom(asked, _fileSystem.DirectoryExists(directory), Build.BuildRecord.BytesIn(_fileSystem, directory), space, unmeasured);
+        var room = Carried(() =>
+        {
+            var measured = DiskSpace.Measure(_fileSystem, directory);
+            (exists, recorded) = (_fileSystem.IsDirectoryOrUnlooked(directory), Build.BuildRecord.BytesIn(_fileSystem, directory));
+
+            return measured;
+        });
+
+        return new BuildDirectoryRoom(asked, exists, recorded, room);
+    }
+
+    /// <summary>
+    /// What <paramref name="read"/> tells of a place here - its room, or why it could not be measured - or the place its walk
+    /// could not see past, carried in the answer for the machine that asked to raise (<see cref="UntoldPlace"/>): raised
+    /// here, it would reach that machine as no answer at all. Every look an answer about a room makes is made in it.
+    /// </summary>
+    private static RoomReading Carried(Func<RoomReading> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (UntoldPathException untold)
+        {
+            return new RoomReading.Untold(UntoldPlace.Of(untold));
+        }
     }
 
     /// <summary>Marks where this request's own output begins, on each stream that carries any of it.</summary>
@@ -640,13 +1059,27 @@ public sealed class HostAgentService(
     /// Serves a run request, then writes its completion line last. The machine that asked reads the command's
     /// exit code from that line, and a line that never arrives tells it the connection failed first.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="watched"/> begins watching the run's input once the line that marks where the request's own lines
+    /// begin is written: a held run's keeper's (<see cref="KeepAsync"/>), whose watch says why it stops the run where the
+    /// run's lines are read. It is <see langword="null"/> where the input is watched from before the request was read.
+    /// <paramref name="swept"/> sweeps the journals nothing serves any longer once that line is written, for a run not held
+    /// recorded as served (<see cref="HostHeldRuns.Serving"/>), so what the sweep says stands where the machine that asked
+    /// reads, as a relay's does; <see langword="null"/> where no such record was made. <paramref name="reported"/> is told
+    /// once the completion line is written and flushed, the run's report standing in its journal: a held run's keeper's
+    /// recorder (<see cref="HostRunRecorder.Reported"/>), so a defect it records after that leaves the report the run's result.
+    /// </remarks>
     private async Task<int> RunAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter output,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
         Gone gone,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? watched = null,
+        Func<Task>? swept = null,
+        Action? reported = null)
     {
         if (string.IsNullOrWhiteSpace(request.Nonce))
         {
@@ -661,8 +1094,14 @@ public sealed class HostAgentService(
         // host's business and not this run's output: one consumer's printed the account's home layout on
         // every session, and a relayed line published it.
         await WriteStartedAsync(output, error, request.Nonce).ConfigureAwait(false);
+        watched?.Invoke();
 
-        var exitCode = await ServeRunAsync(request, error, run, cancellationToken).ConfigureAwait(false);
+        if (swept is not null)
+        {
+            await swept().ConfigureAwait(false);
+        }
+
+        var exitCode = await ServeRunAsync(request, answers, error, run, cancellationToken).ConfigureAwait(false);
 
         // The run has answered: nothing is said or cancelled for it after this, and each sign that settled before it is
         // held with what it said. Everything the run said where the machine that asked reads - why it was stopped, if it
@@ -681,14 +1120,37 @@ public sealed class HostAgentService(
             return exitCode;
         }
 
+        // A stop whose record the run's journal could not take, or whose making met a defect, is no result of the run's: the
+        // request ends in that failure's own code - a defect's as the defect it is - the keeper's defect recorded in the
+        // stop's place (HostRunRecorder.Abandon), told with the record's failure
+        // where the machine that asked reads - a relay attached hands it on, and an agent that later
+        // finds the run gone names it - and never writes the completion line a later agent would read as the run's end. A
+        // stream that refuses the line too leaves the defect to say it, recorded where the journal can take that.
+        if (gone.UnrecordedLine is { } unrecorded)
+        {
+            try
+            {
+                await error.WriteLineAsync(_home.Shown(unrecorded)).ConfigureAwait(false);
+                await error.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // The record's failure is what ends the request, thrown below; this one only kept it from being said here.
+            }
+
+            gone.Unrecorded!.Throw();
+        }
+
         await error.WriteLineAsync(HostAgentProtocol.CompletionLine(request.Nonce, exitCode)).ConfigureAwait(false);
         await error.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        reported?.Invoke();
 
         return exitCode;
     }
 
     private async Task<int> ServeRunAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
         CancellationToken cancellationToken)
@@ -716,21 +1178,41 @@ public sealed class HostAgentService(
 
         try
         {
-            dispatch = Dispatch.Of(request);
+            dispatch = Dispatch.Of(request, answers);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return await RefuseAsync(error, ex.ExitCode, ex.Message).ConfigureAwait(false);
         }
 
-        var directory = ResolveDirectory(request.Directory);
+        var directory = _places.Of(request.Directory);
+        bool there;
+        Exception? unlooked;
 
-        if (!_fileSystem.DirectoryExists(directory))
+        try
         {
-            return await RefuseAsync(
-                error,
-                HarnessExit.HostUnavailable,
-                $"this host has no copy of the repository at '{directory}'").ConfigureAwait(false);
+            there = _fileSystem.IsDirectory(directory, out unlooked);
+        }
+        catch (UntoldPathException untold)
+        {
+            // A copy whose place a link here leads past one this host may not look in is refused as every such place is, and
+            // answered: raised, it would end the request with no line saying how it finished, read as a host that fell silent.
+            var meaning = KnownCauses.Meaning(untold);
+
+            return await RefuseAsync(error, meaning.ExitCode, meaning.Message).ConfigureAwait(false);
+        }
+
+        if (!there)
+        {
+            return !LookedFiles.MayBeThere(unlooked)
+                ? await RefuseAsync(
+                    error,
+                    HarnessExit.HostUnavailable,
+                    $"this host has no copy of the repository at '{directory}'").ConfigureAwait(false)
+                : await RefuseAsync(
+                    error,
+                    KnownCauses.UnplacedCode(unlooked),
+                    $"this host's copy of the repository at '{directory}' could not be looked at: {unlooked.Message.TrimEnd('.')}").ConfigureAwait(false);
         }
 
         try
@@ -749,40 +1231,27 @@ public sealed class HostAgentService(
             await using var awake = _keepAwake.Hold(
                 HostAgentProtocol.CommandName,
                 request.Arguments[0].Text,
-                new LocalHostConfig { KeepAwake = [.. request.KeepAwake], Env = new(request.KeepAwakeEnvironment, StringComparer.OrdinalIgnoreCase) },
+                new LocalHostConfig { KeepAwake = [.. request.KeepAwake], Env = new(request.KeepAwakeEnvironment) },
                 [.. request.KeepAwakeDirectories],
                 cancellationToken);
 
             return await run(directory, [.. request.Arguments.Select(argument => argument.Text)], dispatch, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A command reports its own failures as exit codes, so what escapes here is entering the copy: a
             // directory this user may not enter exists all the same.
             return await RefuseAsync(
                 error,
                 HarnessExit.HostUnavailable,
-                $"this host's copy of the repository at '{directory}' could not be entered: {ex.Message}").ConfigureAwait(false);
+                $"this host's copy of the repository at '{directory}' could not be entered: {ex.Message.TrimEnd().TrimEnd('.')}").ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // What the request itself asked for could not be done - a keepAwake command naming a placeholder
             // this build cannot fill, above all. Said as the refusal it is, under this host's name.
             return await RefuseAsync(error, ex.ExitCode, ex.Message).ConfigureAwait(false);
         }
-    }
-
-    /// <summary>Expands a leading <c>~</c> to this user's home directory, the way host configuration writes a path.</summary>
-    private string ResolveDirectory(string directory)
-    {
-        if (directory == "~")
-        {
-            return _platform.HomeDirectory;
-        }
-
-        return Platform.PlatformPaths.IsHomeRelative(directory)
-            ? Path.GetFullPath(Path.Combine(_platform.HomeDirectory, directory[2..]))
-            : directory;
     }
 
     /// <summary>Reads the protocol a request speaks, and nothing else of it. A request that names none speaks this build's.</summary>
@@ -793,7 +1262,7 @@ public sealed class HostAgentService(
 
         try
         {
-            using var document = JsonDocument.Parse(line, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(line);
             var root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object)
@@ -820,10 +1289,10 @@ public sealed class HostAgentService(
 
     /// <summary>
     /// Reads <paramref name="input"/> to its end, noting in <paramref name="heard"/> when anything was last read on it -
-    /// whatever follows the request is a beat, read as nothing else - and says the machine that asked has gone once the
-    /// input ends, or cannot be read.
+    /// whatever follows the request is a beat, and each of its <paramref name="lines"/> may be an answer too - and says the
+    /// machine that asked has gone once the input ends, or cannot be read.
     /// </summary>
-    private static async Task WatchInputAsync(TextReader input, StrongBox<long> heard, Gone gone, TimeProvider clock)
+    private static async Task WatchInputAsync(TextReader input, AnswerLines lines, StrongBox<long> heard, Gone gone, TimeProvider clock)
     {
         var buffer = new char[256];
         var failed = false;
@@ -831,9 +1300,10 @@ public sealed class HostAgentService(
 
         try
         {
-            while (await input.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false) > 0)
+            while (await input.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false) is > 0 and var read)
             {
                 Volatile.Write(ref heard.Value, clock.GetTimestamp());
+                lines.Read(buffer.AsSpan(0, read));
             }
 
             why = "the input it holds open here ended";
@@ -854,23 +1324,12 @@ public sealed class HostAgentService(
     }
 
     /// <summary>
-    /// Says the machine that asked has gone once nothing has been read on its input for <paramref name="silence"/>:
-    /// looked at <see cref="HostAgentProtocol.SilenceLooks"/> times in that long, by <paramref name="patience"/>'s clock,
-    /// until <paramref name="served"/> - and at least every <see cref="Waits.SaidEvery"/>, so the silence of a beat of any
-    /// length is waited in looks that each fit a timer.
+    /// Says the machine that asked has gone once nothing has been read on its input for <paramref name="silence"/>
+    /// (<see cref="HostAgentPatience.SilentAsync"/>), until <paramref name="served"/>.
     /// </summary>
     private static async Task WatchBeatAsync(TimeSpan silence, StrongBox<long> heard, Gone gone, HostAgentPatience patience, CancellationToken served)
     {
-        var look = Waits.Shorter(silence / HostAgentProtocol.SilenceLooks, Waits.SaidEvery);
-
-        try
-        {
-            while (patience.Clock.GetElapsedTime(Volatile.Read(ref heard.Value)) < silence)
-            {
-                await patience.Pause(look, served).ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        if (!await patience.SilentAsync(silence, () => Volatile.Read(ref heard.Value), served).ConfigureAwait(false))
         {
             return;
         }
@@ -881,6 +1340,36 @@ public sealed class HostAgentService(
             $"it wrote nothing on the input it holds open here for {Math.Ceiling(silence.TotalSeconds).ToString(CultureInfo.InvariantCulture)} s, where it "
             + "writes a beat while it is there",
             say: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Gathers what follows a request on its input into lines, however they are cut as they are read, and gives
+    /// <paramref name="answers"/> each whole one that answers a question of the request's command.
+    /// </summary>
+    /// <param name="nonce">The request's nonce; a request with none runs no command, and nothing answers it.</param>
+    /// <param name="answers">What waits for the answers.</param>
+    private sealed class AnswerLines(string? nonce, HostAnswers answers)
+    {
+        private readonly StringBuilder _line = new();
+
+        /// <summary>Takes the next characters read.</summary>
+        public void Read(ReadOnlySpan<char> read)
+        {
+            for (var end = read.IndexOf('\n'); end >= 0; end = read.IndexOf('\n'))
+            {
+                _line.Append(read[..end]);
+
+                if (!string.IsNullOrWhiteSpace(nonce) && HostAgentProtocol.TryReadAnswerLine(_line.ToString(), nonce, out var question, out var text))
+                {
+                    answers.Take(question, text);
+                }
+
+                _line.Clear();
+                read = read[(end + 1)..];
+            }
+
+            _line.Append(read);
+        }
     }
 
     /// <summary>
@@ -917,6 +1406,47 @@ public sealed class HostAgentService(
         private readonly object _said = new();
 
         private readonly List<Task> _saidWrites = [];
+
+        /// <summary>Under <see cref="_said"/>: what recording the sign that settled raised, where it raised anything.</summary>
+        private ExceptionDispatchInfo? _unrecorded;
+
+        /// <summary>
+        /// What recording the sign that settled raised (<see cref="BecauseAsync"/>'s settling) - a held run's abandonment its
+        /// journal could not take, a place its path cannot be told past (<see cref="UntoldPathException"/>), that failure
+        /// with a place the defect recorded in its place met beside it, or a defect met making the record
+        /// (<see cref="HostRunRecorder.Abandon"/>) - where it raised anything: the stop is then no result of the run's, and the
+        /// request ends in what was raised, told with it - a defect as the defect it is, any other as a defect (70) only by
+        /// the agent's last resort - never with the completion line a later agent would read as the run's end.
+        /// </summary>
+        public ExceptionDispatchInfo? Unrecorded
+        {
+            get
+            {
+                lock (_said)
+                {
+                    return _unrecorded;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The line the request ends with where <see cref="Unrecorded"/> is set, said by each path it ends by - the run's own
+        /// answer and the last resort alike (<see cref="HostAgentProtocol.UnrecordedStopLine"/>), each writing it with the host's
+        /// home as <c>~</c> (<see cref="HomeShorthand"/>), as every line the agent tells another machine is; <see langword="null"/>
+        /// where it is not.
+        /// </summary>
+        public string? UnrecordedLine => Unrecorded is { } unrecorded ? LineOf(unrecorded) : null;
+
+        /// <summary>
+        /// The line a request ends with where recording its stop raised <paramref name="unrecorded"/> (<see cref="UnrecordedLine"/>):
+        /// what was raised in the words the one reader of an end gives it (<see cref="KnownCauses.Words"/>) - a file failure in
+        /// its own, a place in its refusal's, a defect as the session says one, and several raised together each in its own,
+        /// the first first - never the words of the type they were raised together as, so the line says what the request's
+        /// end says.
+        /// </summary>
+        /// <param name="unrecorded">What recording the stop raised.</param>
+        public static string LineOf(ExceptionDispatchInfo unrecorded)
+            => HostAgentProtocol.UnrecordedStopLine(KnownCauses.Words(unrecorded.SourceException).TrimEnd('.'));
 
         /// <summary>
         /// The request was answered - its run about to say how it finished, or its serving left: no sign that comes
@@ -991,7 +1521,14 @@ public sealed class HostAgentService(
         /// Whether the machine that asked has gone, <paramref name="why"/> saying how that was told, and <paramref name="say"/>
         /// whether it is written where that machine would read it.
         /// </summary>
-        public async Task BecauseAsync(string why, bool say)        {
+        /// <param name="why">How it was told.</param>
+        /// <param name="say">Whether it is written where that machine would read it.</param>
+        /// <param name="settling">
+        /// What is recorded with the settling, inside it: done only where this sign is the one that settles, so nothing it
+        /// records stands beside a run that answered first.
+        /// </param>
+        public async Task BecauseAsync(string why, bool say, Action? settling = null)
+        {
             Task? begun = null;
 
             // Settling and the say it makes are one: a run that answers as this is told either holds this say's writing
@@ -1005,6 +1542,20 @@ public sealed class HostAgentService(
 
                 _settled = true;
                 Why = why;
+
+                try
+                {
+                    settling?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    // The sign still stops the run; its record's failure ends the request in place of the run's result - a
+                    // place the journal's path cannot be told past as well, the record's failure with a place its defect's
+                    // record met beside it, and a defect met making the record (HostRunRecorder.Abandon), each read by the
+                    // one reader of an end, kept and raised as it came, never lost with a watch nobody awaits while the run
+                    // goes on.
+                    _unrecorded = ExceptionDispatchInfo.Capture(ex);
+                }
 
                 // Said before anything is cancelled, so that it stands before whatever the command says as it stops,
                 // and its completion line.
@@ -1051,7 +1602,7 @@ public sealed class HostAgentService(
                     await error.WriteAsync(said).ConfigureAwait(false);
                     await error.FlushAsync(CancellationToken.None).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ObjectDisposedException)
                 {
                     // Nobody is reading.
                 }

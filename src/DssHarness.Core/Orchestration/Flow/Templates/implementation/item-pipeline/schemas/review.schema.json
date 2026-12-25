@@ -2,18 +2,13 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "applies",
     "findings",
     "preExisting"
   ],
   "properties": {
-    "applies": {
-      "type": "boolean",
-      "description": "False where the change has nothing of your aspect; the list of findings is then empty."
-    },
     "findings": {
       "type": "array",
-      "description": "What you confirmed in the code. Empty where you found nothing.",
+      "description": "What you confirmed in the code. Empty where the change has nothing of your aspect, or nothing wrong in it.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -23,7 +18,7 @@
           "text",
           "severity",
           "production",
-          "class"
+          "tests"
         ],
         "properties": {
           "aspect": {
@@ -62,17 +57,16 @@
             "type": "boolean",
             "description": "True where the finding is in code the product ships or runs; false in a test, a fixture, an example, documentation or a build script."
           },
-          "class": {
-            "type": "string",
-            "description": "introduced: a defect this change made. reopened: another instance of a class the item's record claims to close - the record below names the class.",
-            "enum": [
-              "introduced",
-              "reopened"
-            ]
-          },
           "reopens": {
             "type": "string",
-            "description": "For reopened, the class id, exactly as the item's classes or its record name it; empty otherwise."
+            "description": "Where the finding is another instance of a class the item's record claims to close, that class's id, exactly as the item's classes or its record name it; left out for a defect this change made."
+          },
+          "tests": {
+            "type": "array",
+            "description": "The tests the item should run that this finding is about - a test that reaches the change and was not chosen, or one a change should have - each a unit's or a test's name exactly as a leg's runner lists it - never a pattern. The engine finds each in each leg's listing and runs it for the item and at the gate; one no listing holds runs nowhere. Empty for a finding that names none.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
@@ -107,8 +101,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

@@ -16,7 +16,7 @@ public sealed class EventHarnessOutputTests
     private static readonly DateTimeOffset Start = new(2026, 10, 17, 9, 0, 0, TimeSpan.Zero);
 
     /// <summary>How long a test waits for the sink at most: never reached by an output that works, only by one that hangs.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestBound.Hang;
 
     /// <summary>
     /// Parallel publishes reach a queued sink once each, in sequence order, stamped with the operation they belong to

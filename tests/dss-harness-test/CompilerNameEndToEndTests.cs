@@ -63,8 +63,8 @@ public sealed class CompilerNameEndToEndTests
         Directory.CreateDirectory(Path.GetDirectoryName(action)!);
         File.WriteAllText(
             action,
-            "name: census\nsteps:\n  - name: version\n    run: '{compiler_CXX} --version'\n"
-            + "  - name: told\n    run: cmake -E echo cc={compiler_C} cxx={compiler_CXX}\n");
+            "name: census\nsteps:\n  - name: version\n    run: [['{compiler_CXX}', --version]]\n"
+            + "  - name: told\n    run: [[cmake, -E, echo, 'cc={compiler_C}', 'cxx={compiler_CXX}']]\n");
 
         // Ignored, as a repository ignores its builds: committed, a build's own files would be inputs it changes.
         File.AppendAllText(Path.Combine(repository, ".gitignore"), "build/\n");
@@ -82,7 +82,7 @@ public sealed class CompilerNameEndToEndTests
             Assert.True(ran.ExitCode == HarnessExit.Success, said);
 
             // What CMake recorded of the build this run made, which is what the names are filled in with.
-            var named = new CMakeToolchainReader(harness.FileSystem).Named(build);
+            var named = new CMakeToolchainReader(harness.FileSystem, harness.Platform).Named(build);
             var c = named["C"].Program;
             var cxx = named["CXX"].Program;
 

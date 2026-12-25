@@ -47,12 +47,12 @@ public sealed class FlowOthersTests
         var runner = new Runner().On("refresh", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(Others, runner, new Facts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(FlowInstanceState.Done, refresh.State);
-        Assert.Equal([("a2", null), ("a3", null)], runner.Runs.Where(run => run.Instance == "refresh").Select(run => (run.Target, run.WorksIn)));
+        Assert.Equal([("a2", null), ("a3", null)], runner.Runs.Where(run => run.Spelling == "refresh").Select(run => (run.Target, run.WorksIn)));
         Assert.Equal(
             [new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)],
             refresh.Targets);
@@ -70,7 +70,7 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(Others, runner, new Facts(), new JumpingClock());
 
-        _ = await coordinator.RunAsync(Token);
+        _ = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
         Assert.Equal(FlowInstanceState.Failed, refresh.State);
@@ -95,7 +95,7 @@ public sealed class FlowOthersTests
         var clock = new JumpingClock();
         var coordinator = TestAdvice.Coordinator(Others, runner, new Facts(), clock);
 
-        _ = await coordinator.RunAsync(Token);
+        _ = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
         Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 3, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Failed, 3, HarnessExit.Refused, "refused for itself")], refresh.Targets);
@@ -138,7 +138,7 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
-        _ = await coordinator.RunAsync(Token);
+        _ = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
         var asked = Assert.Single(coordinator.Questions);
 
@@ -179,11 +179,11 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["refresh"].Targets);
-        Assert.Equal(2, runner.Runs.Count(run => run.Instance == "refresh"));
+        Assert.Equal(2, runner.Runs.Count(run => run.Spelling == "refresh"));
     }
 
     /// <summary>
@@ -221,7 +221,7 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
-        var paused = await coordinator.RunAsync(Token);
+        var paused = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
@@ -230,13 +230,13 @@ public sealed class FlowOthersTests
 
         held = false;
         Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out var problem), problem);
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(
             [new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)],
             coordinator.Instances["refresh"].Targets);
-        Assert.Equal(1, runner.Runs.Count(run => run.Instance == "refresh" && run.Target == "a3"));
+        Assert.Equal(1, runner.Runs.Count(run => run.Spelling == "refresh" && run.Target == "a3"));
     }
 
     /// <summary>
@@ -275,7 +275,7 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
-        var paused = await coordinator.RunAsync(Token);
+        var paused = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
@@ -283,14 +283,14 @@ public sealed class FlowOthersTests
 
         conflicted = false;
         Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out var problem), problem);
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(
             [new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)],
             coordinator.Instances["refresh"].Targets);
-        Assert.Equal(2, runner.Runs.Count(run => run.Instance == "refresh" && run.Target == "a2"));
-        Assert.Equal(1, runner.Runs.Count(run => run.Instance == "refresh" && run.Target == "a3"));
+        Assert.Equal(2, runner.Runs.Count(run => run.Spelling == "refresh" && run.Target == "a2"));
+        Assert.Equal(1, runner.Runs.Count(run => run.Spelling == "refresh" && run.Target == "a3"));
     }
 
     /// <summary>
@@ -301,25 +301,24 @@ public sealed class FlowOthersTests
     [Fact]
     public async Task APauseMidTurn_LetsTheTurnEnd_AndTheNextTargetWaitsForTheResume()
     {
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var a2 = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new Runner().Async("refresh", run =>
+        var runner = new Runner();
+        var a2 = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner.Async("refresh", (run, stopped) =>
         {
             if (run.Target != "a2")
             {
                 return null;
             }
 
-            started.TrySetResult();
-            return a2.Task;
+            return a2.Hand(stopped);
         });
         var coordinator = TestAdvice.Coordinator(Others, runner, new Facts(), new JumpingClock());
 
         var session = coordinator.RunAsync(Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await runner.Starts.WaitAsync("refresh");
         coordinator.RequestPause("command");
         a2.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var paused = await session;
+        var paused = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
         Assert.Equal(
@@ -327,7 +326,7 @@ public sealed class FlowOthersTests
             coordinator.Instances["refresh"].Targets);
         Assert.DoesNotContain(runner.Runs, run => run.Target == "a3");
 
-        var end = await coordinator.RunAsync(Token);
+        var end = await coordinator.EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(
@@ -348,7 +347,7 @@ public sealed class FlowOthersTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(Others, runner, new Facts(), new JumpingClock());
 
-        _ = await coordinator.RunAsync(Token);
+        _ = await coordinator.EndsAsync(Token);
         var refresh = coordinator.Instances["refresh"];
         var failed = refresh.Targets![0];
 
@@ -390,27 +389,28 @@ public sealed class FlowOthersTests
                 of: two
                 dependsOn: [three]
             """);
-        var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var failed = 0;
-        var runner = new Runner()
+        var runner = new Runner();
+        var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
             .On("rebase", run => run.Target == "a2" && Interlocked.Increment(ref failed) == 1
                 ? FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, "a key was filled wrong")
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .Async("hold", _ => gate.Task);
-        var records = new Watched();
+            .Async("hold", (_, stopped) => gate.Hand(stopped));
+        var records = new Watched(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock(), records: records);
 
         // The failure is answered once it is recommended - the test's advisor obtaining nothing - so the answer ends no
         // advice under way, and what the retry waits on is the tree's claim alone.
         var session = coordinator.RunAsync(Token);
-        var asked = await records.Recommended.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var asked = await records.Recommended;
         var retried = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "rebase" && step.Attempt == 3
-            && (step.State == FlowInstanceState.Running || step.WaitsOn.Count > 0)));
+            && (step.State == FlowInstanceState.Running || step.WaitsOn.Any(word => word != FlowWaits.NotWeighed))));
         _ = coordinator.OfferAnswerAsync(asked, "retry");
-        var first = await retried.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var first = await retried;
 
         gate.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowInstanceState.NotStarted, first.State);
         Assert.Equal([FlowWaits.Claim], first.WaitsOn);
@@ -459,28 +459,24 @@ public sealed class FlowOthersTests
                 of: four
                 dependsOn: [gone]
             """);
-        var first = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var held = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new Runner()
-            .Async("rebase", run => run.Target == "a2" ? first.Task : null)
-            .Async("hold", _ =>
-            {
-                holding.TrySetResult();
-                return held.Task;
-            });
-        var records = new Watched();
+        var runner = new Runner();
+        var first = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        var held = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
+            .Async("rebase", (run, stopped) => run.Target == "a2" ? first.Hand(stopped) : null)
+            .Async("hold", (_, stopped) => held.Hand(stopped));
+        var records = new Watched(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock(), records: records);
 
         var session = coordinator.RunAsync(Token);
-        await holding.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await runner.Starts.WaitAsync("hold");
         var next = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "rebase" && step.Attempt == 2
-            && (step.State == FlowInstanceState.Running || step.WaitsOn.Count > 0)));
+            && (step.State == FlowInstanceState.Running || step.WaitsOn is [var word] && word != FlowWaits.NotWeighed)));
         first.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var waiting = await next.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var waiting = await next;
 
         held.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowInstanceState.NotStarted, waiting.State);
         Assert.Equal([FlowWaits.Claim], waiting.WaitsOn);
@@ -525,20 +521,291 @@ public sealed class FlowOthersTests
                 of: three
                 dependsOn: [three]
             """);
-        var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new Runner().Async("hold", _ => gate.Task);
+        var runner = new Runner();
+        var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner.Async("hold", (_, stopped) => gate.Hand(stopped));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
         var session = coordinator.RunAsync(Token);
 
-        await runner.Ended("other").WaitAsync(TimeSpan.FromSeconds(30), Token);
-        Assert.DoesNotContain(runner.Runs.ToArray(), run => run.Instance == "rebase");
+        await runner.Ended("other");
+        Assert.DoesNotContain(runner.Runs.ToArray(), run => run.Spelling == "rebase");
 
         gate.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Equal(["a2", "a3"], runner.Runs.Where(run => run.Instance == "rebase").Select(run => run.Target));
+        Assert.Equal(["a2", "a3"], runner.Runs.Where(run => run.Spelling == "rebase").Select(run => run.Target));
+    }
+
+    /// <summary>
+    /// A step of others that waits in its queue on its first target's tree claims the next target's once the first is
+    /// closed while it waits: it waits on that tree while another step holds it, never starting beside that step on a
+    /// claim of the closed agent's tree - for a step of targets is asked again as an agent its target is read of closes.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfOthersWhoseTargetClosesWhileItWaits_ClaimsTheNextTargetsTree()
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            maxOpenAgents: 4
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: three
+                type: create-agent
+                agent: worker.md
+                dependsOn: [two]
+              - name: hold
+                type: rebase
+                of: two
+                dependsOn: [three]
+              - name: keep
+                type: rebase
+                of: three
+                dependsOn: [three]
+              - name: gone
+                type: delete-agent
+                of: two
+                dependsOn: [three]
+              - name: rebase
+                type: rebase
+                others: one
+                dependsOn: [three]
+            """);
+        var runner = new Runner();
+        var held = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        var kept = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
+            .Async("hold", (_, stopped) => held.Hand(stopped))
+            .Async("keep", (_, stopped) => kept.Hand(stopped));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
+
+        var session = coordinator.RunAsync(Token);
+        await runner.Starts.WaitAsync("keep");
+        held.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        await runner.Ended("gone");
+        await coordinator.SettledAsync(Token);
+
+        // a2 was deleted while the step waited on its tree: its target is a3 now, whose tree keep holds.
+        Assert.Equal(FlowInstanceState.NotStarted, coordinator.Instances["rebase"].State);
+        Assert.DoesNotContain(runner.Runs.ToArray(), run => run.Spelling == "rebase");
+
+        kept.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal([new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["rebase"].Targets);
+    }
+
+    /// <summary>
+    /// Steps of others that wait on their first target's tree are asked again as an agent opens that comes before that target,
+    /// and as none that opens after it does: as many such steps wait as agents open after their target, and the steps asked of
+    /// what holds them, over the whole run, are as many more as the two grow by. Counted, at three sizes, never by a clock. Red
+    /// where every agent that opens has each step of others that waits asked again.
+    /// </summary>
+    [Fact]
+    public async Task StepsOfOthersThatWait_AreNotAskedAgain_AsAgentsOpenAfterTheirTarget()
+    {
+        var asked = new Dictionary<int, long>();
+
+        foreach (var size in new[] { 10, 20, 30 })
+        {
+            asked[size] = await Asked(size);
+        }
+
+        _ = LinearWork.Grows(size => asked[size], 10, "the steps asked of what holds them, as many steps of others waiting as agents open after their target");
+
+        // How many steps were asked of what holds them until as many agents as steps of others opened, one after another, after
+        // the target those steps wait on.
+        static async Task<long> Asked(int size)
+        {
+            var flow = new System.Text.StringBuilder($"name: flow\nmaxOpenAgents: {size + 2}\nsteps:\n  - name: zero\n    type: create-agent\n    agent: worker.md\n  - name: one\n    type: create-agent\n    agent: worker.md\n    dependsOn: [zero]\n  - name: hold\n    type: rebase\n    of: one\n    dependsOn: [one]\n");
+
+            for (var at = 0; at < size; at++)
+            {
+                _ = flow.Append($"  - name: rebase-{at}\n    type: rebase\n    others: zero\n    dependsOn: [one]\n");
+            }
+
+            _ = flow.Append("  - name: gate\n    type: orient\n    dependsOn: [one]\n");
+
+            for (var at = 0; at < size; at++)
+            {
+                _ = flow.Append($"  - name: more-{at}\n    type: create-agent\n    agent: worker.md\n    dependsOn: [{(at == 0 ? "gate" : $"more-{at - 1}")}]\n");
+            }
+
+            _ = flow.Append($"  - name: last\n    type: orient\n    dependsOn: [more-{size - 1}]\n");
+
+            var runner = new Runner();
+            var held = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+            var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+            var ended = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+            _ = runner
+                .Async("hold", (_, stopped) => held.Hand(stopped))
+                .Async("gate", (_, stopped) => gate.Hand(stopped))
+                .Async("last", (_, stopped) => ended.Hand(stopped));
+            var sum = 0L;
+            var coordinator = TestAdvice.Coordinator(WorkflowFileParser.Parse("workflows/flow/flow.yml", flow.ToString()), runner, new Facts(), new JumpingClock(), heldAsked: count => sum += count);
+
+            var session = coordinator.RunAsync(Token);
+            await runner.Starts.WaitAsync("gate");
+            await coordinator.SettledAsync(Token);
+            Assert.Equal(size, coordinator.Instances.Values.Count(step => step is { Step.Type: "rebase", State: FlowInstanceState.NotStarted }));
+            var before = sum;
+
+            gate.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            await runner.Starts.WaitAsync("last");
+            await coordinator.SettledAsync(Token);
+            var over = sum - before;
+
+            // Every agent is open, and the steps of others wait still on the first target's tree.
+            Assert.Equal(size + 2, coordinator.Instances.Values.Count(step => step is { Step.Type: "create-agent", State: FlowInstanceState.Done }));
+            Assert.Equal(size, coordinator.Instances.Values.Count(step => step is { Step.Type: "rebase", State: FlowInstanceState.NotStarted }));
+
+            coordinator.RequestStop();
+            held.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            ended.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            _ = await coordinator.Ends(session);
+            return over;
+        }
+    }
+
+    /// <summary>
+    /// A step of others that waits in its queue on its first target's tree claims an earlier-named agent's once that one
+    /// opens while it waits - its create-agent step failed, and was run again after a later-named agent opened: it starts on
+    /// that agent holding its tree, so a step that writes the same tree waits for it and never works beside it. Red where
+    /// an agent that opens is taken to order after every one open.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfOthersThatWaits_ClaimsTheTreeOfAnEarlierNamedAgentThatOpensLater()
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            maxOpenAgents: 4
+            steps:
+              - name: zero
+                type: create-agent
+                agent: worker.md
+              - name: one
+                type: create-agent
+                agent: worker.md
+                dependsOn: [zero]
+                onFailure: pause
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [zero]
+              - name: hold
+                type: rebase
+                of: two
+                dependsOn: [two]
+              - name: rebase
+                type: rebase
+                others: zero
+                dependsOn: [two]
+              - name: touch
+                type: rebase
+                of: one
+                dependsOn: [one]
+            """);
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new Runner();
+        var held = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        var rebasing = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
+            .On("one", run => run.Attempt == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it could not be made") : null)
+            .Async("hold", (_, stopped) => held.Hand(stopped))
+            .Async("rebase", (run, stopped) =>
+            {
+                writing.TrySetResult();
+                return run.Target == "a2" ? rebasing.Hand(stopped) : null;
+            })
+            .On("touch", _ =>
+            {
+                writing.TrySetResult();
+                return null;
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
+
+        // one took the name a2 and failed, and two made a3, whose tree hold writes: the step of others waits on that tree.
+        var session = coordinator.RunAsync(Token);
+        await runner.Starts.WaitAsync("hold");
+        await coordinator.SettledAsync(Token);
+        Assert.Equal(["a1", "a2", "a3"], new[] { "zero", "one", "two" }.Select(name => coordinator.Instances[name].Made));
+        Assert.Equal(FlowInstanceState.NotStarted, coordinator.Instances["rebase"].State);
+
+        // Run again, one opens a2, which comes before a3: the step of others takes it as its first target and holds its tree,
+        // and touch, drawn after it, waits on that tree.
+        _ = coordinator.OfferAnswerAsync(Assert.Single(coordinator.OpenQuestions).Id, "retry");
+        await runner.Starts.Until(writing.Task, "neither 'rebase' nor 'touch' was started");
+        await coordinator.SettledAsync(Token);
+
+        Assert.Equal([("hold", (string?)null), ("rebase", "a2")], runner.Runs.Where(run => run.Step.Type == "rebase").Select(run => (run.Spelling, run.Target)));
+        Assert.Equal(FlowInstanceState.NotStarted, coordinator.Instances["touch"].State);
+
+        rebasing.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        held.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(
+            [new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)],
+            coordinator.Instances["rebase"].Targets);
+    }
+
+    /// <summary>
+    /// A step of others that waits in its queue with no target open claims the tree of the agent that opens while it
+    /// waits: it starts on that agent holding its tree, so a step that writes the same tree waits for it - for a step of
+    /// others with no target is asked again as any agent opens.
+    /// </summary>
+    [Fact]
+    public async Task AStepOfOthersThatWaitsWithNoTarget_ClaimsTheTreeOfTheAgentThatOpens()
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            maxOpenAgents: 4
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: refresh
+                type: refresh
+                others: one
+                dependsOn: [one]
+              - name: touch
+                type: rebase
+                of: two
+                dependsOn: [two]
+            """);
+        var runner = new Runner();
+        var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner.Async("refresh", (_, stopped) => gate.Hand(stopped));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
+
+        var session = coordinator.RunAsync(Token);
+        await runner.Starts.WaitAsync("refresh");
+        await coordinator.SettledAsync(Token);
+
+        // The refresh waited on the main tree two wrote as it made a2, with no target open then: it took a2 as its target
+        // and holds its tree, so touch waits on it.
+        Assert.Equal(FlowInstanceState.NotStarted, coordinator.Instances["touch"].State);
+        Assert.Equal(["refresh"], runner.Runs.Where(run => run.Spelling is "refresh" or "touch").Select(run => run.Spelling));
+
+        gate.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["refresh"].Targets);
+        Assert.Equal(["refresh", "touch"], runner.Runs.Where(run => run.Spelling is "refresh" or "touch").Select(run => run.Spelling));
     }
 
     /// <summary>
@@ -554,6 +821,24 @@ public sealed class FlowOthersTests
         Assert.Equal([new FlowClaim("a2", FlowClaimKind.Write)], FlowClaims.Of(rebase, new Facts(), "a2"));
         Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
         Assert.Empty(FlowClaims.Of(rebase, new Facts(), agent: null));
+    }
+
+    /// <summary>
+    /// A refresh or a rebase of the recovery's source is a step of targets as one of others is: it claims the tree of the
+    /// target whose turn it is, and with none named nothing of any agent's - never a tree named after the word it says.
+    /// </summary>
+    [Fact]
+    public void AStepOfTheRecoverysSource_ClaimsItsTargetsTree_AndNoTreeNamedSource()
+    {
+        var rebase = new WorkflowStep { Name = "take-in", Type = "rebase", Of = WorkflowStep.OfSource };
+        var refresh = new WorkflowStep { Name = "take-in", Type = "refresh", Of = WorkflowStep.OfSource };
+
+        Assert.True(rebase.WorksOnTargets);
+        Assert.Null(rebase.AgentStep);
+        Assert.Equal([new FlowClaim("a2", FlowClaimKind.Write)], FlowClaims.Of(rebase, new Facts(), "a2"));
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
+        Assert.Empty(FlowClaims.Of(rebase, new Facts(), agent: null));
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), agent: null));
     }
 
     /// <summary>A run takes its agents in turn by the number each name carries - a2 before a10 - and every other name after them.</summary>
@@ -592,10 +877,11 @@ public sealed class FlowOthersTests
                 of: three
                 dependsOn: [three]
             """);
-        var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new Runner()
+        var runner = new Runner();
+        var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
             .On("rebase", run => run.Target == "a2" ? null : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .Async("rebase", run => run.Target == "a2" ? gate.Task : null)
+            .Async("rebase", (run, stopped) => run.Target == "a2" ? gate.Hand(stopped) : null)
             .On("gone", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
 
@@ -603,9 +889,9 @@ public sealed class FlowOthersTests
 
         // The deletion of a3 ends while a2 has its turn - a rebase holds its target alone, and the deletion a3 and the main
         // tree - so a3 is closed before its own.
-        await runner.Ended("gone").WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await runner.Ended("gone");
         gate.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await coordinator.Ends(session);
         var rebase = coordinator.Instances["rebase"];
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
@@ -645,15 +931,19 @@ public sealed class FlowOthersTests
             FlowQuestions.FoldProblemOf("fold", conflicts, FlowQuestions.FoldQuestionOf(conflicts)!));
     }
 
-    /// <summary>A runner that answers each step as its test scripted it, recording every run it was asked.</summary>
-    private sealed class Runner : IFlowStepRunner
+    /// <summary>A runner that answers each step as its test scripted it, recording every run it was asked and saying each start to its starts (<see cref="StepStarts"/>).</summary>
+    private sealed class Runner : IFlowStepRunner, IHoldsStepStarts
     {
+        private readonly StepStarts _starts = new();
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult?>> _scripts = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>?>> _held = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Func<FlowStepRun, CancellationToken, Task<FlowStepResult>?>> _held = new(StringComparer.Ordinal);
         private readonly Dictionary<string, TaskCompletionSource> _ended = new(StringComparer.Ordinal);
 
         /// <summary>Every run asked, whole, in order.</summary>
         public List<FlowStepRun> Runs { get; } = [];
+
+        /// <inheritdoc/>
+        public StepStarts Starts => _starts;
 
         public Runner On(string step, Func<FlowStepRun, FlowStepResult?> script)
         {
@@ -661,15 +951,15 @@ public sealed class FlowOthersTests
             return this;
         }
 
-        /// <summary>Holds a run of <paramref name="step"/> on the task its script gives, where it gives one.</summary>
-        public Runner Async(string step, Func<FlowStepRun, Task<FlowStepResult>?> script)
+        /// <summary>Holds a run of <paramref name="step"/> on the task its script gives, where it gives one: handed what ends the run besides, so a hand it is held on lets it go then.</summary>
+        public Runner Async(string step, Func<FlowStepRun, CancellationToken, Task<FlowStepResult>?> script)
         {
             _held[step] = script;
             return this;
         }
 
-        /// <summary>Completes once a run of <paramref name="step"/> has answered.</summary>
-        public Task Ended(string step) => EndOf(step).Task;
+        /// <summary>Waits until a run of <paramref name="step"/> has answered, failing once the run goes quiet or its session ends without it (<see cref="StepStarts"/>).</summary>
+        public RunWait<bool> Ended(string step) => _starts.Until(EndOf(step).Task, $"no run of '{step}' answered");
 
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
@@ -678,8 +968,11 @@ public sealed class FlowOthersTests
                 Runs.Add(run);
             }
 
-            var result = _held.TryGetValue(run.Step.Name, out var held) && held(run) is { } waiting
-                ? await waiting.WaitAsync(cancellationToken).ConfigureAwait(false)
+            // What the runner keeps for its test, spelt as no step of what a row counts: the engine's own work is.
+            _starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            var result = _held.TryGetValue(run.Step.Name, out var held) && held(run, cancellationToken) is { } waiting
+                ? await waiting.ConfigureAwait(false)
                 : _scripts.TryGetValue(run.Step.Name, out var script) && script(run) is { } scripted ? scripted : FlowStepResult.Ended(passed: true, HarnessExit.Success);
 
             EndOf(run.Step.Name).TrySetResult();
@@ -708,19 +1001,26 @@ public sealed class FlowOthersTests
         public bool WritesTree(string runner) => false;
     }
 
-    /// <summary>The run's records, watched and kept nowhere: a test waits on the first question recommended, or on a change it times.</summary>
-    private sealed class Watched : IFlowRecords
+    /// <summary>
+    /// The run's records, watched and kept nowhere: a test waits on the first question recommended, or on a change it times,
+    /// each held by the starts of the run's runner (<see cref="StepStarts"/>).
+    /// </summary>
+    /// <param name="starts">The starts of the run's runner (<see cref="Runner.Starts"/>).</param>
+    private sealed class Watched(StepStarts starts) : IFlowRecords
     {
         private readonly List<(Func<FlowSnapshot, bool> Holds, TaskCompletionSource<FlowSnapshotStep> Seen)> _waits = [];
+        private readonly TaskCompletionSource<string> _recommended = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>
         /// The id of the first question the run asked, once the advisor has recommended on it: an answer given from then on
-        /// ends no advice under way, so nothing the answer starts waits on one.
+        /// ends no advice under way, so nothing the answer starts waits on one. Each read is a wait of its own.
         /// </summary>
-        public TaskCompletionSource<string> Recommended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public RunWait<string> Recommended => starts.Until(_recommended.Task, "no question the run asked was recommended on");
 
         /// <summary>The step of rebase as the first change written after this call whose snapshot <paramref name="holds"/> says left it.</summary>
-        public Task<FlowSnapshotStep> SeenAsync(Func<FlowSnapshot, bool> holds)
+        /// <param name="holds">What the snapshot holds.</param>
+        /// <param name="said">What the snapshot holds, as the call spelt it.</param>
+        public RunWait<FlowSnapshotStep> SeenAsync(Func<FlowSnapshot, bool> holds, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(holds))] string said = "")
         {
             var seen = new TaskCompletionSource<FlowSnapshotStep>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -729,11 +1029,13 @@ public sealed class FlowOthersTests
                 _waits.Add((holds, seen));
             }
 
-            return seen.Task;
+            return starts.Written(seen.Task, said);
         }
 
         public void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
         {
+            snapshot = snapshot.Said();
+
             lock (_waits)
             {
                 foreach (var (holds, seen) in _waits.Where(wait => wait.Holds(snapshot)))
@@ -743,11 +1045,14 @@ public sealed class FlowOthersTests
             }
         }
 
+        /// <inheritdoc/>
+        public bool Owes(string instance) => false;
+
         public void Question(IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowRefusedAnswer>? refused)
         {
             if (questions is [{ Recommendation.State: "given" or "notObtained" } first, ..])
             {
-                Recommended.TrySetResult(first.Id);
+                _recommended.TrySetResult(first.Id);
             }
         }
 
@@ -755,7 +1060,7 @@ public sealed class FlowOthersTests
         {
         }
 
-        public void AffectedTests(IReadOnlyList<FlowAffectedTests> entries)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
         {
         }
     }

@@ -1,0 +1,5 @@
+{
+  "name": "mocha-fixture",
+  "private": true,
+  "description": "Tests mocha 12.0.3 was measured over; mocha itself is not installed here."
+}

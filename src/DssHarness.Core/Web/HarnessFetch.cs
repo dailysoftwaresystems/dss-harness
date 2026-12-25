@@ -5,6 +5,8 @@ using System.Net.Sockets;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using DssHarness.Core.Walks;
 
@@ -34,7 +36,7 @@ public sealed class HarnessFetch : IDisposable
     public static IReadOnlyList<string> TextTypes { get; } = ["application/json", "application/xml", "application/xhtml+xml", "application/javascript", "application/ecmascript"];
 
     /// <summary>Every type a fetch reads, as help, a tool's description and a refusal say them.</summary>
-    public static string TextTypesSaid => $"text/*, {string.Join(", ", TextTypes)} and every +json and +xml type";
+    public static string TextTypesSaid => ReportText.Listed(["text/*", .. TextTypes, "every +json and +xml type"], "and");
 
     /// <summary>How many bytes or characters an answer is read in at a time.</summary>
     private const int Chunk = 81920;
@@ -73,7 +75,8 @@ public sealed class HarnessFetch : IDisposable
     /// credential, no proxy, no time of its own for a connection - the fetch's wait on the answer's silence holds it - and
     /// each connection made only to an address <paramref name="names"/> gives that is public - every one the host resolves
     /// to checked, so none is reached by a lookup's second answer - and checked again as the address the connection was in
-    /// fact made to.
+    /// fact made to; and asked whether its other end is there as it is waited on (<see cref="ConnectionLiveness"/>), the
+    /// socket alone, for a request of the fetch speaks HTTP/1.1 and goes through no proxy.
     /// </summary>
     /// <param name="names">Finds a host's addresses.</param>
     internal static SocketsHttpHandler Connecting(IWebNames names)
@@ -115,6 +118,7 @@ public sealed class HarnessFetch : IDisposable
                 throw new HttpRequestException($"the connection to '{endpoint.Host}' was made to {Said(socket.RemoteEndPoint)}, which is {What(socket.RemoteEndPoint)}: this tool's fetch reaches public addresses alone");
             }
 
+            ConnectionLiveness.Standard.Ask(socket);
             return new NetworkStream(socket, ownsSocket: true);
         }
         catch
@@ -320,11 +324,11 @@ public sealed class HarnessFetch : IDisposable
             {
                 return await AnsweredAsync(said, uri, ask, response, moved, cancellationToken).ConfigureAwait(false) with { Headers = headers };
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !caller.IsCancellationRequested && stall is { } bound)
+            catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested && !caller.IsCancellationRequested && stall is { } bound)
             {
                 // The answer fell silent past the stall bound in its body: the status and headers already read are kept, so a
                 // pause they ask for holds.
-                return WebHop.Failed(said, Silent(bound), (int)response.StatusCode, response.Content.Headers.ContentType?.MediaType) with { Headers = headers };
+                return WebHop.Failed(said, StoppedLeavingException.Told(Silent(bound), stopped), (int)response.StatusCode, response.Content.Headers.ContentType?.MediaType) with { Headers = headers };
             }
         }
     }
@@ -440,12 +444,12 @@ public sealed class HarnessFetch : IDisposable
                 ? WebHop.Read(said, status, type ?? (gzip ? "application/gzip" : null), read, text.ToString())
                 : WebHop.Read(said, status, type ?? (gzip ? "application/gzip" : null), read, null) with { Written = written };
         }
-        catch (Exception ex) when (!writing && (ex is IOException or HttpRequestException) && cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!writing && (KnownCauses.FileFailure(ex) || ex is HttpRequestException) && cancellationToken.IsCancellationRequested)
         {
             // A read the wait's stop ended, said by the transport as a failure of its own: the stop it is.
             throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         }
-        catch (Exception ex) when (!writing && (ex is IOException or InvalidDataException or InvalidOperationException or HttpRequestException))
+        catch (Exception ex) when (!writing && (KnownCauses.FileFailure(ex) || ex is InvalidDataException or InvalidOperationException or HttpRequestException))
         {
             // A body that ends early, or that its encoding does not decode: gzip said of a plain page raises
             // InvalidDataException, a broken brotli InvalidOperationException, as the runtime's decoders do. What the ask's
@@ -528,7 +532,7 @@ public sealed class HarnessFetch : IDisposable
             catch (Exception ex) when (ex is SocketException or ArgumentException)
             {
                 // A name the system's lookup takes no question of - longer than a name may be - is one no host answers.
-                throw new HttpRequestException($"'{host}' could not be looked up: {ex.Message}", ex);
+                throw new HttpRequestException($"'{host}' could not be looked up: {ReportText.Sentence(ex.Message)}", ex);
             }
         }
 
@@ -587,8 +591,9 @@ public sealed class HarnessFetch : IDisposable
             }
             catch (Exception releasing) when (failed is not null)
             {
-                // What ended the fetch is never hidden by what failed letting its turn go: both are raised.
-                throw new AggregateException(failed, releasing);
+                // What ended the fetch is never hidden by what failed letting its turn go: both are raised, by the one rule of
+                // an end and what was met on its way out - so a stop is read as the stop it is, and a place keeps its name.
+                throw KnownCauses.BesideFailure(failed, releasing);
             }
         }
 
@@ -634,7 +639,7 @@ public sealed class HarnessFetch : IDisposable
             {
                 return End(WebFetched.Denied(current, KeyDenial(origins.Count == 0
                     ? $"its key is sent to no scheme, host and port, for its source's configuration writes none of its own, and a host a document it read names is never sent one: this address is {origin}'s"
-                    : $"its key is sent to {string.Join(" or ", origins)} alone, and this address is {origin}'s")));
+                    : $"its key is sent to {ReportText.Listed(origins, "or")} alone, and this address is {origin}'s")));
             }
 
             _keyedTo ??= uri.GetLeftPart(UriPartial.Authority);
@@ -687,9 +692,9 @@ public sealed class HarnessFetch : IDisposable
         /// <summary>
         /// Asks one address under the wait on its silence (<see cref="Waits.WhileMovingAsync"/>): for as long as its answer
         /// moves, told every five minutes, ended where it falls silent for the reader's stall bound, or at the caller's stop.
-        /// What it came to, its silence's end said as a failure.
+        /// What it came to, its silence's end said as a failure, with what the stop of it left after it.
         /// </summary>
-        /// <exception cref="OperationCanceledException">The caller's stop ended it.</exception>
+        /// <exception cref="OperationCanceledException">The caller's stop ended it, with what it left (<see cref="WaitEnd{T}.Stopped"/>).</exception>
         private async Task<WebHop> AskWatchedAsync(Uri uri, string current, WebAsking asking, CancellationToken cancellationToken)
         {
             var clock = fetch._clock;
@@ -720,7 +725,7 @@ public sealed class HarnessFetch : IDisposable
                     new WaitWatch($"'{current}' to answer", gate.Tell ?? (_ => { }), stall, clock),
                     cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!KnownCauses.Stop(ex))
             {
                 // What no answer here foresaw still leaves the address its line, for the request may have left the machine;
                 // the defect is raised all the same - beside what failed recording it, which never hides it.
@@ -730,7 +735,7 @@ public sealed class HarnessFetch : IDisposable
                 }
                 catch (Exception recording)
                 {
-                    throw new AggregateException(ex, recording);
+                    throw KnownCauses.BesideFailure(ex, recording);
                 }
 
                 throw;
@@ -739,8 +744,8 @@ public sealed class HarnessFetch : IDisposable
             return waited.Kind switch
             {
                 WaitEndKind.Done => waited.Value!,
-                WaitEndKind.Bound => WebHop.Failed(current, Silent(stall!.Value)),
-                _ => throw new OperationCanceledException(cancellationToken),
+                WaitEndKind.Bound => WebHop.Failed(current, StoppedLeavingException.Told(Silent(stall!.Value), waited.Said)),
+                _ => throw waited.Stopped(cancellationToken),
             };
         }
 
@@ -762,26 +767,29 @@ public sealed class HarnessFetch : IDisposable
             if (ask.Html == WebFetchHtml.Parts)
             {
                 var parts = await Waits.ForAsync(token => WebPageText.PartsAsync(markup, token), watch, cancellationToken).ConfigureAwait(false);
-                return parts.Kind == WaitEndKind.Done ? ended with { Text = parts.Value!.Text, Parts = parts.Value } : throw new OperationCanceledException(cancellationToken);
+                return parts.Kind == WaitEndKind.Done ? ended with { Text = parts.Value!.Text, Parts = parts.Value } : throw parts.Stopped(cancellationToken);
             }
 
             if (ask.Into is { } into)
             {
                 var written = await Waits.ForAsync(token => WebPageText.WriteAsync(markup, into, token), watch, cancellationToken).ConfigureAwait(false);
-                return written.Kind == WaitEndKind.Done ? ended with { Text = null, Written = written.Value } : throw new OperationCanceledException(cancellationToken);
+                return written.Kind == WaitEndKind.Done ? ended with { Text = null, Written = written.Value } : throw written.Stopped(cancellationToken);
             }
 
             var text = await Waits.ForAsync(token => WebPageText.OfAsync(markup, token), watch, cancellationToken).ConfigureAwait(false);
-            return text.Kind == WaitEndKind.Done ? ended with { Text = text.Value } : throw new OperationCanceledException(cancellationToken);
+            return text.Kind == WaitEndKind.Done ? ended with { Text = text.Value } : throw text.Stopped(cancellationToken);
         }
     }
 
     /// <summary>
     /// A body as the fetch reads it: what was read ahead of it first - a gzip's first two bytes - then the body itself, each
-    /// read told to whoever watches it.
+    /// read told to whoever watches it. The body is let go once, by whichever of those reading it over another disposes it
+    /// first, and waited for or not: each reads the same one, and each is disposed.
     /// </summary>
     private sealed class FetchStream(Stream inner, ReadOnlyMemory<byte> ahead, Action<int>? read) : Stream
     {
+        private int _letGo;
+
         private ReadOnlyMemory<byte> _ahead = ahead;
 
         public override bool CanRead => true;
@@ -835,7 +843,7 @@ public sealed class HarnessFetch : IDisposable
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && Interlocked.Exchange(ref _letGo, 1) == 0)
             {
                 inner.Dispose();
             }
@@ -845,7 +853,11 @@ public sealed class HarnessFetch : IDisposable
 
         public override async ValueTask DisposeAsync()
         {
-            await inner.DisposeAsync().ConfigureAwait(false);
+            if (Interlocked.Exchange(ref _letGo, 1) == 0)
+            {
+                await inner.DisposeAsync().ConfigureAwait(false);
+            }
+
             await base.DisposeAsync().ConfigureAwait(false);
         }
 

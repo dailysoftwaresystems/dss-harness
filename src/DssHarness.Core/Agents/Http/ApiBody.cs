@@ -16,7 +16,7 @@ public sealed record OwnedMember(IReadOnlyList<string> Path, string Why = OwnedM
 }
 
 /// <summary>
-/// How an API client writes a request's body (part 03, "How the two API clients talk to their APIs"): compact JSON, the
+/// How an API client writes a request's body: compact JSON, the
 /// conversation's tools and messages written as they were stored, byte for byte, and the client's <c>requestExtras</c>
 /// merged in - the one owner of what <c>requestExtras</c> may set, each client naming the members it owns.
 /// </summary>
@@ -147,7 +147,7 @@ public static class ApiBody
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        using var document = JsonDocument.Parse(json, JsonDepth.Document);
+        using var document = JsonDepth.ParseDocument(json);
 
         return document.RootElement is { ValueKind: JsonValueKind.Array } list && list.GetArrayLength() == 0;
     }

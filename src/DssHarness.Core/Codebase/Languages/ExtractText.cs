@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -40,6 +41,15 @@ internal static class ExtractText
     /// <summary><paramref name="header"/>, a declaration's header on one line, as a node's signature: whole.</summary>
     /// <param name="header">The header.</param>
     public static string Signature(string header) => Whole(header);
+
+    /// <summary>
+    /// The tokens of <paramref name="scan"/> from <paramref name="start"/> to the one before <paramref name="end"/> as a node's
+    /// signature: spelled on one line, whole.
+    /// </summary>
+    /// <param name="scan">A file's tokens.</param>
+    /// <param name="start">The first token's index.</param>
+    /// <param name="end">The index past the last token.</param>
+    public static string Signature(this ScannedText scan, int start, int end) => Signature(Flat(scan.Spelled(start, end)));
 
     /// <summary>
     /// The first sentence of <paramref name="text"/>, what the code says of itself on one line - up to the first <c>.</c>,

@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -12,8 +13,11 @@ public sealed record TranscriptsFound(IReadOnlyList<string> Files, IReadOnlyList
 /// <param name="Kept">Each copy kept, as its path.</param>
 /// <param name="Searched">Where transcripts were looked for.</param>
 /// <param name="Unread">The directories that could not be looked in, each with why.</param>
-/// <param name="Failed">Why a transcript that was found could not be kept; null where every one found was.</param>
-public sealed record TranscriptsKept(IReadOnlyList<string> Kept, string Searched, IReadOnlyList<string> Unread, string? Failed);
+/// <param name="Failed">
+/// Why a transcript that was found could not be kept - a file failure of the harness's own, in its own code and the copy's
+/// words (<see cref="KnownCauses.UnplacedInOtherWords"/>); null where every one found was.
+/// </param>
+public sealed record TranscriptsKept(IReadOnlyList<string> Kept, string Searched, IReadOnlyList<string> Unread, HarnessException? Failed);
 
 /// <summary>
 /// Finds and keeps an agent's Claude Code transcripts: a session's is <c>projects/&lt;project&gt;/&lt;session&gt;.jsonl</c> in
@@ -43,8 +47,10 @@ public sealed class ClaudeTranscripts(IFileSystem fileSystem, IHostPlatform plat
     /// Claude Code's directory on this machine, for this user: <c>CLAUDE_CONFIG_DIR</c> where it is set, else
     /// <c>.claude</c> in the home directory - where its login, the user's settings and its projects are.
     /// </summary>
-    public string ConfigDirectory
-        => _environment(ConfigDirectoryVariable) is { Length: > 0 } configured ? configured : Path.Combine(_platform.HomeDirectory, ".claude");
+    public string ConfigDirectory => ConfiguredDirectory ?? Path.Combine(_platform.HomeDirectory, ".claude");
+
+    /// <summary>What <c>CLAUDE_CONFIG_DIR</c> names as Claude Code's directory, as it is spelt; null where it is not set.</summary>
+    public string? ConfiguredDirectory => _environment(ConfigDirectoryVariable) is { Length: > 0 } configured ? configured : null;
 
     /// <summary>Where Claude Code keeps its projects' transcripts on this machine, for this user.</summary>
     public string ProjectsDirectory => Path.Combine(ConfigDirectory, "projects");
@@ -54,7 +60,7 @@ public sealed class ClaudeTranscripts(IFileSystem fileSystem, IHostPlatform plat
     /// <c>CLAUDE_CONFIG_DIR</c> names where it is set, else <c>.claude.json</c> in the home directory, beside <c>.claude</c>.
     /// </summary>
     public string StateFile
-        => _environment(ConfigDirectoryVariable) is { Length: > 0 } configured ? Path.Combine(configured, StateFileName) : Path.Combine(_platform.HomeDirectory, StateFileName);
+        => ConfiguredDirectory is { } configured ? Path.Combine(configured, StateFileName) : Path.Combine(_platform.HomeDirectory, StateFileName);
 
     /// <summary>The name of the file Claude Code keeps its own state in.</summary>
     public const string StateFileName = ".claude.json";
@@ -104,9 +110,9 @@ public sealed class ClaudeTranscripts(IFileSystem fileSystem, IHostPlatform plat
             {
                 await VerifiedFileCopy.CopyAsync(_fileSystem, transcript, copy, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                return new TranscriptsKept(kept, projects, found.Unread, $"'{transcript}' could not be kept: {ex.Message.TrimEnd('.')}");
+                return new TranscriptsKept(kept, projects, found.Unread, KnownCauses.UnplacedInOtherWords(ex, why => $"'{transcript}' could not be kept: {why.TrimEnd('.')}"));
             }
 
             kept.Add(copy);
@@ -122,7 +128,7 @@ public sealed class ClaudeTranscripts(IFileSystem fileSystem, IHostPlatform plat
         {
             return _fileSystem.KindOf(directory) == PathKind.Directory ? [.. _fileSystem.EnumerateDirectories(directory).Order(StringComparer.Ordinal)] : [];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             unread.Add($"'{directory}': {ex.Message.TrimEnd('.')}");
             return [];
@@ -140,7 +146,7 @@ public sealed class ClaudeTranscripts(IFileSystem fileSystem, IHostPlatform plat
             {
                 kind = _fileSystem.KindOf(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 unread.Add($"'{path}': {ex.Message.TrimEnd('.')}");
                 continue;

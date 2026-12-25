@@ -16,7 +16,7 @@
     },
     "tests": {
       "type": "boolean",
-      "description": "Whether the change adds or alters a test, or behaviour a test should hold."
+      "description": "Whether the change adds or alters a test, or behaviour a test should hold; true where the engine found a change of it reaches no test."
     },
     "types": {
       "type": "boolean",
@@ -60,8 +60,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

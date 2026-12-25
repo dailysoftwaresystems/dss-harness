@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents;
 using DssHarness.Core.Application;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -15,20 +17,87 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// is not simply made again: the agent's record and seed are read first - none, and it is made; whole, it is done; made part
 /// way with the commit its worktree was made from recorded, its seeding is finished; made part way with no such commit, it
 /// is deleted abandoned, and closed - its removal begun - its removal is finished, and the step fails either way, for
-/// the name it was given is then spent, as it is where the agent was deleted (part 04, "Resume").
+/// the name it was given is then spent, as it is where the agent was deleted.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
 /// <param name="store">Reads the agent's record and seed.</param>
 /// <param name="agents">Makes, seeds, readies and deletes agents.</param>
-public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents) : IFlowStepTypeRunner
+/// <param name="fileSystem">Finds the made agent's worktree, where the step takes the run's issues.</param>
+/// <param name="issues">Files the issues a step that takes them is handed; null where none is filed.</param>
+public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, IFileSystem? fileSystem = null, FlowIssues? issues = null) : IFlowStepTypeRunner
 {
     /// <inheritdoc/>
     public string Type => "create-agent";
 
     /// <inheritdoc/>
-    public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
-        => MakeAsync(run, readsOnly: false, cancellationToken);
+    public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+    {
+        var made = await MakeAsync(run, readsOnly: false, cancellationToken).ConfigureAwait(false);
+
+        return made.Passed && run.ToFile.Count > 0
+            ? await FileAsync(run, made, cancellationToken).ConfigureAwait(false)
+            : made;
+    }
+
+    /// <summary>
+    /// Files each issue <paramref name="run"/> is handed (<see cref="FlowStepRun.ToFile"/>) as the made agent's own, to go in
+    /// as its work is folded: a new one, or what this run knows of it added to the one the repository keeps of that title.
+    /// The step's output says each under <c>filed</c>, by its issue and the id it is filed under. A step run again files none
+    /// twice: the same call again changes nothing.
+    /// </summary>
+    private async Task<FlowStepResult> FileAsync(FlowStepRun run, FlowStepResult made, CancellationToken cancellationToken)
+    {
+        var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
+        var layout = OrchestratorLayout.Of(context.Layout, place.Run);
+        var agent = run.Made!.Name;
+
+        if (fileSystem is null
+            || store.ReadAgent(layout, agent) is not { } record
+            || AgentWorktrees.WorkedIn(fileSystem, record, context.Layout) is not { } worktree
+            || issues?.Of(context, layout, agent, worktree) is not { } kept)
+        {
+            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Spelling}' is handed issues to file, and agent '{agent}' of '{place.Run}' has nowhere to file them");
+        }
+
+        var filed = new JsonArray();
+
+        foreach (var issue in run.ToFile)
+        {
+            var (id, refused) = await FiledAsync(kept, issue, cancellationToken).ConfigureAwait(false);
+
+            if (refused is not null)
+            {
+                return FlowStepResult.Ended(passed: false, HarnessExit.Refused, $"what the workaround built of '{issue.Title}' leaves open is not filed: {refused}");
+            }
+
+            filed.Add(new JsonObject { ["issue"] = issue.Issue, ["id"] = id });
+        }
+
+        return made with { Output = new JsonObject { ["agent"] = agent, ["filed"] = filed } };
+    }
+
+    /// <summary>The id <paramref name="issue"/> is filed under, or why it is not.</summary>
+    private static async Task<(string? Id, string? Refused)> FiledAsync(IAgentIssues kept, FlowIssueToFile issue, CancellationToken cancellationToken)
+    {
+        var answer = await kept.FileAsync(issue.Filed, cancellationToken).ConfigureAwait(false);
+
+        if (answer is { Ok: false, Id: { } there })
+        {
+            // It is there already as that id: what this run knows of it is added to what it says, and one that is closed is
+            // opened again, for the triage showed it on the commit the run began on.
+            answer = await kept.AmendAsync(there, issue.Added(closed: false), cancellationToken).ConfigureAwait(false);
+
+            if (!answer.Ok)
+            {
+                answer = await kept.AmendAsync(there, issue.Added(closed: true), cancellationToken).ConfigureAwait(false);
+            }
+
+            answer = answer with { Id = there };
+        }
+
+        return answer is { Ok: true, Id: { } id } ? (id, null) : (null, answer.Text);
+    }
 
     /// <summary>
     /// Brings the tree of <paramref name="agent"/>, an agent that only reads, to the main checkout's HEAD - or to the commit
@@ -41,19 +110,20 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
     /// </summary>
     /// <param name="run">The step that starts, its templates filled.</param>
     /// <param name="agent">The agent it works as.</param>
+    /// <param name="named">Whether the agent's record names the attempt once the tree stands there; false for one that goes on in its conversation, whose runner names it once its agent is told.</param>
     /// <param name="cancellationToken">Cancels what has not begun writing; the service sees a making or a bringing through once it has.</param>
-    public async Task<FlowStepResult?> ReadyAsync(FlowStepRun run, string agent, CancellationToken cancellationToken)
+    public async Task<FlowStepResult?> ReadyAsync(FlowStepRun run, string agent, bool named, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
         var (place, _) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var commit = run.Step.Commit;
-        var ready = await agents.ReadyAsync(new AgentReadyRequest(place.Repository, place.Run, agent, commit, ReadiedFor(run)), cancellationToken).ConfigureAwait(false);
+        var ready = await agents.ReadyAsync(new AgentReadyRequest(place.Repository, place.Run, agent, commit, named ? ReadiedFor(run) : null), cancellationToken).ConfigureAwait(false);
         var target = commit is null ? "the main checkout's HEAD" : "the commit its step names";
 
         return ready.Outcome.Succeeded
             ? null
-            : FlowStepResult.Failed(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
+            : Ended(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
     }
 
     /// <summary>
@@ -85,7 +155,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         if (run.Made is not { } made)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Instance}' makes an agent, and the engine named none for it");
+            return FlowStepResult.Ended(passed: false, HarnessExit.InternalError, $"'{run.Spelling}' makes an agent, and the engine named none for it");
         }
 
         if (made.Model is not { } model)
@@ -93,7 +163,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' makes agent '{made.Name}', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first; name a tier under defaults.agentTier, or a model on that step");
+                $"'{run.Spelling}' makes agent '{made.Name}', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first, or that of the first reason step that names its definition; name a tier under defaults.agentTier, or a model on one of those steps");
         }
 
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
@@ -110,7 +180,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return seeded.Outcome.Succeeded
                 ? Made(made.Name)
-                : FlowStepResult.Failed(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
+                : Ended(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
         }
 
         if (record is { State: AgentStates.Deleted })
@@ -131,7 +201,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return deleted.Outcome.Succeeded
                 ? Spent($"agent '{made.Name}' of '{place.Run}' {why}, so it was deleted{(unfinished ? ", its work abandoned" : string.Empty)}; its name is spent, and the step's next attempt makes a new agent")
-                : FlowStepResult.Failed(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
+                : Ended(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
         }
 
         // None, and it is made; one there, whole, is answered as already made where it is what the step asked for, and
@@ -142,13 +212,24 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
             new AgentCreateRequest(place.Repository, place.Run, made.Name, model, Empty: record is null && empty, Session: null, ReadsOnly: readsOnly)
             {
                 ReadiedFor = readsOnly && run.Step.Commit is null ? ReadiedFor(run) : null,
+                ByRun = true,
             },
             cancellationToken).ConfigureAwait(false);
 
         return created.Outcome.Succeeded
             ? Made(made.Name)
-            : FlowStepResult.Failed(created.Outcome);
+            : Ended(created.Outcome, created.Outcome.Message);
     }
+
+    /// <summary>
+    /// The step's ending where a call of the agents' service did not succeed: unmeasured, to be tried again, where git did
+    /// not answer it (<see cref="Unanswered.Ending"/>) - each such call finishes what one before it left - else as the call
+    /// ended (<see cref="FlowStepResult.Failed"/>).
+    /// </summary>
+    private static FlowStepResult Ended(CommandOutcome outcome, string error)
+        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, error)) is { } ending
+            ? FlowStepResult.Refused(ending)
+            : FlowStepResult.Failed(outcome, error);
 
     /// <summary>The step's ending where the agent it was named can never be its agent: it fails, and the name is spent.</summary>
     private static FlowStepResult Spent(string why)

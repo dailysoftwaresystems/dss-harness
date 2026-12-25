@@ -6,7 +6,17 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>What one leg of a step that runs legs came to, as the engine reads it: the leg's name and its own verdict.</summary>
 /// <param name="Leg">The leg's name, as the step's command names it.</param>
 /// <param name="Verdict">The verdict the leg reached, on its own and never the command's own code.</param>
-public sealed record FlowLeg(string Leg, LegVerdict Verdict);
+public sealed record FlowLeg(string Leg, LegVerdict Verdict)
+{
+    /// <summary>What the leg's build lacks, where it is unwitnessed for it.</summary>
+    public BuildLacks? Lacks { get; init; }
+
+    /// <summary>Whether the leg is red for the compiler alone: CMake configured it with another than its toolchain declares, and it built nothing.</summary>
+    public bool OtherCompiler { get; init; }
+
+    /// <summary>Whether what the leg failed for is the configuration's to say, and no change of the code puts it right.</summary>
+    public bool LacksConfiguration => OtherCompiler || (Verdict == LegVerdict.Unwitnessed && Lacks is BuildLacks.Undeclared or BuildLacks.Compiler);
+}
 
 /// <summary>How the engine sorts a leg's own verdict: red (a finding about the code), incomplete (run again), a failure that is not red, or none of the three.</summary>
 public enum FlowLegClass
@@ -14,7 +24,7 @@ public enum FlowLegClass
     /// <summary>A finding about the code: a leg that failed, and of a sweep an arm that violated, survived or was unattributed.</summary>
     Red,
 
-    /// <summary>The leg reached no verdict of its own, and running it again finishes it: its inputs moved, its build directory was contended, it was not admitted, a lock was held, or it was stopped or skipped.</summary>
+    /// <summary>The leg reached no verdict of its own, and running it again finishes it: its inputs moved or could not be measured, its build directory was contended, it was not admitted, a lock was held, or it was stopped or skipped.</summary>
     Incomplete,
 
     /// <summary>A failure running again does not change: the leg passed with nothing to show it ran, its log is another run's, or the tool reached no verdict.</summary>
@@ -38,7 +48,7 @@ public enum FlowLegClass
 /// <para>
 /// An incomplete leg is one <see cref="FlowRetry"/> - the one owner of which endings run again - runs again, read with
 /// the cause its verdict says (<see cref="CauseOf"/>); it is run again by the step's retries, and past them the step
-/// fails with the worst incomplete leg's code. A failure that is not red - unwitnessed, log-held, poisoned - fails the
+/// fails with the worst incomplete leg's code. A failure that is not red - unwitnessed, file-failed, log-held, poisoned - fails the
 /// step whatever <c>failOn</c> says, for running it again would change nothing, and is not retried.
 /// </para>
 /// </remarks>
@@ -62,7 +72,7 @@ public static class FlowLegVerdicts
 
         // Incomplete is the retry table's own answer, asked of the verdict's code with the cause the verdict says: a
         // leg whose ending the table runs again - a failure such as inputs that moved, or a verdict reached without one
-        // of its own, whose code is 21. The failures that remain - unwitnessed, log-held, poisoned - fail the step as
+        // of its own, whose code is 21. The failures that remain - unwitnessed, file-failed, log-held, poisoned - fail the step as
         // they are, and a leg that passed or nobody asked for decides nothing.
         if (FlowRetry.RunsAgain(info.ExitCode, CauseOf(verdict)))
         {

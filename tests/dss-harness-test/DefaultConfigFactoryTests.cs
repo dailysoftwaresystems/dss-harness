@@ -1,8 +1,8 @@
-using System.Globalization;
-using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Help;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
@@ -43,13 +43,13 @@ public sealed class DefaultConfigFactoryTests
         Assert.Equal("balanced", config.Defaults.AgentTier);
         Assert.Equal(agentTier, config.Defaults.AgentTier);
         Assert.Equal(
-            ["anthropic: claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5", "zai: glm-5.4, glm-5.3-flash"],
+            ["anthropic: claude-fable-5-2, claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5", "zai: glm-5.4, glm-5.3-flash"],
             config.Providers.Select(provider => $"{provider.Name}: {string.Join(", ", provider.Models.Select(model => model.Code))}"));
         Assert.Equal(providers.Select(provider => provider.Name), config.Providers.Select(provider => provider.Name));
         // The tier the analysis of a run's report runs on is seeded as every other tier is, so a configuration init wrote
         // analyses a run as it stands.
         Assert.Equal(["best", "high", "balanced", "fast", "reporting"], config.TierConfig.Keys);
-        Assert.Equal(["claude-sonnet-5-5", "glm-5.3-flash"], config.TierConfig["reporting"]);
+        Assert.Equal(["claude-sonnet-5-6", "glm-5.3-flash"], config.TierConfig["reporting"]);
         Assert.All(tierConfig, tier => Assert.Equal(tier.Value, config.TierConfig[tier.Key]));
         Assert.Null(config.BalanceKeyUsage);
         Assert.Empty(config.AgentClients);
@@ -165,7 +165,7 @@ public sealed class DefaultConfigFactoryTests
         // runner already gives, the JUnit XML the whole suite's verdicts come from.
         Assert.Equal(["{resultsDir}/junit.xml"], project.Test?.All?.Results);
         Assert.Equal(
-            ["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
+            ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
         Assert.Equal("-L", project.Test?.All?.LabelArg);
         Assert.Equal("-LE", project.Test?.All?.ExcludeArg);
@@ -232,7 +232,7 @@ public sealed class DefaultConfigFactoryTests
         // logger changes nothing the summary says, so the witness and the count stand.
         Assert.Equal(["{resultsDir}/*.trx"], project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "{buildProject}", "--no-build", "{buildArgs}", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
     }
 
@@ -245,8 +245,26 @@ public sealed class DefaultConfigFactoryTests
 
         Assert.Null(project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
+    }
+
+    /// <summary>
+    /// The seeded dotnet test on Microsoft.Testing.Platform names the file by the option of what MSBuild on the seeded legs'
+    /// system takes it for (SolutionFile.IsSolutionOn): a solution named in capitals is one on Windows and macOS and a
+    /// project's on Linux, whatever system this test runs on.
+    /// </summary>
+    [Theory]
+    [InlineData("windows", "--solution")]
+    [InlineData("macos", "--solution")]
+    [InlineData("linux", "--project")]
+    public void ADotnetSolutionInCapitals_IsSeededAsWhatMSBuildOnTheLegsSystemTakesItFor(string os, string option)
+    {
+        var config = DefaultConfigFactory.Create([new DetectedProject("dotnet", "App.SLN", "App.SLN", TestingPlatform: true)], os, "x86_64");
+
+        Assert.Equal(
+            ["test", option, "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}"],
+            Assert.Single(config.Projects).Test?.All?.Args);
     }
 
     [Fact]
@@ -264,26 +282,44 @@ public sealed class DefaultConfigFactoryTests
         // summary - the witness and the count - unchanged by the file beside it.
         Assert.Equal(["{resultsDir}/dart-test-results.jsonl"], config.Projects[0].Test?.All?.Results);
         Assert.Equal(
-            ["test", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl", "--name", "parser|lexer", "--concurrency=6"],
+            ["test", "--reporter=expanded", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl", "--name", "parser|lexer", "--concurrency=6"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(config.Projects[0].Test!, Os), cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
     }
 
     [Theory]
-    [InlineData("100% tests passed, 0 tests failed out of 12", "cmake", 12)]
-    [InlineData("Test run summary: Passed!\n  total: 259\n  failed: 0\n  succeeded: 257", "dotnet", 259)]
-    [InlineData("Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 s", "dotnet", 42)]
-    [InlineData("00:02 +42 ~1: All tests passed!", "dart", 42)]
-    public void SeededPatterns_MatchTheirRunnersSummaries(string summary, string projectType, int total)
+    [InlineData("100% tests passed, 0 tests failed out of 12", "cmake", false, 12)]
+    [InlineData("100% tests passed out of 12", "cmake", false, 12)]
+    [InlineData("88% tests passed, 1 tests failed out of 8", "cmake", false, 8)]
+    [InlineData("Test run summary: Passed!\n  total: 259\n  failed: 0\n  succeeded: 257", "dotnet", true, 259)]
+    [InlineData(
+        "Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 s - U.dll (net10.0)\n"
+            + "Passed!  - Failed:     0, Passed:     7, Skipped:     1, Total:     8, Duration: 2 s - T.dll (net10.0)",
+        "dotnet",
+        false,
+        50)]
+    [InlineData("00:02 +42 ~1: All tests passed!", "dart", false, 42)]
+    [InlineData("00:02 +42: All tests passed!", "dart", false, 42)]
+    public void SeededPatterns_MatchTheirRunnersSummaries(string summary, string projectType, bool testingPlatform, int total)
     {
         // A seeded pattern that never matches would report every healthy run as unwitnessed.
-        var invocation = Assert.Single(Create(new DetectedProject(projectType, ".", "marker")).Projects).Test?.All;
+        var invocation = Assert.Single(Create(new DetectedProject(projectType, ".", "marker", testingPlatform)).Projects).Test?.All;
 
         Assert.NotNull(invocation);
         Assert.Matches(invocation.SuccessPattern!, summary);
+        Assert.Equal(total, TestService.CountFrom(TestService.CompileCountPattern(invocation.CountPattern), PhaseOutput.Of(summary)));
+    }
 
-        var count = Regex.Match(summary, invocation.CountPattern!);
-        Assert.True(count.Success, $"'{invocation.CountPattern}' found no count in: {summary}");
-        Assert.Equal(total.ToString(CultureInfo.InvariantCulture), count.Groups["total"].Value);
+    /// <summary>
+    /// The README and 'help config' name the count pattern init writes for ctest as it is written, so a configuration an
+    /// earlier version wrote is mended by what they say.
+    /// </summary>
+    [Fact]
+    public void CtestsCountPattern_IsTheOneTheDocumentsName()
+    {
+        var written = Create(new DetectedProject("cmake", ".", "CMakeLists.txt")).Projects[0].Test!.All!.CountPattern!;
+
+        Assert.Contains($"changed to `{written}`, which `init` writes now", Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains($"the pattern init writes, '{written}', reads both", Prose.Words(HelpTopics.Render("config")), StringComparison.Ordinal);
     }
 
     [Fact]

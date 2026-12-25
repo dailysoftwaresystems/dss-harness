@@ -16,6 +16,114 @@ public sealed class ReportTextTests
     public void ACount_IsItsNumberThenWhatIsCountedWithSInBrackets(int count, string noun, string said)
         => Assert.Equal(said, ReportText.Counted(count, noun));
 
+    /// <summary>
+    /// A count's word is said as the count reads: both and neither of two alone, all and no of more; once, twice, then the
+    /// number of times - so no message says both of three or twice of four.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "both", "neither")]
+    [InlineData(3, "all", "no")]
+    [InlineData(4, "all", "no")]
+    public void ACountsWord_IsBothAndNeitherOfTwoAlone(int count, string all, string none)
+        => Assert.Equal((all, none), (ReportText.All(count), ReportText.None(count)));
+
+    /// <summary>
+    /// A count's word said in place of the things named before it is either and neither of two alone, any one of them and
+    /// none of more - so no message says neither of three.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "either", "neither")]
+    [InlineData(3, "any one of them", "none")]
+    [InlineData(4, "any one of them", "none")]
+    public void ACountsWordInPlaceOfTheThings_IsEitherAndNeitherOfTwoAlone(int count, string any, string none)
+        => Assert.Equal((any, none), (ReportText.AnyOf(count), ReportText.NoneOf(count)));
+
+    /// <summary>How many times something is given is said once, twice, then by its number in digits.</summary>
+    [Theory]
+    [InlineData(1, "once")]
+    [InlineData(2, "twice")]
+    [InlineData(3, "3 times")]
+    [InlineData(12, "12 times")]
+    public void HowManyTimes_IsOnceTwiceThenItsNumber(int count, string said)
+        => Assert.Equal(said, ReportText.Times(count));
+
+    /// <summary>
+    /// Another's words a message ends with end it with exactly one full stop, whether they end with none, one or more, or
+    /// with blanks after them.
+    /// </summary>
+    [Theory]
+    [InlineData("which is no file to read", "which is no file to read.")]
+    [InlineData("Access is denied.", "Access is denied.")]
+    [InlineData("git said so..", "git said so.")]
+    [InlineData("the disk is full.\r\n", "the disk is full.")]
+    [InlineData("No such file or directory ", "No such file or directory.")]
+    public void AnothersWordsEndingAMessage_EndItWithExactlyOneStop(string words, string said)
+        => Assert.Equal(said, ReportText.Sentence(words));
+
+    /// <summary>
+    /// Words another ended with a full stop stand before a semicolon without it, whether joined by the semicolon alone or with
+    /// and after it; the last keep the end they came with. Red where a message can say <c>.;</c>.
+    /// </summary>
+    [Fact]
+    public void WordsAMessageGoesOnAfter_StandWithoutTheStopTheyEndedWith()
+    {
+        Assert.Equal("Access to the path is denied", ReportText.Clause("Access to the path is denied. "));
+        Assert.Equal("the disk is full", ReportText.Clause("the disk is full"));
+        Assert.Equal("it was cut ...; and then", $"{ReportText.Clause("it was cut ...")}; and then");
+        Assert.Equal(string.Empty, ReportText.Clause(null));
+        Assert.Equal(string.Empty, ReportText.Apart([]));
+        Assert.Equal("one alone.", ReportText.Apart("one alone."));
+        Assert.Equal("worker 1: it is denied; worker 2: it is full; 2 stopped.", ReportText.Apart("worker 1: it is denied.", "worker 2: it is full. ", "2 stopped."));
+        Assert.Equal("it is denied; and its lock was left.", ReportText.ClauseAfter("it is denied.", "its lock was left."));
+    }
+
+    /// <summary>
+    /// Clauses of one sentence are said one after another, each after the first behind a comma and the word given, so a
+    /// clause's own commas and lists never run into the next as a list's items would; one alone as it is, and none as nothing.
+    /// </summary>
+    [Fact]
+    public void Clauses_AreEachAfterTheFirstBehindACommaAndTheirWord_NeverSaidAsAList()
+    {
+        Assert.Equal(string.Empty, ReportText.Clauses([], "and"));
+        Assert.Equal("it took 'a', 'b' and 'c' besides", ReportText.Clauses(["it took 'a', 'b' and 'c' besides"], "and"));
+        Assert.Equal("it took 'a' and 'b' besides, and it left 'c' out, and it stands on d", ReportText.Clauses(["it took 'a' and 'b' besides", "it left 'c' out", "it stands on d"], "and"));
+        Assert.Equal("give it a, b and c first, or start it with d, or set e", ReportText.Clauses(["give it a, b and c first", "start it with d", "set e"], "or"));
+    }
+
+    /// <summary>
+    /// Clauses that may hold clauses of their own are said one after another behind a semicolon and and, the separator the
+    /// owner's own, so no clause's commas or semicolons run into the next; one alone as it is, and none as nothing.
+    /// </summary>
+    [Fact]
+    public void ClausesHoldingClauses_AreEachAfterTheFirstBehindASemicolonAndAnd()
+    {
+        Assert.Equal(string.Empty, ReportText.Clauses([]));
+        Assert.Equal("it left 'a', and it left 'b'", ReportText.Clauses(["it left 'a', and it left 'b'"]));
+        Assert.Equal("it left 'a', and it left 'b'; and it ran c; and it stands on d", ReportText.Clauses(["it left 'a', and it left 'b'", "it ran c", "it stands on d"]));
+    }
+
+    /// <summary>
+    /// A clause said after words only where there is one stands behind the owner's own separator, and the words are said
+    /// alone where there is none - never words handed on beginning with the separator for another to put after its own.
+    /// </summary>
+    [Fact]
+    public void AClauseAfterWords_StandsBehindASemicolonAndAnd_OnlyWhereThereIsOne()
+    {
+        Assert.Equal("it was removed", ReportText.ClauseAfter("it was removed", null));
+        Assert.Equal("it was removed; and its lock 'a.lock' was left, and said", ReportText.ClauseAfter("it was removed", "its lock 'a.lock' was left, and said"));
+    }
+
+    /// <summary>
+    /// A type union is said as a schema spells it, its members joined by or, so a member that is a union itself never runs into
+    /// the outer one as a list's commas would; one member alone as it is.
+    /// </summary>
+    [Fact]
+    public void AUnion_IsItsMembersJoinedByOr_NeverSaidAsAList()
+    {
+        Assert.Equal("string", ReportText.Union(["string"]));
+        Assert.Equal("string or integer or null", ReportText.Union(["string", "integer", "null"]));
+    }
+
     [Theory]
     [InlineData(2, "copy", "2 copy(ies)")]
     [InlineData(1, "leg copy", "1 leg copy(ies)")]
@@ -159,6 +267,18 @@ public sealed class ReportTextTests
         Assert.Null(ReportText.Unquoted("'\\u0041'"));
 
         Assert.Equal("'a\\nb'", ReportText.Unprinted("'a\\nb'"));
+    }
+
+    /// <summary>
+    /// Text shown as it reads keeps its lines and its tabs, and every other control character of it - a carriage return that
+    /// ends no line among them - is its escape; text that holds none is itself.
+    /// </summary>
+    [Fact]
+    public void TextShownAsItReads_HandsTheTerminalNoControlCharacter()
+    {
+        Assert.Equal("a\tb\r\nc\\d \"e\"\n", ReportText.Visible("a\tb\r\nc\\d \"e\"\n"));
+        Assert.Equal("\\u001b]52;c;x\\u0007\\rover\\u007f\\u009b2J\\r", ReportText.Visible("\u001b]52;c;x\u0007\rover\u007f\u009b2J\r"));
+        Assert.Equal(string.Empty, ReportText.Visible(string.Empty));
     }
 
     /// <summary>The room of a line's list, past which an item is counted rather than named.</summary>

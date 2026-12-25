@@ -1,6 +1,7 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -65,7 +66,7 @@ public static class LegTrees
     {
         ArgumentNullException.ThrowIfNull(leg);
 
-        return leg.Wsl is null && leg.Ssh is null && string.Equals(leg.Os, platformKey, StringComparison.OrdinalIgnoreCase);
+        return leg.Wsl is null && leg.Ssh is null && PlatformNames.Same(leg.Os, platformKey);
     }
 
     /// <summary>

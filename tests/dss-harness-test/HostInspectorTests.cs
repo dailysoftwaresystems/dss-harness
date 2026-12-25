@@ -175,6 +175,24 @@ public sealed class HostInspectorTests
         Assert.Empty(fixture.Commands.Calls);
     }
 
+    /// <summary>
+    /// wsl a look could not place is left to its start, never said not installed: the host is judged on, here refused for
+    /// its missing item, as it is where wsl is found. Red where the look's not-established verdict is refused as missing
+    /// (HostConnector's precheck for WSL).
+    /// </summary>
+    [Fact]
+    public async Task AWslALookCannotPlace_IsNeverSaidNotInstalled()
+    {
+        using var fixture = new Fixture(PlatformId.Windows, writeItems: false);
+        fixture.Processes.Locate(HostCommandRunner.WslProgram).Returns(HostDoubles.Unplaced(HostCommandRunner.WslProgram));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+        Assert.False(report.Available);
+        Assert.Contains($".harness-config/wslDistros/{Distro}' does not exist", report.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("not installed", report.Reason, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Wsl_NamesADistributionThatDoesNotExist()
     {
@@ -333,6 +351,25 @@ public sealed class HostInspectorTests
         Assert.Contains("sh: dssharness: command not found", report.Reason, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A served agent's failure is said in its own words, from its marker on: what a call made before its own said is
+    /// ahead of the marker, as the shell's words are, and reaches no reason. Red where the earlier call's words led it.
+    /// </summary>
+    [Fact]
+    public async Task AServedAgentsFailure_IsSaidWithoutWhatAnEarlierCallSaid()
+    {
+        const string earlier = "Warning: the call before this one reached nothing";
+
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(
+            agent: command => HostResults.Failed(1, Marker(command) + "\nSegmentation fault") with { EarlierError = earlier + "\n" }));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.False(report.Available);
+        Assert.Contains("Segmentation fault", report.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain(earlier, report.Reason, StringComparison.Ordinal);
+    }
+
     /// <summary>The line the host's agent writes to mark where its own answer begins, for the nonce it was sent.</summary>
     private static string Marker(HostCommand command)
     {
@@ -429,6 +466,35 @@ public sealed class HostInspectorTests
 
         Assert.False(unreached.Available);
         Assert.Equal("'ssh' could not be started: The file cannot be accessed by the system.", unreached.Reason);
+    }
+
+    /// <summary>
+    /// A program of the host's own that no command line sent there carries as its program - its dotnet off the PATH at a
+    /// path holding a space, refused before anything is sent (HostCommandRunner's refusal) - leaves that host unavailable,
+    /// the refusal its reason, whichever of the inspection's runs of it is refused: never thrown out of the inspection,
+    /// which would end the survey of every other host. Red where the inspection lets it through (HostInspector's
+    /// InspectRemoteAsync).
+    /// </summary>
+    [Theory]
+    [InlineData("--list-sdks")]
+    [InlineData("tool")]
+    public async Task AHostProgramNoLineThereCarries_LeavesTheHostUnavailable_SayingWhy(string refusedAt)
+    {
+        const string Refusal = "'/opt/my dotnet/dotnet' could not be started on ssh build-box: it holds a character other than letters, digits and any "
+            + "of '._-/=:+', which alone a command line sent there carries as they are, so no command line sent there starts it as its program; "
+            + "move it to a path of letters, digits and any of '._-/:+' alone.";
+        var host = HostThat();
+
+        using var fixture = new Fixture(
+            PlatformId.Windows,
+            respond: (connection, command) => command.Arguments.FirstOrDefault() == refusedAt
+                ? throw new ProgramStartException(command.Program, Refusal)
+                : host(connection, command));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal((false, Refusal), (report.Available, report.Reason));
+        Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.Contains(HostAgentProtocol.CommandName));
     }
 
     /// <summary>
@@ -594,7 +660,7 @@ public sealed class HostInspectorTests
     {
         using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(installed: "1.1.9", agent: _ => after switch
         {
-            "stopped" => HostResults.Failed(255, "Connection timed out during banner exchange\r\nConnection to host.invalid port 22 timed out\r\n"),
+            "stopped" => HostResults.Failed(255, "Connection timed out during banner exchange\r\nConnection to host.invalid port 2222 timed out\r\n"),
             "unstarted" => throw HostResults.TransportWouldNotStart(HostId.Ssh(SshName)),
             _ => HostResults.Ok(JsonSerializer.Serialize(
                 new HostAgentInfo { Version = "1.1.9", AssemblySha256 = "oldhash", Os = "linux", Processor = "x86_64" },
@@ -699,6 +765,104 @@ public sealed class HostInspectorTests
 
         Assert.Contains("is a different build from this machine's", report.Reason, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// A program in this build's answer that says nothing of what its look found is refused with the answer, never read as
+    /// found on the PATH - the first of what a look answers (<see cref="ProgramFound"/>), which no look made it. Red where an
+    /// answer's program may leave out what was found.
+    /// </summary>
+    [Fact]
+    public async Task AProgramInThisBuildsAnswer_SayingNothingOfWhatWasFound_IsRefusedWithIt_NeverReadAsThere()
+    {
+        using var fixture = new Fixture(
+            PlatformId.Windows,
+            respond: HostThat(agent: _ => HostResults.Ok(
+                """{"version":"1.2.0","assemblySha256":"roothash","os":"linux","processor":"x86_64","programs":[{"program":"cmake"}]}""")));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+        Assert.False(report.Available);
+        Assert.Contains("answered in a form this build cannot read", report.Reason, StringComparison.Ordinal);
+        Assert.Empty(report.Programs);
+    }
+
+    /// <summary>
+    /// A host's room measured with its free or whole bytes below none - or with no disk at all - is refused as it is read,
+    /// naming the count, as an answer this build cannot read, which leaves the host unavailable, never a room read as
+    /// negative and weighed: the room a build directory is on as the room the host is on. Red where a measured room's
+    /// counts are not held to none or more: the host read as available.
+    /// </summary>
+    /// <param name="room">The room answered, as the host's answer writes it.</param>
+    /// <param name="expected">What the refusal says of it.</param>
+    [Theory]
+    [InlineData("""{"kind":"measured","disk":{"freeBytes":-1,"totalBytes":2,"filesystem":"/"}}""", "A filesystem's free room was answered holding -1 bytes, which no filesystem's free room does.")]
+    [InlineData("""{"kind":"measured","disk":{"freeBytes":1,"totalBytes":-2,"filesystem":"/"}}""", "A filesystem was answered holding -2 bytes, which no filesystem does.")]
+    [InlineData("""{"kind":"measured"}""", "A measure of a filesystem's room was answered with its 'disk' as none.")]
+    public async Task AHostsRoomMeasuredBelowNone_IsRefusedAsItIsRead_LeavingTheHostUnavailable(string room, string expected)
+    {
+        foreach (var answer in new[]
+        {
+            $$"""{"version":"1.2.0","assemblySha256":"roothash","os":"linux","processor":"x86_64","space":{{room}}}""",
+            $$"""{"version":"1.2.0","assemblySha256":"roothash","os":"linux","processor":"x86_64","builds":[{"path":"~/b","exists":true,"room":{{room}}}]}""",
+        })
+        {
+            using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(agent: _ => HostResults.Ok(answer)));
+
+            var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+            Assert.False(report.Available);
+            Assert.EndsWith($"answered in a form this build cannot read: {expected}", report.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A host's description whose list or map - its programs, its build directories, its emulators - or a member of one is
+    /// answered as none, or whose build directory's path or room is answered as none or left out, is one no build of this
+    /// tool gives: refused as it is read by the protocol's one strict reading (<see cref="HostAgentProtocol.JsonOptions"/>:
+    /// a list's member by its non-null lists, a map's by its maps, any other member by its nullable annotations, and a
+    /// member every build writes left out by its required members) - an answer this build cannot read that leaves the host
+    /// unavailable, said with where it stands in the answer as a file's refusal is (<see cref="DssHarness.Core.Json.JsonRefusal.Said"/>), never
+    /// read as a defect (70) where a member of it is read; and so is a build directory whose record is answered holding
+    /// fewer bytes than none, never weighed as room a build gives back. Red where the description was taken as answered:
+    /// the inspection ended as a defect, or the host read as available; where the refusal did not say where it stands; and
+    /// where a path left out was read as none.
+    /// </summary>
+    /// <param name="member">The member answered, as the host's answer writes it.</param>
+    /// <param name="expected">What the refusal says of it, whole.</param>
+    [Theory]
+    [InlineData("\"programs\":null", "'programs' is null; give it a value or remove it (at $.programs, line 1)")]
+    [InlineData("\"programs\":[null]", "Item 0 of a list is null; a list in this file cannot contain null. (at $.programs[0], line 1)")]
+    [InlineData("\"builds\":[null]", "Item 0 of a list is null; a list in this file cannot contain null. (at $.builds[0], line 1)")]
+    [InlineData("\"builds\":[{\"path\":\"~/b\",\"exists\":true,\"room\":null}]", "'room' is null; give it a value or remove it (at $.builds[0].room, line 1)")]
+    [InlineData("\"builds\":[{\"path\":\"~/b\",\"exists\":true}]", "what must be given is missing: 'room' (at $.builds[0], line 1)")]
+    [InlineData("\"builds\":[{\"exists\":true,\"room\":{\"kind\":\"measured\",\"disk\":{\"freeBytes\":1,\"totalBytes\":2,\"filesystem\":\"/\"}}}]", "what must be given is missing: 'path' (at $.builds[0], line 1)")]
+    [InlineData("\"emulators\":{\"qemu\":null}", "'qemu' is null; give it a value or remove it. (at $.emulators.qemu, line 1)")]
+    [InlineData("\"builds\":[{\"path\":\"~/b\",\"exists\":true,\"recordedBytes\":-1,\"room\":{\"kind\":\"measured\",\"disk\":{\"freeBytes\":1,\"totalBytes\":2,\"filesystem\":\"/\"}}}]", "A build directory was answered holding -1 bytes, which no build directory does.")]
+    [InlineData("\"inDeveloperEnvironments\":[{\"name\":\"vs\",\"processor\":\"x86_64\",\"programs\":[null]}]", "Item 0 of a list is null; a list in this file cannot contain null. (at $.inDeveloperEnvironments[0].programs[0], line 1)")]
+    public async Task AHostsDescriptionWithAMemberOfNone_IsRefusedAsItIsRead_LeavingTheHostUnavailable(string member, string expected)
+    {
+        const string Unreadable = "answered in a form this build cannot read: ";
+
+        using var fixture = new Fixture(
+            PlatformId.Windows,
+            respond: HostThat(agent: _ => HostResults.Ok($$"""{"version":"1.2.0","assemblySha256":"roothash","os":"linux","processor":"x86_64",{{member}}}""")));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+        var reason = report.Reason ?? string.Empty;
+
+        Assert.False(report.Available);
+        Assert.Contains(Unreadable, reason, StringComparison.Ordinal);
+
+        Assert.Equal(expected, reason[(reason.IndexOf(Unreadable, StringComparison.Ordinal) + Unreadable.Length)..]);
+    }
+
+    /// <summary>
+    /// A build directory's recorded bytes are set only as it is made, where they are checked, so no copy of one made with
+    /// <c>with</c> holds bytes below none past that check. Red where the member took an init of its own.
+    /// </summary>
+    [Fact]
+    public void ABuildDirectorysRecordedBytes_AreSetOnlyAsItIsMade()
+        => Assert.Null(typeof(BuildDirectoryRoom).GetProperty(nameof(BuildDirectoryRoom.RecordedBytes))!.SetMethod);
 
     [Fact]
     public async Task AnAnswerFromThisBuild_ThatCannotBeRead_IsReportedAsUnreadable()
@@ -827,8 +991,10 @@ public sealed class HostInspectorTests
         var again = await fixture.InspectAsync(HostId.Ssh(SshName));
 
         Assert.False(report.Available);
-        Assert.Contains("over the 1 seconds wakeWaitSeconds gives it to wake", report.Reason, StringComparison.Ordinal);
         Assert.True(probes > 1);
+
+        // Each connection the window made is a try, said by its count's word.
+        Assert.Contains($"; tried {ReportText.Times(probes)} over the 1 seconds wakeWaitSeconds gives it to wake", report.Reason, StringComparison.Ordinal);
         Assert.Equal(report.Reason, again.Reason);
         Assert.Equal(probes, fixture.Commands.ShellProbes.Count);
     }
@@ -893,7 +1059,8 @@ public sealed class HostInspectorTests
 
     /// <summary>
     /// What a host is asked about the room on it travels to it as asked, and what it answers - the room where
-    /// its copies are kept, and each build directory's record and room - comes back on its report.
+    /// its copies are kept, each build directory's record and room, and the held runs it keeps with who asked each - comes
+    /// back on its report.
     /// </summary>
     [Fact]
     public async Task TheRoomAHostIsAskedAbout_TravelsToIt_AndWhatItAnswersComesBack()
@@ -912,8 +1079,9 @@ public sealed class HostInspectorTests
                     AssemblySha256 = Root.AssemblySha256,
                     Os = "linux",
                     Processor = "x86_64",
-                    Space = disk,
-                    Builds = [new BuildDirectoryRoom("~/repo/build/x86_64-gcc-debug", true, 4096, disk, null)],
+                    Space = new RoomReading.Measured(disk),
+                    Builds = [new BuildDirectoryRoom("~/repo/build/x86_64-gcc-debug", true, 4096, new RoomReading.Measured(disk))],
+                    Held = [new HostHeldRunAsked("n-1", new HostRunAsker("this-machine", 7001, "stamp-7001"))],
                 },
                 HostAgentProtocol.JsonOptions));
         }));
@@ -923,21 +1091,61 @@ public sealed class HostInspectorTests
         Assert.True(report.Available, report.Reason);
         Assert.Equal("~/repo", asked!.SpaceAt);
         Assert.Equal(["~/repo/build/x86_64-gcc-debug"], asked.Builds);
-        Assert.Equal(disk, report.Space);
-        Assert.Equal(4096, Assert.Single(report.Builds).RecordedBytes);
+        Assert.Equal(new RoomReading.Measured(disk), report.Space);
+        Assert.Equal(new ReportedBuildRoom("~/repo/build/x86_64-gcc-debug", true, 4096, new RoomReading.Measured(disk)), Assert.Single(report.Builds));
+        Assert.Equal([new HostHeldRunAsked("n-1", new HostRunAsker("this-machine", 7001, "stamp-7001"))], report.Held);
     }
 
-    /// <summary>The directory WSL registers for a distribution's disk is read without the prefix it sometimes writes.</summary>
+    /// <summary>
+    /// A host whose room - where its copies are kept, or where any build directory is, beside rooms it told - leads past a
+    /// place its walk could not see past carries that place in its answer, and it is raised here, naming the place as the
+    /// host spelt it: never a host whose room could not be measured, admitted or turned away by a room nobody read.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task AHostsRoomUntoldPastAPlace_IsRaisedHere_NamingThePlace(int? build)
+    {
+        var untold = new UntoldPlace("~/repo", "~/locked", "is a directory this process may not look in");
+        var told = new RoomReading.Measured(new DiskSpace(1L << 30, 2L << 30, "/"));
+        string[] builds = ["~/repo/build/a", "~/repo/build/b"];
+
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(agent: _ => HostResults.Ok(JsonSerializer.Serialize(
+            new HostAgentInfo
+            {
+                Version = Root.Version,
+                AssemblySha256 = Root.AssemblySha256,
+                Os = "linux",
+                Processor = "x86_64",
+                Space = build is null ? new RoomReading.Untold(untold) : told,
+                Builds = [.. builds.Select((path, index) => new BuildDirectoryRoom(path, false, null, index == build ? new RoomReading.Untold(untold) : told))],
+            },
+            HostAgentProtocol.JsonOptions))));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(
+            () => fixture.InspectAsync(HostId.Ssh(SshName), room: new RoomQuestions("~/repo", builds)));
+
+        Assert.Equal("Where '~/repo' leads cannot be told past '~/locked', which is a directory this process may not look in.", raised.Message);
+    }
+
+    /// <summary>
+    /// The directory WSL registers for a distribution's disk is read without the prefix it sometimes writes, as every device
+    /// prefix is: a drive's or a share's path by either separator; one naming neither is kept as it was registered.
+    /// </summary>
     [Theory]
     [InlineData(@"\\?\C:\Users\me\AppData\Local\Docker\wsl\main", @"C:\Users\me\AppData\Local\Docker\wsl\main")]
     [InlineData(@"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState", @"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState")]
+    [InlineData(@"\\?\UNC\machine.invalid\share\wsl", @"\\machine.invalid\share\wsl")]
+    [InlineData("//./D:/wsl", "D:/wsl")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\wsl", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\wsl")]
     public void TheDirectoryWslRegistersForADisk_IsReadWithoutItsPrefix(string registered, string plain)
         => Assert.Equal(plain, WslDiskImages.Plain(registered));
 
     /// <summary>
     /// A WSL distribution asked about its room also has the room measured on this machine's drive where WSL keeps
-    /// its disk: the distribution measures its virtual disk, a terabyte by default, whatever that drive has left.
-    /// A host of any other kind is asked nothing of it.
+    /// its disk: the distribution measures its virtual disk, a terabyte by default, whatever that drive has left - or
+    /// why it could not be, where WSL names no directory holding the disk. A host of any other kind is asked nothing of it.
     /// </summary>
     [Fact]
     public async Task AWslDistributionsRoom_IsAlsoMeasuredWhereWslKeepsItsDisk()
@@ -952,9 +1160,17 @@ public sealed class HostInspectorTests
         var ssh = await fixture.InspectAsync(HostId.Ssh(SshName), room: new RoomQuestions("/srv/repo", []));
 
         Assert.True(wsl.Available, wsl.Reason);
-        Assert.Equal(new PhysicalFileSystem(FilePermissionsFactory.Create()).SpaceAt(images.Path).Filesystem, wsl.DiskImageSpace?.Filesystem);
-        Assert.Null(ssh.DiskImageSpace);
-        Assert.Null(ssh.DiskImageUnmeasured);
+        Assert.Equal(new PhysicalFileSystem(FilePermissionsFactory.Create()).SpaceAt(images.Path).Filesystem, Assert.IsType<RoomReading.Measured>(wsl.DiskImage).Disk.Filesystem);
+        Assert.Null(ssh.DiskImage);
+
+        var unnamed = Substitute.For<IWslDiskImages>();
+        unnamed.DirectoryOf(Distro).Returns(string.Empty);
+        using var unregistered = new Fixture(PlatformId.Windows, respond: HostThat(), diskImages: unnamed);
+
+        var unread = await unregistered.InspectAsync(HostId.Wsl(Distro), room: new RoomQuestions("~/repo", []));
+
+        Assert.True(unread.Available, unread.Reason);
+        Assert.Equal(new RoomReading.Unmeasured("WSL names no directory holding its disk"), unread.DiskImage);
     }
 
     /// <summary>
@@ -1227,6 +1443,71 @@ public sealed class HostInspectorTests
     }
 
     /// <summary>
+    /// The ssh asked its version to name the client of a failed connection starts where the connection's ssh started, the
+    /// repository root - so a PATH entry that is no whole path names the client that ran, never one this tool's own
+    /// directory would find. Red where it starts wherever this process stands (HostConnector.SshClientAsync).
+    /// </summary>
+    [Fact]
+    public async Task TheClientNamedForAFailedConnection_IsAskedWhereTheConnectionsSshStarted()
+    {
+        using var fixture = new Fixture(PlatformId.Linux);
+        fixture.Commands.ShellProbe = HostResults.Failed(255, "Host key verification failed.\n");
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.False(report.Available);
+        await fixture.Processes.Received(1).RunAsync(
+            Arg.Is<ProcessRequest>(request => request.Arguments.Count == 1 && request.Arguments[0] == "-V" && request.WorkingDirectory == fixture.Repository.Path),
+            Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// The client a failed connection names is the file the connection's start found: a PATH entry that is no whole path,
+    /// ahead of a whole one, read from where the connection's ssh started - never the whole entry's copy a look that passes
+    /// such an entry by finds - and that file is the one asked its version. Red where the client is found by that look
+    /// (HostConnector.SshClientAsync).
+    /// </summary>
+    [Fact]
+    public async Task TheClientNamedForAFailedConnection_IsTheOneItsStartFound()
+    {
+        using var fixture = new Fixture(PlatformId.Linux);
+        var started = Path.Combine(fixture.Repository.Path, "tools", "openssh", "ssh");
+        fixture.Commands.ShellProbe = HostResults.Failed(255, "Host key verification failed.\n");
+        fixture.Processes.Locate(HostCommandRunner.SshProgram, fixture.Repository.Path).Returns(HostDoubles.Found(HostCommandRunner.SshProgram, started));
+        fixture.Processes.RunAsync(Arg.Is<ProcessRequest>(request => request.FileName == started), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ProcessResult(0, string.Empty, "OpenSSH_8.1p1, LibreSSL 2.7.3\n", TimeSpan.Zero, TimedOut: false)));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal(
+            (false, $"the host could not be reached: ssh said Host key verification failed. (using {started}: OpenSSH_8.1p1, LibreSSL 2.7.3)"),
+            (report.Available, report.Reason));
+    }
+
+    /// <summary>
+    /// ssh a look could not place is left to its start, never said missing: the host is asked over it, and a connection
+    /// that fails names the client by the bare name a connection starts, asked its version - never "not found", nor "no
+    /// ssh on PATH". Red where the look's not-established verdict is refused as missing, at the connection
+    /// (HostConnector's precheck for ssh) or at the client named (HostConnector.SshClientAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASshALookCannotPlace_IsAsked_AndAFailedConnectionNamesTheClientByItsName()
+    {
+        using var fixture = new Fixture(PlatformId.Linux);
+        fixture.Commands.ShellProbe = HostResults.Failed(255, "Host key verification failed.\n");
+        fixture.Processes.Locate(HostCommandRunner.SshProgram).Returns(HostDoubles.Unplaced(HostCommandRunner.SshProgram));
+        fixture.Processes.Locate(HostCommandRunner.SshProgram, Arg.Any<string>()).Returns(HostDoubles.Unplaced(HostCommandRunner.SshProgram));
+        fixture.Processes.RunAsync(Arg.Is<ProcessRequest>(request => request.FileName == HostCommandRunner.SshProgram), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ProcessResult(0, string.Empty, "OpenSSH_9.6p1, OpenSSL 3.0.13\n", TimeSpan.Zero, TimedOut: false)));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal(
+            (false, "the host could not be reached: ssh said Host key verification failed. (using ssh: OpenSSH_9.6p1, OpenSSL 3.0.13)"),
+            (report.Available, report.Reason));
+    }
+
+    /// <summary>
     /// No reason names an address this machine resolved the host's name to: wherever ssh names one, the host is
     /// named as its item declares it. Measured shapes: the pinned link-local address timing out, a key refused,
     /// a banner that never came from the address as Linux's ssh spells it, another of the name's addresses -
@@ -1275,7 +1556,7 @@ public sealed class HostInspectorTests
                 },
                 Programs =
                 [
-                    new ProgramLocation("cmake", ProgramFound.Unknown, Reason: "the share at 192.0.2.10 did not answer"),
+                    new ProgramLocation("cmake", ProgramFound.Unreadable, Reason: "the share at 192.0.2.10 did not answer"),
                     new ProgramLocation("ninja", ProgramFound.FloorUnknown, "/usr/bin/ninja", "ninja on 192.0.2.10 printed nothing")
                     {
                         Judged = new FloorCopy("/usr/bin/ninja", null, "it printed 192.0.2.10"),
@@ -1288,12 +1569,12 @@ public sealed class HostInspectorTests
                     {
                         Name = "vs",
                         Processor = "x86_64",
-                        Programs = [new ProgramLocation("cl", ProgramFound.Unknown, Reason: "the share at 192.0.2.10 did not answer")],
+                        Programs = [new ProgramLocation("cl", ProgramFound.Unreadable, Reason: "the share at 192.0.2.10 did not answer")],
                         Unestablished = "vcvarsall.bat could not reach 192.0.2.10",
                     },
                 ],
-                SpaceUnmeasured = "df could not reach 192.0.2.10",
-                Builds = [new BuildDirectoryRoom("/srv/repo/build", Exists: true, RecordedBytes: null, Disk: null, "df could not reach 192.0.2.10")],
+                Space = new RoomReading.Unmeasured("df could not reach 192.0.2.10"),
+                Builds = [new BuildDirectoryRoom("/srv/repo/build", Exists: true, RecordedBytes: null, new RoomReading.Unmeasured("df could not reach 192.0.2.10"))],
             },
             HostAgentProtocol.JsonOptions))));
 
@@ -1311,8 +1592,8 @@ public sealed class HostInspectorTests
         Assert.Equal(
             ("the share at host.invalid did not answer", "vcvarsall.bat could not reach host.invalid"),
             (Assert.Single(look.Programs).Reason, look.Unestablished));
-        Assert.Equal("df could not reach host.invalid", report.SpaceUnmeasured);
-        Assert.Equal("df could not reach host.invalid", Assert.Single(report.Builds).Unmeasured);
+        Assert.Equal("df could not reach host.invalid", Assert.IsType<RoomReading.Unmeasured>(report.Space).Why);
+        Assert.Equal("df could not reach host.invalid", Assert.IsType<RoomReading.Unmeasured>(Assert.Single(report.Builds).Room).Why);
         Assert.Equal("/srv/repo/build", Assert.Single(report.Builds).Path);
     }
 
@@ -1336,6 +1617,37 @@ public sealed class HostInspectorTests
         Assert.False(report.Available);
         Assert.Contains(quoted, report.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain("192.0.2.10", report.Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Where a host's tool is, as its reason shows a reader, is one spelling whatever shell the host runs: <c>~/</c>, its
+    /// names parted by <c>/</c>, with the extension the host's system needs - a Windows host behind cmd, whose command is
+    /// spelt with backslashes, shown as a Linux host's is. Red where the reason was spelt as the shell runs it, or its names
+    /// were joined otherwise.
+    /// </summary>
+    /// <param name="windows">Whether the host runs Windows behind cmd.</param>
+    /// <param name="shown">Where its tool is shown to be.</param>
+    [Theory]
+    [InlineData(true, "~/.dotnet/tools/dssharness.exe")]
+    [InlineData(false, "~/.dotnet/tools/dssharness")]
+    public async Task WhereAHostsToolIs_IsShownOneWay_WhateverShellTheHostRuns(bool windows, string shown)
+    {
+        using var fixture = new Fixture(
+            PlatformId.Linux,
+            respond: windows
+                ? HostThat(sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows", agent: _ => HostResults.Ok("Welcome\n"))
+                : HostThat(agent: _ => HostResults.Ok("Welcome\n")));
+
+        if (windows)
+        {
+            fixture.Commands.ShellProbe = HostResults.Ok("C:\\WINDOWS\\system32\\cmd.exe\r\n");
+        }
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.False(report.Available);
+        Assert.Equal(shown, ToolPackage.ShownFromHome(windows));
+        Assert.Contains($"{ToolPackage.Id} at {shown} answered with no document: Welcome", report.Reason, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1368,7 +1680,8 @@ public sealed class HostInspectorTests
     /// to is what is looked up, and names the key. Through a jump host or a command, which do their own
     /// lookup, nothing is looked up here and nothing pinned - "none" is ssh's word for neither. An
     /// alias of its own is kept; an address it dials anyway is not pinned; and where ssh cannot say what it
-    /// would do, the name declared is looked up, and ssh left to itself.
+    /// would do, the name declared is looked up, and ssh left to itself. Every call carries the HostName ssh said, which
+    /// its words of an address it could not reach are read by; none where ssh could not say. Red where a call carried none.
     /// </summary>
     [Theory]
     [InlineData("hostname real.example.test\n", "real.example.test", "192.0.2.10", "[real.example.test]:2222")]
@@ -1394,6 +1707,7 @@ public sealed class HostInspectorTests
             Assert.Equal("host.invalid", connection.Address);
             Assert.Equal(pinned, connection.Pin?.Address);
             Assert.Equal(alias, connection.Pin?.KeyAlias);
+            Assert.Equal(configured?.Split('\n')[0]["hostname ".Length..], connection.HostName);
         });
     }
 
@@ -1632,7 +1946,9 @@ public sealed class HostInspectorTests
             var platform = HostDoubles.Platform(platformId);
 
             var processRunner = Substitute.For<IProcessRunner>();
-            processRunner.FindExecutable(Arg.Any<string>()).Returns(call => "/usr/bin/" + call.Arg<string>());
+            processRunner.Locate(Arg.Any<string>()).Returns(call => HostDoubles.Found(call.Arg<string>(), "/usr/bin/" + call.Arg<string>()));
+            processRunner.Locate(Arg.Any<string>(), Arg.Any<string>()).Returns(call => HostDoubles.Found(call.ArgAt<string>(0), "/usr/bin/" + call.ArgAt<string>(0)));
+            Processes = processRunner;
 
             Permissions = Substitute.For<IFilePermissions>();
             Permissions.IsPrivate(Arg.Any<string>()).Returns(true);
@@ -1712,6 +2028,9 @@ public sealed class HostInspectorTests
         private readonly StringWriter _copyNotices = new();
 
         public TempDirectory Repository { get; }
+
+        /// <summary>This machine's runner, which starts what a connection asks of this machine itself - ssh's version among it.</summary>
+        public IProcessRunner Processes { get; }
 
         public ScriptedHostCommands Commands { get; }
 

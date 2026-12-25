@@ -28,9 +28,11 @@ public sealed class AnchorCellChecksTests
     [InlineData("see src/\n.clang-format", @"a path broken across a line after a '/' ('src/\n.clang-format')")]
     [InlineData("see src/\n.clang-format\n", @"a path broken across a line after a '/' ('src/\n.clang-format')")]
     [InlineData("see tests/hir/ test_x.cpp for the case", "a path with a space after a '/' ('tests/hir/ test_x.cpp', as it would be stored)")]
+    [InlineData("It is in tests/hir/ test_x.cpp. It is wrong.", "a path with a space after a '/' ('tests/hir/ test_x.cpp', as it would be stored)")]
+    [InlineData("It is in tests/hir/\ntest_x.cpp.", @"a path broken across a line after a '/' ('tests/hir/\ntest_x.cpp')")]
     public void AValueTheDoorWouldStoreCut_IsRefused_NamingTheCut(string text, string refusal)
     {
-        var problem = Assert.Single(Cuts.Of(text, "Trigger", stored: null, Rows));
+        var problem = Assert.Single(Cuts.Of(text, "Trigger", stored: null, Rows.Contains)).Why;
 
         Assert.StartsWith("The Trigger holds ", problem);
         Assert.Contains(refusal, problem);
@@ -58,17 +60,18 @@ public sealed class AnchorCellChecksTests
     [InlineData("see src/hir/\ne.g. the lowering")]
     [InlineData("see lib/hir/\n\nFollow-up: the lowering")]
     [InlineData("tests/ etc. are left as they are")]
+    [InlineData("see src/ e.g. the lowering, and docs/ i.e.")]
     public void ProseThatOnlyLooksCut_IsLeftAlone(string text)
     {
-        Assert.Empty(Cuts.Of(text, "Trigger", stored: null, Rows));
+        Assert.Empty(Cuts.Of(text, "Trigger", stored: null, Rows.Contains));
     }
 
     /// <summary>A cut the cell held already is history: a changed cell is refused only for a cut it did not hold.</summary>
     [Fact]
     public void ACutTheCellHeldAlready_IsHistory()
     {
-        Assert.Empty(Cuts.Of("see docs/ README_x.md, and the rule it states", "Trigger", stored: "see docs/ README_x.md", Rows));
-        Assert.Single(Cuts.Of("see docs/ README_x.md, and the rule it states", "Trigger", stored: "the rule", Rows));
+        Assert.Empty(Cuts.Of("see docs/ README_x.md, and the rule it states", "Trigger", stored: "see docs/ README_x.md", Rows.Contains));
+        Assert.Single(Cuts.Of("see docs/ README_x.md, and the rule it states", "Trigger", stored: "the rule", Rows.Contains));
     }
 
     /// <summary>
@@ -132,6 +135,25 @@ public sealed class AnchorCellChecksTests
             diff);
         Assert.Equal(AnchorCellFate.Lost, AnchorCellComparison.Fate(stored, written));
         Assert.Equal(AnchorCellFate.Kept, AnchorCellComparison.Fate(stored, $"{stored} and the test that proves it"));
+    }
+
+    /// <summary>
+    /// Whether a cell is kept whole inside a longer one is asked in one pass over the two: a cell whose words repeat its own
+    /// first word all but its last, written over by a text of that word alone - where a comparison from each word would
+    /// compare the cell whole at every one - is lost in steps that grow evenly with the two.
+    /// </summary>
+    [Fact]
+    public void ACellHeldInsideALongerOne_IsAskedOfInStepsLinearInTheTwo()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var stored = string.Join(' ', Enumerable.Repeat("fix", size - 1).Append("test"));
+                var written = string.Join(' ', Enumerable.Repeat("fix", 2 * size));
+
+                return () => Assert.Equal(AnchorCellFate.Lost, AnchorCellComparison.Fate(stored, written));
+            },
+            100);
     }
 
     /// <summary>

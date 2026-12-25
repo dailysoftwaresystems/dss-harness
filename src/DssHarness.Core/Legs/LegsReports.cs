@@ -153,12 +153,12 @@ public static class LegsReports
 
             // The room where its copies are kept - the main checkout, for this machine -
             // or why it could not be measured: whole here, where -v adds nothing a script has to ask for.
-            host.Space,
-            host.SpaceUnmeasured,
+            Space = host.Space?.Space,
+            SpaceUnmeasured = host.Space?.Unread,
 
             // For a WSL distribution, the drive of this machine its disk grows on.
-            host.DiskImageSpace,
-            host.DiskImageUnmeasured,
+            DiskImageSpace = host.DiskImage?.Space,
+            DiskImageUnmeasured = host.DiskImage?.Unread,
 
             // The settings file of the machine that admits its heavy legs - this one, for a WSL distribution - and the
             // rule they are admitted by, each field with where it came from, or why that rule could not be read.
@@ -171,17 +171,13 @@ public static class LegsReports
     /// <summary>The room on <paramref name="host"/>, or why it could not be measured; <see langword="null"/> where it was not asked.</summary>
     private static string? Room(HostReport host)
     {
-        var room = host.Space is { } space
-            ? space.Describe()
-            : host.SpaceUnmeasured is { } why
-                ? $"the room there could not be measured: {why}"
-                : null;
+        var room = host.Space is not { } space ? null
+            : space.IsMeasured(out var disk, out var why) ? disk.Describe()
+            : $"the room there could not be measured: {why}";
 
-        var image = host.DiskImageSpace is { } drive
-            ? $"its disk grows on this machine's '{drive.Filesystem}', {DiskSpace.Size(drive.FreeBytes)} free"
-            : host.DiskImageUnmeasured is { } unmeasured
-                ? $"the room on this machine's drive its disk grows on could not be measured: {unmeasured}"
-                : null;
+        var image = host.DiskImage is not { } held ? null
+            : held.IsMeasured(out var drive, out var unread) ? $"its disk grows on this machine's '{drive.Filesystem}', {DiskSpace.Size(drive.FreeBytes)} free"
+            : $"the room on this machine's drive its disk grows on could not be measured: {unread}";
 
         return image is null ? room : room is null ? image : $"{room}; {image}";
     }
@@ -190,7 +186,7 @@ public static class LegsReports
     {
         if (report.Placements.Count == 0)
         {
-            return "no legs are declared; add them under \"legs\"";
+            return LegSelection.NoneDeclared;
         }
 
         var runnable = report.Placements.Count(placement => placement.Runnable);
@@ -213,7 +209,7 @@ public static class LegsReports
             return silent.Count == 0
                 ? counted
                 : $"{counted}; {ReportText.Counted(silent.Count, "host")} cannot take legs, so this survey is incomplete: "
-                    + string.Join("; ", silent.Select(host => $"{host.Host} ({host.Reason})"));
+                    + ReportText.Apart(silent.Select(host => $"{host.Host} ({host.Reason})"));
         }
 
         return runnable == 0

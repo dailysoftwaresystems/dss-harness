@@ -5,9 +5,9 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Yaml;
-using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
 namespace DssHarness.Core.Runners;
@@ -26,21 +26,61 @@ public interface IActionFileParser
     ActionFile Parse(string path, string text);
 
     /// <summary>
-    /// Reads the action file <paramref name="action"/> names from a runner's actions directory.
+    /// Reads the action file <paramref name="action"/> names from where <paramref name="actions"/> says: a tree's actions
+    /// directory, or a commit's written out, each link of the commit on its way followed as the tree's reader follows one on
+    /// the disk (<see cref="CommittedHarness.ActionAt"/>), every refusal of it naming the commit's file, as the file's
+    /// <see cref="ActionFile.Path"/> does.
     /// </summary>
-    /// <param name="actionsDirectory">The directory action directories live in.</param>
+    /// <param name="actions">Where the actions are read from.</param>
     /// <param name="action">
     /// The path a runner's <c>action</c> key gives, as <c>&lt;name&gt;/&lt;name&gt;.yml</c>.
     /// </param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="HarnessException">
-    /// The path leaves the actions directory, the file is absent, or it is not usable.
+    /// The path leaves the actions directory, the file is absent or cannot be read, it is not usable, or a name of the
+    /// commit it reaches or its directory holds is refused.
     /// </exception>
+    /// <exception cref="UntoldPathException">The way to the file passes a place this process cannot see past.</exception>
     Task<ActionFile> LoadAsync(
-        string actionsDirectory,
+        ActionsAt actions,
         string action,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the action file <paramref name="action"/> names, as <see cref="LoadAsync"/> reads it: what an agent's leg tools
+    /// read a runner's inputs by, as the offer of its tools is made - each line judged on its words as a run of the runner
+    /// on this machine fills them, where <paramref name="asRun"/> gives what fills them.
+    /// </summary>
+    /// <param name="actions">Where the actions are read from.</param>
+    /// <param name="action">
+    /// The path a runner's <c>action</c> key gives, as <c>&lt;name&gt;/&lt;name&gt;.yml</c>.
+    /// </param>
+    /// <param name="asRun">
+    /// The runner's env and the values this machine's <c>.env</c> gives as it stands now, which fill each line a run here
+    /// runs; none to read the file alone.
+    /// </param>
+    /// <exception cref="HarnessException">
+    /// The path leaves the actions directory, the file is absent or cannot be read, it is not usable, or a name of the
+    /// commit it reaches or its directory holds is refused.
+    /// </exception>
+    /// <exception cref="UntoldPathException">The way to the file passes a place this process cannot see past.</exception>
+    ActionFile Load(ActionsAt actions, string action, ActionLineValues? asRun = null);
 }
+
+/// <summary>
+/// What fills an action file's lines beyond the file and its inputs, as a run of its runner on this machine fills them: the
+/// env the runner gives every step beneath the step's own, and the values the runner's <c>.env</c> gives the names a line
+/// holds, as it stands when they are read. Each line is judged on its words so filled (<see cref="ActionFileParser"/>).
+/// </summary>
+/// <param name="Env">The runner's own env, which every step's programs are handed, on every machine.</param>
+/// <param name="Given">
+/// The values the <c>.env</c> of the machine that runs them gives, by name: they fill the lines of the steps that machine's
+/// system runs (<see cref="ActionStep.RunsOn"/>) - the reader's own system where it reads the file
+/// (<see cref="IActionFileParser.Load"/>), the system a caller names where it asks again
+/// (<see cref="ActionFileParser.RefuseHandedKinds"/>) - and a step of another system is another machine's, which fills it
+/// from its own.
+/// </param>
+public sealed record ActionLineValues(IReadOnlyDictionary<string, string> Env, IReadOnlyDictionary<string, string> Given);
 
 /// <inheritdoc cref="IActionFileParser"/>
 /// <remarks>
@@ -77,30 +117,54 @@ public sealed class ActionFileParser(
     private readonly IHostPlatform _platform = platform;
 
     public Task<ActionFile> LoadAsync(
-        string actionsDirectory,
+        ActionsAt actions,
         string action,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(actionsDirectory);
+        ArgumentNullException.ThrowIfNull(actions);
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Checked here as well as when config.json is read, and again after every link is followed.
-        // This is the last line of defence, and the file is about to be run: it does not get to
-        // assume a caller validated first, because the one caller that did not would be the one
-        // that ran a file from somewhere else.
-        var path = ActionPath.Resolve(actionsDirectory, action, _fileSystem, _platform.PathComparison);
+        return Task.FromResult(Load(actions, action));
+    }
+
+    public ActionFile Load(ActionsAt actions, string action, ActionLineValues? asRun = null)
+    {
+        ArgumentNullException.ThrowIfNull(actions);
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
+
+        // The action arrives spelled: its spelling is checked once, by the configuration's validator, the one door every
+        // configuration read passes - the tree's file and a commit's written out - and never again here. What is checked
+        // here, after every link is followed, is where it leads: inside the actions directory, the file there, no
+        // directory above it an action - so no file from anywhere else is read, and run (ActionPath.Read).
+        var (path, said) = ActionPath.Read(actions, action, _fileSystem, _platform.PathComparison);
 
         _output.Detail("run", $"reading action file '{path}'");
+
+        string text;
+
+        try
+        {
+            text = _fileSystem.ReadAllText(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // A file this user may not read, one another process holds, a failing disk: the runner's action cannot be
+            // read, which refuses that runner alone, as any other fault of its file does - the run that names it, and the
+            // offer of an agent's leg tools, which leaves that runner out - in the code of a file failure the harness met,
+            // never the configuration's nor a defect of this tool's. A place the walk to it could not see past is no fault
+            // of the file, and is raised naming that place.
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"A runner's action '{said}' could not be read: {why}");
+        }
 
         // The directory as the runner spelled it, so a grouped action keeps every segment above
         // its own. Derived from the configured value rather than from the resolved path, which has
         // followed links and no longer says where in the actions tree the author put it.
-        return Task.FromResult(Parse(path, _fileSystem.ReadAllText(path)) with
+        return Read(said, text, asRun) with
         {
             Directory = ActionPath.DirectoryOf(action),
-        });
+        };
     }
 
     public ActionFile Parse(string path, string text)
@@ -108,6 +172,17 @@ public sealed class ActionFileParser(
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(text);
 
+        return Read(path, text, asRun: null);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="text"/> as the action file at <paramref name="path"/>, every problem found reported together:
+    /// each line judged where its kinded values stand (<see cref="RefuseMisplacedKinds"/>) on its words as written, or as a
+    /// run here fills them where <paramref name="asRun"/> gives what fills them - the steps this machine's system runs
+    /// filled from its <c>.env</c>.
+    /// </summary>
+    private ActionFile Read(string path, string text, ActionLineValues? asRun)
+    {
         var problems = new List<string>();
         var root = YamlReading.Root(
             text,
@@ -175,43 +250,349 @@ public sealed class ActionFileParser(
                 + "whose runner reports success having done no work.");
         }
 
-        return problems.Count == 0
-            ? new ActionFile(path, name, description, inputs, steps)
-            : throw Refuse(path, problems);
+        // A run here fills the steps this machine's system runs, and no other, from its .env: the reader's own system.
+        RefuseMisplacedKinds(inputs, steps, problems, asRun is null ? null : (asRun, _platform.PlatformKey));
+
+        if (problems.Count > 0)
+        {
+            throw Refuse(path, problems);
+        }
+
+        foreach (var step in steps.Where(step => step.PlainLine))
+        {
+            _output.Warn("run", PlainLineWarning(path, step));
+        }
+
+        return new ActionFile(path, name, description, inputs, steps);
     }
 
     /// <summary>
-    /// The lines of a <c>run</c> block that are program invocations: each trimmed, with blank lines
-    /// and comment lines dropped.
+    /// What every read of an action file says of a step whose <c>run</c> is one plain line: deprecated, and going.
+    /// </summary>
+    /// <param name="path">The action file.</param>
+    /// <param name="step">The step.</param>
+    internal static string PlainLineWarning(string path, ActionStep step)
+        => $"'{path}': step '{step.Name}' writes its 'run' as one plain line, read as {CommandList.Sequence([.. step.Commands.Select(command => command.Arguments)])} "
+            + "with no shell between; plain lines are deprecated and go in a coming release - write it as that list, the official form.";
+
+    /// <summary>
+    /// Holds each input of a kind but <c>choice</c> to where its value may stand, by no grammar: a word of its own, whole,
+    /// after the name of a plain program - one the table of programs that run an argument as code or as a command does not
+    /// hold (<see cref="ProgramTable"/>). Never the program a line runs, never inside a longer word, never a word of a
+    /// program that table holds or of one an input's value names, never a word of a step whose env - or the runner's, beneath
+    /// it, where <paramref name="asRun"/> gives it - assigns a variable that chooses what runs and hands code
+    /// (<see cref="ProgramVariables"/>: <c>GIT_SSH_COMMAND</c>, <c>NODE_OPTIONS=--import=data:...</c>), which every program
+    /// the step runs is handed, never a step's <c>workingDirectory</c>; and, where a <c>harness/read-inputs</c> step hands
+    /// the action's inputs to every step's environment, never while a line runs a program that may read them there as code
+    /// or as a command. A choice stands anywhere a person's own word may, for its values are the person's.
     /// </summary>
     /// <remarks>
-    /// Trimming is what keeps indentation from changing what runs. A block scalar carries whatever
-    /// indentation the author used to keep the YAML readable, and a program name with leading
-    /// spaces is not the same program. A line whose first non-space character is <c>#</c> is a
-    /// comment; <c>#</c> anywhere else is an ordinary character, because it is ordinary in a
-    /// commit range, a colour and a fragment.
+    /// Refused when the file is read, whoever will give the value: a kind says what any giver's value is, and a place that
+    /// would read it otherwise is the file's to fix, named with its line. Each line is judged on its words as they will
+    /// run (<see cref="Filled"/>): every part the person gives filled first - a choice's values and a boolean's words, its
+    /// word present or absent, each read where it stands, and the values of the runner's <c>.env</c> where
+    /// <paramref name="asRun"/> holds them, in the steps its system runs - then the table judges the program they make, its options and where each
+    /// kinded value stands. The one judgment, asked as the file is read - on its words as written, or, where the reader
+    /// knows them (<see cref="IActionFileParser.Load"/>, <see cref="RefuseHandedKinds"/> before any leg of a run is placed),
+    /// with the runner's env and the <c>.env</c> as it stands then - and again as each leg's run starts
+    /// (<see cref="RefuseHandedKinds"/>), where the <c>.env</c> may have moved since. Each word is looked at once, and each
+    /// line's program once.
     /// </remarks>
-    /// <param name="block">The block's text, as the file wrote it.</param>
-    public static IReadOnlyList<(string Line, int Offset)> RunLines(string block)
+    /// <param name="inputs">The action's own inputs, which every step reads and the environment holds.</param>
+    /// <param name="steps">The steps, each with its own inputs, which its lines alone read.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    /// <param name="asRun">
+    /// What a run fills the lines with, <c>Values</c>: the env the runner gives every step beneath the step's own, and the
+    /// values the <c>.env</c> of the machine that runs them gives the names its lines hold, filling the steps that machine's
+    /// system, <c>System</c>, runs alone (<see cref="ActionStep.RunsOn"/>) - a step of another system judged on its words as
+    /// written, for the machine that runs it fills it from its own. None where the file is read alone, whose lines such a
+    /// name leaves as written until the run fills it.
+    /// </param>
+    private static void RefuseMisplacedKinds(
+        IReadOnlyList<ActionInput> inputs,
+        IReadOnlyList<ActionStep> steps,
+        List<string> problems,
+        (ActionLineValues Values, string System)? asRun = null)
     {
-        ArgumentNullException.ThrowIfNull(block);
+        var around = asRun?.Values.Env;
 
-        var lines = new List<(string, int)>();
-        var raw = block.Split('\n');
+        var actions = new Dictionary<string, ActionInput>(StringComparer.Ordinal);
 
-        for (var index = 0; index < raw.Length; index++)
+        foreach (var input in Work.Each(inputs))
         {
-            var line = raw[index].Trim();
-
-            if (line.Length == 0 || line[0] == '#')
-            {
-                continue;
-            }
-
-            lines.Add((line, index));
+            actions.TryAdd(input.Name, input);
         }
 
-        return lines;
+        (ActionCommand Command, string Program)? reading = null;
+
+        foreach (var step in steps)
+        {
+            var own = new Dictionary<string, ActionInput>(StringComparer.Ordinal);
+
+            foreach (var input in Work.Each(step.Inputs))
+            {
+                own.TryAdd(input.Name, input);
+            }
+
+            ActionInput? Find(string name) => own.TryGetValue(name, out var input) || actions.TryGetValue(name, out input) ? input : null;
+
+            var assigning = Handed(step, around);
+
+            // An input's name is its own, over a value the .env gives the same name, as the run fills it; and a step another
+            // system runs is filled by that machine's .env, never this one's.
+            var filling = asRun is { } run && step.RunsOn(run.System) ? run.Values.Given : null;
+            var persons = filling is not null && actions.Keys.Concat(own.Keys).Any(filling.ContainsKey)
+                ? filling.Where(pair => Find(pair.Key) is null).ToDictionary(StringComparer.Ordinal)
+                : filling;
+
+            foreach (var command in step.Commands)
+            {
+                var words = Filled(command.Arguments, persons);
+                var unplain = Unplain(command.Arguments, words, Find) ?? (assigning is null ? null : $"{Program(command.Arguments[0], words[0])}, given {assigning}");
+
+                if (reading is null && unplain is not null)
+                {
+                    reading = (command, unplain);
+                }
+
+                for (var index = 0; index < command.Arguments.Count; index++)
+                {
+                    var word = command.Arguments[index];
+                    HashSet<string>? placed = null;
+                    string? where = null;
+
+                    foreach (var name in Work.Each(LegPathNames.NamesIn(word)))
+                    {
+                        if (Find(name) is not { Kind: not (null or InputKind.Choice) } input || !(placed ??= new(StringComparer.Ordinal)).Add(name))
+                        {
+                            continue;
+                        }
+
+                        // Where the word stands is the same for every name in it, so it is read once, at the first.
+                        where ??= index == 0 ? "as the program it runs"
+                            : unplain is not null ? $"among the words of {unplain}"
+                            : LegPathNames.NameAlone(word) is null ? $"inside the word '{word}'"
+                            : string.Empty;
+
+                        if (where.Length > 0)
+                        {
+                            problems.Add($"line {command.LineNumber}: {command.Said} places {{{name}}} {where}; {StandsAlone(input)}");
+                        }
+                    }
+                }
+            }
+
+            foreach (var name in Work.Each(LegPathNames.NamesIn(step.WorkingDirectory).Distinct(StringComparer.Ordinal)))
+            {
+                if (Find(name) is { Kind: not (null or InputKind.Choice) } input)
+                {
+                    problems.Add($"step '{step.Name}' places {{{name}}} in its workingDirectory '{step.WorkingDirectory}'; {StandsAlone(input)}");
+                }
+            }
+        }
+
+        // The environment a read-inputs step fills holds the action's inputs alone, and reaches every step's program.
+        if (reading is not { } read || steps.FirstOrDefault(step => step.Uses == PredefinedAction.ReadInputs) is not { } handing)
+        {
+            return;
+        }
+
+        var handed = Work.Each(inputs).Where(input => input.Kind is not (null or InputKind.Choice)).Select(input => $"input '{input.Name}' as {ActionInputs.VariableOf(input.Name)}").ToList();
+
+        if (handed.Count > 0)
+        {
+            problems.Add($"step '{handing.Name}' ({PredefinedActions.ReadInputs}) hands {string.Join(", ", handed)} to every step's "
+                + $"environment, and line {read.Command.LineNumber}: {read.Command.Said} runs {read.Program}: it may read them there "
+                + "as code or as a command, and a value of a kind but choice reaches a program only as a word of its own. Make each "
+                + $"a choice, or leave '{PredefinedActions.ReadInputs}' out and give each value as a word to the lines that read it.");
+        }
+    }
+
+    /// <summary>
+    /// The variable of <paramref name="step"/>'s env - or of the runner's beneath it, <paramref name="around"/>, where the
+    /// step's own does not set it - that chooses what runs and hands code (<see cref="ProgramVariables.Handing"/>), every
+    /// program the step runs handed it, as a refusal says it: its name, what gives it, and what its program does with it;
+    /// none where none does.
+    /// </summary>
+    private static string? Handed(ActionStep step, IReadOnlyDictionary<string, string>? around)
+    {
+        var given = around is null ? PhaseEnvironment.Layered(step.Env) : PhaseEnvironment.Layered(around, step.Env);
+
+        return ProgramVariables.Handing(given) is ({ } name, { } row, { } why)
+            ? $"{name} by {(step.Env.ContainsKey(name) ? "its step's env" : "its runner's env")}, which {row.Said}{why}"
+            : null;
+    }
+
+    /// <summary>
+    /// Refuses the steps of <paramref name="file"/> - the action a runner runs - by the one judgment the file is read with
+    /// (<see cref="RefuseMisplacedKinds"/>), asked with what a run of it knows, <paramref name="asRun"/>: the env the runner
+    /// gives every step, where it assigns a variable that chooses what runs and hands code (<see cref="ProgramVariables"/>),
+    /// and the values the <c>.env</c> of the machine that runs it gives the names a line holds, filled in as the run fills
+    /// them in the steps that machine's system runs, and no other - so a program word <c>{PY}</c> the <c>.env</c> makes
+    /// python is python, and a value of a kind but <c>choice</c> among its words is refused as it is on a line that names
+    /// python. Asked before a run places any leg, of the steps each system its legs here run, by this machine's
+    /// <c>.env</c> as it stands then; and again as each leg's run starts, before it starts anything, by the <c>.env</c> of
+    /// the machine that runs it as it stands then.
+    /// </summary>
+    /// <param name="file">The action file, as read.</param>
+    /// <param name="asRun">The runner's own env, and the values the <c>.env</c> of the machine that runs it gives, by name; none given where it gives none, or where none is read.</param>
+    /// <param name="system">The system of the machine whose <c>.env</c> gives those values (<see cref="ActionStep.RunsOn"/>): the steps it runs alone are filled from it.</param>
+    /// <exception cref="HarnessException">A value of a kind but choice stands where the line, as it will run, reads it as code.</exception>
+    internal static void RefuseHandedKinds(ActionFile file, ActionLineValues asRun, string system)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(asRun);
+        ArgumentException.ThrowIfNullOrWhiteSpace(system);
+
+        var problems = new List<string>();
+
+        RefuseMisplacedKinds(file.Inputs, file.Steps, problems, (asRun, system));
+
+        if (problems.Count > 0)
+        {
+            throw Refuse(file.Path, problems);
+        }
+    }
+
+    /// <summary>
+    /// The words of a line as it will run, as far as <paramref name="given"/> tells them: each name a value of the runner's
+    /// <c>.env</c> fills - never an input's, which its kind places, nor a name the tool fills - filled in as the run fills it
+    /// (<see cref="LegPathNames.FillGiven"/>), and every other word as written; the words as written where nothing is given,
+    /// as the file read alone leaves them until the run fills them. Each word looked at once.
+    /// </summary>
+    /// <param name="words">The line's words, as the file writes them.</param>
+    /// <param name="given">The values the runner's <c>.env</c> gives names an input of the step does not take; none where the file is read alone.</param>
+    private static IReadOnlyList<string> Filled(IReadOnlyList<string> words, IReadOnlyDictionary<string, string>? given)
+        => given is not { Count: > 0 } ? words : [.. words.Select(word => LegPathNames.FillGiven(word, given))];
+
+    /// <summary>How a refusal names the program a line's program word makes, <paramref name="filled"/> as it will run: by its name, and by the word as written where the run fills that word in.</summary>
+    private static string Program(string written, string filled)
+        => written == filled ? ProgramTable.Called(written) : $"'{written}', which is {ProgramTable.Called(filled)}";
+
+    /// <summary>
+    /// Why the program the line <paramref name="filled"/> runs - its program word first - is no plain one, as a refusal says
+    /// it: the program the table of programs that run an argument as code or as a command holds (<see cref="ProgramTable.RowOf"/>)
+    /// and what it does with its words, but one that runs code or a command only by its options that the line leaves plain
+    /// (<see cref="PlainLine"/>); the first value of the choice it names alone that is such a program; or the input it names
+    /// otherwise, whose value leaves what it runs untold - a boolean's too, whose word may be none, so a later word runs.
+    /// Null where it is plain: a program that table does not hold, or whose line leaves it plain, named by no input, or by
+    /// a choice none of whose values is otherwise. Read as the line will run (<see cref="Filled"/>): a program word the
+    /// runner's <c>.env</c> fills is the program its value names. A name only the tool fills in, a leg's own, is the person's word.
+    /// </summary>
+    /// <param name="written">The line's words, its program word first, as the file writes them.</param>
+    /// <param name="filled">The same words as they will run, as far as is known (<see cref="Filled"/>).</param>
+    /// <param name="find">The input a name in braces names, or none.</param>
+    private static string? Unplain(IReadOnlyList<string> written, IReadOnlyList<string> filled, Func<string, ActionInput?> find)
+    {
+        var word = written[0];
+
+        if (LegPathNames.NameAlone(word) is { } alone && find(alone) is { Kind: InputKind.Choice } choice)
+        {
+            foreach (var value in Work.Each(choice.Values))
+            {
+                if (ProgramTable.RowOf(value) is { } chosen && !PlainLine(chosen, new WordsFrom(filled, 0, value), find))
+                {
+                    return $"'{word}', which may be {ProgramTable.Called(value)}, which {chosen.Said}";
+                }
+            }
+
+            return null;
+        }
+
+        foreach (var name in Work.Each(LegPathNames.NamesIn(word)))
+        {
+            if (find(name) is not null)
+            {
+                return $"'{word}', a program the value of input '{name}' names, so what it does with its words cannot be told";
+            }
+        }
+
+        return ProgramTable.RowOf(filled[0]) is { } row && !PlainLine(row, filled, find) ? $"{Program(word, filled[0])}, which {row.Said}" : null;
+    }
+
+    /// <summary>
+    /// Whether the line <paramref name="words"/> leaves the program <paramref name="row"/> holds plain: one that runs code or a
+    /// command only where one of its options hands it one (<see cref="ProgramRole.OptionCode"/>), where none of the line's
+    /// words does (<see cref="ProgramTable.HandsCode"/>) and no input's value may make one: none stands where the program
+    /// reads a word as its own syntax, which chooses what it does (<see cref="ProgramTable.SyntaxAt"/>: tar's first word,
+    /// git's subcommand, the action of its <c>submodule</c>, <c>bisect</c> or <c>hook</c>, any word of its <c>config</c>, the
+    /// value of its <c>merge</c>, <c>pull</c> or <c>rebase</c> <c>-s</c>, its <c>cherry-pick</c> or <c>revert</c>
+    /// <c>--strategy</c>, its <c>difftool</c> or <c>mergetool</c> <c>--tool</c>, or its <c>web--browse</c>
+    /// <c>--browser</c>, <c>--tool</c> or <c>--config</c>, the value of an option that hands code with some values
+    /// alone) but a choice or a boolean none of whose words runs code there (<see cref="SyntaxPlaces.RunsCodeAt"/>), no
+    /// choice's or boolean's word - the person's - is an option or an assignment the program may read as one (a <c>-</c>
+    /// before it, an <c>=</c> in it), no input of no kind, whose value may be any word, stands among its words, and no input
+    /// whose value may fill its word with none or with several - a boolean one of whose words is empty, a list - stands at
+    /// such a place or before the last of them, where the words after it would move into one (<c>git {b} {x}</c>, <c>b</c>
+    /// false, makes <c>x</c> git's subcommand). A value of any other kind is none of these: no such value starts with
+    /// <c>-</c> or holds an <c>=</c>. Each word looked at once, and each word a choice or a boolean may fill it with.
+    /// </summary>
+    /// <param name="row">The program's row.</param>
+    /// <param name="words">The line's words as they will run, as far as is known (<see cref="Filled"/>), its program word first.</param>
+    /// <param name="find">The input a name in braces names, or none.</param>
+    private static bool PlainLine(ProgramRow row, IReadOnlyList<string> words, Func<string, ActionInput?> find)
+    {
+        if (row.Role != ProgramRole.OptionCode || ProgramTable.HandsCode(row, words) is not null)
+        {
+            return false;
+        }
+
+        var syntax = ProgramTable.SyntaxAt(row, words);
+
+        for (var index = 1; index < words.Count; index++)
+        {
+            foreach (var name in Work.Each(LegPathNames.NamesIn(words[index])))
+            {
+                if (find(name) is not { } input)
+                {
+                    continue;
+                }
+
+                if (input.Kind is null || (index <= syntax.Last && Moves(input)) || (syntax.At(index) && PersonsWords(input).Count == 0))
+                {
+                    return false;
+                }
+
+                foreach (var value in Work.Each(PersonsWords(input)))
+                {
+                    var filled = words[index].Replace($"{{{name}}}", value, StringComparison.Ordinal);
+
+                    if (filled.StartsWith('-') || filled.Contains('=', StringComparison.Ordinal) || syntax.RunsCodeAt(index, filled))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a value of <paramref name="input"/> may fill the word that names it with no word or with several
+    /// (<see cref="ActionInput.Words"/>), so the words after it move: a list's, of any number of items, and a boolean's one of
+    /// whose words is empty.
+    /// </summary>
+    private static bool Moves(ActionInput input)
+        => input.Kind == InputKind.List || (input.Kind == InputKind.Boolean && (input.WhenTrue.Length == 0 || input.WhenFalse.Length == 0));
+
+    /// <summary>
+    /// The words a person wrote that a value of <paramref name="input"/> fills a word with: a choice's values, or a list of
+    /// them; a boolean's words for true and false; none for any other kind, whose values the giver chooses.
+    /// </summary>
+    private static IReadOnlyList<string> PersonsWords(ActionInput input)
+        => input.Kind == InputKind.Boolean ? [input.WhenTrue, input.WhenFalse]
+            : input.FormKind == InputKind.Choice ? input.Values
+            : [];
+
+    /// <summary>Where the value of <paramref name="input"/>, of a kind but <c>choice</c>, stands, as a refusal says it.</summary>
+    /// <param name="input">The input.</param>
+    private static string StandsAlone(ActionInput input)
+    {
+        var kind = InputKinds.Spell(input.Kind!.Value);
+
+        return $"input '{input.Name}' is {(kind[0] is 'a' or 'e' or 'i' or 'o' or 'u' ? "an" : "a")} {kind}, whose value stands only as "
+            + "a word of its own, whole, after the name of a program that runs none of its words as code or as a command.";
     }
 
     /// <param name="node">The <c>inputs</c> mapping.</param>
@@ -251,6 +632,18 @@ public sealed class ActionFileParser(
             string? separator = null;
             int? minItems = null;
             int? maxItems = null;
+            InputKind? kind = null;
+            InputKind? itemKind = null;
+            IReadOnlyList<string>? choices = null;
+            string? minimum = null;
+            string? maximum = null;
+            string? whenTrue = null;
+            string? whenFalse = null;
+            PathAccess? access = null;
+            bool? exists = null;
+
+            // Each key the declaration gives, by its value, for a refusal of one its kind does not read to name its line.
+            var said = new Dictionary<string, YamlNode>(StringComparer.Ordinal);
 
             // Whether every key that bounds the value was read as it should be: a declaration that refused one is
             // not held to the others, nor its default to it, which would refuse it twice over one mistake.
@@ -267,8 +660,60 @@ public sealed class ActionFileParser(
 
                 var setting = $"{owner}.{inputName}.{key}";
 
+                said[key] = declarationValueNode;
+
                 switch (key)
                 {
+                    case "kind":
+                        kind = ReadKind(declarationValueNode, setting, InputKinds.All, problems);
+                        bounded &= kind is not null;
+                        break;
+
+                    case "items":
+                        itemKind = ReadKind(declarationValueNode, setting, InputKinds.ItemKinds, problems);
+                        bounded &= itemKind is not null;
+                        break;
+
+                    case "values":
+                        choices = ReadChoices(declarationValueNode, setting, problems);
+                        bounded &= choices is not null;
+                        break;
+
+                    case "minimum":
+                        minimum = ReadWhole(declarationValueNode, setting, problems);
+                        bounded &= minimum is not null;
+                        break;
+
+                    case "maximum":
+                        maximum = ReadWhole(declarationValueNode, setting, problems);
+                        bounded &= maximum is not null;
+                        break;
+
+                    case "whenTrue":
+                        whenTrue = YamlReading.RequireScalar(declarationValueNode, setting, problems);
+                        bounded &= whenTrue is not null;
+                        break;
+
+                    case "whenFalse":
+                        whenFalse = YamlReading.RequireScalar(declarationValueNode, setting, problems);
+                        bounded &= whenFalse is not null;
+                        break;
+
+                    case "access":
+                        if (YamlReading.RequireScalar(declarationValueNode, setting, problems) is { } spelled
+                            && (access = InputKinds.Access(spelled)) is null)
+                        {
+                            problems.Add(YamlReading.At(declarationValueNode, $"'{setting}' is '{spelled}', which is no access: {ReportText.Listed(InputKinds.Accesses, "or")}."));
+                        }
+
+                        bounded &= access is not null;
+                        break;
+
+                    case "exists":
+                        exists = YamlReading.RequireBoolean(declarationValueNode, setting, problems);
+                        bounded &= exists is not null;
+                        break;
+
                     case "default":
                         fallback = YamlReading.RequireScalar(declarationValueNode, setting, problems);
                         break;
@@ -316,9 +761,18 @@ public sealed class ActionFileParser(
                 Separator = separator,
                 MinItems = minItems,
                 MaxItems = maxItems,
+                Kind = kind,
+                ItemKind = itemKind,
+                Values = choices ?? [],
+                Minimum = minimum,
+                Maximum = maximum,
+                WhenTrue = whenTrue ?? InputKinds.True,
+                WhenFalse = whenFalse ?? InputKinds.False,
+                Access = access ?? PathAccess.Read,
+                Exists = exists ?? false,
             };
 
-            if (bounded)
+            if (bounded && KindMakesSense(declaration, owner, input, said, problems))
             {
                 RefuseSenselessBounds(declaration, owner, input, problems);
             }
@@ -346,7 +800,7 @@ public sealed class ActionFileParser(
         var name = Named(owner, input.Name);
         var counted = input.MinItems is not null || input.MaxItems is not null;
 
-        if (counted && input.Separator is null)
+        if (counted && input.Separator is null && input.Kind is null)
         {
             problems.Add(YamlReading.At(node, $"{name} declares {(input.MinItems is null ? "maxItems" : "minItems")} and no "
                 + "separator, so nothing parts its value into the items it would count. Declare the text between them under separator."));
@@ -371,6 +825,175 @@ public sealed class ActionFileParser(
         {
             problems.Add(YamlReading.At(node, $"the default of {name} {refusal}, so every run left to it would be refused."));
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="input"/>'s kind reads every key its declaration gives - each key one kind reads given only
+    /// with that kind: <c>items</c> with a list, <c>values</c> with a choice, <c>minimum</c> and <c>maximum</c> with an
+    /// integer, <c>whenTrue</c> and <c>whenFalse</c> with a boolean, <c>access</c> and <c>exists</c> with a path - a list's
+    /// item counting as its kind - <c>minItems</c> and <c>maxItems</c> with a list or no kind, and <c>separator</c> with no
+    /// kind alone: a list's items are parted by white space. And whether it declares what its kind needs - a list its kind
+    /// of item, a choice its values - and bounds an integer can meet, a least past the most a long holds with its own most
+    /// declared. Each that does not recorded as a problem.
+    /// </summary>
+    /// <param name="node">The input's declaration, for the line number.</param>
+    /// <param name="owner">Whose inputs these are, as a problem names them.</param>
+    /// <param name="input">The input as declared, every key it bounds its value by read as it should be.</param>
+    /// <param name="said">Each key the declaration gives, by its value.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    /// <remarks>
+    /// A key that loads is a key that is read: <c>values</c> beside a name would list choices nothing chooses from, and a
+    /// file that read so would be trusted to hold a value to them.
+    /// </remarks>
+    private static bool KindMakesSense(YamlNode node, string owner, ActionInput input, IReadOnlyDictionary<string, YamlNode> said, List<string> problems)
+    {
+        var name = Named(owner, input.Name);
+        var before = problems.Count;
+        var form = input.FormKind;
+        var its = input.Kind is not { } kind ? "it declares no kind"
+            : kind == InputKind.List && input.ItemKind is { } item ? $"it is a list of {InputKinds.Spell(item)}"
+            : $"its kind is {InputKinds.Spell(kind)}";
+
+        void Read(string key, bool readHere, string what)
+        {
+            if (!readHere && said.TryGetValue(key, out var at))
+            {
+                problems.Add(YamlReading.At(at, $"{name} declares '{key}', which {what}, and {its}, so nothing reads it."));
+            }
+        }
+
+        Read("items", input.Kind == InputKind.List, "names a list's kind of item");
+        Read("values", form == InputKind.Choice, "lists the values a choice takes");
+        Read("minimum", form == InputKind.Integer, "bounds an integer");
+        Read("maximum", form == InputKind.Integer, "bounds an integer");
+        Read("whenTrue", input.Kind == InputKind.Boolean, "is the word a boolean fills");
+        Read("whenFalse", input.Kind == InputKind.Boolean, "is the word a boolean fills");
+        Read("access", form == InputKind.Path, "is what a path is to the agent that gives it");
+        Read("exists", form == InputKind.Path, "asks that a path names what the tree holds");
+        Read("separator", input.Kind is null, "parts the items of a value of no kind - a list's are parted by white space");
+        Read("minItems", input.Kind is null or InputKind.List, "counts a list's items");
+        Read("maxItems", input.Kind is null or InputKind.List, "counts a list's items");
+
+        if (input.Kind == InputKind.List && input.ItemKind is null)
+        {
+            problems.Add(YamlReading.At(node, $"{name} is a list and declares no 'items': name the kind of each of its items, "
+                + $"of {string.Join(", ", InputKinds.ItemKinds)}."));
+        }
+
+        if (form == InputKind.Choice && input.Values.Count == 0)
+        {
+            problems.Add(YamlReading.At(node, $"{name} is a choice and declares no 'values': list the values it takes."));
+        }
+
+        // A list's value is parted into its items by the one parting of them (ActionInput.ListItems): a choice of a list that
+        // parting never gives as one item - empty, or holding white space - is one no giver can give, a person's --input
+        // or an agent's call, whose schema would offer it all the same.
+        if (input.Kind == InputKind.List && input.ItemKind == InputKind.Choice)
+        {
+            foreach (var value in input.Values)
+            {
+                if (ActionInput.ListItems(value) is not [var one] || one != value)
+                {
+                    problems.Add(YamlReading.At(said.GetValueOrDefault("values") ?? node, $"{name} is a list of choices, whose items are "
+                        + $"parted by white space, so its value '{value}' is one no giver can give: name each value as one word."));
+                }
+            }
+        }
+
+        if (input.Minimum is { } least && input.Maximum is { } most && Schemas.JsonSchemaSubset.CompareNumbers(least, most) > 0)
+        {
+            problems.Add(YamlReading.At(node, $"{name} takes at least {least} and at most {most}, which no whole number is."));
+        }
+
+        // An agent's call holds an integer that declares no maximum to the most a long holds (AgentTools.WholeNumber): one
+        // whose least is past it no agent could give, so the file says its own most - one rule for a person's --input and an
+        // agent's call alike, never a schema no value answers.
+        var unsaid = Agents.Runtime.AgentTools.MostWhereNoneIsSaid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        if (input.Minimum is { } past && input.Maximum is null && Schemas.JsonSchemaSubset.CompareNumbers(past, unsaid) > 0)
+        {
+            problems.Add(YamlReading.At(node, $"{name} takes at least {past} and declares no 'maximum', so an agent's call would be held to the most a long holds, {unsaid}, which is less: declare its maximum."));
+        }
+
+        return problems.Count == before;
+    }
+
+    /// <summary>A declared input's <c>kind</c> or <c>items</c>: one of <paramref name="kinds"/>, as spelled.</summary>
+    /// <param name="node">The value.</param>
+    /// <param name="setting">What a problem calls the key.</param>
+    /// <param name="kinds">The spellings the key takes.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    private static InputKind? ReadKind(YamlNode node, string setting, IReadOnlyList<string> kinds, List<string> problems)
+    {
+        if (YamlReading.RequireScalar(node, setting, problems) is not { } spelled)
+        {
+            return null;
+        }
+
+        if (kinds.Contains(spelled, StringComparer.Ordinal))
+        {
+            return InputKinds.Kind(spelled);
+        }
+
+        problems.Add(YamlReading.At(node, $"'{setting}' is '{spelled}', which is none of {string.Join(", ", kinds)}."));
+        return null;
+    }
+
+    /// <summary>A choice's <c>values</c>: a list of at least one text, none twice - a choice of none takes nothing, and one given twice says nothing more.</summary>
+    /// <param name="node">The value.</param>
+    /// <param name="setting">What a problem calls the key.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    private static IReadOnlyList<string>? ReadChoices(YamlNode node, string setting, List<string> problems)
+    {
+        if (node is not YamlSequenceNode sequence || sequence.Children.Count == 0)
+        {
+            problems.Add(YamlReading.At(node, $"'{setting}' is a list of at least one value the choice takes."));
+            return null;
+        }
+
+        var values = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var read = true;
+
+        foreach (var item in sequence.Children)
+        {
+            if (YamlReading.RequireScalar(item, $"a value in {setting}", problems) is not { } value)
+            {
+                read = false;
+                continue;
+            }
+
+            if (!seen.Add(value))
+            {
+                problems.Add(YamlReading.At(item, $"'{setting}' lists '{value}' twice."));
+                read = false;
+                continue;
+            }
+
+            values.Add(value);
+        }
+
+        return read ? values : null;
+    }
+
+    /// <summary>An integer's <c>minimum</c> or <c>maximum</c>: a whole number written as the integer's values are.</summary>
+    /// <param name="node">The value.</param>
+    /// <param name="setting">What a problem calls the key.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    private static string? ReadWhole(YamlNode node, string setting, List<string> problems)
+    {
+        if (YamlReading.RequireScalar(node, setting, problems) is not { } text)
+        {
+            return null;
+        }
+
+        if (ActionInput.IntegerProblem(text) is { } problem)
+        {
+            problems.Add(YamlReading.At(node, $"'{setting}' is '{text}', which {problem}."));
+            return null;
+        }
+
+        return text;
     }
 
     /// <summary>
@@ -528,7 +1151,6 @@ public sealed class ActionFileParser(
         YamlNode? usesNode = null;
         string? reference = null;
         YamlNode? referenceNode = null;
-        string? run = null;
         YamlNode? runNode = null;
         string? workingDirectory = null;
         var workingDirectoryRoot = Runners.WorkingDirectoryRoot.Tree;
@@ -544,7 +1166,7 @@ public sealed class ActionFileParser(
         var heavy = false;
         YamlNode? needsNode = null;
         YamlNode? inputsNode = null;
-        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var env = new EnvironmentVariables();
 
         foreach (var (keyNode, valueNode) in mapping.Children)
         {
@@ -573,7 +1195,6 @@ public sealed class ActionFileParser(
 
                 case "run":
                     runNode = valueNode;
-                    run = YamlReading.RequireScalar(valueNode, "a step's run", problems);
                     break;
 
                 case "workingDirectory":
@@ -658,10 +1279,9 @@ public sealed class ActionFileParser(
                 + "it."));
         }
 
-        var action = ReadUses(usesNode, uses, run is not null, node, problems);
-        var commands = run is null
-            ? []
-            : ReadCommands(runNode ?? node, run, problems);
+        var action = ReadUses(usesNode, uses, runNode is not null, node, problems);
+        var plainLine = false;
+        var commands = runNode is null ? [] : ReadCommands(runNode, problems, out plainLine);
 
         var needs = needsNode is null ? [] : ReadNeeds(needsNode, name, manual, runOn, earlier, problems);
         IReadOnlyList<ActionInput> stepInputs = inputsNode is null ? [] : [.. ReadInputs(inputsNode, $"step '{name}' inputs", problems)];
@@ -710,6 +1330,7 @@ public sealed class ActionFileParser(
             Uses = action,
             Reference = reference,
             Commands = commands,
+            PlainLine = plainLine,
             WorkingDirectory = workingDirectory,
             WorkingDirectoryRoot = workingDirectoryRoot,
             RunOn = runOn,
@@ -810,8 +1431,8 @@ public sealed class ActionFileParser(
 
             if (unmet.Count > 0)
             {
-                problems.Add(YamlReading.At(item, $"step '{name}' needs '{needed}', which does not run on {string.Join(" or ", unmet)}: "
-                    + $"a leg there would run '{name}' without it. Name {string.Join(" and ", unmet)} in '{needed}''s runOn, "
+                problems.Add(YamlReading.At(item, $"step '{name}' needs '{needed}', which does not run on {ReportText.Listed(unmet, "or")}: "
+                    + $"a leg there would run '{name}' without it. Name {ReportText.Listed(unmet, "and")} in '{needed}''s runOn, "
                     + $"or leave {(unmet.Count == 1 ? "it" : "them")} out of '{name}''s."));
             }
         }
@@ -842,7 +1463,7 @@ public sealed class ActionFileParser(
         problems.Add(YamlReading.At(
             node,
             $"an input named '{name}' is a name this tool already fills in, so a run line naming "
-            + $"'{{{name}}}' would get this tool's value while INPUT_{name.ToUpperInvariant()} carried "
+            + $"'{{{name}}}' would get this tool's value while {ActionInputs.VariableOf(name)} carried "
             + "the action's. Give the input another name."));
     }
 
@@ -945,7 +1566,7 @@ public sealed class ActionFileParser(
                 continue;
             }
 
-            var normalised = path.Replace('\\', '/').Trim();
+            var normalised = PathPatterns.Slashed(path).Trim();
 
             if (PlatformPaths.IsRootedOnAnyPlatform(normalised)
                 || normalised.Split('/').Any(segment => segment is ".." or "." or ""))
@@ -1004,43 +1625,130 @@ public sealed class ActionFileParser(
         return PredefinedAction.None;
     }
 
-    private static IReadOnlyList<ActionCommand> ReadCommands(YamlNode node, string run, List<string> problems)
+    /// <summary>
+    /// A step's <c>run</c>: a list of commands, run in turn, each a list of words - its program, then its arguments - taken
+    /// as the file writes them, with no shell between and nothing split, joined or trimmed. Text in its place - the form a
+    /// step's lines were written in until they became lists - is refused showing the list to write
+    /// (<see cref="CommandLineText.Retired"/>), and so is a command written as text among lists; a list of strings alone,
+    /// which may be one command's words or commands each written as text, is refused showing the list either way would
+    /// write (<see cref="CommandLineText.ReadAs"/>); and so are a run holding no command, a command that is no list, holds
+    /// no word or names no program, and a word that is no single value.
+    /// </summary>
+    /// <remarks>
+    /// Deprecated, and read until it goes: text that is one plain line - one command, no quote and no shell character - is
+    /// read as its words split by white space alone (<see cref="CommandLineText.Plain"/>), and every read of it warns
+    /// (<see cref="ActionStep.PlainLine"/>).
+    /// </remarks>
+    /// <param name="node">The <c>run</c> value.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    /// <param name="plainLine">Whether it was read from one plain line.</param>
+    private static IReadOnlyList<ActionCommand> ReadCommands(YamlNode node, List<string> problems, out bool plainLine)
     {
-        var lines = RunLines(run);
+        const string Form = "a list of commands, each a list of words - its program, then its arguments - such as "
+            + "[[\"cmake\", \"--build\", \"build\"], [\"ctest\"]]";
 
-        if (lines.Count == 0)
+        plainLine = false;
+
+        if (node is YamlScalarNode { Value: { } plain } && CommandLineText.Plain(plain) is { } split)
         {
-            problems.Add(YamlReading.At(node, "a step's 'run' holds no command; every line is blank or a comment."));
+            plainLine = true;
+
+            return [new ActionCommand((int)node.Start.Line, split)];
+        }
+
+        if (node is YamlScalarNode { Value: { } text })
+        {
+            problems.Add(YamlReading.At(node, CommandLineText.Lines(text).Count == 0
+                ? $"a step's 'run' holds no command; it is {Form}."
+                : CommandLineText.Retired("a step's 'run'", text, lines: true)));
+            return [];
+        }
+
+        if (node is not YamlSequenceNode sequence)
+        {
+            problems.Add(YamlReading.At(node, $"a step's 'run' is not a list; it is {Form}."));
+            return [];
+        }
+
+        if (sequence.Children.Count == 0)
+        {
+            problems.Add(YamlReading.At(node, $"a step's 'run' holds no command; it is {Form}."));
+            return [];
+        }
+
+        // Strings alone, where a list of commands is read: one command's words, or commands each written as text as the
+        // lines of a run were - refused once, showing the list either reading writes, so neither is guessed.
+        if (sequence.Children.All(item => item is YamlScalarNode))
+        {
+            var strings = sequence.Children.Select(item => YamlReading.ScalarOf(item) ?? string.Empty).ToList();
+            var each = CommandLineText.ReadAs(strings) is { } read
+                ? $"or as {read} where each is a command written as text, the words it was read as"
+                : $"or as {CommandLineText.Placeholder} where each is a command of its own";
+
+            problems.Add(YamlReading.At(node, $"a step's 'run' is a list of strings, {CommandList.Said(strings)}, where it is "
+                + $"{Form}: write it as {CommandList.Sequence([strings])} where they are one command's words, {each}."));
             return [];
         }
 
         var commands = new List<ActionCommand>();
 
-        // A block scalar's own mark sits on the '|' indicator, so its first content line is the
-        // next one; a plain or quoted scalar's content starts on the mark's own line. Without the
-        // distinction every refusal about a run block would point one line above the offending
-        // command, which is the line that is already correct. YamlDotNet counts lines as a long;
-        // the number only ever points at a line in a refusal, so an int holds every file anyone edits.
-        var firstLine = (int)node.Start.Line
-            + (node is YamlScalarNode { Style: ScalarStyle.Literal or ScalarStyle.Folded } ? 1 : 0);
-
-        foreach (var (line, offset) in lines)
+        foreach (var item in sequence.Children)
         {
-            var lineNumber = firstLine + offset;
-
-            if (CommandLineText.Split(line, out var arguments) is { } problem)
+            if (ReadCommand(item, problems) is { } words)
             {
-                problems.Add($"line {lineNumber}: '{line}' {problem}");
-                continue;
+                commands.Add(new ActionCommand((int)item.Start.Line, words));
             }
-
-            commands.Add(new ActionCommand(line, lineNumber, arguments));
         }
 
         return commands;
     }
 
-    private static void ReadEnv(YamlNode node, Dictionary<string, string> env, List<string> problems)
+    /// <summary>One command of a step's <c>run</c>: its words, or none where it is refused, each problem with it recorded.</summary>
+    /// <param name="node">The command, as the file writes it.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    private static IReadOnlyList<string>? ReadCommand(YamlNode node, List<string> problems)
+    {
+        if (node is not YamlSequenceNode command)
+        {
+            problems.Add(YamlReading.At(node, YamlReading.ScalarOf(node) is { } text
+                ? CommandLineText.Retired("a command of a step's 'run'", text, lines: false)
+                : "a command of a step's 'run' is no list: a command is a list of words, its program and then its arguments."));
+            return null;
+        }
+
+        if (command.Children.Count == 0)
+        {
+            problems.Add(YamlReading.At(node, "a command of a step's 'run' holds no word, so it names no program to run."));
+            return null;
+        }
+
+        var words = new List<string>(command.Children.Count);
+        var read = true;
+
+        foreach (var word in command.Children)
+        {
+            if (YamlReading.ScalarOf(word) is { } value)
+            {
+                words.Add(value);
+                continue;
+            }
+
+            problems.Add(YamlReading.At(word, "a word of a command of a step's 'run' is not a single value: a command is a "
+                + "list of words, each one string."));
+            read = false;
+        }
+
+        if (read && string.IsNullOrWhiteSpace(words[0]))
+        {
+            problems.Add(YamlReading.At(node, $"the command {CommandList.Said(words)} of a step's 'run' names no program: its "
+                + "first word is the program it runs."));
+            return null;
+        }
+
+        return read ? words : null;
+    }
+
+    private static void ReadEnv(YamlNode node, EnvironmentVariables env, List<string> problems)
     {
         if (node is not YamlMappingNode mapping)
         {
@@ -1064,31 +1772,26 @@ public sealed class ActionFileParser(
                 continue;
             }
 
-            if (!env.TryAdd(key, value))
+            if (env.ContainsKey(key))
             {
                 problems.Add(YamlReading.At(keyNode, $"'env.{key}' is set twice; nothing can say which value "
                     + "the step would have run with."));
+            }
+            else
+            {
+                env.Set(key, value);
             }
         }
     }
 
     /// <summary>
     /// A step's <c>workingDirectory</c>, refused unless it stays under the root it is resolved
-    /// against.
+    /// against (<see cref="ActionStep.DirectoryProblem"/>, the one rule).
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// Both rules matter, and neither is theoretical. <c>Path.Combine</c> discards everything before
-    /// a rooted second argument, so <c>workingDirectoryRoot: action</c> with an absolute
-    /// <c>workingDirectory</c> would silently run at that absolute path, having named a root it
-    /// never used; and <c>..</c> climbs out of any root by arithmetic the combine performs for it.
-    /// A step that declares a root and then leaves it has declared nothing.
-    /// </para>
-    /// <para>
-    /// Refused when the file is read, as a runner's action path is, rather than checked where the
-    /// directory is finally composed: there the tree root is known but the file is not, and a
-    /// refusal naming neither the file nor the line would be one nobody could act on.
-    /// </para>
+    /// Refused when the file is read, as a runner's action path is, so the refusal names the file and
+    /// the line; and again as a run starts, of the directory every value given for a name in it fills
+    /// it in to (<see cref="ActionStep.FilledDirectoryProblem"/>), which no file says.
     /// </remarks>
     private static string? ReadWorkingDirectory(YamlNode node, List<string> problems)
     {
@@ -1099,21 +1802,10 @@ public sealed class ActionFileParser(
             return null;
         }
 
-        // Rooted by every platform's rules: a drive letter written on Linux is not rooted there, and
-        // a step must not mean two different directories on two machines.
-        if (path.Length == 0 || PlatformPaths.IsRootedOnAnyPlatform(path))
+        if (ActionStep.DirectoryProblem(path) is { } problem)
         {
-            problems.Add(YamlReading.At(node, $"a step's 'workingDirectory' is '{path}', which is an absolute "
-                + "path; it names a directory under the step's own root, so that a step runs where "
-                + "its 'workingDirectoryRoot' says it does."));
-            return null;
-        }
-
-        if (PlatformPaths.ClimbsOut(path))
-        {
-            problems.Add(YamlReading.At(node, $"a step's 'workingDirectory' is '{path}', which climbs out of "
-                + "the step's own root with '..'; it names a directory under that root, so that a "
-                + "step runs where its 'workingDirectoryRoot' says it does."));
+            problems.Add(YamlReading.At(node, $"a step's 'workingDirectory' is '{path}', which {problem}; it names a "
+                + "directory under the step's own root, so that a step runs where its 'workingDirectoryRoot' says it does."));
             return null;
         }
 

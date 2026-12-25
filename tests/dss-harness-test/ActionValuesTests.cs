@@ -31,8 +31,8 @@ public sealed class ActionValuesTests
     {
         // RETKEY begins inside TOPSECRET: moved before the one, the cut is spanned by the other.
         var values = new ActionValues(
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["A"] = "TOPSECRET", ["B"] = "KEY12", ["C"] = "RETKEY" });
+            new EnvironmentVariables(),
+            new EnvironmentVariables { ["A"] = "TOPSECRET", ["B"] = "KEY12", ["C"] = "RETKEY" });
 
         Assert.Equal(cut, values.Cut(text));
 
@@ -45,6 +45,20 @@ public sealed class ActionValuesTests
     }
 
     /// <summary>
+    /// The plain values an action reads, and the copy a run line names them by, are handed out read-only: a caller that
+    /// casts either back to a dictionary writes nothing, and the two never move apart.
+    /// </summary>
+    [Fact]
+    public void ThePlainValues_AreHandedOutReadOnly_WhateverTheyAreCastTo()
+    {
+        var values = new ActionValues(new EnvironmentVariables { ["NAME"] = "plain" }, new EnvironmentVariables());
+
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)values.Values)["NAME"] = "changed");
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)values.Supplied)["NAME"] = "changed");
+        Assert.Equal(("plain", "plain"), (values.Values["NAME"], values.Supplied["NAME"]));
+    }
+
+    /// <summary>
     /// Read byte for byte - Latin-1, one character a byte - a secret is masked as itself and as its bytes in UTF-8 and in
     /// UTF-16 of either byte order read so, whatever its characters, each with the mask in its own encoding: a secret of
     /// ASCII reads the same as itself in UTF-8 and is masked once for both, and in UTF-16 - what Windows PowerShell's
@@ -54,8 +68,8 @@ public sealed class ActionValuesTests
     public void ReadByteForByte_MasksEachSecretAsItself_AndAsItsUtf8AndUtf16Bytes()
     {
         var values = new ActionValues(
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["WIDE"] = "clé-ünï", ["PLAIN"] = "TOPSECRET" });
+            new EnvironmentVariables(),
+            new EnvironmentVariables { ["WIDE"] = "clé-ünï", ["PLAIN"] = "TOPSECRET" });
         static string Bytes(System.Text.Encoding encoding, string text) => System.Text.Encoding.Latin1.GetString(encoding.GetBytes(text));
         var utf8 = Bytes(System.Text.Encoding.UTF8, "clé-ünï");
         var little = Bytes(System.Text.Encoding.Unicode, "TOPSECRET");
@@ -182,6 +196,34 @@ public sealed class ActionValuesTests
         Assert.Contains("line 3: 'export TOKEN' is not a name", exception.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A values file that is there and cannot be read - this user may not, another process holds it, the disk fails -
+    /// refuses what reads the values (a leg's run here, the offer of an agent's leg tools), a configuration error saying
+    /// why, as a line that defines nothing does, never a defect of this tool; a place the walk to it cannot see past is
+    /// raised as itself, naming that place. Red where the read's failure escapes as it came, or the untold place is made a
+    /// refusal.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsync_RefusesAFileItCannotRead_ButRaisesAPlaceItCannotSeePast(bool untold)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("env/a.env", "USER=dev\n");
+        var files = new ActionFileParserTests.FailingRead(new PhysicalFileSystem(FilePermissionsFactory.Create()), untold);
+
+        if (untold)
+        {
+            Assert.Equal("/held", (await Assert.ThrowsAsync<UntoldPathException>(() => ReadAsync(temp, files))).Place);
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => ReadAsync(temp, files));
+
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
+        Assert.Equal("the runner value directories could not be read: Access to the file is denied.", refused.Message);
+    }
+
     [Fact]
     public async Task ReadAsync_ReadsNothing_WhenTheDirectoriesAreAbsent()
     {
@@ -220,8 +262,8 @@ public sealed class ActionValuesTests
     public void RevealSecrets_IsTheOnlyWayToTheRawValues()
     {
         var values = new ActionValues(
-            new Dictionary<string, string> { ["USER"] = "dev" },
-            new Dictionary<string, string> { ["TOKEN"] = "s3cret" });
+            new EnvironmentVariables { ["USER"] = "dev" },
+            new EnvironmentVariables { ["TOKEN"] = "s3cret" });
 
         Assert.True(values.IsSecret("token"));
         Assert.False(values.Values.ContainsKey("TOKEN"));
@@ -238,9 +280,33 @@ public sealed class ActionValuesTests
         Assert.Equal(string.Empty, ActionValues.Empty.Redact(null));
     }
 
-    private static Task<ActionValues> ReadAsync(TempDirectory temp)
+    /// <summary>
+    /// The runner's own values and secrets are read though the isolation its work holds hides them from that work: the tool
+    /// hands them on, and masks them. Nothing else it reads there for the work is there, then or after.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ReadsWhatTheIsolationHides_AsTheToolHandsItOn()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("env/a.env", "USER=dev\n");
+        temp.WriteFile("secrets/a.env", "TOKEN=s3cret\n");
+
+        using var held = TestIsolation.Hiding(temp.Combine("env"), temp.Combine("secrets"));
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        Assert.False(fileSystem.FileExists(temp.Combine("secrets", "a.env")));
+
+        var values = await ReadAsync(temp, fileSystem);
+
+        Assert.Equal("dev", values.Values["USER"]);
+        Assert.Equal("s3cret", values.RevealSecrets()["TOKEN"]);
+        Assert.Equal("the token is ***", values.Redact("the token is s3cret"));
+        Assert.False(fileSystem.FileExists(temp.Combine("secrets", "a.env")));
+    }
+
+    private static Task<ActionValues> ReadAsync(TempDirectory temp, IFileSystem? fileSystem = null)
         => new ActionValuesReader(
-                new PhysicalFileSystem(FilePermissionsFactory.Create()),
+                fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create()),
                 new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false))
             .ReadAsync(temp.Combine("env"), temp.Combine("secrets"), TestContext.Current.CancellationToken);
 }

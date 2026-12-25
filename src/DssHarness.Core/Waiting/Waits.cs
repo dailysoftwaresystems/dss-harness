@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Waiting;
 
@@ -86,6 +87,14 @@ public static class Waits
         return pause > TimeSpan.Zero && pause < LeastPause ? LeastPause : pause;
     }
 
+    /// <summary>The end of a wait whose work ended on <paramref name="stopped"/>, the stop the user's bound or the caller made, with what it left.</summary>
+    private static WaitEnd<T> Ended<T>(bool bounded, OperationCanceledException stopped, TimeSpan waited)
+    {
+        var (left, undone) = StoppedLeavingException.PartsOf(stopped);
+
+        return new(bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled, default, waited) { Left = left, Undone = undone };
+    }
+
     /// <summary>The least a wait asks a delay for: a delay asked for less than a millisecond is asked for none.</summary>
     private static readonly TimeSpan LeastPause = TimeSpan.FromMilliseconds(1);
 
@@ -106,8 +115,8 @@ public static class Waits
     /// <param name="cancellationToken">Ends the wait, cancelling the work.</param>
     /// <returns>
     /// <see cref="WaitEndKind.Done"/> with the work's answer; <see cref="WaitEndKind.Bound"/> where the work ended on the
-    /// cancellation the user's bound made; <see cref="WaitEndKind.Cancelled"/> where it ended on the caller's. Each with
-    /// how long the wait lasted.
+    /// cancellation the user's bound made; <see cref="WaitEndKind.Cancelled"/> where it ended on the caller's, either with
+    /// what the work said it left (<see cref="WaitEnd{T}.Left"/>). Each with how long the wait lasted.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> or <paramref name="watch"/> is null.</exception>
     public static async Task<WaitEnd<T>> ForAsync<T>(Func<CancellationToken, Task<T>> work, WaitWatch watch, CancellationToken cancellationToken)
@@ -172,9 +181,9 @@ public static class Waits
             var answer = await running.ConfigureAwait(false);
             return new WaitEnd<T>(WaitEndKind.Done, answer, clock.GetElapsedTime(started));
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (OperationCanceledException stopped) when (stop.IsCancellationRequested)
         {
-            return new WaitEnd<T>(bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled, default, clock.GetElapsedTime(started));
+            return Ended<T>(bounded, stopped, clock.GetElapsedTime(started));
         }
     }
 
@@ -266,7 +275,7 @@ public static class Waits
     /// <returns>
     /// <see cref="WaitEndKind.Done"/> with the work's answer; <see cref="WaitEndKind.Bound"/> where the work ended on the
     /// cancellation its silence at the user's bound made; <see cref="WaitEndKind.Cancelled"/> where it ended on the
-    /// caller's. Each with how long the wait lasted.
+    /// caller's, either with what the work said it left (<see cref="WaitEnd{T}.Left"/>). Each with how long the wait lasted.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/>, <paramref name="moved"/> or <paramref name="watch"/> is null.</exception>
     public static async Task<WaitEnd<T>> WhileMovingAsync<T>(Func<CancellationToken, Task<T>> work, Func<WaitMoved> moved, WaitWatch watch, CancellationToken cancellationToken)
@@ -336,9 +345,9 @@ public static class Waits
             var answer = await running.ConfigureAwait(false);
             return new WaitEnd<T>(WaitEndKind.Done, answer, clock.GetElapsedTime(started));
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (OperationCanceledException stopped) when (stop.IsCancellationRequested)
         {
-            return new WaitEnd<T>(bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled, default, clock.GetElapsedTime(started));
+            return Ended<T>(bounded, stopped, clock.GetElapsedTime(started));
         }
     }
 

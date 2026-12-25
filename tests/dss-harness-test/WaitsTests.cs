@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Tests;
@@ -302,7 +304,70 @@ public sealed class WaitsTests
             new WaitTold(Lock, TimeSpan.FromSeconds(301), Holder, "the holder has ended").Line());
     }
 
-    /// <summary>A work that never ends of itself: cancelled when, and only when, its token is.</summary>
+    /// <summary>
+    /// What a work says it left as a stop ended it is the wait's to answer, whichever stop it was - the caller's, which is
+    /// raised on carrying it, or the user's bound's - and of either wait on a work, one for its end and one on its
+    /// silence; a work that left nothing is raised on as the plain stop it is, and what a work left undone as it waited to
+    /// make it stays undone, never raised on as something it made, which a temporary left would be read as
+    /// (TemporaryBeside.Left). Red where a wait answers the stop alone (Waits.Ended), where the stop raised from its end
+    /// leaves it out (WaitEnd.Stopped), and where the two are raised on as one.
+    /// </summary>
+    /// <param name="moving">Whether the wait is the one on the work's silence.</param>
+    /// <param name="bounded">Whether the user's bound ends it, else the caller.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WhatAWorkAStopEndedLeft_IsInTheWaitsEnd_AndRaisedOnWithTheStop(bool moving, bool bounded)
+    {
+        const string Left = "'x.part-1', the temporary copy made for 'x', could not be removed: it is held";
+        var clock = new TimerClock();
+        var before = clock.GetTimestamp();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        const string Undone = "'x' was left as it was, nothing put in its place: the stop came as its put waited on another program's hold";
+
+        async Task<WaitEnd<int>> EndedAsync(Func<CancellationToken, OperationCanceledException> stopping)
+        {
+            // Ended by the stop as it comes, so no step of the clock passes while it ends.
+            Task<int> LeavingAsync(CancellationToken token)
+            {
+                var work = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _ = token.Register(() => work.TrySetException(stopping(token)));
+                return work.Task;
+            }
+
+            var watch = new WaitWatch(Checks, _ => { }, bounded ? TimeSpan.FromMinutes(1) : null, clock);
+            var run = moving
+                ? Waits.WhileMovingAsync(LeavingAsync, () => new WaitMoved(before, null), watch, cancel.Token)
+                : Waits.ForAsync(LeavingAsync, watch, cancel.Token);
+
+            if (bounded)
+            {
+                return await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromMinutes(1), 60, Token);
+            }
+
+            await cancel.CancelAsync();
+            return await run.WaitAsync(ClockDrive.Within, Token);
+        }
+
+        var kind = bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled;
+        var leaving = await EndedAsync(token => new StoppedLeavingException(Left, token));
+        var plain = await EndedAsync(token => new OperationCanceledException(token));
+        var undone = await EndedAsync(token => StoppedLeavingException.LeftUndone(Undone, token));
+
+        Assert.Equal<(WaitEndKind, string?, string?)>(
+            [(kind, Left, null), (kind, null, null), (kind, null, Undone)],
+            [(leaving.Kind, leaving.Left, leaving.Undone), (plain.Kind, plain.Left, plain.Undone), (undone.Kind, undone.Left, undone.Undone)]);
+
+        var raised = Assert.IsType<StoppedLeavingException>(leaving.Stopped(cancel.Token));
+        Assert.Equal((Left, cancel.Token), (raised.Said, raised.CancellationToken));
+        var waitedOn = Assert.IsType<StoppedLeavingException>(undone.Stopped(cancel.Token));
+        Assert.Equal<(string?, string?, string?)>((null, Undone, null), (waitedOn.Left, waitedOn.Undone, TemporaryBeside.Left(waitedOn)));
+        Assert.Equal((typeof(OperationCanceledException), cancel.Token), (plain.Stopped(cancel.Token).GetType(), plain.Stopped(cancel.Token).CancellationToken));
+    }
+
     /// <summary>
     /// A work that goes on moving is waited for to its end, however far past the user's bound it runs: the bound is a
     /// silence, never the time a work takes. Told every five minutes with where the work says it stands.
@@ -424,6 +489,8 @@ public sealed class WaitsTests
         public int CurrentId => Environment.ProcessId;
 
         public string CurrentMachine => Environment.MachineName;
+
+        public string CurrentSystem => CurrentMachine;
 
         public string? Current => null;
 

@@ -17,22 +17,27 @@ namespace DssHarness.Core.Runners;
 /// <param name="Warning">Whether the outcome carries a warning, so an excused failure stays visible.</param>
 /// <param name="ResultCode">The code reported. Never negative: no process returns one.</param>
 /// <param name="Message">What is reported, already phrased for a reader.</param>
-/// <param name="Output">
-/// What the run's steps printed, when it was captured: read from their logs a line at a time, never
-/// held. Carried beside <paramref name="Message"/> for the reason <see cref="RunFailure"/> carries
-/// both: a run's own summary sentence and what its steps said are different evidence, and a check
-/// looking for a line a step prints — a count, a marker, a measured figure — would otherwise be
-/// matching against a sentence that never contains it. Not part of <see cref="SameExceptionAs"/>: an
-/// excusal is defined by the four fields an entry declares, and output is not one of them. Nor is it
-/// part of a record kept of a step: what a step printed is in its log.
-/// </param>
-public sealed record RunOutcome(bool Success, bool Warning, int ResultCode, string Message, [property: JsonIgnore] PhaseOutput? Output = null)
+public sealed record RunOutcome(bool Success, bool Warning, int ResultCode, string Message)
 {
+    /// <summary>
+    /// What the run's steps printed, when it was captured: read from their logs a line at a time, never
+    /// held. Carried beside <see cref="Message"/> for the reason <see cref="RunFailure"/> carries
+    /// both: a run's own summary sentence and what its steps said are different evidence, and a check
+    /// looking for a line a step prints — a count, a marker, a measured figure — would otherwise be
+    /// matching against a sentence that never contains it. Not part of <see cref="SameExceptionAs"/>: an
+    /// excusal is defined by the four fields an entry declares, and output is not one of them. Nor is it
+    /// part of a record kept of a step: what a step printed is in its log.
+    /// </summary>
+    /// <remarks>Never a parameter of the constructor: a reader of the record would find none of its members to give it.</remarks>
+    [JsonIgnore]
+    public PhaseOutput? Output { get; init; }
+
     /// <summary>Everything a check's expected message is matched against: the message, then each line the steps printed.</summary>
     /// <remarks>
     /// Mirrors <see cref="RunFailure.Texts"/> of a failure whose log printed no stack, so a check reads the same way
     /// whether it is confirming a failure or witnessing a run that passed.
     /// </remarks>
+    [JsonIgnore]
     public IEnumerable<string> Texts
     {
         get
@@ -49,7 +54,7 @@ public sealed record RunOutcome(bool Success, bool Warning, int ResultCode, stri
     /// <summary>A plain success.</summary>
     /// <param name="message">What to report.</param>
     /// <param name="output">What the run's steps printed, when it was captured.</param>
-    public static RunOutcome Ok(string message, PhaseOutput? output = null) => new(true, false, 0, message, output);
+    public static RunOutcome Ok(string message, PhaseOutput? output = null) => new(true, false, 0, message) { Output = output };
 
     /// <summary>A plain failure.</summary>
     /// <param name="resultCode">The code the run reported.</param>
@@ -96,7 +101,7 @@ public sealed record RunOutcome(bool Success, bool Warning, int ResultCode, stri
 /// <param name="Output">The failing unit's output, when it was captured: read from its log a line at a time, never held.</param>
 /// <param name="Exception">
 /// The thrown error as the failing step's log printed it, where it printed a stack: its type, its message, its whole
-/// stack held to the frame bound and its causes - the record <see cref="ExpectedExceptionMatcher"/> matches an entry
+/// stack, every frame of it, and its causes - the record <see cref="ExpectedExceptionMatcher"/> matches an entry
 /// against, so what was expected is matched against what was thrown and not only against a first type name. Null
 /// where the log printed no stack.
 /// </param>

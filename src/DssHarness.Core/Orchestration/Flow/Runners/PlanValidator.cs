@@ -1,15 +1,16 @@
 using System.Globalization;
-using System.Numerics;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// The machine's check of a plan's work items before an agent is started on any of them (part 04, "What
-/// <c>validate-plan</c> checks"): at least one, and as many as the work needs - no count of items is refused, for each is
+/// The machine's check of a plan's work items before an agent is started on any of them, as a
+/// <c>validate-plan</c> step runs it: at least one, and as many as the work needs - no count of items is refused, for each is
 /// sized to one builder's cycle and a round runs them in waves of the run's open agents (<c>maxOpenAgents</c>); each of
 /// the shape a work item has;
 /// every name valid and used once - in the list, and across the run where the list opens a round, for a work item is
@@ -23,8 +24,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// there in the main tree, something under one of the three, and a reason and a search for everything it creates. Each
 /// item also carries its classes - the decisions it changes, each with its one home, its sites, its searches and its
 /// universe - or says in <c>noClass</c> why it decides nothing, and the classes are held to what the tree and the
-/// item's own paths say of them, and each universe to the two ways an axis is answered and to the cells its axes make (P-C1 to P-C8); and each names the tests its change affects, the units it is tested on
-/// alone, or says in <c>noTests</c> why it affects none (P-C9). The rules that read the main tree as it now is - an
+/// item's own paths say of them, and each universe to the two ways an axis is answered (P-C1 to P-C8); and each names the tests its change affects, the units it is tested on
+/// alone, or says in <c>noTests</c> why it affects none, and names in <c>newTests</c> those of them it has still to
+/// write (P-C9). The rules that read the main tree as it now is - an
 /// owned entry naming one of its directories, a path reused or replaced, a class's home and sites being there - hold
 /// every item still to be built: an item an opened round of the run holds that nothing is to build again - no piece of a
 /// plan update places it, and no owed one does it again - was checked when its round opened, against the tree of that
@@ -71,7 +73,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// every check that opens no round and is handed no plan update - a recovery's.
     /// </param>
     /// <returns>Every problem of the plan, in the order of its items; none where it passes.</returns>
-    public IReadOnlyList<string> Check(IReadOnlyList<JsonNode?> items, HarnessContext context, string run, WorkflowDefinition definition, TreeDirectories startTree, bool noItems = true, IReadOnlyCollection<string>? carried = null, IReadOnlyCollection<string>? checkedBefore = null)
+    public IReadOnlyList<string> Check(IReadOnlyList<JsonNode?> items, HarnessContext context, string run, WorkflowDefinition definition, TreeDirectories startTree, bool noItems = true, FlowNames? carried = null, FlowNames? checkedBefore = null)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(context);
@@ -102,31 +104,30 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             problems.Add($"{named.Count().ToString(CultureInfo.InvariantCulture)} work items are named '{named.Key}', and a work item is known by its name: name each once");
         }
 
-        foreach (var name in read.Select(item => item.Name).Distinct(StringComparer.Ordinal).Where(name => carried?.Contains(name, StringComparer.Ordinal) == true))
+        foreach (var name in read.Select(item => item.Name).Distinct(StringComparer.Ordinal).Where(name => carried?.Holds(name) == true))
         {
             problems.Add(ReusedProblem(name));
         }
 
+        // No file is written by two items: each pair is said once, by the patterns found to meet - a pair that meets
+        // whatever the start tree holds first, and only where none does, one that meets because the start tree could not
+        // be read and every path was taken for a directory, saying so - found for every item at once (GlobMeetings).
+        var meetings = Meetings(read, startTree, comparison);
+
         foreach (var (item, at) in read.Select((item, at) => (item, at)))
         {
-            // No file is written by two items: each pair is said once, by the patterns found to meet - a pair that meets
-            // whatever the start tree holds first, and only where none does, one that meets because the start tree could
-            // not be read and every path was taken for a directory, saying so.
-            foreach (var other in read.Skip(at + 1))
+            foreach (var (other, mine, theirs, unread) in meetings[at])
             {
-                if (Meeting(startTree, (item.Writes, other.Writes), (item.Owned, other.Owned), comparison) is var (mine, theirs, unread))
-                {
-                    problems.Add($"work items '{item.Name}' and '{other.Name}' both own what '{mine}' and '{theirs}' match: no file is written by two items, so give it to one{unread}");
-                }
+                problems.Add($"work items '{item.Name}' and '{other}' both own what '{mine}' and '{theirs}' match: no file is written by two items, so give it to one{unread}");
             }
 
-            if (Meeting(startTree, (item.Writes, item.Kept), (item.Owned, item.Forbidden), comparison) is var (owned, forbidden, kept))
+            if (Meetings(startTree, [item.Writes, item.Kept], [item.Owned, item.Forbidden], comparison, against: 0).TryGetValue((0, 1), out var met) && met is var (owned, forbidden, kept))
             {
                 problems.Add($"work item '{item.Name}' owns '{owned}' and must not touch '{forbidden}', which match the same paths: an item's forbidden paths are kept by the paths it owns{kept}");
             }
 
             // What the main tree holds now is asked of every item but one an opened round holds that nothing builds again, and one taken back.
-            var asNow = checkedBefore?.Contains(item.Name, StringComparer.Ordinal) != true;
+            var asNow = checkedBefore?.Holds(item.Name) != true;
 
             if (asNow)
             {
@@ -134,11 +135,10 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             }
 
             var deepest = item.Owned.Select(pattern => Literal(pattern.Text).Length).DefaultIfEmpty(0).Max();
-            var (budget, tree) = FlowRunPaths.AtStart(pathBudget, context, run, definition, platform.PlatformKey, deepest);
 
-            if (!budget.IsWithinBudget)
+            if (FlowRunPaths.TooLongAtStart(pathBudget, context, run, definition, platform.PlatformKey, deepest) is { } tooLong)
             {
-                problems.Add($"work item '{item.Name}' would work in paths too long for this machine - its worktree, with the copies its legs keep inside it and the deepest file it owns: {budget.Describe(tree)}");
+                problems.Add($"work item '{item.Name}' would work in paths too long for this machine - its worktree, with the copies its legs keep inside it and the deepest file it owns: {tooLong}");
             }
 
             ListProblems(item, asNow ? context.Layout.MainCheckoutRoot : null, problems);
@@ -203,15 +203,15 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         IReadOnlyList<JsonNode?> pieces,
         IReadOnlyList<JsonNode?> items,
         IReadOnlyList<JsonNode?>? round,
-        IReadOnlyList<string> known,
+        FlowNames known,
         HarnessContext context,
         string run,
         WorkflowDefinition definition,
         TreeDirectories startTree,
         out IReadOnlyList<JsonNode?> joined,
-        IReadOnlyCollection<string>? carried = null,
-        IReadOnlyCollection<string>? opened = null,
-        IReadOnlyCollection<string>? unopened = null)
+        FlowNames? carried = null,
+        FlowNames? opened = null,
+        FlowNames? unopened = null)
     {
         ArgumentNullException.ThrowIfNull(pieces);
         ArgumentNullException.ThrowIfNull(items);
@@ -221,8 +221,12 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
 
         var problems = new List<string>();
 
-        // Each piece read by the one rule of a piece's shape the engine reads it by, its first breach said of it.
+        // Each piece read by the one rule of a piece's shape the engine reads it by, its first breach said of it; an item it
+        // adds or changes looked for among the list's by the one likeness of values, each found in one look - every read of
+        // the list a counted step (Work.Looked), so a look through it for each piece counts as the work it is.
+        items = Work.Looked(items);
         var held = new List<FlowUpdatePiece>();
+        var listed = new HashSet<JsonNode?>(items, JsonWalk.BySaid);
 
         foreach (var (node, at) in pieces.Select((node, at) => (node, at)))
         {
@@ -245,7 +249,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
                 // so the step that takes back owns the paths it may write.
                 _ = ItemOf(piece.Item, 0, startTree, problems);
             }
-            else if (!items.Any(other => string.Equals(FlowWorkItems.NameOf(other), name, StringComparison.Ordinal) && JsonNode.DeepEquals(other, piece.Item)))
+            else if (!listed.Contains(piece.Item))
             {
                 problems.Add($"the piece for '{name}' is not an item of the plan's list, by name and member for member: an item the update adds or changes is an item of the updated plan");
             }
@@ -260,13 +264,13 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
 
         foreach (var piece in held.Where(piece => piece.Kind is FlowUpdatePieceKinds.Changed or FlowUpdatePieceKinds.Removed))
         {
-            if (!known.Contains(piece.ItemName()!, StringComparer.Ordinal))
+            if (!known.Holds(piece.ItemName()!))
             {
                 problems.Add($"the piece for '{piece.ItemName()}' is '{piece.Kind}', and no work item the plan had is named so: one an instance of the work-item group carries, or an item of the list this check checked on its visit before");
             }
         }
 
-        foreach (var piece in held.Where(piece => piece.Kind == FlowUpdatePieceKinds.Added && carried?.Contains(piece.ItemName()!, StringComparer.Ordinal) == true))
+        foreach (var piece in held.Where(piece => piece.Kind == FlowUpdatePieceKinds.Added && carried?.Holds(piece.ItemName()!) == true))
         {
             problems.Add($"the piece for '{piece.ItemName()}' is 'added', and a work item a round of the run carries is named so, and a work item is known by its name across the run: name the new item for what it settles, or make the piece 'changed' to do that item again");
         }
@@ -275,14 +279,13 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         // items a changed or a removed piece names, for their item replaces them - or, where the run has no round,
         // among themselves. A removed piece whose work item no instance carries builds nothing and nothing undoes it -
         // an item of a round not yet opened, or owed to one, is taken out of that round's list - so its item is none
-        // of the list's.
-        var namedByPieces = held.Where(piece => piece.Kind is FlowUpdatePieceKinds.Changed or FlowUpdatePieceKinds.Removed)
-            .Select(piece => piece.ItemName()!)
-            .ToList();
+        // of the list's. Each round item's name asked of the pieces' in one counted look (FlowNames.Holds).
+        var namedByPieces = FlowNames.Of([.. held.Where(piece => piece.Kind is FlowUpdatePieceKinds.Changed or FlowUpdatePieceKinds.Removed)
+            .Select(piece => piece.ItemName()!)]);
 
         joined = [.. (round ?? [])
-            .Where(other => FlowWorkItems.NameOf(other) is not { } named || !namedByPieces.Contains(named, StringComparer.Ordinal))
-            .Concat(held.Where(piece => piece.Kind != FlowUpdatePieceKinds.Removed || carried?.Contains(piece.ItemName()!, StringComparer.Ordinal) == true).Select(piece => piece.Item))];
+            .Where(other => FlowWorkItems.NameOf(other) is not { } named || !namedByPieces.Holds(named))
+            .Concat(held.Where(piece => piece.Kind != FlowUpdatePieceKinds.Removed || carried?.Holds(piece.ItemName()!) == true).Select(piece => piece.Item))];
 
         // The items an opened round holds were checked against the main tree as that round opened, and a removed piece's
         // item builds nothing: the pieces that build are held to it now, and so is every item of a round not yet opened.
@@ -296,7 +299,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             definition,
             startTree,
             noItems: unopened is not null,
-            carried: unopened is null ? null : [.. unopened.Where(name => !pieceNames.Contains(name))],
+            carried: unopened?.Without(pieceNames),
             checkedBefore: CheckedBeforeOf(held, opened)));
 
         return problems;
@@ -316,7 +319,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// </summary>
     /// <param name="pieces">The pieces of the plan update the check is handed, as its scope yielded them; none where it is handed no update.</param>
     /// <param name="opened">The names of the work items opened rounds hold that nothing owed is to build again, as the engine hands them; null where it hands none.</param>
-    public static IReadOnlyList<string> CheckedBefore(IReadOnlyList<JsonNode?> pieces, IReadOnlyCollection<string>? opened)
+    public static FlowNames CheckedBefore(IReadOnlyList<JsonNode?> pieces, FlowNames? opened)
     {
         ArgumentNullException.ThrowIfNull(pieces);
 
@@ -324,7 +327,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     }
 
     /// <summary>The names of the work items a check handed the update <paramref name="pieces"/>, each read as a piece, passes over (<see cref="CheckedBefore"/>).</summary>
-    private static List<string> CheckedBeforeOf(IEnumerable<FlowUpdatePiece> pieces, IReadOnlyCollection<string>? opened)
+    private static FlowNames CheckedBeforeOf(IEnumerable<FlowUpdatePiece> pieces, FlowNames? opened)
     {
         var read = pieces.ToList();
         var placed = read.Where(piece => piece.Kind is FlowUpdatePieceKinds.Added or FlowUpdatePieceKinds.Changed)
@@ -332,10 +335,9 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
 
-        return [.. (opened ?? [])
-            .Where(name => !placed.Contains(name))
-            .Concat(read.Where(piece => piece.Kind == FlowUpdatePieceKinds.Removed).Select(piece => piece.ItemName()).OfType<string>())
-            .Distinct(StringComparer.Ordinal)];
+        return (opened ?? FlowNames.None)
+            .Without(placed)
+            .And([.. read.Where(piece => piece.Kind == FlowUpdatePieceKinds.Removed).Select(piece => piece.ItemName()).OfType<string>()]);
     }
 
     /// <summary>
@@ -428,7 +430,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
 
         if (tests is null && item["tests"] is not null)
         {
-            problems.Add($"{where} gives tests that are not a list of units: each entry names the tests of one unit, written as a leg's runner takes it after its filter option");
+            problems.Add($"{where} gives tests that are not a list of units: each entry names the tests of one unit, a unit's or a test's name exactly as a leg's runner lists it");
         }
         else if ((tests?.Count ?? 0) == 0 && noTests is null)
         {
@@ -444,7 +446,43 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             problems.Add($"{where} names a test unit that is empty, or spaces alone: a runner reads it as no filter at all, or as one that matches every test - name the tests, or take it out");
         }
 
+        // Absent is none: what an item has still to write is among the tests it names, so one named nowhere else is a unit
+        // the item is never tested on.
+        var newTests = Texts(item["newTests"]);
+
+        if (newTests is null && item["newTests"] is not null)
+        {
+            problems.Add($"{where} gives newTests that are not a list of units: each entry is one of its tests no test is there for until the item writes it");
+        }
+
+        foreach (var unit in (newTests ?? []).Where(unit => tests?.Contains(unit, StringComparer.Ordinal) != true).Distinct(StringComparer.Ordinal))
+        {
+            problems.Add($"{where} names '{unit}' in newTests and not in tests: an item is tested on its tests alone, so name it there too, or take it out of newTests");
+        }
+
         return new Item(name, owned, forbidden, writes, kept, item);
+    }
+
+    /// <summary>
+    /// The units <paramref name="items"/>' tests name that are there before any of the items is built, each once, in the
+    /// order first named: every unit but those an item says it has still to write (<c>newTests</c>), which no other item
+    /// can find there either.
+    /// </summary>
+    /// <param name="items">The work items, as the plan gives them.</param>
+    public static IReadOnlyList<string> ExistingTests(IEnumerable<JsonNode?> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+
+        var read = items.OfType<JsonObject>().ToList();
+        var unwritten = read.SelectMany(item => Texts(item["newTests"]) ?? []).ToHashSet(StringComparer.Ordinal);
+
+        return
+        [
+            .. read
+                .SelectMany(item => Texts(item["tests"]) ?? [])
+                .Where(unit => !string.IsNullOrWhiteSpace(unit) && !unwritten.Contains(unit))
+                .Distinct(StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>The entries of <paramref name="member"/>, each read from the repository's root; one that does not read is a problem, and is left out.</summary>
@@ -475,22 +513,64 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         => GlobPattern.WrittenFor(item.Writes.Select(entry => (entry.Pattern, entry.Text)), [path], comparison) is { } said ? $"; {said}" : string.Empty;
 
     /// <summary>
-    /// The pair two lists of entries are said to meet at, with what the start tree says of it as a clause after a
-    /// semicolon: the first pair, in the order written, that meets read narrowly - as what may be written beneath each
-    /// (<paramref name="narrow"/>) - which meets whatever the tree holds and is said with nothing of it; and only where none
-    /// does, the first that meets read wide - every path the tree could not answer for taken for one of its directories
-    /// (<paramref name="wide"/>) - with why, where the tree could not be read (<see cref="TreeDirectories.UnreadForMeeting"/>).
-    /// So a conflict that is real is never hidden behind one the unread tree alone made, and one it made is never said
-    /// without why. Null where no pair meets either way; where the tree was read, the two readings are one.
+    /// For each item of <paramref name="read"/>, the items after it whose owned paths meet its own, in their order, each with
+    /// the pair said of them as an item's own paths are said to meet its forbidden ones, by the one rule of what the check
+    /// says meets (the <c>Meetings</c> of two readings): every item's paths weighed at once, never pair by pair.
     /// </summary>
-    private static (string Left, string Right, string Unread)? Meeting(
+    private static List<(string Other, string Mine, string Theirs, string Unread)>[] Meetings(IReadOnlyList<Item> read, TreeDirectories startTree, StringComparison comparison)
+    {
+        var meetings = read.Select(_ => new List<(int Second, string Other, string Mine, string Theirs, string Unread)>()).ToArray();
+
+        foreach (var ((first, second), (mine, theirs, unread)) in Meetings(startTree, [.. read.Select(item => item.Writes)], [.. read.Select(item => item.Owned)], comparison))
+        {
+            meetings[first].Add((second, read[second].Name, mine, theirs, unread));
+        }
+
+        return [.. meetings.Select(found => found.OrderBy(meeting => meeting.Second).Select(meeting => (meeting.Other, meeting.Mine, meeting.Theirs, meeting.Unread)).ToList())];
+    }
+
+    /// <summary>
+    /// The pair each two lists of entries are said to meet at, the first list's entry first, with what the start tree says
+    /// of it as a clause after a semicolon: the first pair, in the order written, that meets read narrowly - as what may be
+    /// written beneath each (<paramref name="narrow"/>) - which meets whatever the tree holds and is said with nothing of it;
+    /// and only where none does, the first that meets read wide - every path the tree could not answer for taken for one of
+    /// its directories (<paramref name="wide"/>) - with why, where the tree could not be read
+    /// (<see cref="TreeDirectories.UnreadForMeeting"/>). So a conflict that is real is never hidden behind one the unread tree
+    /// alone made, and one it made is never said without why; where the tree was read, the two readings are one. The one
+    /// rule of what the check says meets, for two items' owned paths and for an item's owned and forbidden ones: each list
+    /// weighed at once by the one owner of which lists of patterns meet (<see cref="GlobMeetings"/>), never pair by pair, a
+    /// counted step for each pair said.
+    /// </summary>
+    /// <param name="startTree">The directories of the run's start tree, whose unread reading the wide pairs say.</param>
+    /// <param name="narrow">The lists, each read for what may be written beneath its entries.</param>
+    /// <param name="wide">The same lists, in the same order, each read for whether its entries meet.</param>
+    /// <param name="comparison">How names are compared: the case rule of the tree the paths would be in.</param>
+    /// <param name="against">The place of the one list every other is weighed against alone; null where every two are.</param>
+    private static Dictionary<(int First, int Second), (string Mine, string Theirs, string Unread)> Meetings(
         TreeDirectories startTree,
-        (IReadOnlyList<(string Text, GlobPattern Pattern)> Left, IReadOnlyList<(string Text, GlobPattern Pattern)> Right) narrow,
-        (IReadOnlyList<(string Text, GlobPattern Pattern)> Left, IReadOnlyList<(string Text, GlobPattern Pattern)> Right) wide,
-        StringComparison comparison)
-        => Meeting(narrow.Left, narrow.Right, comparison) is var (left, right) ? (left, right, string.Empty)
-            : Meeting(wide.Left, wide.Right, comparison) is var (wideLeft, wideRight) ? (wideLeft, wideRight, startTree.UnreadForMeeting is { } said ? $"; {said}" : string.Empty)
-            : null;
+        IReadOnlyList<IReadOnlyList<(string Text, GlobPattern Pattern)>> narrow,
+        IReadOnlyList<IReadOnlyList<(string Text, GlobPattern Pattern)>> wide,
+        StringComparison comparison,
+        int? against = null)
+    {
+        var narrowly = GlobMeetings.FirstOf([.. narrow.Select(list => (IReadOnlyList<GlobPattern>)[.. list.Select(entry => entry.Pattern)])], comparison, against);
+        var widely = GlobMeetings.FirstOf([.. wide.Select(list => (IReadOnlyList<GlobPattern>)[.. list.Select(entry => entry.Pattern)])], comparison, against);
+        var said = new Dictionary<(int First, int Second), (string Mine, string Theirs, string Unread)>();
+
+        foreach (var ((first, second), (mine, theirs)) in narrowly)
+        {
+            Work.Step();
+            said[(first, second)] = (narrow[first][mine].Text, narrow[second][theirs].Text, string.Empty);
+        }
+
+        foreach (var ((first, second), (mine, theirs)) in widely.Where(pair => !narrowly.ContainsKey(pair.Key)))
+        {
+            Work.Step();
+            said[(first, second)] = (wide[first][mine].Text, wide[second][theirs].Text, startTree.UnreadForMeeting is { } unread ? $"; {unread}" : string.Empty);
+        }
+
+        return said;
+    }
 
     /// <summary>
     /// An entry an item owns that names no directory of the run's start tree, read for what may be written beneath it - a
@@ -511,14 +591,6 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             }
         }
     }
-
-    /// <summary>The first pattern of <paramref name="left"/> and of <paramref name="right"/> that some path matches both, in the order written; null where none meet.</summary>
-    private static (string Left, string Right)? Meeting(
-        IReadOnlyList<(string Text, GlobPattern Pattern)> left,
-        IReadOnlyList<(string Text, GlobPattern Pattern)> right,
-        StringComparison comparison)
-        => left.SelectMany(mine => right.Where(theirs => mine.Pattern.Overlaps(theirs.Pattern, comparison)).Select(theirs => ((string, string)?)(mine.Text, theirs.Text)))
-            .FirstOrDefault();
 
     /// <summary>
     /// What a work item's lists say of the repository, checked against the main tree at <paramref name="root"/>: something
@@ -559,11 +631,16 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         foreach (var (entry, at) in ((JsonArray)item.Node["creates"]!).Select((entry, at) => (entry, at)))
         {
             var what = Text((entry as JsonObject)?["what"]) ?? $"entry {(at + 1).ToString(CultureInfo.InvariantCulture)}";
-            var missing = new[] { ("why", "why nothing there serves"), ("searched", "where it looked") }.Where(member => Text((entry as JsonObject)?[member.Item1]) is null).Select(member => member.Item2).ToList();
+            var missing = new[] { ("why", "why nothing there serves"), ("searched", "where it looked") }.Where(member => Text((entry as JsonObject)?[member.Item1]) is null && !(member.Item1 == "searched" && (entry as JsonObject)?[member.Item1] is JsonArray { Count: > 0 })).Select(member => member.Item2).ToList();
 
             if (missing.Count > 0)
             {
-                problems.Add($"{where} creates '{what}' and does not say {string.Join(" or ", missing)}: what is made from nothing says why, and where it searched first");
+                problems.Add($"{where} creates '{what}' and does not say {ReportText.Listed(missing, "or")}: what is made from nothing says why, and where it searched first");
+            }
+
+            foreach (var none in ((entry as JsonObject)?["searched"] as JsonArray ?? []).Select(Agents.AgentCitations.Unfilled).OfType<string>())
+            {
+                problems.Add($"{where} creates '{what}' and cites a search that was not made: {none}");
             }
         }
     }
@@ -574,8 +651,8 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// change and there in the tree where it exists; a site marked the home exactly where it is the home, by its path and
     /// its symbol; every other site the item's too, for it changes - it reads the home or is deleted - and patching some
     /// of a class's sites is never done; more than one site means consolidate, as one site that is not the home does; a
-    /// class without a search and a search without a query decide nothing checkable; and a universe answers each axis in
-    /// one of the two ways an axis is answered, and counts the cells its axes that apply make.
+    /// class without a search and a search that names no call decide nothing checkable; and a universe answers each axis in
+    /// one of the two ways an axis is answered.
     /// </summary>
     /// <param name="item">The work item, its classes read as they are given.</param>
     /// <param name="root">The main tree's root, the paths of a home and a site are looked for in; null where the item is not held to the tree as it now is (<see cref="Check"/>'s <c>checkedBefore</c>).</param>
@@ -702,9 +779,16 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
 
             foreach (var search in searches)
             {
-                if (Text((search as JsonObject)?["query"]) is null)
+                // A search is the call that made it, by its number - what no call answers to was said where the plan was answered -
+                // or, in a plan an earlier release's schema shaped, what it asked.
+                if (Schemas.JsonSchemaSubset.Integer(search is JsonObject filled ? filled[Schemas.JsonSchemaSubset.CitedMembers.Call] : search) is null && Text((search as JsonObject)?["query"]) is null)
                 {
-                    problems.Add($"{where}'s {id} has a search that gives no query: a search is made again by its query");
+                    problems.Add($"{where}'s {id} has a search that names no call: a search is the call that made it, by its number");
+                }
+
+                if (Agents.AgentCitations.Unfilled(search) is { } none)
+                {
+                    problems.Add($"{where}'s {id} cites a search that was not made: {none}");
                 }
             }
 
@@ -725,19 +809,17 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// P-C7: what is wrong with a universe, each axis read by the one reading of a planned universe
     /// (<see cref="ClassClosureReading.PlannedAxes"/>): every axis answered in the one shape the plan's schema gives an axis
     /// (<c>axis</c>), and so in one of its two ways - applying exactly where it names values, with where the repository
-    /// declares them and no why; not applying where it names none, with why and nothing declared - and the count of its
-    /// cells the product of the counts of the values of the axes that apply, 1 where none applies. The count is the size
-    /// of the decision as the plan states it: its audits, its builder and its closing review are each given the class
-    /// whole, and read the cells a pin and a sweep cover beside it; no other rule of the engine reads it. That the universe
+    /// declares them and no why; not applying where it names none, with why and nothing declared. A universe holds no
+    /// count of its cells: its size is what its axes that apply say, the counts of their values as factors - kinds 2 x
+    /// tiers 3 - never multiplied into a count, which would be a second owner of what the axes say and whose check would
+    /// take work beyond what the plan writes. That the universe
     /// answers every axis the closure text lists, by a member of its own, is the plan's schema's to hold, in the step that
     /// answers it, as it holds every answer's shape; these, which a shape cannot say, this check holds there too.
     /// </summary>
     /// <param name="universe">The class's universe, as the plan gives it.</param>
     private static IEnumerable<string> UniverseProblems(JsonObject? universe)
     {
-        var axes = ClassClosureReading.PlannedAxes(universe);
-
-        foreach (var axis in axes)
+        foreach (var axis in ClassClosureReading.PlannedAxes(universe))
         {
             var declared = !string.IsNullOrWhiteSpace(axis.DeclaredIn);
             var reasoned = !string.IsNullOrWhiteSpace(axis.Why);
@@ -748,39 +830,9 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             if (wrong.Count > 0)
             {
                 var named = axis.Applies ? $"names the values of its axis '{axis.Name}'" : $"names no value of its axis '{axis.Name}'";
-                yield return $"{named} and says {string.Join(", and ", wrong)}: {AxisRule}";
+                yield return $"{named} and says {ReportText.Clauses(wrong, "and")}: {AxisRule}";
             }
         }
-
-        if (CellsProblem(universe, axes) is { } cells)
-        {
-            yield return cells;
-        }
-    }
-
-    /// <summary>
-    /// What is wrong with the count of a universe's cells, or null where it is right: the product of the counts of the
-    /// values of the axes that apply, and 1 where none applies (<see cref="UniverseProblems"/>).
-    /// </summary>
-    /// <param name="universe">The class's universe, as the plan gives it.</param>
-    /// <param name="axes">Its axes, as the one reading of a planned universe gives them.</param>
-    private static string? CellsProblem(JsonObject? universe, IReadOnlyList<UniverseAxis> axes)
-    {
-        var applying = axes.Where(axis => axis.Applies).ToList();
-        var product = applying.Aggregate(BigInteger.One, (made, axis) => made * axis.Values.Count);
-        var cells = ClassClosureReading.CellsOf(universe);
-
-        if (cells == product)
-        {
-            return null;
-        }
-
-        var counted = cells is { } given ? $"counts {given.ToString(CultureInfo.InvariantCulture)} cells in its universe" : "counts no cells in its universe";
-        var made = applying.Count == 0
-            ? "no axis of it applies, which makes 1"
-            : $"its axes that apply make {product.ToString(CultureInfo.InvariantCulture)} ({string.Join(" x ", applying.Select(axis => $"{axis.Name} {axis.Values.Count.ToString(CultureInfo.InvariantCulture)}"))})";
-
-        return $"{counted}, and {made}: a universe's cells are the product of the counts of the values of its axes that apply";
     }
 
     /// <summary>
@@ -855,8 +907,9 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// The path a class's home or site names, as the class rules compare it - its separators made forward slashes, read
     /// past at either end - where it is a path inside the tree by the rule the paths an item reuses and replaces are held
     /// to (<see cref="OrchestrationRules.PathsProblem"/>): neither rooted nor climbing out, with no empty or <c>.</c>
-    /// part. Null where it is not, its problem added to <paramref name="problems"/> where they are given, for no pattern
-    /// matches such a path and no look in the tree for it stays inside the tree.
+    /// part - and one a pattern reads (<see cref="GlobPattern.Unread"/>: no name of white space alone). Null where it is
+    /// not, its problem added to <paramref name="problems"/> where they are given, for no pattern matches such a path and
+    /// no look in the tree for it stays inside the tree.
     /// </summary>
     /// <param name="path">The path, as the plan gives it.</param>
     /// <param name="what">What names it, as its problem says it.</param>
@@ -869,7 +922,15 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             return null;
         }
 
-        return PathPatterns.Normalize(path);
+        var named = PathPatterns.Normalize(path);
+
+        if (GlobPattern.Unread(named) is { } unread)
+        {
+            problems?.Add($"{what}, '{path}', is no path a pattern reads: {GlobPattern.Cause(unread)}");
+            return null;
+        }
+
+        return named;
     }
 
     /// <summary>A symbol as the class rules compare it: its text, or empty where none is given.</summary>

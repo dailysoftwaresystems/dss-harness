@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -76,22 +77,73 @@ public sealed class AnchorCellFileCliTests
     }
 
     /// <summary>
-    /// A cell file that is there and cannot be read - another program holds it, or this user may not read it - is
-    /// refused by name, as one that is not there is: it is the file the option named, and nothing wrong with the tool.
+    /// A cell file that is there and cannot be read - another program holds it, or this user may not read it - is named, as
+    /// one that is not there is, but ends in the code of a file failure the harness met (16): nothing the command line has
+    /// to put right; and one the disk would not let be looked at is never said not to be a file.
     /// </summary>
     [Fact]
-    public void ACellFileThatCannotBeRead_IsRefusedByName()
+    public void ACellFileThatCannotBeRead_EndsInTheCodeOfAFileFailure_NamingIt()
     {
         using var temp = new TempDirectory();
         var file = temp.Combine("trigger.txt");
         File.WriteAllText(file, "held");
+        var input = new AnchorCellInput("Trigger", "--trigger", "--trigger-file", Inline: null, File: file);
 
-        var refusal = Assert.Throws<HarnessException>(() => AnchorCellInputs.Resolve(
-            new HeldByAnother(new HarnessFactory().FileSystem),
-            new AnchorCellInput("Trigger", "--trigger", "--trigger-file", Inline: null, File: file)));
+        var refusal = Assert.Throws<HarnessException>(() => AnchorCellInputs.Resolve(new HeldByAnother(new HarnessFactory().FileSystem), input));
+        var unlooked = Assert.Throws<HarnessException>(() => AnchorCellInputs.Resolve(new Unlooked(new HarnessFactory().FileSystem, file), input));
 
-        Assert.Equal(HarnessExit.UsageError, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.StartsWith($"--trigger-file names '{file}', which could not be read: ", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"--trigger-file names '{file}', which could not be looked at: {Unlooked.Why}. The Trigger cell has no text until it can be."),
+            (unlooked.ExitCode, unlooked.Message));
+    }
+
+    /// <summary>
+    /// A cell file gone by the read - removed between the look and the read - is no file, a usage error (10) naming it, as one
+    /// the look found none at, for every cell's option alike: the one look and read of a file a person names
+    /// (<see cref="LookedFiles.ReadNamedFile"/>), never a file failure the harness met (16), which a reader of its own once
+    /// made it.
+    /// </summary>
+    /// <param name="cell">The cell.</param>
+    /// <param name="inline">The option giving its text inline.</param>
+    [Theory]
+    [InlineData("Trigger", "--trigger")]
+    [InlineData("Hypothesis", "--hypothesis")]
+    public void ACellFileGoneByTheRead_IsAUsageError_AsOneNotThere(string cell, string inline)
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("cell.txt");
+        File.WriteAllText(file, "gone");
+        var input = new AnchorCellInput(cell, inline, inline + "-file", Inline: null, File: file);
+
+        var refused = Assert.Throws<HarnessException>(() => AnchorCellInputs.Resolve(new GoneByTheRead(new HarnessFactory().FileSystem, file), input));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, $"{inline}-file names '{file}', which is not a file, so the {cell} cell has no text."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// A cell file named by what Windows takes no file by - a '*' the shell passed through - is the command line's to put
+    /// right, as one that is not there is: a usage error (10) in the words of the system's refusal, never a file failure
+    /// the harness met (16), which the look's failure alone once made it. Windows' alone: Linux and macOS take '*' in a name.
+    /// </summary>
+    [Fact]
+    public void ACellFileNamedByWhatTheSystemTakesNoFileBy_IsAUsageError()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses '*' in a file's name.");
+
+        using var temp = new TempDirectory();
+        var file = temp.Combine("a*b.txt");
+        var refusedByTheSystem = Assert.ThrowsAny<IOException>(() => File.GetAttributes(file));
+        var input = new AnchorCellInput("Trigger", "--trigger", "--trigger-file", Inline: null, File: file);
+
+        var refused = Assert.Throws<HarnessException>(() => AnchorCellInputs.Resolve(new HarnessFactory().FileSystem, input));
+
+        Assert.Equal(
+            (HarnessExit.UsageError, $"--trigger-file names '{file}', which could not be looked at: {ReportText.Sentence(refusedByTheSystem.Message)} The Trigger cell has no text until it can be."),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>
@@ -244,5 +296,16 @@ public sealed class AnchorCellFileCliTests
 
         private static IOException Held(string path)
             => new($"The process cannot access the file '{path}' because it is being used by another process.");
+    }
+
+    /// <summary>A disk that would not let <c>file</c> be looked at: neither said there nor told apart.</summary>
+    private sealed class Unlooked(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Why it could not be looked at.</summary>
+        public const string Why = "access to the path is denied";
+
+        public override bool FileExists(string path) => path != file && base.FileExists(path);
+
+        public override PathKind KindOf(string path) => path == file ? throw new UnauthorizedAccessException(Why + ".") : base.KindOf(path);
     }
 }

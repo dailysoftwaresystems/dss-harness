@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -17,10 +19,93 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class AnalyzeReportTests
 {
+    /// <summary>
+    /// What one analysis was answered with holds an analysis or a reason with its code, never both: given, it holds no reason
+    /// and the code that says it passed, and a run made - never given over a run no launch of which began; ungiven, no
+    /// analysis and a code that never says it passed - each made by its one factory, whether a run was made, the model that
+    /// served it and what it cost read from the run's spend alone by their one owner (FlowAskedCost): a run was made only
+    /// where a launch of it began, so an ungiven one whose run was never begun - no spend, or one whose turns were counted
+    /// with no launch begun - holds no model and no cost, in the answer and in its document alike, and one whose launch
+    /// began with no turn reported is a run made at no cost counted - and a command stopped before any analyst was asked
+    /// holds no cost. Red where a given analysis keeps a reason or takes an unbegun run (FlowAnalysed.Given), an ungiven
+    /// one an analysis or a passing code (FlowAnalysed.Ungiven), a run is read as made, or a model or a cost said, without
+    /// a launch of it begun (FlowAskedCost), the refused document's cost is read otherwise (FlowReports.AnalysisObject), or
+    /// the stopped document holds a cost.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAnalysisWasAnsweredWith_HoldsAnAnalysisOrAReason_NeverBoth()
+    {
+        var providers = PricedProviders();
+        var turn = new AgentUsage(InputTokens: 100_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var spend = await BegunAsync(providers, "m");
+        var unbegun = new AgentRunSpend(providers, "m");
+
+        await spend.EmitAsync(new UsageReported(turn, turn));
+        await unbegun.EmitAsync(new UsageReported(turn, turn));
+
+        var analysis = new FlowAnalysis("the summary", [], []);
+        var given = FlowAnalysed.Given(analysis, spend);
+        var ungiven = FlowAnalysed.Ungiven("no key", HarnessExit.Refused, spend: null);
+        var neverBegun = FlowAnalysed.Ungiven("stopped before its launch", HarnessExit.Cancelled, unbegun);
+        var unreported = FlowAnalysed.Ungiven("no answer held", HarnessExit.CommandFailed, await BegunAsync(providers, "m"));
+        var stopped = JsonNode.Parse(FlowReports.AnalysisStopped(HarnessExit.Refused, "stopped"))!;
+        var refusedUnbegun = JsonNode.Parse(FlowReports.AnalysisRefused(HarnessExit.Cancelled, "stopped", "hash", neverBegun, "the record"))!;
+        var refusedUnreported = JsonNode.Parse(FlowReports.AnalysisRefused(HarnessExit.CommandFailed, "refused", "hash", unreported, "the record"))!;
+
+        Assert.Equal<(FlowAnalysis?, string?, int, bool, string?, double?, long?, string?)>(
+            (analysis, null, HarnessExit.Success, true, "m", 0.5, 100_000, null),
+            (given.Analysis, given.WhyNot, given.ExitCode, given.Cost.Ran, given.Cost.Model, given.Cost.Usd, given.Cost.Tokens, given.Cost.Uncounted));
+        Assert.Equal<(FlowAnalysis?, string?, int, bool, string?, double?, long?, string?)>(
+            (null, "no key", HarnessExit.Refused, false, null, null, null, null),
+            (ungiven.Analysis, ungiven.WhyNot, ungiven.ExitCode, ungiven.Cost.Ran, ungiven.Cost.Model, ungiven.Cost.Usd, ungiven.Cost.Tokens, ungiven.Cost.Uncounted));
+        Assert.Equal<(bool, string?, double?, long?)>((false, null, null, null), (neverBegun.Cost.Ran, neverBegun.Cost.Model, neverBegun.Cost.Usd, neverBegun.Cost.Tokens));
+        Assert.Equal<(bool, string?, double?, long?, double)>((true, "m", null, null, 0), (unreported.Cost.Ran, unreported.Cost.Model, unreported.Cost.Usd, unreported.Cost.Tokens, unreported.Cost.Dollars.Counted));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FlowAnalysed.Ungiven("it passed", HarnessExit.Success, spend));
+        Assert.Throws<ArgumentException>(() => FlowAnalysed.Given(analysis, unbegun));
+        Assert.Equal<(JsonNode?, JsonNode?)>((null, null), (stopped["analysis"], stopped["cost"]));
+        Assert.True(stopped.AsObject().ContainsKey("cost"));
+        Assert.Null(refusedUnbegun["cost"]);
+        Assert.Equal("m", (string?)refusedUnreported["cost"]?["model"]);
+    }
+
+    /// <summary>A configuration's providers holding one priced model, <c>m</c>, on the <c>reporting</c> tier: a million input tokens cost 5 dollars.</summary>
+    internal static AgentProviders PricedProviders()
+    {
+        var (providers, problems) = AgentProviders.Resolve(new HarnessConfig
+        {
+            TierConfig = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["reporting"] = ["m"] },
+            Providers =
+            [
+                new AgentProviderConfig
+                {
+                    Name = "priced",
+                    Type = "anthropic",
+                    Api = "https://api.anthropic.com",
+                    ApiKeyNames = ["PRICED_KEY"],
+                    Client = "claude-api",
+                    Currency = "USD",
+                    ReadOn = "2026-10-12",
+                    Models = [new AgentModelConfig { Code = "m", Name = "M", Tiers = ["reporting"], Efforts = ["high"], ContextTokens = 200000, MaxOutputTokens = 32000, PriceInputMiss = 5, PriceInputHit = 0.5, PriceOutput = 25 }],
+                },
+            ],
+        });
+
+        Assert.Empty(problems);
+        return providers!;
+    }
+
+    /// <summary>A spend over <paramref name="providers"/> whose run's launch began on <paramref name="model"/>: its session started.</summary>
+    internal static async Task<AgentRunSpend> BegunAsync(AgentProviders providers, string model)
+    {
+        var spend = new AgentRunSpend(providers, model);
+        await spend.EmitAsync(new SessionStarted("claude-api", model, "hash", [], [], HandedConversation: false, "priced"));
+        return spend;
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary>Every bound a test of the command waits for.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    /// <summary>Every bound a test of the command waits for: the one of every row that drives the service, which starts git (<see cref="FlowServiceTests.Bound"/>).</summary>
+    private static TimeSpan Bound => FlowServiceTests.Bound;
 
     private const string Workflow = "flow";
 
@@ -37,11 +122,13 @@ public sealed class AnalyzeReportTests
               "severity": "low",
               "where": ["gate"],
               "evidence": [
-                { "section": "steps", "row": "gate", "of": "state", "said": "Paused" }
+                { "section": "steps", "row": "gate", "of": "state" }
               ],
               "impact": "The whole wall time so far, which the report names.",
               "cause": "The gate step asked its question and the run paused for the answer.",
-              "recommendation": "Answer the question with answer-orchestrator."
+              "recommendation": "Answer the question with answer-orchestrator.",
+              "days": 0,
+              "workaround": null
             }
           ],
           "noted": []
@@ -58,11 +145,13 @@ public sealed class AnalyzeReportTests
               "severity": "high",
               "where": ["gate"],
               "evidence": [
-                { "section": "steps", "row": "gate", "of": "tokens", "said": "999999" }
+                { "section": "steps", "row": "gate", "of": "tokens" }
               ],
               "impact": "Many dollars.",
               "cause": "It waited.",
-              "recommendation": "Raise defaults.report.top."
+              "recommendation": "Raise defaults.report.top.",
+              "days": 1,
+              "workaround": null
             }
           ],
           "noted": []
@@ -70,10 +159,37 @@ public sealed class AnalyzeReportTests
         """;
 
     /// <summary>
+    /// A frozen definition the disk will not give is said as one this process could not read, never as one that does not
+    /// read, and the analysis answers the failure the store's own read answers (exit 20), never a refusal: the kind of the
+    /// store's why is carried to the verb (<see cref="StoreUnread"/>). Red where the kind is dropped.
+    /// </summary>
+    [Fact]
+    public async Task ADefinitionTheDiskWillNotGive_FailsTheAnalysis_SayingItCouldNotBeRead()
+    {
+        var (harness, temp, _, _, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var definition = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), run).DefinitionFile;
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] is string path && path == definition)
+            {
+                throw new IOException("the disk is unreadable");
+            }
+        };
+
+        var outcome = await FlowServiceTests.Service(harness, new AskingRunner(), fileSystem: files).AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{definition}' could not be read: the disk is unreadable, so run '{run}' holds no definition to analyse"),
+            (outcome.ExitCode, outcome.Message));
+    }
+
+    /// <summary>
     /// A good analysis is kept with the report it read - the very bytes its hash names, beside it - and its spend is its
     /// own, never the run's; the analyst is run by the one runner of the records agents, tried again where it fails as
-    /// the run's reasoning steps are, its answer held to the report by the gate's own check, and every record it left is
-    /// named.
+    /// the run's reasoning steps are, given each step's key with its name beside the report, its answer held to the report
+    /// by the gate's own check, and every record it left is named.
     /// </summary>
     [Fact]
     public async Task AGoodAnalysis_IsKeptWithTheReportItRead_ByItsHash_AndItsSpendIsItsOwn()
@@ -102,6 +218,10 @@ public sealed class AnalyzeReportTests
         Assert.Equal(runDirectory, asked.Ground!.ReporterRoot);
         Assert.Contains("\"steps\"", asked.Prompt, StringComparison.Ordinal);
 
+        // A step's own record keeps its link alone, never its name: the analyst is given each step's key - its records'
+        // directory's name - with its name beside the report, whose rows name the step by its name alone.
+        Assert.Contains($"```text\nkeys      steps/{new FlowInstanceTree(keyed: true).Member(null, "gate", 1)} gate\n", asked.Prompt, StringComparison.Ordinal);
+
         // The prompt is filled as a template, so the placeholder it names is written there with its braces doubled.
         Assert.Contains("each figure a placeholder naming one of its citations by its place in the evidence, `{1}` the first,", Prose.Words(asked.Prompt), StringComparison.Ordinal);
         Assert.Equal((WorkflowDefinition.DefaultMaxRetries, (int?)null), (asked.Retries, asked.BackoffSeconds));
@@ -129,6 +249,504 @@ public sealed class AnalyzeReportTests
     }
 
     /// <summary>
+    /// An analysis paid for stands whatever became of the run as the analyst worked: over a run deleted meanwhile its record is
+    /// said not kept, after its cost and in the <c>--json</c> document's summary, which names no record - and no folder of the
+    /// run comes back for it.
+    /// </summary>
+    /// <param name="json">Whether the command answers with its document.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnalysisWhoseRunIsDeletedAsTheAnalystWorks_Stands_ItsRecordSaidUnkept(bool json)
+    {
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+        analyst.Answer = _ =>
+        {
+            Directory.Delete(runDirectory, recursive: true);
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json, cancellationToken: Token).WaitAsync(Bound, Token);
+        var unkept = $"the analysis's record '{Assert.Single(analyst.Asked).RecordDirectory}' could not be kept: {OrchestrationReports.NoOrchestrator(run).TrimEnd('.')}";
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.False(Directory.Exists(runDirectory));
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+            Assert.Equal(
+                ($"the run's report was analysed; {unkept}", string.Empty),
+                ((string)document["summary"]!, (string)document["record"]!));
+            Assert.NotNull(document["analysis"]);
+            return;
+        }
+
+        Assert.EndsWith($"\n\n{unkept}", outcome.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An analysis whose own record a place keeps from being written - <c>analysis.json</c> past a place the walk cannot see
+    /// past - stands, paid for, and ends 13 naming the place after it, in text and in its <c>--json</c> summary, its record
+    /// said not kept: never an analysis that ends 0 with the place unsaid.
+    /// </summary>
+    /// <param name="json">Whether the command answers with its document.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnalysisWhoseRecordAPlaceKeepsUnwritten_Ends13_NamingThePlaceAfterIt(bool json)
+    {
+        UntoldAtWrite? disk = null;
+        var (_, temp, analyst, service, run) = await AnalyzableAsync(files: inner => disk = new UntoldAtWrite(inner, OrchestratorLayout.AnalysisFileName));
+        using var disposed = temp;
+        analyst.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json, cancellationToken: Token).WaitAsync(Bound, Token);
+        var raised = disk?.Raised;
+        Assert.NotNull(raised);
+        var unkept = $"the analysis's record '{Assert.Single(analyst.Asked).RecordDirectory}' could not be kept";
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+
+        if (json)
+        {
+            var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+            Assert.Equal(KnownCauses.AfterTheEnd(CommandOutcome.Ok($"the run's report was analysed; {unkept}"), raised, byThePlace: false).Message, outcome.Message);
+            Assert.Equal(outcome.Message, (string)document["summary"]!);
+            Assert.NotNull(document["analysis"]);
+            return;
+        }
+
+        Assert.Contains($"\n\n{unkept}\n", outcome.Message, StringComparison.Ordinal);
+        Assert.EndsWith(KnownCauses.ThenMet(KnownCauses.Words(raised)), outcome.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The analyst works in its analysis's place, made once through the run's door and held made as it works: the place
+    /// stands as the model begins, and once the run is deleted no writer of the model's run makes it, or the run's folder,
+    /// again - refused naming the place and the file it was to write - while the analysis it was paid for stands and is
+    /// told. Red where a whole write's removal names the directory it was to make (PhysicalFileSystem.Beside).
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysissPlace_IsMadeOnce_AndNoWriterBringsItsRunBackOnceDeleted()
+    {
+        var (harness, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+        var stood = false;
+        Exception? writer = null;
+        analyst.Answer = step =>
+        {
+            stood = Directory.Exists(step.RecordDirectory);
+            Directory.Delete(runDirectory, recursive: true);
+            writer = Record.Exception(() => harness.FileSystem.WriteAllTextAtomic(Path.Combine(step.RecordDirectory!, "result.json"), "{}", Token));
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var served = Assert.Single(analyst.Asked);
+
+        Assert.True(stood);
+        Assert.Equal(
+            $"'{served.RecordDirectory}' was removed, and is not made again, so '{Path.Combine(served.RecordDirectory!, "result.json")}' at or beneath it was not made",
+            Assert.IsType<PlaceRemovedException>(writer).Message);
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.False(Directory.Exists(runDirectory));
+    }
+
+    /// <summary>
+    /// A run deleted after an analysis's place is made and before its analyst's run begins - as the analyst's work folder is
+    /// made - refuses the analysis (13) in the removal's words, no model asked, no record written and no folder of the run
+    /// made again. Red where the removal is read as a defect (RecordsAgentRunner, KnownCauses.Meaning).
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseRunIsDeletedBeforeItsAnalystBegins_IsRefusedInTheRemovalsWords_NoModelAsked()
+    {
+        string? work = null;
+        string? runDirectory = null;
+        // The run's own advisor makes a work folder as the run is made, before the analysis is asked: passed over.
+        var (_, temp, analyst, service, run) = await AnalyzableAsync(files: inner => new AtTheMakeOf(inner, OrchestratorLayout.WorkDirectoryName, made =>
+        {
+            if (runDirectory is null)
+            {
+                return;
+            }
+
+            work = Path.GetFullPath(made);
+            Directory.Delete(runDirectory, recursive: true);
+        }));
+        using var disposed = temp;
+        runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(work);
+        Assert.Equal(
+            (HarnessExit.Refused, $"analyze-orchestrator-report was refused: no model analysed it: '{Path.GetDirectoryName(work)}' was removed, and is not made again, so '{work}' at or beneath it was not made"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["records: none was written, for no analyst ran"], outcome.Details);
+        Assert.Empty(analyst.Asked);
+        Assert.False(Directory.Exists(runDirectory));
+    }
+
+    /// <summary>
+    /// An analysis whose run is deleted - or made again by its name - just before its place is made is refused (13) as gone,
+    /// in the analysis's words, no model asked and nothing written: its place is made only through the run's door, so no
+    /// folder of the run comes back, and nothing is made in the one made since. Red where the analysis's place is made
+    /// outside that door (FlowService.CallPlace).
+    /// </summary>
+    /// <param name="remade">Whether another run is made by its name.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnalysisWhoseRunGoesBeforeItsPlaceIsMade_IsRefusedAsGone_NoFolderBack(bool remade)
+    {
+        var sections = new BeforeTheSection(new HarnessFactory().Output);
+        var (harness, temp, analyst, service, run) = await AnalyzableAsync(sections: sections);
+        using var disposed = temp;
+        var gone = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), run);
+        sections.Of = gone.RecordFile;
+        sections.Before = () =>
+        {
+            Directory.Delete(gone.Directory, recursive: true);
+
+            if (remade)
+            {
+                harness.RunStands(gone);
+            }
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"analyze-orchestrator-report was refused: no model analysed it: {(remade ? OrchestrationReports.AnotherMade(run) : OrchestrationReports.NoOrchestrator(run))}"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Null(sections.Before);
+        Assert.Empty(analyst.Asked);
+
+        if (remade)
+        {
+            Assert.Equal([gone.RecordFile], Directory.EnumerateFiles(gone.Directory, "*", SearchOption.AllDirectories));
+            return;
+        }
+
+        Assert.False(Directory.Exists(gone.Directory));
+    }
+
+    /// <summary>
+    /// A run deleted as the analyst's runner opens its records - its stored stream, the analysis's place gone before the run
+    /// was begun - refuses the analysis (13) in the removal's words as an analyst that never ran: no cost said, no record
+    /// kept, "none was written". Red where the run counts as made before the runner began it (RecordsAgentRunner): the
+    /// analyst's run said to have given no analysis, at an unknown cost.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseRunIsDeletedAsItsAnalystOpensItsStream_IsRefusedAsNoAnalystRan()
+    {
+        string? place = null;
+        var (harness, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+        analyst.Opens = step =>
+        {
+            place = Path.TrimEndingDirectorySeparator(Path.GetFullPath(step.RecordDirectory!));
+            Directory.Delete(runDirectory, recursive: true);
+            StoredStream.Open(harness.FileSystem, step.RecordDirectory!, new Masking()).Dispose();
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(place);
+        Assert.Equal(
+            (HarnessExit.Refused, $"analyze-orchestrator-report was refused: no model analysed it: '{place}' was removed, and is not made again, so '{place}' at or beneath it was not made"),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["records: none was written, for no analyst ran"], outcome.Details);
+        Assert.Empty(analyst.Asked);
+        Assert.False(Directory.Exists(runDirectory));
+    }
+
+    /// <summary>
+    /// An analysis whose analyst's stream meets a full disk as it opens ends in the failure's own code and words (16) as an
+    /// analyst that never ran: no cost said, and no <c>analysis.json</c> kept for a run that was never made. Red where the run
+    /// counts as made before the runner began it (RecordsAgentRunner): an unknown cost said, and a record kept of it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseAnalystsStreamMeetsAFullDisk_EndsInItsOwnCodeAndWords_NoAnalystRan()
+    {
+        const string Full = "There is not enough space on the disk.";
+        string? record = null;
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        analyst.Opens = step =>
+        {
+            record = step.RecordDirectory;
+            throw new IOException(Full);
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        Assert.NotNull(record);
+        Assert.Equal((HarnessExit.FileFailed, $"analyze-orchestrator-report was refused: no model analysed it: {Full}"), (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(outcome.Details!, line => line.StartsWith("This analysis cost", StringComparison.Ordinal));
+        Assert.False(File.Exists(Path.Combine(record, OrchestratorLayout.AnalysisFileName)));
+        Assert.Empty(analyst.Asked);
+    }
+
+    /// <summary>
+    /// An analysis whose analyst's run was begun but whose setup met a full disk before any launch of it began - the step's
+    /// first message not written - ends in the failure's own code and words (16) as an analyst that never ran: no model
+    /// named, no cost said, "none was written", and no <c>analysis.json</c> kept. Red where the run counts as made at its
+    /// runner's first event rather than once a launch of it began (FlowAskedCost's reading of AgentRunSpend.Began): an unknown cost on
+    /// the model it was resolved to, and a record kept of a run never made; or where the failure is read as a defect
+    /// (RecordsAgentRunner, KnownCauses.MeaningAmong).
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseAnalystsSetupMeetsAFullDisk_EndsInItsOwnCodeAndWords_NoAnalystRan()
+    {
+        const string Full = "There is not enough space on the disk.";
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        analyst.SetsUp = _ => throw new IOException(Full);
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var record = Assert.Single(analyst.Asked).RecordDirectory!;
+
+        Assert.Equal((HarnessExit.FileFailed, $"analyze-orchestrator-report was refused: no model analysed it: {Full}"), (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(outcome.Details!, line => line.StartsWith("This analysis cost", StringComparison.Ordinal));
+        Assert.Equal("records: none was written, for no analyst ran", outcome.Details![^1]);
+        Assert.False(File.Exists(Path.Combine(record, OrchestratorLayout.AnalysisFileName)));
+    }
+
+    /// <summary>
+    /// An analysis whose analyst's launch opened its session on a model its provider served no answer of - the run's end
+    /// saying it never started - ends in that run's own code and words as an analyst that never ran: no model named, no
+    /// cost said, "none was written", and no <c>analysis.json</c> kept, in the text and in the <c>--json</c> document
+    /// alike. The one gate of a run made is FlowAskedCost's reading of AgentRunSpend.Began, which every ending of the
+    /// runner reads (RecordsAgentRunner): red where a launch's end that never started leaves its beginning standing.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseAnalystsModelWasServedNoAnswer_NamesNoModel_KeepsNoRecord()
+    {
+        const string Unserved = "the account is not served the model";
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var unserved = new AgentRunResult(AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, Error: Unserved);
+        analyst.Answer = step => unserved with { Model = step.Model };
+
+        var text = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var json = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(json.Data))!.AsObject();
+
+        Assert.NotNull(analyst.Asked[0].Model);
+        Assert.Equal(
+            (unserved.ToOutcome().ExitCode, $"analyze-orchestrator-report was refused: no model analysed it: {Unserved}"),
+            (text.ExitCode, text.Message));
+        Assert.DoesNotContain(text.Details!, line => line.StartsWith("This analysis cost", StringComparison.Ordinal));
+        Assert.Equal("records: none was written, for no analyst ran", text.Details![^1]);
+        Assert.Null((JsonNode?)document["cost"]);
+        Assert.All(analyst.Asked, asked => Assert.False(File.Exists(Path.Combine(asked.RecordDirectory!, OrchestratorLayout.AnalysisFileName))));
+    }
+
+    /// <summary>
+    /// The copy of the configuration made for an analyst no model was asked for that cannot be deleted - a place its way
+    /// cannot be seen past, or a file another program holds - is said after why there is no analysis, in the text and in the
+    /// <c>--json</c> summary, which keeps its own code and words. Red where what kept the copy is told to nobody.
+    /// </summary>
+    /// <param name="untold">Whether an untold place keeps it, or a program that holds it.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConfigurationsCopyThatCannotBeDeleted_IsSaidAfterWhyNoModelAnalysed_WhoseCodeStays(bool untold)
+    {
+        const string Unserved = "the account is not served the model";
+        var (_, temp, analyst, service, run) = await AnalyzableAsync(files: inner => new CopyKept(inner, untold));
+        using var disposed = temp;
+        var unserved = new AgentRunResult(AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, Error: Unserved);
+        analyst.Answer = step => unserved with { Model = step.Model };
+
+        foreach (var json in new[] { false, true })
+        {
+            var outcome = await service.AnalyzeReportAsync(temp.Path, run, json, cancellationToken: Token).WaitAsync(Bound, Token);
+            var copy = Path.Combine(analyst.Asked[^1].RecordDirectory!, HarnessLayout.ConfigFileName);
+            var line = $"analyze-orchestrator-report was refused: no model analysed it: {Unserved}; the copy of the configuration made for it, '{copy}', could not be deleted: {KnownCauses.Words(CopyKept.Kept(copy, untold))}";
+
+            Assert.True(File.Exists(copy));
+            Assert.Equal((unserved.ToOutcome().ExitCode, line), (outcome.ExitCode, outcome.Message));
+
+            if (json)
+            {
+                Assert.Equal(line, (string)JsonNode.Parse(Assert.Single(outcome.Data))!["summary"]!);
+            }
+        }
+    }
+
+    /// <summary>A disk that deletes no copy of the configuration kept beside an analysis's records.</summary>
+    private sealed class CopyKept(IFileSystem inner, bool untold) : PassThroughFileSystem(inner)
+    {
+        public static Exception Kept(string path, bool untold)
+            => untold ? new UntoldPathException(path, Path.GetDirectoryName(path)!, "is a directory this process may not look in") : new IOException("another program holds it open");
+
+        public override void DeleteFile(string path)
+        {
+            if (Path.GetFileName(path) == HarnessLayout.ConfigFileName && path.Contains(OrchestratorLayout.AnalysisDirectoryName, StringComparison.Ordinal))
+            {
+                throw Kept(path, untold);
+            }
+
+            base.DeleteFile(path);
+        }
+    }
+
+    /// <summary>
+    /// An analysis whose analyst is stopped before a launch of it began - before its runner is asked, as its launch's
+    /// isolation is; as its runner opens its records, its stream opened; or once its run is begun and before its session
+    /// starts - ends interrupted (130) as a stopped call does: no model and no cost said, no <c>analysis.json</c> kept, and
+    /// its records named, in the text and in the <c>--json</c> document. Red where a stop before a launch began is raised
+    /// past the command (RecordsAgentRunner.RunAsync), no record named - wherever it came, its runner asked or not; or where
+    /// the run counts as made before a launch of it began (FlowAskedCost's reading of AgentRunSpend.Began), a cost said of it.
+    /// </summary>
+    /// <param name="stop">Where the stop comes: <c>unasked</c> as the launch's isolation is asked, before its runner is; <c>opens</c> as its runner opens its records; <c>begun</c> once its run is begun (its first event said).</param>
+    [Theory]
+    [InlineData("unasked")]
+    [InlineData("opens")]
+    [InlineData("begun")]
+    public async Task AnAnalysisWhoseAnalystIsStoppedBeforeItsLaunchBegan_EndsInterrupted_ItsRecordsNamed_NoAnalystRan(string stop)
+    {
+        var records = new List<string>();
+        var stopping = false;
+        HarnessFactory? made = null;
+        TestIsolation? isolation = null;
+
+        // The isolation of a Claude Code launch is asked before the runner is, over the call's own directory: armed once the
+        // run has paused, for the run's own launches asked theirs before.
+        isolation = new TestIsolation((config, _) =>
+        {
+            if (stopping)
+            {
+                Stopped(made!, isolation!.Asked[^1].LaunchDirectory);
+            }
+
+            return LaunchIsolation.Unneeded(AgentIsolationMode.Of(config));
+        });
+        var (harness, temp, analyst, service, run) = stop == "unasked"
+            ? await AnalyzableAsync(claudeCode: await RunReporterTests.DotnetAsync(new HarnessFactory()), isolation: isolation)
+            : await AnalyzableAsync();
+        using var disposed = temp;
+        made = harness;
+
+        // The stop leaves the call's stream opened, so its records stand to be named.
+        void Stopped(HarnessFactory factory, string directory)
+        {
+            records.Add(directory);
+            StoredStream.Open(factory.FileSystem, directory, new Masking()).Dispose();
+            throw new OperationCanceledException("the person interrupted the run", new CancellationToken(canceled: true));
+        }
+
+        switch (stop)
+        {
+            case "unasked":
+                stopping = true;
+                break;
+            case "opens":
+                analyst.Opens = step => Stopped(harness, step.RecordDirectory!);
+                break;
+            default:
+                analyst.SetsUp = step => Stopped(harness, step.RecordDirectory!);
+                break;
+        }
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var json = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(json.Data))!.AsObject();
+
+        Assert.Equal((HarnessExit.Cancelled, "analyze-orchestrator-report was refused: no model analysed it: Interrupted before completion."), (outcome.ExitCode, outcome.Message));
+        Assert.Equal([$"records: {records[0]}", $"stream: {Path.Combine(records[0], StoredStream.FileName)}"], outcome.Details);
+        Assert.False(File.Exists(Path.Combine(records[0], OrchestratorLayout.AnalysisFileName)));
+        Assert.Equal((HarnessExit.Cancelled, records[1]), ((int)document["exitCode"]!, (string)document["record"]!));
+        Assert.Null(document["cost"]);
+    }
+
+    /// <summary>
+    /// A refused analysis over a run deleted just after the look that found its record standing names that record in its
+    /// text's records line as its <c>--json</c> document does: one look at it, for both. Red where the text looks again
+    /// (FlowService.AnalysisRecordsOf), which then says no record where the document names one.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseRunGoesAfterItsRecordIsLookedAt_NamesItInItsTextAsInItsDocument()
+    {
+        RemovedAfterTheWalk? removing = null;
+        var (_, temp, analyst, service, run) = await AnalyzableAsync(files: inner => removing = new RemovedAfterTheWalk(inner));
+        using var disposed = temp;
+        var runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+        removing!.Above = Path.Combine(runDirectory, OrchestratorLayout.AnalysisDirectoryName);
+        removing.Removed = runDirectory;
+        analyst.Answer = step => new AgentRunResult(AgentRunStatus.InvalidOutput, Error: "no answer held") { Model = step.Model };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var directory = Assert.Single(analyst.Asked).RecordDirectory!;
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+
+        Assert.False(Directory.Exists(runDirectory));
+        Assert.Equal(directory, (string)document["record"]!);
+        Assert.Equal($"records: {directory}", outcome.Details![^1]);
+    }
+
+    /// <summary>
+    /// A refused analysis paid for over a run deleted as the analyst worked says in its <c>--json</c> summary, as a held one
+    /// does, that its record could not be kept - the document's only line - and names no directory, for no file of it stands.
+    /// </summary>
+    [Fact]
+    public async Task ARefusedAnalysisWhoseRunIsDeletedAsTheAnalystWorks_SaysItsRecordUnkeptInItsSummary()
+    {
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var runDirectory = Path.Combine(temp.Path, ".orchestrators", run);
+        analyst.Answer = step =>
+        {
+            Directory.Delete(runDirectory, recursive: true);
+            return new AgentRunResult(AgentRunStatus.InvalidOutput, Error: "no answer held") { Model = step.Model };
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var unkept = $"the analysis's record '{Assert.Single(analyst.Asked).RecordDirectory}' could not be kept: {OrchestrationReports.NoOrchestrator(run).TrimEnd('.')}";
+        var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
+        Assert.Equal(
+            ($"analyze-orchestrator-report was refused: the analyst's run gave no analysis that holds: no answer held; {unkept}", string.Empty),
+            ((string)document["summary"]!, (string)document["record"]!));
+        Assert.False(Directory.Exists(runDirectory));
+    }
+
+    /// <summary>
+    /// An analysis paid for over a run deleted and made again by its name as the analyst worked is the run's it was asked of:
+    /// its record is kept in neither - said not kept, for the one by that name now is another - and the new run holds nothing
+    /// of it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseRunIsMadeAgainAsTheAnalystWorks_Stands_ItsRecordKeptInNeither()
+    {
+        var (harness, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), run);
+        var made = harness.OrchestrationStore.ReadOrchestrator(layout)!.CreatedAt;
+        analyst.Answer = _ =>
+        {
+            Directory.Delete(layout.Directory, recursive: true);
+            harness.RunStands(layout, made.AddTicks(1));
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+        };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+        var directory = Assert.Single(analyst.Asked).RecordDirectory;
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.EndsWith($"\n\nthe analysis's record '{directory}' could not be kept: {OrchestrationReports.AnotherMade(run).TrimEnd('.')}", outcome.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(directory));
+    }
+
+    /// <summary>
     /// The analyst is handed the report as the read verb answers it, what the run's engine is doing read with the records:
     /// a live engine whose advisor seeks an open question's recommendation now is handed that question's answer, taken at
     /// once, as its next step - never the resume, which the live owner refuses.
@@ -152,6 +770,91 @@ public sealed class AnalyzeReportTests
         Assert.Equal(
             "question q1 (pause) is open: what now?; a recommendation is being sought from the advisor - its recommendation is being sought: answer with answer-orchestrator r1 <answer> --question q1, taken now and ending the asking",
             Assert.Single(kept["leftForAPerson"]!.AsArray())!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A paid analysis whose client moved, inside its launch, past an entry its provider does not serve is given: the launch
+    /// that answered began, whatever entry it passed over. Red where an entry not served takes the launch's beginning back
+    /// (AgentRunSpend.EmitAsync), which no analysis given can be of (FlowAnalysed.Given).
+    /// </summary>
+    [Fact]
+    public async Task AnAnalysisWhoseClientMovedPastAnEntryNotServed_IsGiven()
+    {
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        var turn = new AgentUsage(100, 40, 0, 0, 0, 0);
+        analyst.SaysFirst = step =>
+        [
+            new UsageReported(turn, turn),
+            new FallbackStarted(step.Model!, "p", "c", "not-served", "p", "c", "limit", AgentFallback.SentAgain, 1, ThrewAway: false, CreditAsked: false),
+            new FallbackPassedOver("not-served", "the model is not given this organization", Unserved: true),
+        ];
+        analyst.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+
+        var json = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var document = JsonNode.Parse(Assert.Single(json.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.Success, json.ExitCode);
+        Assert.NotNull((JsonNode?)document["analysis"]);
+        Assert.Equal((analyst.Asked[0].Model!, 140L), ((string)document["cost"]!["model"]!, (long)document["cost"]!["tokens"]!));
+    }
+
+    /// <summary>
+    /// What the analyst wrote before its run was stopped is said after why it was, in the text, in <c>--json</c> and in
+    /// analysis.json alike: its last refused answer, else its messages, else that it wrote no word, with its calls. Red where a
+    /// run that was paid for is said by why it ended alone (RecordsAgentRunner's HeardWords).
+    /// </summary>
+    /// <param name="wrote">What the analyst did.</param>
+    /// <param name="said">What is said after why it ended.</param>
+    [Theory]
+    [InlineData("answer", "; the last answer it gave, which was refused: {\"summary\":\"it waited\"}")]
+    [InlineData("words", "; what it wrote before it ended: I read the report.\nThe gate waited.")]
+    [InlineData("calls", "; it wrote no word before it ended, and its 2 call(s), with what each answered, stand in its stream")]
+    public async Task WhatTheAnalystWroteBeforeItsRunWasStopped_IsKeptAndSaid(string wrote, string said)
+    {
+        const string Why = "the client was stopped";
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        analyst.SaysFirst = _ =>
+        [
+            new ToolCallFinished("t1", true, TimeSpan.Zero, "{}", "found"),
+            new ToolCallFinished("t2", true, TimeSpan.Zero, "{}", "found"),
+            .. wrote is "calls" ? Array.Empty<AgentEvent>() : [new AssistantMessage("I read the report.", []), new AssistantMessage("The gate waited.", [])],
+            .. wrote is "answer" ? [new OutputRepair(1, ["$.output.painPoints: is missing"], """{"summary":"it waited"}""")] : Array.Empty<AgentEvent>(),
+        ];
+        analyst.Answer = step => new AgentRunResult(AgentRunStatus.Failed, Error: Why) { Model = step.Model };
+
+        var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: true, cancellationToken: Token).WaitAsync(Bound, Token);
+        var line = $"analyze-orchestrator-report was refused: the analyst's run gave no analysis that holds: {Why}{said}";
+        var kept = JsonNode.Parse(File.ReadAllText(Path.Combine(Assert.Single(analyst.Asked).RecordDirectory!, "analysis.json")))!;
+
+        Assert.Equal((HarnessExit.CommandFailed, line), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(line, (string)JsonNode.Parse(Assert.Single(outcome.Data))!["summary"]!);
+        Assert.Equal(Why + said, (string)kept["refused"]!);
+    }
+
+    /// <summary>
+    /// The analyst is held to no count of turns and no minutes, for a paid analysis cut at a bound gives nothing, and is given
+    /// what it would look for: its prompt names the workflow the run ran, and the repository's configuration, a copy of which
+    /// stands where its reads reach. Red where the shipped agent names a bound (report-analyst.md) and where the copy is not
+    /// made (RecordsAgentRunner).
+    /// </summary>
+    [Fact]
+    public async Task TheAnalyst_IsHeldToNoBound_AndGivenTheConfigurationItNames()
+    {
+        var (_, temp, analyst, service, run) = await AnalyzableAsync();
+        using var disposed = temp;
+        analyst.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Held);
+
+        Assert.Equal(HarnessExit.Success, (await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token)).ExitCode);
+
+        var asked = Assert.Single(analyst.Asked);
+        var config = Path.Combine(asked.RecordDirectory!, HarnessLayout.ConfigFileName);
+
+        Assert.Equal((null, null, null), (asked.Limits.MaxTurns, asked.Limits.MaxBudgetUsd, asked.Limits.MaxDuration));
+        Assert.Equal(File.ReadAllText(new HarnessLayout(temp.Path, temp.Path).ConfigFile), File.ReadAllText(config));
+        Assert.Contains($"`{config}` is the repository's `config.json` as it is now;", Prose.Words(asked.Prompt), StringComparison.Ordinal);
+        Assert.Contains($"`{Path.Combine(temp.Path, ".orchestrators", run)}/{OrchestratorLayout.DefinitionFileName}` holds each step of the workflow", Prose.Words(asked.Prompt), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -422,7 +1125,7 @@ public sealed class AnalyzeReportTests
                 "painPoints[0].evidence[4]: 'totals'.nothing is no member the report holds",
                 "painPoints[0].evidence[5]: 'steps', c.tokens holds nothing in the report",
                 "painPoints[0].evidence[6]: 'steps', b.state is \"Done\", not 'done'",
-                "painPoints[0].evidence[7]: 'signals', classReopenedTwice#1.said is \"'c-rate' of agent 'item-1' was reopened 2 times\", not 'reopened'",
+                "painPoints[0].evidence[7]: 'signals', classReopenedTwice#1.said is \"'c-rate' of agent 'item-1' was reopened twice\", not 'reopened'",
                 $"painPoints[0].impact: writes '7', {OfItsOwn}",
             ],
             FlowAnalysisEvidence.Problems(
@@ -477,6 +1180,17 @@ public sealed class AnalyzeReportTests
             Template);
 
         var rendered = FlowAnalysisEvidence.Rendered(answer, report, out var problems)!;
+
+        // An analysis names what it cites and copies no value: the tool writes each from the report.
+        var unsaid = answer.DeepClone();
+
+        foreach (var citation in unsaid["painPoints"]![0]!["evidence"]!.AsArray())
+        {
+            citation!.AsObject().Remove("said");
+        }
+
+        Assert.Equal(rendered["painPoints"]![0]!["impact"]!.GetValue<string>(), FlowAnalysisEvidence.Rendered(unsaid, report, out _)!["painPoints"]![0]!["impact"]!.GetValue<string>());
+        Assert.Equal("30", FlowAnalysisEvidence.Rendered(unsaid, report, out _)!["painPoints"]![0]!["evidence"]![1]!["said"]!.GetValue<string>());
         var analysis = System.Text.Json.JsonSerializer.Deserialize<FlowAnalysis>(rendered, DssHarness.Core.FileSystem.JsonStateFile.Options)!;
         var point = Assert.Single(analysis.PainPoints);
         const string Written = "q1 waited 60.0 s and b 30.0 s on the path; the run reasoned 90.0 minutes and spent 0.0200 USD on model-y, 28.0% of its input read from the cache; b used 100500 tokens over 2 tries, a ran 10.0 s and c-rate had 2 reopens.";
@@ -484,7 +1198,7 @@ public sealed class AnalyzeReportTests
         Assert.Empty(problems);
         Assert.Equal((Written, Template), (point.Impact, point.ImpactTemplate));
         Assert.Equal(
-            ["title", "severity", "where", "evidence", "impact", "impactTemplate", "cause", "recommendation"],
+            ["title", "severity", "where", "evidence", "impact", "impactTemplate", "cause", "recommendation", "days", "workaround"],
             ((JsonObject)analysis.Document()["painPoints"]![0]!).Select(member => member.Key));
         Assert.Equal((Written, Template), (analysis.Document()["painPoints"]![0]!["impact"]!.GetValue<string>(), analysis.Document()["painPoints"]![0]!["impactTemplate"]!.GetValue<string>()));
         Assert.Contains($"\n  impact: {Written}\n", analysis.Text(), StringComparison.Ordinal);
@@ -517,9 +1231,9 @@ public sealed class AnalyzeReportTests
                 $"painPoints[0].impact: writes '½', {OfItsOwn}",
                 $"painPoints[0].impact: {{1}} touches '0' after it - {Touches}",
                 $"painPoints[0].impact: writes '{{1}}0', {OfItsOwn}",
-                $"painPoints[0].impact: writes 'b@2', {OfItsOwn}",
+                $"painPoints[0].impact: writes 'b@3', {OfItsOwn}",
             ],
-            FlowAnalysisEvidence.Problems(AnalysisOf(evidence, "q1 waited 60 s, the gate 3600s and q1:3600s; c@1 exited (20) for $0.02, ½ of it {1}0 in all, as b@2 did."), report));
+            FlowAnalysisEvidence.Problems(AnalysisOf(evidence, "q1 waited 60 s, the gate 3600s and q1:3600s; c@1 exited (20) for $0.02, ½ of it {1}0 in all, as b@3 did."), report));
     }
 
     /// <summary>
@@ -588,8 +1302,8 @@ public sealed class AnalyzeReportTests
             AnalysisOf(evidence, $"the hotspot `db/migrate/20240101_users.rb` of item rounds#2.items[0] ({Hotspot}.touches says {{3}}) cost the gate {{1}}; rounds#2.items[0].fix+2's attempt rounds#2.items[0].fix+2@1 exited {{2}}, as rounds#2.items[0].fix+2@1.exit says - b@1, slowestStep#2 and classesReopened:item-1:c-rate are the report's rows."),
             report));
         Assert.Equal(
-            [$"painPoints[0].impact: writes 'b@2,', {OfItsOwn}", $"painPoints[0].impact: writes 'slowestStep#9', {OfItsOwn}", $"painPoints[0].impact: writes 'rounds#2.items[0].fix+2@2.', {OfItsOwn}"],
-            FlowAnalysisEvidence.Problems(AnalysisOf(evidence, "the gate waited on b@2, slowestStep#9 and rounds#2.items[0].fix+2@2."), report));
+            [$"painPoints[0].impact: writes 'b@3,', {OfItsOwn}", $"painPoints[0].impact: writes 'slowestStep#9', {OfItsOwn}", $"painPoints[0].impact: writes 'rounds#2.items[0].fix+2@2.', {OfItsOwn}"],
+            FlowAnalysisEvidence.Problems(AnalysisOf(evidence, "the gate waited on b@3, slowestStep#9 and rounds#2.items[0].fix+2@2."), report));
         Assert.Equal(
             [$"painPoints[0].impact: writes '`db/migrate/20240101_users.rb`', {OfItsOwn}"],
             FlowAnalysisEvidence.Problems(
@@ -680,9 +1394,11 @@ public sealed class AnalyzeReportTests
                 "steps[].graph.escapes.count: 1 graph escape / 2 graph escapes",
                 "steps[].graph.escapes.lowConfidence: 1 low-confidence escape / 2 low-confidence escapes",
                 "steps[].graph.escapes.stated: 1 stated escape / 2 stated escapes",
+                "attempts[].attempt: attempt 1 / attempt 2",
+                "attempts[].exit: exit 1 / exit 2",
                 "errors[].attempt: attempt 1 / attempt 2",
                 "errors[].exit: exit 1 / exit 2",
-                "errors[].exception: exception stackCut 1 / exception stackCut 2",
+                "errors[].exception: exception causes level 1 / exception causes level 2",
                 "errors[].firstError: firstError line 1 / firstError line 2",
                 "convergence.items[].reviewRounds: 1 review round / 2 review rounds",
                 "convergence.items[].homeAudits: 1 home audit / 2 home audits",
@@ -697,7 +1413,7 @@ public sealed class AnalyzeReportTests
             ],
             FlowRunReport.Units
                 .Where(entry => entry.Value.Kind is FlowUnitKind.Counted or FlowUnitKind.Labelled)
-                .Select(entry => Said(entry.Key, entry.Key switch { "errors[].exception" => "exception.stackCut", "errors[].firstError" => "firstError.line", _ => "unread" })));
+                .Select(entry => Said(entry.Key, entry.Key switch { "errors[].exception" => "exception.causes.level", "errors[].firstError" => "firstError.line", _ => "unread" })));
     }
 
     /// <summary>
@@ -732,6 +1448,79 @@ public sealed class AnalyzeReportTests
             ],
             FlowAnalysisEvidence.Problems(AnalysisOf(evidence, "b's retries cost ${1}, took {2}h, {1}k, {1}%, US${2}, €{1}, -{2}, z{1}z and {2}{1}."), report));
     }
+
+    /// <summary>
+    /// A recommendation says what it takes in a person's working days, and the one quick win beside it is a workaround by its
+    /// name in the text, the Markdown and the JSON alike, with its days and what it leaves; one that takes no work says so,
+    /// with none beside it. Red where a form leaves the estimate or the workaround out, or calls it anything else.
+    /// </summary>
+    [Fact]
+    public void ARecommendation_SaysItsDays_AndAWorkaroundIsCalledOne_InEveryForm()
+    {
+        var report = FlowRunReport.Of(FlowRunReportTests.Source());
+        var kept = Analysed("0.5", """{"does":"Set maxParallel: 2.","days":1,"leaves":"The queue still grows."}""");
+        const string quick = "workaround, not the solution: Set maxParallel: 2. Takes: 1 day of a person's work. Leaves unsolved: The queue still grows.";
+
+        Assert.Contains($"\n  recommendation: r\n  takes: 0.5 days of a person's work\n  {quick}", kept.Text(), StringComparison.Ordinal);
+        Assert.Contains($"\n- recommendation: r\n- takes: 0.5 days of a person's work\n- {quick}\n- evidence: ", kept.Markdown(), StringComparison.Ordinal);
+        Assert.Equal(
+            """{"days":0.5,"workaround":{"does":"Set maxParallel: 2.","days":1,"leaves":"The queue still grows."}}""",
+            Said(kept));
+
+        var none = Analysed("0", "null");
+
+        Assert.EndsWith("\n  recommendation: r\n  takes: no work", none.Text(), StringComparison.Ordinal);
+        Assert.Contains("\n- recommendation: r\n- takes: no work\n- evidence: ", none.Markdown(), StringComparison.Ordinal);
+        Assert.Equal("""{"days":0,"workaround":null}""", Said(none));
+
+        FlowAnalysis Analysed(string days, string workaround)
+        {
+            var rendered = FlowAnalysisEvidence.Rendered(Estimated(days, workaround), report, out var problems);
+
+            Assert.Empty(problems);
+            return System.Text.Json.JsonSerializer.Deserialize<FlowAnalysis>(rendered, DssHarness.Core.FileSystem.JsonStateFile.Options)!;
+        }
+
+        static string Said(FlowAnalysis analysis)
+        {
+            var point = analysis.Document()["painPoints"]![0]!;
+
+            return new JsonObject { ["days"] = point["days"]!.DeepClone(), ["workaround"] = point["workaround"]?.DeepClone() }.ToJsonString();
+        }
+    }
+
+    /// <summary>
+    /// An estimate is one a person's work can take, and a workaround says what it does and leaves and stands only beside work:
+    /// each that does not is a problem at its member, sent back to the analyst. Red where one is kept as it came.
+    /// </summary>
+    /// <param name="days">The recommendation's days.</param>
+    /// <param name="workaround">The workaround.</param>
+    /// <param name="problem">What is said of it.</param>
+    [Theory]
+    [InlineData("-1", "null", "painPoints[0].days: its estimate is -1 days, and work takes more than none; 0 says that nothing is to be changed")]
+    [InlineData("1e400", "null", "painPoints[0].days: 1e400 is no number of a person's working days")]
+    [InlineData("0", """{"does":"d","days":1,"leaves":"l"}""", "painPoints[0].workaround: its recommendation takes no work, so there is nothing to work around - say null")]
+    [InlineData("2", """{"does":"d","days":0,"leaves":"l"}""", "painPoints[0]: its workaround: its estimate is 0 days, and work takes more than none")]
+    [InlineData("2", """{"does":"d","days":1e400,"leaves":"l"}""", "painPoints[0].workaround.days: 1e400 is no number of a person's working days")]
+    [InlineData("2", """{"does":"d","days":1,"leaves":" "}""", "painPoints[0]: its workaround says not what it leaves unsolved")]
+    public void AnEstimateNoWorkTakes_AndAWorkaroundThatSaysNotWhatItLeaves_AreRefused(string days, string workaround, string problem)
+        => Assert.Equal([problem], FlowAnalysisEvidence.Problems(Estimated(days, workaround), FlowRunReport.Of(FlowRunReportTests.Source())));
+
+    /// <summary>The shipped schema asks for each recommendation's days and for a workaround or null. Red where the analyst may leave one out unasked.</summary>
+    /// <param name="left">The member left out.</param>
+    [Theory]
+    [InlineData("days")]
+    [InlineData("workaround")]
+    public void TheShippedSchema_AsksForTheDaysAndTheWorkaround(string left)
+    {
+        var schema = JsonNode.Parse(WorkflowTemplates.TextOf($"schemas/{WorkflowTemplates.AnalystSchema}.schema.json")!)!;
+
+        Assert.Contains(left, schema["properties"]!["painPoints"]!["items"]!["required"]!.AsArray().Select(name => name!.GetValue<string>()));
+    }
+
+    /// <summary>One analysis whose recommendation takes <paramref name="days"/>, with <paramref name="workaround"/> beside it.</summary>
+    private static JsonNode Estimated(string days, string workaround)
+        => JsonNode.Parse($$"""{"summary":"s","painPoints":[{"title":"t","severity":"high","where":["b"],"evidence":[{{Cited("criticalPath", "b", "seconds", "30.0")}}],"impact":"b waited {1}.","cause":"c","recommendation":"r","days":{{days}},"workaround":{{workaround}}}],"noted":[]}""")!;
 
     /// <summary>
     /// The analysis as a whole states no number of its own: the summary, each pain point's title and cause, and each thing
@@ -953,7 +1742,7 @@ public sealed class AnalyzeReportTests
         const string Written = "The run has spent 1 session waiting on its gate.";
         string Answer(string impact)
             => Held.Replace("\"The whole wall time so far, which the report names.\"", $"\"{impact}\"", StringComparison.Ordinal)
-                .Replace("""{ "section": "steps", "row": "gate", "of": "state", "said": "Paused" }""", """{ "section": "theRun", "row": "", "of": "sessions", "said": "1" }""", StringComparison.Ordinal);
+                .Replace("""{ "section": "steps", "row": "gate", "of": "state" }""", """{ "section": "theRun", "row": "", "of": "sessions" }""", StringComparison.Ordinal);
         analyst.Gated.AddRange([Answer(Written), Answer(Template)]);
 
         var outcome = await service.AnalyzeReportAsync(temp.Path, run, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
@@ -961,7 +1750,7 @@ public sealed class AnalyzeReportTests
         var kept = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "analysis.json")))!["analysis"]!["painPoints"]![0]!;
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal([StructuredOutputGate.Repair([$"$.output.painPoints[0].impact: writes '1', {OfItsOwn}"])], analyst.SentBack);
+        Assert.Equal([StructuredOutputGate.Repair([$"$.output.painPoints[0].impact: writes '1', {OfItsOwn}"], keeps: true)], analyst.SentBack);
         Assert.Equal((Written, Template), (kept["impact"]!.GetValue<string>(), kept["impactTemplate"]!.GetValue<string>()));
         Assert.Contains($"\n- impact: {Written}\n", File.ReadAllText(Path.Combine(directory, "analysis.md")), StringComparison.Ordinal);
         Assert.Contains($"\n  impact: {Written}\n", outcome.Message, StringComparison.Ordinal);
@@ -1009,7 +1798,7 @@ public sealed class AnalyzeReportTests
         var sections = schema["properties"]!["painPoints"]!["items"]!["properties"]!["evidence"]!["items"]!["properties"]!["section"]!["enum"]!.AsArray().Select(name => name!.GetValue<string>()).ToList();
         var report = FlowRunReport.Of(FlowRunReportTests.Source());
 
-        Assert.Equal(["theRun", "totals", "steps", "criticalPath", "errors", "people", "convergence", "signals"], sections);
+        Assert.Equal(["theRun", "totals", "steps", "criticalPath", "attempts", "errors", "people", "convergence", "signals"], sections);
         Assert.All(sections, section => Assert.True(report[section] is JsonObject or JsonArray, section));
     }
 
@@ -1025,7 +1814,7 @@ public sealed class AnalyzeReportTests
             flow,
             store.ReadFlowQuestions(layout),
             store.ReadFlowUpdates(layout),
-            FlowEventLog.Read(harness.FileSystem, layout.EventsFile).Events,
+            SpeltRun.ReadEvents(layout).Events,
             [],
             store.ReadDefinition(layout)));
     }
@@ -1034,7 +1823,7 @@ public sealed class AnalyzeReportTests
     /// A run paused on its gate question, with its analyst wired, in a repository whose agent sections are the ones init
     /// writes - its reporting tier the one init seeds, unless <paramref name="reporting"/> is false and it was taken out.
     /// </summary>
-    private static async Task<(HarnessFactory Harness, TempDirectory Tree, Agents Analyst, FlowService Service, string Run)> AnalyzableAsync(TempDirectory? temp = null, bool reporting = true)
+    private static async Task<(HarnessFactory Harness, TempDirectory Tree, Agents Analyst, HeldFlowService Service, string Run)> AnalyzableAsync(TempDirectory? temp = null, bool reporting = true, Func<IFileSystem, IFileSystem>? files = null, string? claudeCode = null, IAgentIsolation? isolation = null, IRecordSections? sections = null)
     {
         temp ??= new TempDirectory();
         var harness = new HarnessFactory();
@@ -1071,17 +1860,18 @@ public sealed class AnalyzeReportTests
             + "    type: pause\n"
             + "    question: what now?\n"
             + "    options: [stay, go]\n");
-        OrchestrationKit.Write(temp.Path, Path.Combine(".harness-config", "workflows", ".env", "a.env"), "ZAI_API_KEY=sk-test-one\n");
+        OrchestrationKit.Write(temp.Path, Path.Combine(".harness-config", "workflows", ".env", "a.env"), "ZAI_API_KEY=sk-test-one\n" + (claudeCode is null ? string.Empty : $"CLAUDE_EXECUTABLE={claudeCode}\n"));
         harness.FilePermissions.ProtectSecret(Path.Combine(temp.Path, ".harness-config", "workflows", ".env", "a.env"));
 
         var analyst = new Agents();
-        var service = new FlowService(
+        var store = sections is null ? harness.OrchestrationStore : new OrchestrationStore(harness.FileSystem, harness.Output, sections);
+        var service = SaidKeys.Held(new FlowService(
             harness.ContextLoader,
             harness.Platform,
-            harness.FileSystem,
-            harness.OrchestrationStore,
+            files?.Invoke(harness.FileSystem) ?? harness.FileSystem,
+            store,
             harness.Identity,
-            new FlowSessions(harness.OrchestrationStore, harness.FileSystem, harness.Identity, harness.GitClient, harness.Platform),
+            new FlowSessions(store, harness.FileSystem, harness.Identity, harness.GitClient, harness.Platform),
             new WorkflowValidationService(harness.ContextLoader, harness.FileSystem, harness.Platform, new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
             new AskingRunner(),
             harness.OrchestrationLog,
@@ -1092,7 +1882,20 @@ public sealed class AnalyzeReportTests
             harness.AgentService,
             analyst,
             new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
-            new TestIsolation());
+            isolation ?? new TestIsolation(),
+            updates: claudeCode is null
+                ? null
+                : new DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService(
+                    harness.ProcessTable,
+                    harness.ProcessRunner,
+                    harness.FileSystem,
+                    harness.FilePermissions,
+                    harness.Platform,
+                    harness.Identity,
+                    new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform)))
+        {
+            Looks = TestAdvice.Looks,
+        });
 
         var started = await service.RunAsync(temp.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
         Assert.Equal(FlowExit.Paused, started.ExitCode);
@@ -1130,6 +1933,19 @@ public sealed class AnalyzeReportTests
         /// <summary>Every message the gate sent back to the run, in order.</summary>
         public List<string> SentBack { get; } = [];
 
+        /// <summary>
+        /// What the run does as it opens its records, before it begins - as the agent runner opens the step's stored stream
+        /// before its first event: what it raises is raised there, no model asked; nothing unless a test gives it.
+        /// </summary>
+        public Action<AgentStepRequest>? Opens { get; set; }
+
+        /// <summary>
+        /// What the run does once begun, before its launch's session starts - as the agent runner writes the step's first
+        /// message and a client makes its launch's place: what it raises is raised there, no launch begun; nothing unless a
+        /// test gives it.
+        /// </summary>
+        public Action<AgentStepRequest>? SetsUp { get; set; }
+
         public async Task<AgentRunResult> RunAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
         {
             if (step.AgentDefinition == TestAdvice.Advisor.Agent)
@@ -1138,7 +1954,22 @@ public sealed class AnalyzeReportTests
                 return new AgentRunResult(AgentRunStatus.Completed);
             }
 
+            Opens?.Invoke(step);
             Asked.Add(step);
+
+            // Begun as the agent runner begins every run, once its records are open; its launch's session started on the
+            // model the run was resolved to, as a client starts one once the run's setup is written.
+            if (events is not null)
+            {
+                await events.EmitAsync(new RunStarted(step.Attempt));
+            }
+
+            SetsUp?.Invoke(step);
+
+            if (events is not null)
+            {
+                await events.EmitAsync(new SessionStarted(step.Client ?? "fake", step.Model!, "unhashed", [], [], HandedConversation: false));
+            }
 
             foreach (var said in SaysFirst(step).Concat(Says))
             {
@@ -1152,7 +1983,7 @@ public sealed class AnalyzeReportTests
 
             if (Interrupted)
             {
-                throw new OperationCanceledException("the person interrupted the run");
+                throw new OperationCanceledException("the person interrupted the run", new CancellationToken(canceled: true));
             }
 
             // Each answer given in turn is held by the request's own gate, as a client holds its agent's, in the one
@@ -1165,12 +1996,23 @@ public sealed class AnalyzeReportTests
                 {
                     if (await gate.CheckedAsync(Envelopes.Of(JsonNode.Parse(answer)), "answered", new RecordedEvents(), text => { SentBack.Add(text); return Task.CompletedTask; }) is { } ended)
                     {
-                        return ended;
+                        return await EndedAsync(ended, events);
                     }
                 }
             }
 
-            return Answer(step);
+            return await EndedAsync(Answer(step), events);
+        }
+
+        /// <summary>The run's answer, its end said last as the agent runner says every run's (<see cref="RunFinished"/>).</summary>
+        private static async Task<AgentRunResult> EndedAsync(AgentRunResult result, IAgentEventSink? events)
+        {
+            if (events is not null)
+            {
+                await events.EmitAsync(new RunFinished(result.Status, result.Error));
+            }
+
+            return result;
         }
 
         public async IAsyncEnumerable<AgentEvent> Stream(AgentStepRequest step, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)

@@ -70,10 +70,10 @@ public sealed class ArmJudgeTests
             "text 'texts/charge.after' is not a file in the worker's copy of the tree"),
         ["2 a text not there"] = (
             Ready with { Counts = [new TextCount("texts/charge.before", "src/fixture.cpp", 1), new TextCount("texts/m.before", "src/budget.hpp", 0)] },
-            "the text in 'texts/m.before' occurs 0 time(s) in 'src/budget.hpp', where it must occur exactly once"),
+            "the text in 'texts/m.before' stands nowhere in 'src/budget.hpp'"),
         ["2 a text there twice"] = (
             Ready with { Counts = [new TextCount("texts/charge.before", "src/fixture.cpp", 2)] },
-            "the text in 'texts/charge.before' occurs 2 time(s) in 'src/fixture.cpp', where it must occur exactly once"),
+            "the text in 'texts/charge.before' stands twice in 'src/fixture.cpp', not once"),
         ["2 a mutation that changes nothing"] = (
             Ready with { Unchanged = [new UnchangedSite("texts/charge.before", "texts/charge.after", "src/fixture.cpp")] },
             "the text in 'texts/charge.after' is the text in 'texts/charge.before', so replacing one with the other changes nothing in 'src/fixture.cpp'"),
@@ -95,6 +95,10 @@ public sealed class ArmJudgeTests
             ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run")),
             LegVerdict.Unattributed,
             "ran past 10x the unmutated run, 1m40s, and was stopped"),
+        ["11 past its bound, a failure met beside the stop"] = (
+            ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run"), "There is not enough space on the disk."),
+            LegVerdict.Unattributed,
+            "ran past 10x the unmutated run, 1m40s, and was stopped. Then, met beside it: There is not enough space on the disk."),
         ["11 past a bound the factor did not set"] = (
             ArmRun.StoppedAt(PristineJudge.Bound(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(6), 1.5)),
             LegVerdict.Unattributed,
@@ -131,6 +135,10 @@ public sealed class ArmJudgeTests
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], notRun: ["Fixture.Other"])),
             LegVerdict.Violated,
             "ran 2 case(s), and the arm declares 3"),
+        ["14 a disabled case, which is none that ran"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], disabled: ["Fixture.Other"])),
+            LegVerdict.Violated,
+            "ran 2 case(s), and the arm declares 3"),
         ["15 no case red"] = (
             Ran(0, Report([], ["Fixture.Charge", "Fixture.Depth", "Fixture.Other"])),
             LegVerdict.Survived,
@@ -147,12 +155,24 @@ public sealed class ArmJudgeTests
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Other", "Fixture.Third"], notRun: ["Fixture.Depth"])),
             LegVerdict.Violated,
             "neighbour 'Fixture.Depth' did not run, so it is no neighbour that stayed green"),
+        ["17 a neighbour that is disabled"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Other", "Fixture.Third"], disabled: ["Fixture.Depth"])),
+            LegVerdict.Violated,
+            "neighbour 'Fixture.Depth' did not run, so it is no neighbour that stayed green"),
+        ["17 a neighbour that was skipped, which the count takes"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Other"], skipped: ["Fixture.Depth"])),
+            LegVerdict.Violated,
+            "neighbour 'Fixture.Depth' was skipped, so it is no neighbour that stayed green"),
         ["18 the diagnostic not said"] = (
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth", "Fixture.Other"]), said: false),
             LegVerdict.Violated,
             "the run did not say its diagnostic, the text in 'texts/charge.diag'"),
         ["19 as declared"] = (
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth", "Fixture.Other"])),
+            LegVerdict.Passed,
+            "ran 3 case(s), 1 red as declared, and said its diagnostic"),
+        ["19 as declared, with a skipped case that is no neighbour, and a disabled one"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], disabled: ["Fixture.Third"], skipped: ["Fixture.Other"])),
             LegVerdict.Passed,
             "ran 3 case(s), 1 red as declared, and said its diagnostic"),
         ["19 as declared, the binary exiting 0 all the same"] = (
@@ -209,7 +229,7 @@ public sealed class ArmJudgeTests
         Assert.Equal("site 'src/gone.cpp' is not a file in the worker's copy of the tree", Detail(TestRed, spelt));
         Assert.StartsWith("site 'src/made.cpp' is no file the sweep's reading", Detail(TestRed, held), StringComparison.Ordinal);
         Assert.EndsWith("holds nothing, and a text holding nothing occurs everywhere", Detail(TestRed, read), StringComparison.Ordinal);
-        Assert.EndsWith("where it must occur exactly once", Detail(TestRed, cited), StringComparison.Ordinal);
+        Assert.Equal("the text in 'texts/charge.before' stands nowhere in 'src/fixture.cpp'", Detail(TestRed, cited));
         Assert.EndsWith("changes nothing in 'src/budget.hpp'", Detail(TestRed, counted), StringComparison.Ordinal);
         Assert.StartsWith("target 'fixture'", Detail(TestRed, changed), StringComparison.Ordinal);
         Assert.StartsWith("runner", Detail(TestRed, changed with { TargetBuilt = true }), StringComparison.Ordinal);
@@ -406,8 +426,11 @@ public sealed class ArmJudgeTests
     /// <summary>A run that exited <paramref name="exitCode"/> and wrote <paramref name="report"/>.</summary>
     private static ArmRun Ran(int exitCode, JUnitReport report, bool said = true) => ArmRun.Exited(exitCode, RunReport.Of(report), said);
 
-    /// <summary>A report as GoogleTest writes one: the red cases, the green ones, and those it did not run.</summary>
-    private static JUnitReport Report(string[] reds, string[] greens, string[]? notRun = null)
+    /// <summary>
+    /// A report as GoogleTest writes one: the red cases, the green ones, and those it did not run or skipped - and those
+    /// that are disabled, as CTest writes them.
+    /// </summary>
+    private static JUnitReport Report(string[] reds, string[] greens, string[]? notRun = null, string[]? disabled = null, string[]? skipped = null)
     {
         static string Case(string id, string status, string body)
         {
@@ -420,6 +443,8 @@ public sealed class ArmJudgeTests
             + string.Concat(reds.Select(id => Case(id, "run", "<failure message=\"red\"/>")))
             + string.Concat(greens.Select(id => Case(id, "run", string.Empty)))
             + string.Concat((notRun ?? []).Select(id => Case(id, "notrun", string.Empty)))
+            + string.Concat((disabled ?? []).Select(id => Case(id, "disabled", string.Empty)))
+            + string.Concat((skipped ?? []).Select(id => Case(id, "run", "<skipped/>")))
             + "</testsuite></testsuites>";
 
         return JUnitReport.Read(xml) ?? throw new InvalidOperationException($"No report: {xml}");

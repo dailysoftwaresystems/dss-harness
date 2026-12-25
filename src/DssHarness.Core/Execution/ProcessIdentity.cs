@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -33,6 +35,17 @@ public interface IProcessIdentity
 
     /// <summary>The machine this process runs on, recorded so a holder elsewhere is recognisable as elsewhere.</summary>
     string CurrentMachine { get; }
+
+    /// <summary>
+    /// What tells the system this process runs on from every other (<see cref="Platform.IHostPlatform.MachineId"/>, and in
+    /// a WSL distribution the identifier its root file system gives itself - <see cref="SystemIdentity.Of(IHostPlatform, IFileSystem)"/>),
+    /// never the machine's name: Windows and a WSL distribution of it may carry one name, two distributions imported from
+    /// one export one <c>machine-id</c>, and none can ask after another's processes.
+    /// Recorded beside <see cref="CurrentMachine"/> where both systems read a record, so a holder of the other is never
+    /// judged by this one's process table (<see cref="ProcessHolders.IsHere(IProcessIdentity, IRecordedProcess)"/>).
+    /// </summary>
+    /// <exception cref="HarnessException">It could not be read, in its own words (<see cref="SystemIdentity.Of(IHostPlatform, IFileSystem, WindowsMountTable?)"/>).</exception>
+    string CurrentSystem { get; }
 
     /// <summary>
     /// What tells this process from another that inherits its id, or <see langword="null"/> when this
@@ -68,10 +81,19 @@ public interface IProcessIdentity
 }
 
 /// <inheritdoc cref="IProcessIdentity"/>
-/// <param name="platform">Which system this is, because only Linux publishes a clock-free start time.</param>
-public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
+/// <param name="platform">
+/// Which system this is, because only Linux publishes a clock-free start time, and what its system keeps to tell the machine.
+/// </param>
+/// <param name="fileSystem">
+/// Reads this system's table of mounts, and asks its root file system its identifier, which tells a WSL distribution from
+/// another (<see cref="SystemIdentity"/>);
+/// <see langword="null"/> reads the disk.
+/// </param>
+public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSystem = null) : IProcessIdentity
 {
     private readonly IHostPlatform _platform = platform;
+    private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
+    private string? _system;
 
     private string? _current;
     private bool _read;
@@ -79,6 +101,9 @@ public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
     public int CurrentId => Environment.ProcessId;
 
     public string CurrentMachine => Environment.MachineName;
+
+    // Read once: what this process's system is cannot change while it runs.
+    public string CurrentSystem => _system ??= SystemIdentity.Of(_platform, _fileSystem);
 
     public string? Current
     {
@@ -180,18 +205,9 @@ public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
         {
             var stat = File.ReadAllText($"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat");
 
-            if (ProcStat.Number(ProcStat.FieldsAfterName(stat), ProcStat.StartTicksField) is not { } ticks)
-            {
-                return null;
-            }
-
-            var boot = File.Exists(ProcStat.BootIdPath)
-                ? File.ReadAllText(ProcStat.BootIdPath).Trim()
-                : string.Empty;
-
-            return $"{boot}:{ticks.ToString(CultureInfo.InvariantCulture)}";
+            return ProcStat.Stamp(stat, MachineBoot.LinuxBootId());
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
         {
             return null;
         }
@@ -269,6 +285,113 @@ public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
 }
 
 /// <summary>
+/// What tells a system from every other, as a holder records it (<see cref="IProcessIdentity.CurrentSystem"/>): the one rule
+/// of it.
+/// </summary>
+public static class SystemIdentity
+{
+    /// <summary>
+    /// The identity of the system this process runs on, its table of mounts read here
+    /// (<see cref="Of(IHostPlatform, IFileSystem, WindowsMountTable?)"/>).
+    /// </summary>
+    /// <param name="platform">The system's platform, and what it keeps to tell the machine.</param>
+    /// <param name="fileSystem">Looks for WSL's marks and reads the table of mounts.</param>
+    /// <exception cref="HarnessException">As <see cref="Of(IHostPlatform, IFileSystem, WindowsMountTable?)"/> says.</exception>
+    public static string Of(IHostPlatform platform, IFileSystem fileSystem)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+
+        // Only Linux keeps the table: elsewhere nothing is read, as nothing would be there.
+        return Of(platform, fileSystem, platform.Current == PlatformId.Linux ? WindowsDriveMounts.Table(fileSystem) : null);
+    }
+
+    /// <summary>
+    /// The identity of the system this process runs on: its machine's identifier (<see cref="IHostPlatform.MachineId"/>),
+    /// and in a WSL distribution - as WSL's own marks say (<see cref="WslKernel.Says(PlatformId, IFileSystem, WindowsMountTable?)"/>) -
+    /// the identifier its root file system gives itself after a slash (<see cref="IFileSystem.FileSystemIdOf"/> of <c>/</c>):
+    /// what every process of the distribution reads alike, whatever started it - WSL, its <c>sshd</c>, <c>sudo</c>,
+    /// <c>cron</c> or a service - through every restart and whatever order WSL attaches its disks in, and what a
+    /// distribution installed, or imported from an archive, has of its own, so two imported from one export, sharing one
+    /// <c>machine-id</c>, are two systems, each judging only its own processes. Never a variable of the environment, which
+    /// a process WSL did not start never carries, nor the device the root is mounted from, which WSL 2 names by the order
+    /// the distributions started in.
+    /// </summary>
+    /// <remarks>
+    /// Two distributions imported from byte copies of one disk image carry one file system's identifier, as they carry
+    /// one <c>machine-id</c>: they are one system, nothing on either telling them apart. WSL 1's root file system is not
+    /// claimed to tell its distributions apart: what it gives as its identifier is unmeasured.
+    /// </remarks>
+    /// <param name="platform">The system's platform, and what it keeps to tell the machine.</param>
+    /// <param name="fileSystem">Looks for WSL's marks, and asks the root file system its identifier.</param>
+    /// <param name="mounts">This system's table of mounts as it was read once (<see cref="WindowsDriveMounts.Table"/>); <see langword="null"/> where it could not be.</param>
+    /// <exception cref="HarnessException">
+    /// A WSL distribution's root file system would not give its identifier - what was asked named, the system's words of
+    /// why after it - or a Linux system none of WSL's other marks names could not read its table of mounts, the last that
+    /// would: a file failure the harness met (<see cref="HarnessExit.FileFailed"/>), the end of every run
+    /// (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>), never the machine's identifier alone, which would read a
+    /// distribution's records as another's and another's as its own. Raised in these words of its own and in no shape a
+    /// file failure's catch takes, so no reader of a record that asks this system's identity says it as that record's
+    /// failure.
+    /// </exception>
+    public static string Of(IHostPlatform platform, IFileSystem fileSystem, WindowsMountTable? mounts)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var machine = platform.MachineId.Id;
+
+        if (WslKernel.Says(platform.Current, fileSystem, mounts))
+        {
+            string root;
+
+            try
+            {
+                root = fileSystem.FileSystemIdOf("/");
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw KnownCauses.InAFileEveryRunDecidesBy(ex, why => $"{Untold} the identifier of its root file system ('/') could not be read: {why}");
+            }
+
+            return $"{machine}/{root}";
+        }
+
+        return platform.Current == PlatformId.Linux && mounts is null
+            ? throw KnownCauses.InAFileEveryRunDecidesBy(
+                new IOException($"What is mounted here could not be read from '{WindowsDriveMounts.MountsFile}', and none of WSL's other marks is here."),
+                _ => $"{Untold} what is mounted here could not be read from '{WindowsDriveMounts.MountsFile}', and none of WSL's other marks is here, so whether it is a WSL distribution cannot be told.")
+            : machine;
+    }
+
+    /// <summary>What every failure to read this system's identity begins with.</summary>
+    private const string Untold = "This system's identity - which tells it from the other systems of its machine - cannot be told:";
+}
+
+/// <summary>
+/// A process a record names as what took something, asked for something or holds something: what tells whether it still
+/// stands, and how a line names it (<see cref="ProcessHolders"/>). Every record of such a process carries all four, so
+/// none can be judged without the system it was recorded on - Windows and its WSL, one name and two systems, both read a
+/// record kept in a tree either reaches, or in Windows' user state.
+/// </summary>
+public interface IRecordedProcess
+{
+    /// <summary>The machine it runs on, by its name (<see cref="IProcessIdentity.CurrentMachine"/>).</summary>
+    string Machine { get; }
+
+    /// <summary>Its process id.</summary>
+    int ProcessId { get; }
+
+    /// <summary>What tells it from another that inherits its id; <see langword="null"/> where it carries none.</summary>
+    string? ProcessStamp { get; }
+
+    /// <summary>
+    /// The system it runs on (<see cref="IProcessIdentity.CurrentSystem"/>); <see langword="null"/> where a build before
+    /// systems were recorded wrote the record, which is told by its machine's name.
+    /// </summary>
+    string? System { get; }
+}
+
+/// <summary>
 /// What a record of the process that took something says of it, as this machine can tell: whether it still stands,
 /// how a refusal names it, and what is said when it is reclaimed or taken.
 /// </summary>
@@ -278,9 +401,138 @@ public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
 /// disagree with the other about which holder is gone. A machine's heavy-leg slots and the set-ups its legs hold are
 /// told by <see cref="IProcessIdentity.IsAlive"/> alone, every entry of their records being this machine's whatever
 /// name it carries; they name their holders, and say what was reclaimed, as the other two do.
+/// <para>
+/// Every record a reader of another's may judge (<see cref="IRecordedProcess"/>) is judged whole, through the overloads
+/// that take it, so the system it was recorded on decides wherever it is recorded - a log directory's owner, a history
+/// pack's, a stop's asker, a flow's or a child session's owner, git's work records, a host's asker, the run lock's holder
+/// and the claim on the record of holds alike - and none is judged by the machine's name alone where its system is known.
+/// </para>
 /// </remarks>
 public static class ProcessHolders
 {
+    /// <summary>Whether what <paramref name="process"/> took still stands (<see cref="Stands(IProcessIdentity, string, int, string?, string?)"/>), by the system it was recorded on where it was.</summary>
+    /// <param name="identity">This process, and how the liveness of another is told.</param>
+    /// <param name="process">The process a record names.</param>
+    public static bool Stands(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.Stands(process.Machine, process.ProcessId, process.ProcessStamp, process.System);
+    }
+
+    /// <summary>Whether <paramref name="process"/> runs on this system (<see cref="IsHere(IProcessIdentity, string, string?)"/>).</summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="process">The process a record names.</param>
+    public static bool IsHere(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.IsHere(process.Machine, process.System);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="process"/> is this very process: on this system (<see cref="IsHere(IProcessIdentity, IRecordedProcess)"/>),
+    /// and this process by its id and stamp (<see cref="IsThisProcess(IProcessIdentity, int, string?)"/>). The one rule a
+    /// record is read as this process's own by - a claim's holder, git's work records, a flow's owner and the session a
+    /// request was handed to, a log directory's or a worker's owner - every reader that means this very process asking it.
+    /// A reader that decides by the id alone says why where it does: one that never ends this process's id, whoever
+    /// recorded it, and one that tells this process's own by a name of its own.
+    /// </summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="process">The process a record names.</param>
+    public static bool IsThisProcess(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.IsHere(process) && identity.IsThisProcess(process.ProcessId, process.ProcessStamp);
+    }
+
+    /// <summary>
+    /// Whether the process a record of this system alone names by <paramref name="processId"/> and <paramref name="stamp"/> is
+    /// this very process: its id, with this process's own stamp - never another that inherited its id, where the system gives
+    /// a stamp (<see cref="IProcessIdentity.Current"/>); where it gives none, the id alone tells it. The rule
+    /// <see cref="IsThisProcess(IProcessIdentity, IRecordedProcess)"/> asks once the record is of this system, and asked
+    /// itself by a record kept in this system's own user state, every entry that system's - the set-ups its legs hold, the
+    /// web search's paces.
+    /// </summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="processId">The process id the record names.</param>
+    /// <param name="stamp">The stamp it names that process by; <see langword="null"/> where it names none.</param>
+    public static bool IsThisProcess(this IProcessIdentity identity, int processId, string? stamp)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+
+        return processId == identity.CurrentId && string.Equals(stamp, identity.Current, StringComparison.Ordinal);
+    }
+
+    /// <summary><paramref name="process"/> as a line names it (<see cref="Name(IProcessIdentity, string, int, string?)"/>).</summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="process">The process a record names.</param>
+    public static string Name(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.Name(process.Machine, process.ProcessId, process.System);
+    }
+
+    /// <summary>What a name of <paramref name="process"/> adds where it is another system's or machine's (<see cref="Elsewhere(IProcessIdentity, string, string?)"/>).</summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="process">The process a record names.</param>
+    public static string Elsewhere(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.Elsewhere(process.Machine, process.System);
+    }
+
+    /// <summary>What a refusal adds where <paramref name="process"/> cannot be asked after from here (<see cref="ElsewhereNote(IProcessIdentity, string, string?, WayOut)"/>).</summary>
+    /// <param name="identity">This process.</param>
+    /// <param name="process">The process a record names.</param>
+    /// <param name="wayOut">The way out the asking command has.</param>
+    public static string ElsewhereNote(this IProcessIdentity identity, IRecordedProcess process, WayOut wayOut)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.ElsewhereNote(process.Machine, process.System, wayOut);
+    }
+
+    /// <summary>
+    /// Whether two records name processes of one system: by the systems both record, where both do - Windows and its WSL,
+    /// one name, are two - and by the machines' names where either records none, as a build before systems were recorded
+    /// wrote.
+    /// </summary>
+    /// <param name="one">The process one record names.</param>
+    /// <param name="other">The process the other names.</param>
+    public static bool SameSystem(IRecordedProcess one, IRecordedProcess other)
+    {
+        ArgumentNullException.ThrowIfNull(one);
+        ArgumentNullException.ThrowIfNull(other);
+
+        return one.System is { } system && other.System is { } its
+            ? string.Equals(system, its, StringComparison.OrdinalIgnoreCase)
+            : SameMachine(one.Machine, other.Machine);
+    }
+
+    /// <summary>
+    /// Ends <paramref name="process"/> where it stands (<see cref="EndWhereItStandsAsync(IProcessIdentity, string, int, string?, TimeSpan, CancellationToken)"/>),
+    /// one of another system - Windows' read from its WSL, or the other way round - never ended, as another machine's is not.
+    /// </summary>
+    /// <param name="identity">This process, and how another is told.</param>
+    /// <param name="process">The process a record names.</param>
+    /// <param name="wait">How long the process is given to go once it is ended.</param>
+    /// <param name="cancellationToken">Stops the waiting: the caller's own interrupt, thrown as one, never read as the wait spent.</param>
+    public static Task<ProcessEnding> EndWhereItStandsAsync(
+        this IProcessIdentity identity,
+        IRecordedProcess process,
+        TimeSpan wait,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.EndWhereItStandsWithAsync(process.Machine, process.ProcessId, process.ProcessStamp, process.System, wait, KillAndWaitAsync, cancellationToken);
+    }
+
     /// <summary>
     /// Whether what the process <paramref name="processId"/> on <paramref name="machine"/> took still stands: on this
     /// machine, while that process runs; on another, until somebody takes it over, since nothing here can ask that
@@ -290,22 +542,41 @@ public static class ProcessHolders
     /// <param name="machine">The machine the record names.</param>
     /// <param name="processId">The process id it names.</param>
     /// <param name="stamp">The stamp it names, or <see langword="null"/> where it carries none.</param>
-    public static bool Stands(this IProcessIdentity identity, string machine, int processId, string? stamp)
+    /// <param name="system">The system the record names (<see cref="IProcessIdentity.CurrentSystem"/>), or <see langword="null"/> where it names none.</param>
+    public static bool Stands(this IProcessIdentity identity, string machine, int processId, string? stamp, string? system = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        return !identity.IsHere(machine) || identity.IsAlive(processId, stamp);
+        return !identity.IsHere(machine, system) || identity.IsAlive(processId, stamp);
     }
 
-    /// <summary>Whether <paramref name="machine"/>, as a record names it, is the one this process runs on.</summary>
+    /// <summary>
+    /// Whether the process a record names runs on the system this process runs on, so this system's process table tells
+    /// whether it still runs: by the system the record names where it names one (<see cref="IProcessIdentity.CurrentSystem"/>),
+    /// whatever the machine's name - Windows and its WSL carry one name and are two systems, neither asking after the
+    /// other's processes - and by the machine's name where it names none, as a build before systems were recorded wrote.
+    /// </summary>
     /// <param name="identity">This process.</param>
     /// <param name="machine">The machine a record names.</param>
-    public static bool IsHere(this IProcessIdentity identity, string machine)
+    /// <param name="system">The system it names, or <see langword="null"/> where it names none.</param>
+    public static bool IsHere(this IProcessIdentity identity, string machine, string? system = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        return string.Equals(machine, identity.CurrentMachine, StringComparison.OrdinalIgnoreCase);
+        return system is null ? SameMachine(machine, identity.CurrentMachine) : string.Equals(system, identity.CurrentSystem, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Whether a record naming <paramref name="machine"/> and <paramref name="system"/> names another system under this
+    /// machine's name - Windows' process read from its WSL, or the other way round - which a line says as such.
+    /// </summary>
+    private static bool AnotherSystemOfTheName(IProcessIdentity identity, string machine, string? system)
+        => system is not null && !identity.IsHere(machine, system) && SameMachine(machine, identity.CurrentMachine);
+
+    /// <summary>Whether two records name the same machine: its name, which a machine's own records keep, whatever its case.</summary>
+    /// <param name="one">The machine one record names.</param>
+    /// <param name="other">The machine the other names.</param>
+    public static bool SameMachine(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A holder as a line names it: <c>pid 12, run R, since 2026-09-30 16:32:14Z</c> - never by the name of the machine it
@@ -325,8 +596,9 @@ public static class ProcessHolders
     /// <param name="identity">This process.</param>
     /// <param name="machine">The machine the record names.</param>
     /// <param name="processId">Its process id.</param>
-    public static string Name(this IProcessIdentity identity, string machine, int processId)
-        => $"{Pid(processId)}{identity.Elsewhere(machine)}";
+    /// <param name="system">The system the record names, or <see langword="null"/> where it names none.</param>
+    public static string Name(this IProcessIdentity identity, string machine, int processId, string? system = null)
+        => $"{Pid(processId)}{identity.Elsewhere(machine, system)}";
 
     /// <summary>
     /// What a process's name adds where its record names another machine - <c> on another machine</c> - and nothing where
@@ -334,8 +606,10 @@ public static class ProcessHolders
     /// </summary>
     /// <param name="identity">This process.</param>
     /// <param name="machine">The machine the record names.</param>
-    public static string Elsewhere(this IProcessIdentity identity, string machine)
-        => identity.IsHere(machine) ? string.Empty : " on another machine";
+    /// <param name="system">The system the record names, or <see langword="null"/> where it names none.</param>
+    public static string Elsewhere(this IProcessIdentity identity, string machine, string? system = null)
+        => identity.IsHere(machine, system) ? string.Empty
+            : AnotherSystemOfTheName(identity, machine, system) ? " in another system" : " on another machine";
 
     /// <summary>A process of this machine by its id, as every line names one.</summary>
     private static string Pid(int processId) => string.Create(CultureInfo.InvariantCulture, $"pid {processId}");
@@ -350,41 +624,56 @@ public static class ProcessHolders
     /// <param name="processId">Its process id.</param>
     /// <param name="runId">Its run.</param>
     /// <param name="since">When it took what it holds, or asked for it.</param>
-    public static string Describe(this IProcessIdentity identity, string machine, int processId, string runId, DateTimeOffset since)
-        => string.Create(CultureInfo.InvariantCulture, $"{identity.Name(machine, processId)}, {RunLine.Message(runId)}, since {since:u}");
+    /// <param name="system">The system the record names, or <see langword="null"/> where it names none.</param>
+    public static string Describe(this IProcessIdentity identity, string machine, int processId, string runId, DateTimeOffset since, string? system = null)
+        => string.Create(CultureInfo.InvariantCulture, $"{identity.Name(machine, processId, system)}, {RunLine.Message(runId)}, since {since:u}");
 
     /// <summary>What is said when a dead holder's <paramref name="what"/> is taken back.</summary>
     /// <param name="what">What it held, as a line names it.</param>
-    /// <param name="holder">The holder, as <see cref="Describe(IProcessIdentity, string, int, string, DateTimeOffset)"/> names it.</param>
+    /// <param name="holder">The holder, as <see cref="Describe(IProcessIdentity, string, int, string, DateTimeOffset, string?)"/> names it.</param>
     public static string Reclaimed(string what, string holder) => $"Reclaimed {what} from {holder}, which is no longer running.";
 
     /// <summary>What is said when <c>--force-lock</c> takes <paramref name="what"/> from a holder that may still run.</summary>
     /// <param name="what">What it held, as a line names it.</param>
-    /// <param name="holder">The holder, as <see cref="Describe(IProcessIdentity, string, int, string, DateTimeOffset)"/> names it.</param>
+    /// <param name="holder">The holder, as <see cref="Describe(IProcessIdentity, string, int, string, DateTimeOffset, string?)"/> names it.</param>
     public static string TakenByForce(string what, string holder) => $"Taking {what} from {holder} because --force-lock was given.";
 
     /// <summary>
-    /// What a refusal adds for a holder recorded on a machine by another name: nothing here can ask that machine whether
-    /// it still runs - nor tell a machine from this one renamed since, as a Mac is by each network it joins - so the
-    /// reader is told <c>--force-lock</c> is the answer once it does not, rather than waiting for ever.
+    /// What a refusal or a wait adds for a holder recorded on a machine by another name, or on the other system of this
+    /// one: nothing here can ask it whether it still runs - nor tell a machine from this one renamed since, as a Mac is by
+    /// each network it joins - so the reader is told the way out the asking command has once it does not
+    /// (<paramref name="wayOut"/>), rather than waiting for ever: <c>--force-lock</c> only where that command has it.
     /// </summary>
     /// <param name="identity">This process.</param>
     /// <param name="machine">The machine the record names.</param>
-    public static string ElsewhereNote(this IProcessIdentity identity, string machine)
-        => identity.IsHere(machine)
-            ? string.Empty
-            : " (that machine - or this one, under an earlier name - cannot be asked whether it still runs; --force-lock takes it)";
+    /// <param name="system">The system the record names, or <see langword="null"/> where it names none.</param>
+    /// <param name="wayOut">The way out the asking command has.</param>
+    public static string ElsewhereNote(this IProcessIdentity identity, string machine, string? system, WayOut wayOut)
+    {
+        ArgumentNullException.ThrowIfNull(wayOut);
+
+        return identity.IsHere(machine, system) ? string.Empty
+            : AnotherSystemOfTheName(identity, machine, system)
+                ? $" (that system - Windows, or a WSL distribution of it - cannot be asked from this one whether it still runs; {wayOut.Said})"
+                : $" (that machine - or this one, under an earlier name - cannot be asked whether it still runs; {wayOut.Said})";
+    }
 
     /// <summary>
-    /// What a holder's description ends with where the record carries no stamp, which is one an older build wrote.
+    /// What a holder's description ends with where the record carries no stamp - the time its process started, which a
+    /// system that gives a process none leaves out as an older build did, so which of the two wrote it is never said.
     /// Such a record is kept while anything at all carries its id, so it can outlive its run once that id comes back
-    /// around to something else; saying so tells the reader <c>--force-lock</c> is the answer rather than waiting.
+    /// around to something else; saying so tells the reader the way out the asking command has rather than waiting.
     /// </summary>
     /// <param name="stamp">The record's stamp.</param>
-    public static string OlderBuildNote(string? stamp)
-        => stamp is { Length: > 0 }
+    /// <param name="wayOut">The way out the asking command has.</param>
+    public static string UnstampedNote(string? stamp, WayOut wayOut)
+    {
+        ArgumentNullException.ThrowIfNull(wayOut);
+
+        return stamp is { Length: > 0 }
             ? string.Empty
-            : " (recorded by an older build, so a reused id cannot be told from it; --force-lock takes it)";
+            : $" (recorded without the time its process started, so a reused id cannot be told from it; {wayOut.Said})";
+    }
 
     /// <summary>
     /// Ends the process a record names where it stands, with all it started, without asking it - a stop's <c>--now</c>,
@@ -413,7 +702,7 @@ public static class ProcessHolders
     /// process by <paramref name="killAndWait"/> - which ends it with its tree and waits for it to go until the token it is
     /// given is cancelled - a test's where it stands in for the machine's own.
     /// </summary>
-    internal static async Task<ProcessEnding> EndWhereItStandsWithAsync(
+    internal static Task<ProcessEnding> EndWhereItStandsWithAsync(
         this IProcessIdentity identity,
         string machine,
         int processId,
@@ -421,15 +710,33 @@ public static class ProcessHolders
         TimeSpan wait,
         Func<int, CancellationToken, Task> killAndWait,
         CancellationToken cancellationToken)
+        => identity.EndWhereItStandsWithAsync(machine, processId, stamp, system: null, wait, killAndWait, cancellationToken);
+
+    /// <summary>
+    /// <see cref="EndWhereItStandsWithAsync(IProcessIdentity, string, int, string?, TimeSpan, Func{int, CancellationToken, Task}, CancellationToken)"/>
+    /// for a process recorded on <paramref name="system"/>, which is this one's only where it is this system
+    /// (<see cref="IsHere(IProcessIdentity, string, string?)"/>).
+    /// </summary>
+    internal static async Task<ProcessEnding> EndWhereItStandsWithAsync(
+        this IProcessIdentity identity,
+        string machine,
+        int processId,
+        string? stamp,
+        string? system,
+        TimeSpan wait,
+        Func<int, CancellationToken, Task> killAndWait,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(killAndWait);
 
-        if (!identity.IsHere(machine))
+        if (!identity.IsHere(machine, system))
         {
             return new ProcessEnding(ProcessEnded.Elsewhere);
         }
 
+        // By the id alone, never this very process's rule (IsThisProcess): whatever stamp the record names, a process of this
+        // id on this system is this one now, and is never ended here.
         if (processId == identity.CurrentId)
         {
             return new ProcessEnding(ProcessEnded.Itself);
@@ -443,9 +750,10 @@ public static class ProcessHolders
         // A caller that has given up already ends nothing.
         cancellationToken.ThrowIfCancellationRequested();
 
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
         try
         {
-            using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             bound.CancelAfter(wait);
             await killAndWait(processId, bound.Token).ConfigureAwait(false);
         }
@@ -453,7 +761,7 @@ public static class ProcessHolders
         {
             // It ended meanwhile.
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (bound.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return new ProcessEnding(ProcessEnded.NotGone);
         }
@@ -481,7 +789,7 @@ public static class ProcessHolders
 
     /// <summary>
     /// What a stop's <c>--now</c> answers where ending its process left it nothing more to do
-    /// (<see cref="EndWhereItStandsAsync"/>): nothing was done - the process is another machine's, this very one, or
+    /// (<see cref="EndWhereItStandsAsync(IProcessIdentity, IRecordedProcess, TimeSpan, CancellationToken)"/>): nothing was done - the process is another machine's, this very one, or
     /// cannot be told to be the one recorded - or it was not ended, or did not go, and its record is kept. Null where it
     /// was ended or had already gone, which each stop goes on from in its own way. One wording for every such stop.
     /// </summary>
@@ -505,13 +813,13 @@ public static class ProcessHolders
             ProcessEnded.NotGone => CommandOutcome.Failed(
                 HarnessExit.CommandFailed,
                 $"{name}, {holder}, was ended and had not gone within {wait.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s; its {record} is kept"),
-            ProcessEnded.CouldNotEnd => CommandOutcome.Failed(HarnessExit.CommandFailed, $"{name}, {holder}, could not be ended: {ending.Why}; its {record} is kept"),
+            ProcessEnded.CouldNotEnd => CommandOutcome.Failed(HarnessExit.CommandFailed, $"{name}, {holder}, could not be ended: {ReportText.Clause(ending.Why)}; its {record} is kept"),
             _ => null,
         };
     }
 }
 
-/// <summary>How ending a recorded process where it stood went (<see cref="ProcessHolders.EndWhereItStandsAsync"/>).</summary>
+/// <summary>How ending a recorded process where it stood went (<see cref="ProcessHolders.EndWhereItStandsAsync(IProcessIdentity, IRecordedProcess, TimeSpan, CancellationToken)"/>).</summary>
 public enum ProcessEnded
 {
     /// <summary>It was ended, and has gone.</summary>

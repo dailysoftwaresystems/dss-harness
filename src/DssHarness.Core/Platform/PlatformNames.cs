@@ -31,6 +31,18 @@ public static class PlatformNames
     public static IReadOnlyList<string> Processors { get; } =
         [X64, Arm64, "x86", "arm", "riscv64", "loongarch64", "ppc64le", "s390x"];
 
+    /// <summary>
+    /// How two of these words compare wherever one is read - a leg's, a step's <c>runOn</c>, what a host was measured as:
+    /// by letter, whatever its case, so a leg's <c>Linux</c> is the system a host measured as <c>linux</c> runs, and one
+    /// system is never two. The one rule every comparison of an operating system's or a processor's name is made by.
+    /// </summary>
+    public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
+
+    /// <summary>Whether two of these words name one operating system, or one processor (<see cref="Comparer"/>).</summary>
+    /// <param name="first">One word, or none.</param>
+    /// <param name="second">The other, or none.</param>
+    public static bool Same(string? first, string? second) => Comparer.Equals(first, second);
+
     /// <summary>The name of a processor as .NET reports it.</summary>
     public static string ForArchitecture(Architecture architecture) => architecture switch
     {

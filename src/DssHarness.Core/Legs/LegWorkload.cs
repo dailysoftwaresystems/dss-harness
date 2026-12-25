@@ -426,7 +426,7 @@ public sealed record LegWorkload(bool Build, bool Test, IReadOnlyList<string> Pr
             Programs = [.. Programs, .. here.Where(start => !start.OwnPath).Select(start => start.Program)],
             UnderOwnPath = [.. UnderOwnPath, .. here.Where(start => start.OwnPath).Select(start => start.Program)],
             OnlyOn = [],
-            DeclaredHeavy = DeclaredHeavy || HeavyOnlyOn.Contains(os, StringComparer.OrdinalIgnoreCase),
+            DeclaredHeavy = DeclaredHeavy || HeavyOnlyOn.Contains(os, PlatformNames.Comparer),
             HeavyOnlyOn = [],
         };
     }

@@ -2,8 +2,12 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using DssHarness.Core;
 using DssHarness.Core.Application;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Tests;
 
@@ -12,7 +16,7 @@ namespace DssHarness.Tests;
 /// its use cases, its output and its results alone; it builds no container; nothing in Core outside its
 /// application layer reaches into it; and no command's wiring outgrows a file a person reads whole.
 /// </summary>
-public sealed class ArchitectureTests
+public sealed partial class ArchitectureTests
 {
     /// <summary>
     /// Every Core type the command line references is in the application layer, its help, its output or its
@@ -103,6 +107,73 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// Every type of the core, its C# part's alike (<see cref="CoreParts.All"/>): what each guard of the core reads, so code
+    /// the part holds is held to every rule the core's own is.
+    /// </summary>
+    internal static IReadOnlyList<Type> CoreTypes { get; } = [.. CoreParts.All.SelectMany(part => part.GetTypes())];
+
+    /// <summary>The core's types, which each guard of it reads, hold the C# part's as the core's own (<see cref="CoreTypes"/>).</summary>
+    [Fact]
+    public void TheCoresTypes_AreEachPartsTypes()
+    {
+        Assert.Contains(typeof(IUseCase), CoreTypes);
+        Assert.Contains(typeof(DssHarness.Core.Codebase.Languages.CSharpResolver), CoreTypes);
+        Assert.Equal(CoreParts.All.Sum(part => part.GetTypes().Length), CoreTypes.Count);
+    }
+
+    /// <summary>
+    /// A part of the core that cannot be loaded - its file not there, a type of it that cannot be loaded for an assembly it
+    /// needs - leaves the core alone to be scanned and is kept with why, each cause a type load gave said once; one that
+    /// loads is the core's after it. Never the end of the process that loads the core.
+    /// </summary>
+    [Fact]
+    public void APartOfTheCoreThatCannotBeLoaded_LeavesTheCoreAlone_AndIsKeptWithWhy()
+    {
+        var types = new ReflectionTypeLoadException([null], [new FileNotFoundException("Microsoft.CodeAnalysis is not there."), new FileNotFoundException("Microsoft.CodeAnalysis is not there.")]);
+        var (all, unloaded) = CoreParts.Load(
+            ["Gone", "Broken", CoreParts.CSharp],
+            name => name switch
+            {
+                "Gone" => throw new FileNotFoundException("the part is not there."),
+                "Broken" => throw types,
+                _ => Assembly.Load(new AssemblyName(name)),
+            });
+
+        Assert.Equal([typeof(CoreParts).Assembly, typeof(DssHarness.Core.Codebase.Languages.CSharpResolver).Assembly], all);
+        Assert.Equal(
+            [new CorePartUnloaded(Path.Combine(AppContext.BaseDirectory, "Gone.dll"), "the part is not there"), new CorePartUnloaded(Path.Combine(AppContext.BaseDirectory, "Broken.dll"), "Microsoft.CodeAnalysis is not there")],
+            unloaded);
+        Assert.Empty(CoreParts.Unloaded);
+    }
+
+    /// <summary>
+    /// The one scan of the core's implementations of a contract takes every class the core's parts write for it, and none
+    /// nested private to another - its holder's own, as an unreadable tree's reader of a using directive's names is its
+    /// reading's -: the C# part's reader is the one reader of those names this build holds.
+    /// </summary>
+    [Fact]
+    public void TheScanOfTheCoresImplementations_TakesNoneNestedPrivateToAnother()
+    {
+        Assert.Equal([typeof(DssHarness.Core.Codebase.Languages.CSharpUsingNames)], CoreImplementations<DssHarness.Core.Codebase.IUsingNameReader>.Types);
+        Assert.Contains(CoreTypes, type => type is { IsNestedPrivate: true } && typeof(DssHarness.Core.Codebase.IUsingNameReader).IsAssignableFrom(type));
+    }
+
+    /// <summary>
+    /// The core references no assembly of the compiler (<c>Microsoft.CodeAnalysis*</c>): the C# language's files that name the
+    /// compiler's types are the C# part's, which references it - so the core runs the same whatever SDK's compiler the part is
+    /// loaded beside, and the part alone is loaded again in that SDK's load context.
+    /// </summary>
+    [Fact]
+    public void TheCore_ReferencesNoCompilerAssembly_AndTheCSharpPartDoes()
+    {
+        static string[] Compilers(Assembly assembly) => [.. assembly.GetReferencedAssemblies().Select(name => name.Name!).Where(name => name.StartsWith("Microsoft.CodeAnalysis", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+
+        Assert.Equal([typeof(IUseCase).Assembly, Assembly.Load(new AssemblyName(CoreParts.CSharp))], CoreParts.All);
+        Assert.Empty(Compilers(CoreParts.All[0]));
+        Assert.Equal(["Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp"], Compilers(CoreParts.All[1]));
+    }
+
+    /// <summary>
     /// Nothing in Core outside <c>Application\</c>, <c>Composition\</c> and <c>Help\</c> reaches into those
     /// layers: none takes a type of the composition root or the help, and none takes a type of the application layer
     /// that is not one of its contracts - its use cases with their requests and results, and the few points it is open
@@ -115,13 +186,12 @@ public sealed class ArchitectureTests
     [Fact]
     public void TheCoreOutsideItsApplicationLayer_NeverReachesIntoIt()
     {
-        var core = typeof(IUseCase).Assembly;
-        var below = core.GetTypes().Where(type => !InsideItsOwnLayers(type)).ToList();
+        var below = CoreTypes.Where(type => !InsideItsOwnLayers(type)).ToList();
         var reaching = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var type in below)
         {
-            foreach (var named in TypesNamedBy(type).Where(named => named.Assembly == core))
+            foreach (var named in TypesNamedBy(type).Where(named => CoreParts.All.Contains(named.Assembly)))
             {
                 if (named.Namespace is { } space && (Under(space, Composition) || Under(space, Help)))
                 {
@@ -141,7 +211,7 @@ public sealed class ArchitectureTests
         // below implements any more comes off the list rather than staying open.
         foreach (var (point, reason) in OpenBelow)
         {
-            var open = core.GetTypes().SingleOrDefault(type => Name(type) == point);
+            var open = CoreTypes.SingleOrDefault(type => Name(type) == point);
 
             if (open is not { IsInterface: true, Namespace: { } space } || !Under(space, Application)
                 || !below.Any(type => type.GetInterfaces().Contains(open)))
@@ -185,6 +255,105 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// A reading of a room that tells it is read through its own answer for both its cases - whether it was measured, the
+    /// room or why not (<see cref="DssHarness.Core.Hosts.RoomReading.Told.IsMeasured"/>) - never by a cast to one of them,
+    /// which a case added would compile past and throw at: no line of the source casts a reading to a case, by
+    /// parentheses or by <c>as</c>.
+    /// </summary>
+    [Fact]
+    public void NoReaderOfARoomReading_CastsItToOneOfItsCases()
+    {
+        var cast = new Regex(@"\(\s*RoomReading\s*\.\s*\w+\s*\)\s*[\w(]|\bas\s+RoomReading\s*\.\s*\w+", RegexOptions.CultureInvariant);
+
+        Assert.Empty(SourcesUnderSrc()
+            .SelectMany(source => source.Lines
+                .Where(line => cast.IsMatch(line))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
+    /// Each library's model is said in one place (<see cref="DssHarness.Core.Codebase.Languages.CSharpLibraries"/>), where
+    /// every model that is a set of ids is made by its one maker, which refuses an id said twice: no line of the source
+    /// outside it writes a documentation id - a type's, a method's, a field's, a property's or an event's - so a model said
+    /// anywhere else, as a set that drops an id said twice, goes red here.
+    /// </summary>
+    [Fact]
+    public void EveryLibrarysModel_IsSaidInCSharpLibrariesAlone()
+    {
+        var id = new Regex("\"[TMFPE]:[A-Za-z_][\\w`]*\\.", RegexOptions.CultureInvariant);
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => !string.Equals(source.Relative, @"DssHarness.Core\Codebase\Languages\CSharpLibraries.cs", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => id.IsMatch(line))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
+    /// Where a copy's marker is, relative to the copy, is spelt in one place
+    /// (<see cref="DssHarness.Core.Repository.HarnessLayout.SyncedCopyMarkerRelative"/>): no line of the source outside the
+    /// layout puts the marker's name together with anything, and what a sync writes, what a removal leaves to last and what a
+    /// tree is told a copy by are that one path. Red where any of them is joined again from the directory's name and the
+    /// marker's.
+    /// </summary>
+    [Fact]
+    public void WhereACopysMarkerIs_IsSpeltByTheLayoutAlone()
+    {
+        var joined = new Regex(@"\b(?:MarkerFileName|SyncedCopyMarkerName)\b", RegexOptions.CultureInvariant);
+
+        Assert.Equal(
+            [@"DssHarness.Core\Sync\LocalSyncTransport.cs: public const string MarkerFileName = HarnessLayout.SyncedCopyMarkerName;"],
+            SourcesUnderSrc()
+                .Where(source => !string.Equals(source.Relative, @"DssHarness.Core\Repository\HarnessLayout.cs", StringComparison.Ordinal))
+                .SelectMany(source => source.Lines
+                    .Where(line => joined.IsMatch(line))
+                    .Select(line => $"{source.Relative}: {line.Trim()}")));
+        Assert.Equal(".harness-config/synced-copy.json", DssHarness.Core.Repository.HarnessLayout.SyncedCopyMarkerRelative);
+        Assert.Equal(
+            [".harness-config/synced-copy.json", ".harness-config/sync-pieces/synced-copy.json.origin"],
+            DssHarness.Core.Sync.LocalSyncTransport.MarkerPaths);
+        Assert.Equal(
+            Path.Combine("tree", ".harness-config", "synced-copy.json"),
+            DssHarness.Core.Repository.HarnessLayout.SyncedCopyMarkerIn("tree"));
+    }
+
+    /// <summary>
+    /// A record of a schema this build does not read is said one way, by its one owner
+    /// (<see cref="DssHarness.Core.FileSystem.SchemaAlone"/>): no line of the source outside it says a schema it met, so a record
+    /// that spells its own - "reads 4 to 5" where another says "reads 4 and 5" - goes red here.
+    /// </summary>
+    [Fact]
+    public void ASchemaARecordDoesNotRead_IsSaidByItsOneOwnerAlone()
+    {
+        var said = new Regex(@"schema is \{", RegexOptions.CultureInvariant);
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => !string.Equals(source.Relative, @"DssHarness.Core\FileSystem\JsonStateFile.cs", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => said.IsMatch(line))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+        Assert.Equal("its schema is 6, and this build reads 4 and 5", new DssHarness.Core.FileSystem.SchemaAlone(6).Problem(4, 5));
+        Assert.Equal("their schema is 2, and this build reads 1", new DssHarness.Core.FileSystem.SchemaAlone(2).TheirProblem(1));
+        Assert.Null(new DssHarness.Core.FileSystem.SchemaAlone(5).Problem(4, 5));
+    }
+
+    /// <summary>
+    /// What an orchestrator does never turns on which system it runs on: what differs between them is asked of the
+    /// platform's own layers - its file system, its permissions - which answer it.
+    /// </summary>
+    [Fact]
+    public void TheOrchestration_NeverAsksWhichSystemItRunsOn()
+    {
+        string[] asking = ["PlatformId.", "OperatingSystem.", "RuntimeInformation."];
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => source.Relative.StartsWith(@"DssHarness.Core\Orchestration\", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => asking.Any(asked => line.Contains(asked, StringComparison.Ordinal)))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
     /// No regex is made outside the one owner of the code's patterns: no member of any of Core's types but the owner's own
     /// (<c>Text\LinearRegex.cs</c>) is a source-generated pattern (<c>[GeneratedRegex]</c>), and no instruction of theirs
     /// reaches a <see cref="Regex"/>'s constructor - a construction, however its source spells it, <c>new Regex(</c> or a
@@ -204,7 +373,7 @@ public sealed class ArchitectureTests
         var owner = typeof(DssHarness.Core.Text.LinearRegex);
         var made = new SortedSet<string>(StringComparer.Ordinal);
 
-        foreach (var type in owner.Assembly.GetTypes().Where(type => OutermostOf(type) != owner))
+        foreach (var type in CoreTypes.Where(type => OutermostOf(type) != owner))
         {
             foreach (var generated in type.GetMembers(Everything).Where(member => member.IsDefined(typeof(GeneratedRegexAttribute), inherit: false)))
             {
@@ -269,12 +438,12 @@ public sealed class ArchitectureTests
     private static Type OutermostOf(Type type) => type.DeclaringType is { } outer ? OutermostOf(outer) : type;
 
     /// <summary>
-    /// No JSON is parsed or written without the one owner of its options: every <c>JsonSerializer</c> call, every
-    /// <c>JsonDocument.Parse</c> and <c>JsonNode.Parse</c>, and every <c>Utf8JsonReader</c> takes options that hold no
-    /// depth of the reader's own (<c>JsonDepth</c>, or the options of an owner that already wraps it), so a document
-    /// nests as deep as it nests and is refused for what its shape cannot hold, never for how deep. The exceptions
-    /// stand named below, each with why its call bounds nothing; an exception whose file no longer makes a JSON call
-    /// comes off the list.
+    /// No JSON is parsed or written without the one owner of its options: every <c>JsonSerializer</c> call and every
+    /// <c>Utf8JsonReader</c> takes options that hold no depth of the reader's own (<c>JsonDepth</c>, or the options of an
+    /// owner that already wraps it), so a document nests as deep as it nests and is refused for what its shape cannot
+    /// hold, never for how deep; a document or a node is made by the owner alone
+    /// (<see cref="NoJsonDocumentOrNodeIsMadeOutsideJsonDepth"/>). The exceptions stand named below, each with why its
+    /// call bounds nothing; an exception whose file no longer makes a JSON call comes off the list.
     /// </summary>
     [Fact]
     public void NoJsonIsParsedWithoutJsonDepth()
@@ -297,7 +466,7 @@ public sealed class ArchitectureTests
                     continue;
                 }
 
-                if (!JsonCall.Match(lines[i]).Success)
+                if (!JsonCall.Match(CodeOf(lines[i])).Success)
                 {
                     continue;
                 }
@@ -325,10 +494,85 @@ public sealed class ArchitectureTests
         foreach (var relative in JsonDepthExceptions.Keys)
         {
             Assert.True(
-                File.ReadLines(Path.Combine(Src(), relative.Replace('\\', Path.DirectorySeparatorChar))).Any(line => JsonCall.Match(line).Success),
+                File.ReadLines(Path.Combine(Src(), relative.Replace('\\', Path.DirectorySeparatorChar))).Any(line => JsonCall.Match(CodeOf(line)).Success),
                 $"'{relative}' is excepted as \"{JsonDepthExceptions[relative]}\" but makes no JSON call any more; take it off the list.");
         }
     }
+
+    /// <summary>
+    /// No JSON document or node is made outside the one owner of how JSON is read (<c>Json\JsonDepth.cs</c>): no instruction
+    /// of any of Core's types but the owner's own calls a parse of .NET's (<see cref="MakesADocumentOrNode"/>) - of a
+    /// <see cref="JsonDocument"/>, a <see cref="JsonElement"/>, a <see cref="JsonNode"/> or a node of its kind - nor the
+    /// serializer's reading into one of those, and no line of the
+    /// command line's source does either. Such a parse reads past a string that is no Unicode text, and the document holds
+    /// it to throw an <see cref="InvalidOperationException"/> wherever its text is first asked for; the owner's parse reads
+    /// every such string as it makes the document, so it is a break of the document, said where the document is read.
+    /// Read from Core's own metadata and instructions, as the guard of the regexes reads them, so no spelling hides one.
+    /// </summary>
+    [Fact]
+    public void NoJsonDocumentOrNodeIsMadeOutsideJsonDepth()
+    {
+        const BindingFlags Everything = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        var owner = typeof(DssHarness.Core.Json.JsonDepth);
+        var made = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var type in CoreTypes.Where(type => OutermostOf(type) != owner))
+        {
+            foreach (var method in type.GetMethods(Everything).Cast<MethodBase>().Concat(type.GetConstructors(Everything)))
+            {
+                if (method.GetMethodBody() is not { } body)
+                {
+                    continue;
+                }
+
+                var typeArguments = type.IsGenericTypeDefinition ? type.GetGenericArguments() : null;
+                var methodArguments = method.IsGenericMethodDefinition ? method.GetGenericArguments() : null;
+
+                foreach (var (_, token) in OperandsIn(body.GetILAsByteArray() ?? []))
+                {
+                    if (type.Module.ResolveMember(token, typeArguments, methodArguments) is MethodBase called && MakesADocumentOrNode(called))
+                    {
+                        made.Add($"{Name(type)}.{method.Name}: {called.DeclaringType!.Name}.{called.Name}");
+                    }
+                }
+            }
+        }
+
+        foreach (var (relative, lines) in SourcesUnderSrc().Where(source => source.Relative.StartsWith(@"DssHarness.Cli\", StringComparison.Ordinal)))
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (DocumentOrNodeMadeInText.Match(lines[i]).Success)
+                {
+                    made.Add($"{relative}:{i + 1}: {lines[i].Trim()}");
+                }
+            }
+        }
+
+        Assert.Empty(made);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="called"/> makes a JSON document or node by .NET's own parse: <c>Parse</c>, <c>ParseAsync</c>,
+    /// <c>ParseValue</c> or <c>TryParseValue</c> of a <see cref="JsonDocument"/> or a <see cref="JsonElement"/>, <c>Parse</c>
+    /// or <c>ParseAsync</c> of a <see cref="JsonNode"/> or a node of its kind, or a reading of the serializer's whose type is
+    /// one of those.
+    /// </summary>
+    private static bool MakesADocumentOrNode(MethodBase called)
+        => called.DeclaringType is { } declaring
+            && (((declaring == typeof(JsonDocument) || declaring == typeof(JsonElement)) && called.Name is "Parse" or "ParseAsync" or "ParseValue" or "TryParseValue")
+                || (typeof(JsonNode).IsAssignableFrom(declaring) && called.Name is "Parse" or "ParseAsync")
+                || (declaring == typeof(JsonSerializer) && called.Name.StartsWith("Deserialize", StringComparison.Ordinal)
+                    && called.IsGenericMethod && IsDocumentOrNode(called.GetGenericArguments()[0])));
+
+    /// <summary>Whether <paramref name="type"/> is a JSON document, an element of one (nullable or not), or a node.</summary>
+    private static bool IsDocumentOrNode(Type type)
+        => (Nullable.GetUnderlyingType(type) ?? type) is var held
+            && (held == typeof(JsonDocument) || held == typeof(JsonElement) || typeof(JsonNode).IsAssignableFrom(held));
+
+    /// <summary>A line of source that makes a JSON document or node: a parse of .NET's, or the serializer's reading into one.</summary>
+    private static readonly Regex DocumentOrNodeMadeInText = DssHarness.Core.Text.LinearRegex.Compile(
+        @"\bJson(Document|Element|Node|Object|Array|Value)\s*\.\s*(Try)?Parse(Value|Async)?\s*\(|\bJsonSerializer\s*\.\s*Deserialize\w*\s*<\s*(System\.Text\.Json\.)?(Nodes\.)?Json(Document|Element|Node|Object|Array|Value)\b");
 
     /// <summary>
     /// Every constant named like a cap - Most, Max, Least, Limit, Bound, Budget - is either an external fact the tool
@@ -377,16 +621,114 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>Every C# file under <c>src</c>, by its path relative to <c>src</c> and its lines.</summary>
-    private static IEnumerable<(string Relative, List<string> Lines)>
+    internal static IEnumerable<(string Relative, List<string> Lines)>
         SourcesUnderSrc() => Directory.EnumerateFiles(Src(), "*.cs", SearchOption.AllDirectories)
             .Select(path => (Path.GetRelativePath(Src(), path).Replace('/', '\\'), File.ReadAllLines(path).ToList()));
 
     /// <summary>The repository's <c>src</c> folder, where every file the guards walk lives.</summary>
     private static string Src() => Path.Combine(Prose.RepositoryRoot(), "src");
 
-    /// <summary>A call that parses or writes JSON by the serializer's or the reader's own rules.</summary>
+    /// <summary>
+    /// The code <paramref name="line"/> writes: what each string written out on it holds blanked, for a call a string names -
+    /// the help's prose of one - is no call; an interpolated string's text kept with its holes, which are code, and a
+    /// verbatim or a raw string's kept as it is.
+    /// </summary>
+    private static string CodeOf(string line)
+    {
+        var code = new System.Text.StringBuilder(line.Length);
+        var inside = Quoted.None;
+        var depth = 0;
+
+        for (var at = 0; at < line.Length; at++)
+        {
+            var character = line[at];
+
+            switch (inside)
+            {
+                case Quoted.Plain when character == '\\' && at + 1 < line.Length:
+                    code.Append("  ");
+                    at++;
+                    continue;
+
+                case Quoted.Plain:
+                    inside = character == '"' ? Quoted.None : inside;
+                    code.Append(character == '"' ? '"' : ' ');
+                    continue;
+
+                case Quoted.Verbatim when character == '"' && at + 1 < line.Length && line[at + 1] == '"':
+                    code.Append("\"\"");
+                    at++;
+                    continue;
+
+                case Quoted.Verbatim:
+                    inside = character == '"' ? Quoted.None : inside;
+                    code.Append(character);
+                    continue;
+
+                case Quoted.Interpolated when character == '\\' && at + 1 < line.Length:
+                    code.Append(line, at, 2);
+                    at++;
+                    continue;
+
+                case Quoted.Interpolated:
+                    depth += character == '{' ? 1 : character == '}' && depth > 0 ? -1 : 0;
+                    inside = character == '"' && depth == 0 ? Quoted.None : inside;
+                    code.Append(character);
+                    continue;
+            }
+
+            // A character written out, a quote among them, is no string.
+            if (character == '\'' && line.IndexOf('\'', at + 1) is > 0 and var closed && closed - at <= 3)
+            {
+                code.Append(line, at, closed - at + 1);
+                at = closed;
+                continue;
+            }
+
+            if (character == '"')
+            {
+                var run = 1;
+
+                while (at + run < line.Length && line[at + run] == '"')
+                {
+                    run++;
+                }
+
+                // A raw string's quotes, three or more, and an empty string's two.
+                if (run >= 2)
+                {
+                    code.Append(line, at, run);
+                    at += run - 1;
+                    continue;
+                }
+
+                var prefix = line.AsSpan(0, at);
+                var marks = prefix[(prefix.TrimEnd("$@").Length)..];
+                inside = marks.Contains('$') ? Quoted.Interpolated : marks.Contains('@') ? Quoted.Verbatim : Quoted.Plain;
+                depth = 0;
+            }
+
+            code.Append(character);
+        }
+
+        return code.ToString();
+    }
+
+    /// <summary>What kind of string a place of a line is inside, where it is in one (<see cref="CodeOf"/>).</summary>
+    private enum Quoted
+    {
+        None,
+        Plain,
+        Verbatim,
+        Interpolated,
+    }
+
+    /// <summary>
+    /// A call that parses or writes JSON by the serializer's or the reader's own rules; a document or a node is made by the
+    /// owner alone, held by <see cref="NoJsonDocumentOrNodeIsMadeOutsideJsonDepth"/>.
+    /// </summary>
     private static readonly Regex JsonCall = new(
-        @"JsonSerializer\.(Deserialize|Serialize|SerializeToNode|SerializeToElement|SerializeToUtf8Bytes)|JsonDocument\.Parse|JsonNode\.Parse|new Utf8JsonReader\(",
+        @"JsonSerializer\.(Deserialize|Serialize|SerializeToNode|SerializeToElement|SerializeToUtf8Bytes)|new Utf8JsonReader\(",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture);
 
     /// <summary>An options argument: the depth's own owner, or an options-holding name the caller passes.</summary>
@@ -432,12 +774,13 @@ public sealed class ArchitectureTests
     {
         // External facts, E1-E11, each kept and named as the fact it is.
         [@"DssHarness.Core\Waiting\Waits.cs|LeastPause"] = "E8: .NET's timers are asked for a millisecond at least",
-        [@"DssHarness.Core\Agents\AgentChildEnvironment.cs|MostTimeoutSeconds"] = "E8: what a timer of milliseconds holds, the runner's and Claude Code's own range",
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
-        [@"DssHarness.Core\Codebase\Languages\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
+        [@"DssHarness.Core\Codebase\Lexing\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
         [@"DssHarness.Core\Codebase\Languages\MarkupText.cs|MostCharacters"] = "AngleSharp's buffered source is held whole, so a markup text over int.MaxValue characters is unread",
+        [@"DssHarness.Core\Codebase\Languages\MarkdownInlines.cs|MostLabel"] = "CommonMark: a link label holds at most 999 characters between its brackets",
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",
         [@"DssHarness.Core\Git\GitMerge.cs|MostConflictsCounted"] = "E5: git-merge-file's exit code is truncated at 127, so the conflicts are counted in the text",
+        [@"DssHarness.Core\FileSystem\TreeMirror.cs|MaximumIncludeDepth"] = "git's own MAX_INCLUDE_DEPTH: it follows configuration includes ten deep and refuses the eleventh",
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LongestBound"] = "E8: .NET's timer maximum of uint.MaxValue-1 milliseconds",
         [@"DssHarness.Core\Platform\HostPlatform.cs|WindowsMaxPath"] = "E9: Windows MAX_PATH is 260",
@@ -469,7 +812,6 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\AgentSkills.cs|BodyLimit"] = "P8: a skill body over 64,000 characters is refused",
         [@"DssHarness.Core\Orchestration\Flow\AgentSkills.cs|FileLimit"] = "P8: a skill folder of more than 500 files is refused",
         [@"DssHarness.Core\Orchestration\Flow\AgentSkills.cs|SizeLimit"] = "P8: a skill folder of more than 16 MB is refused",
-        [@"DssHarness.Core\Orchestration\Flow\WorkflowFileParser.cs|MaxDepth"] = "P1: a workflow's steps nest at most 10 deep",
         [@"DssHarness.Core\Orchestration\Flow\WorkflowModels.cs|MostVisits"] = "P1: recover.maxVisits 1-99",
         [@"DssHarness.Core\Orchestration\Flow\WorkflowModels.cs|MostTimeoutMinutes"] = "P1: timeoutMinutes 1-1,440",
         [@"DssHarness.Core\Orchestration\Flow\WorkflowModels.cs|MostBackoffSeconds"] = "P1: backoffSeconds 1-900, the doubling held at 900",
@@ -483,11 +825,10 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Web\Search\WebSearchSources.cs|DefaultMaxPerStep"] = "P17: maxPerStep's default, 60",
         [@"DssHarness.Core\Web\Search\Kinds\SitemapKind.cs|MostRefreshDays"] = "a Range: the clock's whole span, refreshDays any number of days",
         [@"DssHarness.Core\Configuration\AdmissionSettings.cs|MostAgeAfterMinutes"] = "a Range: the clock's whole span, ageAfterMinutes any number of minutes",
-        [@"DssHarness.Core\Execution\DispatchOrder.cs|LeastPriority"] = "plan 2.0 part 06: the run's priority, 1 by default, the least a run has",
+        [@"DssHarness.Core\Agents\Runtime\AgentTools.cs|MostWhereNoneIsSaid"] = "a Range: a long's whole span, a tool's whole number any a long holds where nothing smaller bounds it",
+        [@"DssHarness.Core\Execution\DispatchOrder.cs|LeastPriority"] = "the run's priority, 1 by default, the least a run has",
+        [@"DssHarness.Core\Testing\Shards\ShardDealer.cs|Most"] = "a planned range: a leg's tests are asked to run in 1-64 shards, and every unit of them runs however many there are",
         [@"DssHarness.Core\Codebase\CodebaseGraphShape.cs|MostMapTokens"] = "P16: the repository map's tokens 0-2,000",
-        [@"DssHarness.Core\Results\ResultDigest.cs|Bound"] = "plan 2.0 part 04, section 1 and the user's 2026-11-23 decision in section 3: a digest keeps the first 50 distinct diagnostics and 50 failures, its counts over the whole output",
-        [@"DssHarness.Core\Results\StackFrame.cs|FrameBound"] = "plan 2.0 README decision 25 and part 04's bounds: a stack keeps at most 64 frames, the first 48 and the last 16",
-        [@"DssHarness.Core\Results\StackFrame.cs|CauseBound"] = "plan 2.0 part 04's bounds: causedBy is followed at most 8 deep",
 
         // Page sizes and partitions: every entry stays reachable, so none bounds anything.
         [@"DssHarness.Core\Agents\Runtime\CodebaseGraphTool.cs|MostCharacters"] = "paging: PageRoom.GraphAnswer, the graph answer's page size",
@@ -497,9 +838,14 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Sync\SyncServe.cs|MostFilesInABatch"] = "partition: files cross in batches, every one of them",
         [@"DssHarness.Core\Web\Index\SitemapFill.cs|MostStaleLines"] = "compaction: fill.jsonl is written anew once its stale lines outnumber those kept, never emptied",
 
+        // The longest of what is read: what is longer is none of it, so nothing that is read is left out.
+        [@"DssHarness.Core\Codebase\Languages\CSharpPaths.cs|MostNames"] = "the longest name read, System.IO's classes by their whole names: a longer chain names none of them",
+        [@"DssHarness.Core\Codebase\Languages\PyprojectFiles.cs|MostKeys"] = "the most keys a value read stands under, a Hatch target's custom hook: a value under more is none of them",
+
         // A floor, not a cap: the least a wait is, which only ever waits longer and keeps a verdict from resting on a busy
-        // machine's own delay; nothing is cut or left out by it.
+        // machine's own delay, or the least a count of a list's first entries is; nothing is cut or left out by it.
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LeastBound"] = "floor: a mutated run is waited for ten seconds at least, past what one measurement of a short run says",
+        [@"DssHarness.Core\Orchestration\Flow\FlowRunReport.cs|LeastTop"] = "floor: top, the caller's own count of the steps each signal names, counts from the first of a list, 1; any larger count names more",
 
         // Presentation, not a cap: a derived label's shape.
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|MostNameCharacters"] = "presentation: the label of a derived side-task name; the prompt is kept whole",
@@ -619,6 +965,7 @@ public sealed class ArchitectureTests
         ["DssHarness.Core.Secrets.PromptAvailability"] = "whether a prompt can be asked at all, which the console alone knows",
         ["DssHarness.Core.Secrets.MaskedPassword"] = "reading what a person types without echoing it, which only the console can",
         ["DssHarness.Core.Agents.SideTasks.SideTaskTerminal"] = "the console's own terminal for a side-task's chat, which only a front end can show",
+        ["DssHarness.Core.Execution.TerminalLines"] = "the lines a person types at the console, an interrupt that ends a reading told from the input's end, which only a front end can read",
 
         // The renderers of the reports their commands' use cases answer: the text is the report's own, the
         // document kind is the session's, and neither is the command's to write.
@@ -637,6 +984,8 @@ public sealed class ArchitectureTests
         ["DssHarness.Core.Orchestration.OrchestrationReports"] = "renders the report the orchestrator and agent verbs' use case answers",
         ["DssHarness.Core.SetUps.SetUpReports"] = "renders the report the set-up commands' use case answers",
         ["DssHarness.Core.Agents.SideTasks.SideTaskReports"] = "renders the report the side-task commands' use case answers",
+        ["DssHarness.Core.Runs.RunStateReports"] = "renders the report the read-run-state command's use case answers",
+        ["DssHarness.Core.Orchestration.Flow.OrchestratorStateReports"] = "renders the report the read-orchestrator-state command's use case answers",
         ["DssHarness.Core.Runs.RunStopReports"] = "renders the report the stop-run command's use case answers",
         ["DssHarness.Core.Worktrees.WorktreeReports"] = "renders the report the worktree commands' use case answers",
         ["DssHarness.Core.Execution.QueueReports"] = "renders the report the queue command's use case answers",
@@ -645,6 +994,7 @@ public sealed class ArchitectureTests
         ["DssHarness.Core.Processes.ContainExec"] = "the hidden command that places a contained child, which the program runs for itself",
         ["DssHarness.Core.Processes.IsolateExec"] = "the hidden command that starts an isolated child's place on Windows, which the program runs for itself",
         ["DssHarness.Core.Hosts.HangUp"] = "the hang-up a held machine waits out, which the hidden hold's own wiring takes",
+        ["DssHarness.Core.Hosts.HostKeeperStart"] = "the hidden keeper's start, which records what ends it before its session's services are built, so only that command's own wiring can make it",
 
         // The owners of an option's name, kept where its rule is because Core's own sentences name the option.
         ["DssHarness.Core.Runners.CommandLineInputs"] = "the option that gives a runner its command line, which Core's own sentences name",
@@ -653,6 +1003,8 @@ public sealed class ArchitectureTests
         // The owners of an option's values, which Core's own sentences name.
         ["DssHarness.Core.Codebase.GraphRelations"] = "the graph's own edge names, which the option that follows one lists as its values",
         ["DssHarness.Core.Orchestration.Flow.FlowRunReport"] = "what a report's dollars may be grouped by (Groupings), which --by lists as its values and Core's own refusal of another names",
+        ["DssHarness.Core.Orchestration.Flow.OrchestratorStateService"] = "the records read-orchestrator-state gives raw (RawNames, RawLogs), which --raw and --from list as their values and Core's own refusals name",
+        ["DssHarness.Core.Orchestration.Flow.WorkflowTemplates"] = "the workflows this tool ships (ShippedWorkflows), which export-workflow's --shipped takes as its value and Core's own help names",
     };
 
     /// <summary>The application layer's namespace, its use cases and their machinery.</summary>
@@ -908,9 +1260,9 @@ public sealed class ArchitectureTests
     private static bool ScopeNamesTheCore(MetadataReader md, EntityHandle scope)
         => scope.Kind switch
         {
-            HandleKind.AssemblyReference => Ordinal(
+            HandleKind.AssemblyReference => CoreParts.All.Any(part => Ordinal(
                 md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
-                "DssHarness.Core"),
+                part.GetName().Name!)),
             HandleKind.TypeReference => ScopeNamesTheCore(
                 md,
                 md.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope),
@@ -945,11 +1297,10 @@ public sealed class ArchitectureTests
     private static HashSet<string> TypesReachedFromTheUseCases()
     {
         const BindingFlags Declared = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-        var core = typeof(IUseCase).Assembly;
         var reached = new HashSet<string>(StringComparer.Ordinal) { Name(typeof(IUseCase)) };
         var frontier = new Queue<Type>();
 
-        foreach (var useCase in core.GetTypes().Where(IsUseCase))
+        foreach (var useCase in CoreTypes.Where(IsUseCase))
         {
             reached.Add(Name(useCase));
 
@@ -1006,7 +1357,7 @@ public sealed class ArchitectureTests
 
         void Enqueue(Type type)
         {
-            if (type.Assembly == core && reached.Add(Name(type)))
+            if (CoreParts.All.Contains(type.Assembly) && reached.Add(Name(type)))
             {
                 frontier.Enqueue(type);
             }

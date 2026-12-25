@@ -10,13 +10,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Name">The workflow's name, as <c>workflows</c> in <c>config.json</c> declares it.</param>
 /// <param name="Description">What the workflow is for, in the definition's own words.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents the run may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps that run legs the run may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes the steps of the run that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree the run may have open at once, where the file says.</param>
 /// <param name="MaxRetries">
 /// Retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use, where the file
 /// says.
 /// </param>
-/// <param name="MaxInstances">The most step instances a run of this workflow may have, where the file says.</param>
+/// <param name="MaxInstances">The most step instances a run of this workflow may have, whatever makes them (<see cref="FlowInstanceCaps"/>), where the file says.</param>
 /// <param name="PushCheckpoints">Whether checkpoint commits are pushed as they are made.</param>
 /// <param name="HandoffSeconds">How long a paused reasoning step is given to write its handoff.</param>
 /// <param name="Priority">
@@ -63,7 +65,10 @@ public sealed record WorkflowDefinition(
     FlowAmend? Amend = null,
     IReadOnlyDictionary<string, string>? Texts = null)
 {
-    /// <summary>The most step instances a run may have where the file says nothing (<c>maxInstances</c>).</summary>
+    /// <summary>The processes the steps of a run that run legs may have at once where the file says nothing (<c>maxParallelProcesses</c>).</summary>
+    public const int DefaultParallelProcesses = 1;
+
+    /// <summary>The most step instances a run may have, whatever makes them, where the file says nothing (<c>maxInstances</c>).</summary>
     public const int DefaultMaxInstances = 5_000;
 
     /// <summary>The retries a step is given where neither it nor the workflow says (<c>maxRetries</c>).</summary>
@@ -82,9 +87,21 @@ public sealed record WorkflowDefinition(
         return step.Retries ?? MaxRetries ?? DefaultMaxRetries;
     }
 
-    /// <summary>The inputs, by name, as a prompt or a template reads them.</summary>
+    /// <summary>
+    /// The inputs, by name, as a prompt or a template reads them: made once for each list of inputs and kept beside it, so
+    /// a reader that asks it again is answered without its being made anew. Made of <see cref="Inputs"/>, it says nothing
+    /// they do not: never written - not into <c>definition.json</c>, not into the digest - and read as a retired member
+    /// where an earlier build wrote it (<see cref="FrozenDefinition.Retired"/>).
+    /// </summary>
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FlowInput> InputsByName
-        => new Dictionary<string, FlowInput>(Inputs.Select(input => new KeyValuePair<string, FlowInput>(input.Name, input)), StringComparer.Ordinal);
+        => InputsKept.GetValue(Inputs, inputs => new Dictionary<string, FlowInput>(Work.Each(inputs).Select(input => new KeyValuePair<string, FlowInput>(input.Name, input)), StringComparer.Ordinal));
+
+    /// <summary>The inputs by name made of each list of inputs (<see cref="InputsByName"/>), for as long as the list lives.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<FlowInput>, IReadOnlyDictionary<string, FlowInput>> InputsKept = new();
+
+    /// <summary>The params by name made of each list of params (<see cref="ParamsByName"/>), for as long as the list lives.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<FlowParam>, IReadOnlyDictionary<string, FlowParam>> ParamsKept = new();
 
     /// <summary>
     /// The seconds a reasoning step waits before it is tried again after its agent failed, where the file says: twice
@@ -92,9 +109,13 @@ public sealed record WorkflowDefinition(
     /// </summary>
     public int? BackoffSeconds { get; init; } = null;
 
-    /// <summary>The params, by name, as a prompt or a template reads them.</summary>
+    /// <summary>
+    /// The params, by name, as a prompt or a template reads them: made once for each list of params and kept beside it, and
+    /// never written, as <see cref="InputsByName"/> is.
+    /// </summary>
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FlowParam> ParamsByName
-        => new Dictionary<string, FlowParam>(Params.Select(param => new KeyValuePair<string, FlowParam>(param.Name, param)), StringComparer.Ordinal);
+        => ParamsKept.GetValue(Params, parameters => new Dictionary<string, FlowParam>(Work.Each(parameters).Select(param => new KeyValuePair<string, FlowParam>(param.Name, param)), StringComparer.Ordinal));
 
     /// <summary>
     /// The steps a step gives its failure to where it says <c>onFailure: recover</c>: they find what went wrong and put
@@ -121,7 +142,7 @@ public sealed record WorkflowDefinition(
 /// <param name="Languages">The implementations used, by name.</param>
 /// <param name="Generated">What becomes of generated code: <c>low</c> or <c>exclude</c>.</param>
 /// <param name="MapTokens">The cap, in tokens, of the run's repository map, made once and read as it is by every step after; 0 asks for none.</param>
-/// <param name="KeyNaming">The naming policies a configuration key's last segment is joined to a member's name by.</param>
+/// <param name="KeyNaming">The naming policies a key of a document its reader binds to a type is joined to the name of a member of that type by.</param>
 /// <param name="Claims">The file name endings, each with its dot, mapped to the implementation that reads them, by its name.</param>
 public sealed record FlowCodebaseGraph(
     IReadOnlyList<string>? Include = null,
@@ -307,6 +328,13 @@ public sealed record FlowAmend(
     string WhenRemoveScope,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? MaxAddedIterations)
 {
+    /// <summary>
+    /// The member of the answer of <see cref="Step"/> that judges a person's disagreement with one work item
+    /// (<see cref="FlowDisagreement"/>) before anything is planned; null where the file names none, and such an amendment is
+    /// planned as any other.
+    /// </summary>
+    public string? Judged { get; init; }
+
     /// <summary>What <see cref="MaxAddedIterations"/> is where the file says nothing: one iteration or round over the run.</summary>
     public const int DefaultMaxAddedIterations = 1;
 
@@ -323,17 +351,36 @@ public sealed record FlowAmend(
 /// <summary>One answer a configuration gives a question kind beforehand, and how often it holds.</summary>
 /// <param name="Answer">The answer, spelled as the question's options spell it.</param>
 /// <param name="Times">
-/// How often an answer that lets the same thing go on - <c>more</c>, <c>retry</c> or <c>compact</c> - is given before the
+/// How often an answer that lets the same thing go on - <c>more</c>, <c>retry</c>, <c>compact</c> or <c>yes</c> - is given before the
 /// question is asked of a person, or answered with <paramref name="Then"/>.
 /// </param>
 /// <param name="Then">
 /// The answer given once <paramref name="Times"/> is spent: one of the kind's answers that ends the matter
-/// (<c>accept</c>, <c>allow</c>, <c>merge</c>, <c>stay</c>, <c>skip</c>, <c>fail</c> or <c>abort</c>).
+/// (<c>accept</c>, <c>allow</c>, <c>merge</c>, <c>no</c>, <c>skip</c>, <c>fail</c> or <c>abort</c>).
 /// </param>
 public sealed record FlowAnswer(
     string Answer,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? Times,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Then);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Then)
+{
+    /// <summary>How many times the answer is given and no more, where it lets the same thing go on (<see cref="WorkflowValidator.GoesOn"/>); none for one that ends the matter, which is given whenever the question comes.</summary>
+    public int Counted() => WorkflowValidator.GoesOn.Contains(Answer, StringComparer.Ordinal) ? Times ?? 1 : 0;
+
+    /// <summary>
+    /// What is answered once <paramref name="given"/> of it were given, and whether that is one more of those counted: the
+    /// answer, then its <see cref="Then"/> once its times are spent; null where a person is asked.
+    /// </summary>
+    /// <param name="given">How many times it was given before, where it is counted.</param>
+    public (string? Answer, bool Counted) After(int given)
+        => WorkflowValidator.GoesOn.Contains(Answer, StringComparer.Ordinal)
+            ? given < Counted() ? (Answer, true) : (Then, false)
+            : (Answer, false);
+}
+
+/// <summary>An answer a workflow gives a kind of question beforehand, with where it is written (<see cref="FlowScope.Tree.AnswerTo"/>).</summary>
+/// <param name="Entry">The answer.</param>
+/// <param name="Where">What writes it, as the run's records name it.</param>
+public sealed record FlowConfiguredAnswer(FlowAnswer Entry, string Where);
 
 /// <summary>One value a run of the workflow is started with, or a workflow used as a step is handed.</summary>
 /// <param name="Name">
@@ -415,11 +462,13 @@ public sealed record WorkflowOutput(
 /// </summary>
 /// <param name="Budget">What the used workflow's own budget says - carried, never applied: the run's budget counts its steps' spend.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents its steps may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps running legs its steps may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes those of its steps that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree its steps may have open at once, where the file says.</param>
 /// <param name="MaxRetries">Retries its steps fall back to where they say none.</param>
 /// <param name="BackoffSeconds">The seconds its steps wait before another try, doubling.</param>
-/// <param name="MaxInstances">The most step instances its steps may open, counted in the place of the run's own cap for them.</param>
+/// <param name="MaxInstances">The most step instances its steps may have, whatever makes them, counted in the place of the run's own cap for them.</param>
 /// <param name="HandoffSeconds">How long a paused reasoning step of it is given to write its handoff.</param>
 /// <param name="Advisor">The agent that recommends an answer to a question its steps raise.</param>
 /// <param name="Reporter">The used workflow's own reporter - carried, never applied: the run's reporter words the run as a whole.</param>
@@ -566,108 +615,103 @@ public sealed record FlowUse(
     IReadOnlyDictionary<string, string>? Texts = null)
 {
     /// <summary>
-    /// The use that governs <paramref name="key"/> for the step at <paramref name="path"/>: the nearest use around it,
+    /// The use that governs <paramref name="key"/> for the step <paramref name="placed"/>: the nearest use around it,
     /// outward, that says <c>useParentLimits: false</c> and declares that key - one that declares nothing of it governs
     /// nothing of it, so the next one out that declares it does, or none does and the run's own holds. The one owner of
     /// which use governs a step, which the engine's gates, retries, handoffs, instance caps and advisor and each step's
-    /// runner all ask by the step's declaration path: a step of the flow's own recovery (<c>recover.&lt;step&gt;</c>) is
+    /// runner all ask by where the step is declared: a step of the flow's own recovery (<c>recover.&lt;step&gt;</c>) is
     /// the run's wherever the failure it was taken for happened, and a step of a used workflow's recovery
-    /// (<c>&lt;use&gt;.recover.&lt;step&gt;</c>) is that workflow's. Null where no use governs the key.
+    /// (<c>&lt;use&gt;.recover.&lt;step&gt;</c>) is that workflow's. Null where no use governs the key. Found by walking
+    /// outward from the step: the work is its depth, however many steps stand beside it.
     /// </summary>
-    /// <param name="definition">The resolved definition the run holds.</param>
-    /// <param name="path">The step's declaration path, dotted, from the flow's root.</param>
+    /// <param name="placed">The step among the definition's placed steps; null for a step of no place in it, which nothing governs.</param>
     /// <param name="key">The run-level key asked of.</param>
-    public static FlowGoverning? Governing(WorkflowDefinition definition, string path, FlowUseKey key)
+    public static FlowGoverning? Governing(FlowScope.Placed? placed, FlowUseKey key)
     {
-        ArgumentNullException.ThrowIfNull(definition);
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
-        FlowGoverning? governing = null;
-        var parts = path.Split('.');
-        var steps = definition.Steps;
-        var start = 0;
-        WorkflowStep? group = null;
-
-        // The flow's own recovery hangs from the root under its reserved name, and a used workflow's from the step that
-        // uses it, as the definition's names are walked (FlowScope).
-        if (parts[0] == FlowScope.Recovery && definition.Recover is { } root)
-        {
-            steps = root.Steps;
-            start = 1;
-            group = root.Declaration;
-        }
-
         // The step itself is never its own governing use: only the groups around it are walked.
-        for (var at = start; at + 1 < parts.Length; at++)
+        for (var at = placed?.Parent; at is not null; at = at.Parent)
         {
-            if (parts[at] == FlowScope.Recovery && group?.Use?.Recover is { } called)
-            {
-                steps = called.Steps;
-                continue;
-            }
+            Work.Step();
 
-            if (steps.FirstOrDefault(step => string.Equals(step.Name, parts[at], StringComparison.Ordinal)) is not { } found)
+            if (GoverningInside(at, key) is { } governing)
             {
-                break;
+                return governing;
             }
-
-            if (found.Use?.Own is { } own && own.Declares(key))
-            {
-                governing = new FlowGoverning(string.Join('.', parts[..(at + 1)]), found, own);
-            }
-
-            group = found;
-            steps = found.Steps;
         }
 
-        return governing;
+        return null;
     }
 
     /// <summary>
-    /// The retries the step at <paramref name="path"/> is given: its own where it says, the <c>maxRetries</c> of the use
+    /// <paramref name="placed"/> as the use that governs <paramref name="key"/> for the steps declared in it, where it is one
+    /// that declares that key and no use within it is nearer them (<see cref="Governing"/>); null where it governs nothing of it.
+    /// </summary>
+    /// <param name="placed">A place of the definition.</param>
+    /// <param name="key">The run-level key asked of.</param>
+    internal static FlowGoverning? GoverningInside(FlowScope.Placed placed, FlowUseKey key)
+        => placed.Step.Use?.Own is { } own && own.Declares(key) ? new FlowGoverning(placed, own) : null;
+
+    /// <summary>
+    /// The retries the step <paramref name="placed"/> is given: its own where it says, the <c>maxRetries</c> of the use
     /// that governs it where one declares it (<see cref="Governing"/>), and else the workflow's rule
     /// (<see cref="WorkflowDefinition.RetriesOf"/>) - the one rule the engine's retry table and a reasoning step's agent
     /// runner both read.
     /// </summary>
     /// <param name="definition">The resolved definition the run holds.</param>
-    /// <param name="path">The step's declaration path.</param>
+    /// <param name="placed">The step among the definition's placed steps; null for one of no place in it.</param>
     /// <param name="step">The step.</param>
-    public static int RetriesOf(WorkflowDefinition definition, string path, WorkflowStep step)
+    public static int RetriesOf(WorkflowDefinition definition, FlowScope.Placed? placed, WorkflowStep step)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(step);
 
-        return step.Retries ?? Governing(definition, path, FlowUseKey.MaxRetries)?.Own.MaxRetries ?? definition.RetriesOf(step);
+        return step.Retries ?? Governing(placed, FlowUseKey.MaxRetries)?.Own.MaxRetries ?? definition.RetriesOf(step);
     }
 
     /// <summary>
-    /// The seconds the step at <paramref name="path"/> waits before it is tried again: its own where it says, the
+    /// The seconds the step <paramref name="placed"/> waits before it is tried again: its own where it says, the
     /// <c>backoffSeconds</c> of the use that governs it where one declares it, and else the workflow's; null where none
     /// says, and the runner's default holds.
     /// </summary>
     /// <param name="definition">The resolved definition the run holds.</param>
-    /// <param name="path">The step's declaration path.</param>
+    /// <param name="placed">The step among the definition's placed steps; null for one of no place in it.</param>
     /// <param name="step">The step.</param>
-    public static int? BackoffSecondsOf(WorkflowDefinition definition, string path, WorkflowStep step)
+    public static int? BackoffSecondsOf(WorkflowDefinition definition, FlowScope.Placed? placed, WorkflowStep step)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(step);
 
-        return step.BackoffSeconds ?? Governing(definition, path, FlowUseKey.BackoffSeconds)?.Own.BackoffSeconds ?? definition.BackoffSeconds;
+        return step.BackoffSeconds ?? Governing(placed, FlowUseKey.BackoffSeconds)?.Own.BackoffSeconds ?? definition.BackoffSeconds;
     }
 
     /// <summary>
-    /// The priority the legs of the step at <paramref name="path"/> ask the machine's dispatch queue at: the
+    /// The parallel processes the step <paramref name="placed"/> counts against: the <c>maxParallelProcesses</c> of the
+    /// use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
+    /// <see cref="WorkflowDefinition.DefaultParallelProcesses"/> where neither says.
+    /// </summary>
+    /// <param name="definition">The resolved definition the run holds.</param>
+    /// <param name="placed">The step among the definition's placed steps; null for one of no place in it.</param>
+    public static int ParallelProcessesOf(WorkflowDefinition definition, FlowScope.Placed? placed)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        return Governing(placed, FlowUseKey.MaxParallelProcesses)?.Own.MaxParallelProcesses
+            ?? definition.MaxParallelProcesses
+            ?? WorkflowDefinition.DefaultParallelProcesses;
+    }
+
+    /// <summary>
+    /// The priority the legs of the step <paramref name="placed"/> ask the machine's dispatch queue at: the
     /// <c>priority</c> of the use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
     /// the least a run has where neither says - the one rule every leg step's request reads.
     /// </summary>
     /// <param name="definition">The resolved definition the run holds.</param>
-    /// <param name="path">The step's declaration path.</param>
-    public static int PriorityOf(WorkflowDefinition definition, string path)
+    /// <param name="placed">The step among the definition's placed steps; null for one of no place in it.</param>
+    public static int PriorityOf(WorkflowDefinition definition, FlowScope.Placed? placed)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        return Governing(definition, path, FlowUseKey.Priority)?.Own.Priority ?? definition.Priority ?? Execution.DispatchOrder.LeastPriority;
+        return Governing(placed, FlowUseKey.Priority)?.Own.Priority ?? definition.Priority ?? Execution.DispatchOrder.LeastPriority;
     }
 
     /// <summary>
@@ -685,7 +729,7 @@ public sealed record FlowUse(
         ArgumentNullException.ThrowIfNull(definition);
 
         return definition.CodebaseGraph
-            ?? FlowScope.Declared(definition).Select(declared => declared.Step.Use?.Own?.CodebaseGraph).FirstOrDefault(graph => graph is not null);
+            ?? FlowScope.Of(definition).Using.Select(declared => declared.Step.Use!.Own?.CodebaseGraph).FirstOrDefault(graph => graph is not null);
     }
 }
 
@@ -695,7 +739,7 @@ public enum FlowUseKey
     /// <summary><c>maxReasoningAgents</c>: the reasoning agents its steps may have at once.</summary>
     MaxReasoningAgents,
 
-    /// <summary><c>maxParallelProcesses</c>: the steps running legs its steps may have at once.</summary>
+    /// <summary><c>maxParallelProcesses</c>: the processes those of its steps that run legs may have at once.</summary>
     MaxParallelProcesses,
 
     /// <summary><c>maxOpenAgents</c>: the agents with a worktree its steps may have open at once.</summary>
@@ -707,7 +751,7 @@ public enum FlowUseKey
     /// <summary><c>backoffSeconds</c>: the wait before another try.</summary>
     BackoffSeconds,
 
-    /// <summary><c>maxInstances</c>: the step instances its steps may open.</summary>
+    /// <summary><c>maxInstances</c>: the step instances its steps may have.</summary>
     MaxInstances,
 
     /// <summary><c>handoffSeconds</c>: how long a paused reasoning step of it is given to write its handoff.</summary>
@@ -721,10 +765,13 @@ public enum FlowUseKey
 }
 
 /// <summary>The use that governs a key for a step (<see cref="FlowUse.Governing"/>).</summary>
-/// <param name="Path">The use step's declaration path: what tells one use from another, every instance of it counted as one.</param>
-/// <param name="Step">The use step.</param>
+/// <param name="Place">The use step, as it is placed: what tells one use from another, every instance of it counted as one.</param>
 /// <param name="Own">The used workflow's own settings, which declare the key.</param>
-public sealed record FlowGoverning(string Path, WorkflowStep Step, FlowUseOwn Own);
+public sealed record FlowGoverning(FlowScope.Placed Place, FlowUseOwn Own)
+{
+    /// <summary>The use step.</summary>
+    public WorkflowStep Step => Place.Step;
+}
 
 /// <summary>
 /// One step of a workflow: a definition, of one <c>type</c>, or a group holding <c>steps</c> of its own.
@@ -923,12 +970,48 @@ public sealed record WorkflowStep
 
     /// <summary>
     /// What raises this reason step in place of the schedule: <see cref="RaisedByPreExisting"/>, an issue a step reported as
-    /// there before the run. A raised step is never scheduled.
+    /// there before the run; or <see cref="RaisedByPlan"/>, a question answered with a plan. A raised step is never scheduled.
     /// </summary>
     public string? Raised { get; init; } = null;
 
     /// <summary>The <c>raised</c> of a step raised by each pre-existing issue a step reports.</summary>
     public const string RaisedByPreExisting = "preExisting";
+
+    /// <summary>The <c>raised</c> of the step raised for each question a person answers with <c>plan</c>, which makes that plan.</summary>
+    public const string RaisedByPlan = "plan";
+
+    /// <summary>The members of its answer the plan of such a step is made of, each a text that says something: what the engine reads, and what the schema the step names has to require.</summary>
+    public static IReadOnlyList<string> PlanMembers { get; } = ["title", "plan"];
+
+    /// <summary>
+    /// Whether the step's agent looks up the issues the run holds with <c>search_issues</c>: a reason step that reports
+    /// issues (<see cref="OnPreExisting"/>), every one the run holds, and a triage (<see cref="Raised"/>), those taken
+    /// before its own. The one reading of which steps are given it, which the engine gives the tool by and reads alone -
+    /// a triage instance looking as itself - and the shipped workflows' rows read of each step, whatever the step's
+    /// capabilities: it reads the run's state, never a file (<see cref="Agents.Runtime.AgentToolDefinition.ByCapability"/>).
+    /// </summary>
+    [JsonIgnore]
+    public bool LooksUpIssues => Type == "reason" && (OnPreExisting is not null || Raised == RaisedByPreExisting);
+
+    /// <summary>
+    /// Whether the step's agent files, changes and closes the issues the repository keeps for later (<c>file_issue</c>,
+    /// <c>amend_issue</c>, <c>close_issue</c>, and those issues among what <c>search_issues</c> gives), where the
+    /// repository keeps any. Said by the step that begins the work: one that goes on with it is given what it is given.
+    /// </summary>
+    public bool? FilesIssues { get; init; } = null;
+
+    /// <summary>
+    /// Whether a <c>create-agent</c> step waits until each issue met that was there before the run is decided and its fix has
+    /// ended, and files, as the work of the agent it makes, what each workaround the run built leaves open.
+    /// </summary>
+    public bool? TakesIssues { get; init; } = null;
+
+    /// <summary>
+    /// Whether an anchor balance lets through an anchor opened that says what is in the way of doing its work now and what
+    /// would lift it (<see cref="Anchors.AnchorBalanceReport.LettingWaiting"/>); absent, every one opened counts, as
+    /// check-anchor-balance counts it.
+    /// </summary>
+    public bool? LetWaiting { get; init; } = null;
 
     /// <summary>
     /// Where a step raised by a pre-existing issue sends one it decides to fix: <see cref="Recover"/>, the recovery, which
@@ -991,7 +1074,10 @@ public sealed record WorkflowStep
     /// <summary>The default value of <see cref="GraphFrom"/>: the pack starts from what the step's task names, and the working sets of the work the run holds for it.</summary>
     public const string GraphFromTask = "task";
 
-    /// <summary>The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's tree holds differently from its base.</summary>
+    /// <summary>
+    /// The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's work item changed itself, or, for a
+    /// step of no item, from what its tree holds differently from its base.
+    /// </summary>
     public const string GraphFromChanges = "changes";
 
     /// <summary>
@@ -1076,15 +1162,56 @@ public sealed record WorkflowStep
     public string? FilterWhen { get; init; } = null;
 
     /// <summary>
-    /// The key of the run's record of affected tests (<c>affected-tests.json</c>) a test step keeps its filter's units
-    /// under, a template: written whole before the step's legs run, its entry replaced; removed where the step is
-    /// skipped by its <c>when</c>, and where it runs for a work item a plan update takes back.
+    /// Where a test step's units come from: <see cref="FilterFromNamed"/> (the default), <see cref="FilterFromChanges"/>,
+    /// <see cref="FilterFromBoth"/> or <see cref="FilterFromItems"/>. Absent, the step's filter alone chooses, as it did
+    /// before the word was given.
+    /// </summary>
+    public string? FilterFrom { get; init; } = null;
+
+    /// <summary>
+    /// The default of <see cref="FilterFrom"/>: the step's filter - a list as written, given each leg's runner, or the names
+    /// its expression yields, found in each leg's listing - and none where it says none.
+    /// </summary>
+    public const string FilterFromNamed = "named";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a work item's test step whose units are what the item changed itself affects, found by
+    /// the engine from the run's codebase graph and matched to what each leg's runner lists.
+    /// </summary>
+    public const string FilterFromChanges = "changes";
+
+    /// <summary>The <see cref="FilterFrom"/> of a work item's test step that runs what its changes affect and the units its filter names, together.</summary>
+    public const string FilterFromBoth = "both";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a step that runs what the run's work items kept in its record of affected tests,
+    /// together, leg by leg: a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no
+    /// choice for (<see cref="FlowAffectedTestsFile.Together"/>).
+    /// </summary>
+    public const string FilterFromItems = "items";
+
+    /// <summary>
+    /// The words <see cref="FilterFrom"/> takes, in the order the help and a refusal list them - read by the definition's
+    /// check, the help and the engine alike.
+    /// </summary>
+    public static readonly IReadOnlyList<string> FilterFromWords = [FilterFromNamed, FilterFromChanges, FilterFromBoth, FilterFromItems];
+
+    /// <summary>Whether the step's units are a work item's own changes' (<see cref="FilterFromChanges"/> or <see cref="FilterFromBoth"/>): what the engine asks the graph for.</summary>
+    public bool FiltersByChanges => FilterFrom is FilterFromChanges or FilterFromBoth;
+
+    /// <summary>
+    /// The key of the run's record of affected tests (<c>affected-tests.jsonl</c>) a test step keeps its filter's units
+    /// under, a template: kept before the step's legs run, joined to what the key kept before and never smaller - for a
+    /// work item a plan update takes back too, whose undo is still its change; taken out where a step of its own owner
+    /// that fills it is skipped by its <c>when</c>; refused, the step failing 12, where another owner's entry holds the
+    /// key. A step whose units are its item's changes' keeps them under its item, merged and never shrunk, the key filled
+    /// for a reader.
     /// </summary>
     public string? Affected { get; init; } = null;
 
     /// <summary>
     /// Why a test step whose filter reads no unit runs no test, a template: the step ends skipped, its record saying
-    /// this.
+    /// this - for a step whose units are its item's changes', after the engine's own sentence of what they reached.
     /// </summary>
     public string? NoTests { get; init; } = null;
 
@@ -1096,6 +1223,30 @@ public sealed record WorkflowStep
 
     /// <summary>Whether a test step skips the build and tests what is there.</summary>
     public bool? SkipBuild { get; init; } = null;
+
+    /// <summary>
+    /// How many shards a <c>test</c> step's legs' tests are split into, each a process of its own
+    /// (<see cref="Testing.Shards.ShardSplit"/>); absent or 1, each leg's run in one.
+    /// </summary>
+    public int? Shards { get; init; } = null;
+
+    /// <summary>
+    /// Whether each shard of a <c>test</c> step would have its own instances of its leg's set-ups: read so it is refused by
+    /// its name, whatever it says, until a build supports it.
+    /// </summary>
+    public bool? IsolatedShards { get; init; } = null;
+
+    /// <summary>An expression yielding the leg whose tests a <c>shard-form</c> step's form splits.</summary>
+    public string? Leg { get; init; } = null;
+
+    /// <summary>
+    /// An expression yielding how many shards a <c>shard-form</c> step runs its legs' tests in: its <c>shards</c> key, which
+    /// a <c>test</c> step gives as a whole number (<see cref="Shards"/>).
+    /// </summary>
+    public string? ShardsYielded { get; init; } = null;
+
+    /// <summary>An expression yielding the form a <c>shard-form</c> step keeps where it is shown to hold - an agent's answer.</summary>
+    public string? Form { get; init; } = null;
 
     /// <summary>
     /// Whether a <c>build</c>, <c>test</c> or <c>run</c> step's builds of its legs go on past the units that fail to build,
@@ -1125,14 +1276,59 @@ public sealed record WorkflowStep
     /// <summary>Whether a <c>create-agent</c> step makes its agent with nothing handed to it.</summary>
     public bool? Empty { get; init; } = null;
 
-    /// <summary>The <c>create-agent</c> step whose agent the fold family step works on.</summary>
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the fold family step works on - or, on a refresh or a rebase among the
+    /// recovery's steps, <see cref="OfSource"/>.
+    /// </summary>
     public string? Of { get; init; } = null;
+
+    /// <summary>
+    /// What a refresh or a rebase among the recovery's steps says as its <c>of</c> to work on the agent of each step a visit
+    /// sends the run back to: raised, never scheduled (<see cref="RaisedBySendBack"/>), once for each step sent back - the
+    /// failed step, or a reporter whose blocking issues are settled, whatever settled the last of them - at the moment it is
+    /// sent back, so that step runs again on what was put right in the main tree. A reserved word, which no step may be
+    /// named (<see cref="WorkflowExpressions.ReservedRoots"/>), so it never names a create-agent step.
+    /// </summary>
+    public const string OfSource = "source";
 
     /// <summary>
     /// The <c>create-agent</c> step whose agent a refresh or a rebase leaves out: it works on every other live agent of
     /// the run that has a worktree, each on its own.
     /// </summary>
     public string? Others { get; init; } = null;
+
+    /// <summary>
+    /// Whether the step is a step of targets: a refresh or a rebase of <c>others</c>, or of the recovery's source
+    /// (<see cref="OfSource"/>), which works on each agent its targets name in turn, one at a time - each admitted on its
+    /// own against its own tree, retried on its own and ended on its own. The one reading of it every part of the engine
+    /// asks.
+    /// </summary>
+    [JsonIgnore]
+    public bool WorksOnTargets => Others is not null || Of == OfSource;
+
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the step works in or on, by its name: its <c>in</c>, else its <c>of</c>
+    /// where that names a step - never the recovery's source, which names none; null where it names none.
+    /// </summary>
+    [JsonIgnore]
+    public string? AgentStep => In ?? (Of == OfSource ? null : Of);
+
+    /// <summary>
+    /// Whether a visit of the recovery raises the step for each step it sends the run back to, at the moment it sends it
+    /// back, working on that step's agent: a refresh or a rebase of the recovery's source (<see cref="OfSource"/>). Never
+    /// scheduled (<see cref="IsRaised"/>), and never waited on by the visit's ending, which comes before any send-back.
+    /// </summary>
+    [JsonIgnore]
+    public bool RaisedBySendBack => Of == OfSource;
+
+    /// <summary>
+    /// Whether something the run meets raises the step, which the schedule never draws: a handler, by its source's ending
+    /// (<see cref="On"/>); a triage, by an issue a step reports (<see cref="Raised"/>); a take-in, by a step a visit of the
+    /// recovery sends back (<see cref="RaisedBySendBack"/>). The one reading of it the schedule, what keeps a run from done
+    /// and what is still coming ask.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRaised => On is not null || Raised is not null || RaisedBySendBack;
 
     /// <summary>What a fold or a deletion is allowed to carry, member for member the fold command's options.</summary>
     public FlowAllow? Allow { get; init; } = null;
@@ -1164,8 +1360,11 @@ public sealed record WorkflowStep
     /// <summary>An expression yielding the list of work items a plan check checks.</summary>
     public string? Items { get; init; } = null;
 
-    /// <summary>An expression yielding the findings a route-findings step routes by class.</summary>
+    /// <summary>An expression yielding the findings a route-findings step routes by class, or those a review-delta step has the review check.</summary>
     public string? Findings { get; init; } = null;
+
+    /// <summary>The group beside a <c>review-delta</c> step whose steps are the review's aspects, each named as its findings name it.</summary>
+    public string? Review { get; init; } = null;
 
     /// <summary>An expression yielding the pieces of a plan update, checked with the items.</summary>
     public string? Scope { get; init; } = null;
@@ -1250,6 +1449,12 @@ public sealed record WorkflowStep
 
     /// <summary>The answers a pause step offers.</summary>
     public IReadOnlyList<string> Options { get; init; } = [];
+
+    /// <summary>
+    /// The type of the question a pause step asks, one of <see cref="FlowQuestions.Types"/>: <c>yesNo</c>, answered yes or no,
+    /// or <c>how</c>, answered by one of its options; null where it says none, which is how.
+    /// </summary>
+    public string? QuestionType { get; init; } = null;
 
     /// <summary>The options that need a text with them.</summary>
     public IReadOnlyList<string> Text { get; init; } = [];

@@ -80,7 +80,8 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  A | arm | site | before | after | red kind | target | runner | cases | diag | why");
         builder.AppendLine("  C | arm | case | why                          a case the mutation must redden");
-        builder.AppendLine("  G | arm | case | why                          a neighbour that must run and stay green");
+        builder.AppendLine("  G | arm | case | why                          a neighbour that must run, not be");
+        builder.AppendLine("                                                skipped, and stay green");
         builder.AppendLine("  B | arm | control before | control after | why");
         builder.AppendLine("                                                a BUILD-RED arm's paired control");
         builder.AppendLine("  M | arm | site | before | after | why         another site, mutated, put back and");
@@ -98,11 +99,20 @@ public static partial class HelpTopics
             + "a checkout with either. red kind is "
             + $"{MutationRegistryParser.TestRed} or {MutationRegistryParser.BuildRed}, declared and never inferred. target is the "
             + "build target the mutation is built as, and runner the test target whose binary runs, found through the build's "
-            + "own manifest; cases is how many cases it runs, skipped ones included. A case is named as its report names it, "
+            + "own manifest; cases is how many cases it runs, skipped ones included and disabled ones not. A case is named as its report names it, "
             + "classname.name: Suite.Case for GoogleTest. A BUILD-RED arm runs nothing: its runner is "
             + $"'{MutationRegistryParser.NoRunner}', its cases 0 and its diag {MutationRegistryParser.PairedControlToken}, and "
             + "it has exactly one B row, no C or G row, and no M row but for its own file, which its paired control rewrites "
             + "whole. A TEST-RED arm has at least one C row and no B row.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"An arm prove-affected-tests alone reads leaves out its target, runner, cases and diag, each '{MutationRegistryParser.LeftOut}', "
+            + "all four: the proof builds the arm's legs as each builds and runs their tests whole, so it reads none of them, and "
+            + $"nothing of them is kept to go stale. It is {MutationRegistryParser.TestRed}, and its C and G rows name tests, never "
+            + "a count. An arm that leaves out some of the four is a problem of its line. check-mutations refuses such an arm "
+            + $"({HarnessExit.ConfigInvalid}), naming what it leaves out and that check-mutations does not sweep its leg's "
+            + "language yet: it sweeps legs built by CMake with the Ninja generator ('help prove-affected-tests').");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -131,7 +141,8 @@ public static partial class HelpTopics
             + "sync withholds from every copy of the tree - one sync.neverTransfer, sync.exclude or worktrees.root "
             + "covers, or git ignores - as the registry itself is refused where git ignores it; and a "
             + "before-text, a control's before-text or a diagnostic holding nothing, which would match everywhere, or be said "
-            + "by every run. Rows R, X, I, F and T are refused, each naming what "
+            + "by every run. A cited text the disk would not give, or a text directory it would not list, ends it in the code of a "
+            + $"file failure the harness met ({HarnessExit.FileFailed}), never among the registry's problems. Rows R, X, I, F and T are refused, each naming what "
             + "took its place: the leg's own tree, project and variant (R); sync's exclusions (X); the variant's configure "
             + "(I); the dependency sources the leg's own build fetched, read from its CMake cache (F); and ninja's records of "
             + "every object that depends on a site (T).");
@@ -203,8 +214,9 @@ public static partial class HelpTopics
             + "one that runs fewer says how many of those it wanted, and what keeps each of the rest out. A worker is claimed while a sweep uses it, in <worker>.claim.json beside it in "
             + $"{HarnessLayout.MutationsDirectoryName}, and "
             + "a claim whose sweep died is released and said. Workers an earlier sweep left beyond the count workers allows "
-            + "are removed before the sweep plans, so lowering it frees their room, and a directory under a worker's name "
-            + "that no sync made is said and left.");
+            + "are removed before the sweep plans, with what a removal that stopped part way left aside of any, so lowering it "
+            + "frees their room; one a sweep or a run still running holds, or whose claim or lock does not say, and a "
+            + "directory under a worker's name that no sync made are said and left.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -212,7 +224,7 @@ public static partial class HelpTopics
             + "those of a variant no leg of that host and tree builds any more. delete-worktree and delete-agent "
             + "remove the workers kept in the worktree first, here and in each host's copy of it; a worker a "
             + "sweep still running holds keeps its worktree, or its host's copy, until the sweep has ended, and one that "
-            + "cannot be removed keeps it as a failure until that is put right - or --force "
+            + "cannot be removed keeps it, in the code of what left it so, until that is put right - or --force "
             + "deletes the worktree with that worker in it. A directory there under a worker's name that no sync made goes "
             + "with the worktree, or the host's copy, as everything else in it does, and is said. No copy of a tree carries "
             + "its workers, and a sync into a host's "
@@ -255,7 +267,11 @@ public static partial class HelpTopics
             builder,
             "Whatever fails is kept to what it failed in. A worker that cannot be made is retired alone, saying why, and "
             + "the other workers drive every arm. An arm whose driving ends in a failure is given the verdict that "
-            + "failure comes to - poisoned where nobody named it - and a binary whose control cannot be built and run stops "
+            + "failure comes to - file-failed for a full disk, a denied path or another failure of a file the harness met, in "
+            + "its own words, and for the harness's own memory running out; failed for a link the worker's own builds put on the way to a site or a text it reads, its "
+            + "worker driving the next arm either way, but poisoned for one met writing a site, which putting the site back "
+            + "meets again, its worker retired; "
+            + "poisoned where nobody named it - and a binary whose control cannot be built and run stops "
             + "its own arms and no other. Once its machine does not admit one arm, the sweep asks it for no other: every "
             + "arm left is not-admitted at once, naming the arm refused, rather than each waiting as long again.");
         builder.AppendLine();
@@ -274,7 +290,7 @@ public static partial class HelpTopics
             builder,
             "A sweep of a leg takes a lock of its own, keyed by its workers: it refuses another sweep of the leg's variant, "
             + "refused-locked, and never holds off a build, test or sync of the leg. --force-lock takes it, and a worker "
-            + "another live sweep claims.");
+            + "another live sweep claims, where each stood as the command began.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -404,8 +420,8 @@ public static partial class HelpTopics
             + "moved since, or whose configure the configuration now gives otherwise, says so on its row. A leg that cannot "
             + "be swept is said once, above the rows, and never refused; a record that "
             + $"cannot be read is said as a warning. A listing exits {HarnessExit.Success} whatever is pending - it is no gate - "
-            + $"and otherwise as a sweep would: {HarnessExit.CommandFailed} where git could not say what a tree ignores, and "
-            + $"{LegExit.InputsMoved} where a tree changed while it was read. --json prints the listing as one JSON document. "
+            + $"and otherwise as a sweep would: {GitFailure.Exit} where git could not say what a tree ignores, and "
+            + $"{LegExit.InputsMoved} where a tree changed while it was read, or a file of it could not be read. --json prints the listing as one JSON document. "
             + StoppedDocument);
         builder.AppendLine();
         AppendWrapped(
@@ -492,9 +508,9 @@ public static partial class HelpTopics
         builder.AppendLine("                sweep's reading of the tree holds; its before-text not in its");
         builder.AppendLine("                site exactly once, or replaced by itself; its target or its runner not");
         builder.AppendLine("                built, or no object they build depending on a site; other cases red than");
-        builder.AppendLine("                its C rows, another number of cases run, a G row's case not run, or its");
-        builder.AppendLine("                diagnostic not said; a TEST-RED mutation that does not compile; or a");
-        builder.AppendLine("                BUILD-RED one that does, or whose control does not");
+        builder.AppendLine("                its C rows, another number of cases run, a G row's case not run or");
+        builder.AppendLine("                skipped, or its diagnostic not said; a TEST-RED mutation that does not");
+        builder.AppendLine("                compile; or a BUILD-RED one that does, or whose control does not");
         builder.AppendLine("  survived      the mutation built and ran, and no case failed");
         builder.AppendLine("  unattributed  the run failed and nothing ties that to a case: no report, one that is no");
         builder.AppendLine("                JUnit report - its line says why - a failing exit whose report names no");
@@ -535,6 +551,56 @@ public static partial class HelpTopics
         builder.AppendLine("                                                      unless something failed");
         builder.AppendLine($"  2  usage, or the registry not valid           {HarnessExit.UsageError,3}  usage, or {HarnessExit.ConfigInvalid} not valid");
         builder.AppendLine($"     a live owner                               {HarnessExit.Refused,3}  refused-locked");
+        builder.AppendLine();
+        builder.AppendLine("The proof of affected tests");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"{AffectedProof.CommandName} [--legs a,b] [--arms a,b] [--json] proves that the tests a work item's changes select "
+            + "miss none its changes break. For each selected leg and each arm of the registry the tree's configuration names, "
+            + "in the registry's order and on the legs its S row names, the arm's texts are replaced in the leg's own copy of "
+            + "the tree - made, synced from the tree as it stands and built as every leg command makes its copy - and the copy's "
+            + "change is given to the selection a work item's test step makes of its item's changes: the codebase graph's view "
+            + "of the copy, walked from each declaration and file the change touched, and the leg's runner choosing among what "
+            + "it lists after its build, through the one owner of the choice a flow's step takes too - a change that reaches "
+            + "no test and names no unit selects nothing, and nothing runs. The leg is then run twice: "
+            + "the units selected, built first, and every test. A test is held to what ran by the names its runner lists it by "
+            + "- its file, its project and its name, as the strategy that chose reads them - never by its name alone, which two "
+            + $"files or two projects may share. The arm is {ProofVerdicts.Caught} where every test it reddened in the whole "
+            + $"run ran in the selected one, and {ProofVerdicts.Missed} otherwise, each such test named with where the graph "
+            + "knows it, or that it knows none of that name, and each test the change reached with the walk's path to it, so "
+            + "the fix starts there. A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added "
+            + "to a list of exceptions.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"An arm is {ProofVerdicts.Unjudged} where its texts do not apply in the copy, its mutant does not build, its "
+            + "selection ran the leg whole - which proves nothing of what the changes choose - a run writes no report the "
+            + "proof reads, the whole run's reds are not all seen - a report did not read whole, the run came to no pass or "
+            + "failure, a process of it crashed, it failed with no red test read, or a red names no unit its runner lists it "
+            + "by, as a hook's failure does - or a test its C rows name does not redden; a BUILD-RED arm reddens no test "
+            + $"and is {ProofVerdicts.LeftOut}. Which tests reddened, and which ran, is read from every report each run wrote, "
+            + "never from a digest's first failures. Each arm's files are put back and held to what they were before the next "
+            + "arm, however it ended. The leg's line carries each arm's proof - what it came to, the units selected of those "
+            + "listed, the tests it reddened, each it missed, each note on the walk's paths to what its change reached that "
+            + "widened its selection (where a delegate went that the graph cannot follow, so it runs wherever what makes it "
+            + "runs; said on the arm's line as widened), and the seconds of both runs - and its verdict is the worst: "
+            + $"failed ({HarnessExit.CommandFailed}) where an arm was missed, unwitnessed ({LegExit.Unwitnessed}) where one "
+            + "could not be judged. The run's records hold the proof's own under proof: its graph, kept as a side-task's is, "
+            + $"and for each leg and arm both sides of each file, the ask, both runs' records and its {AffectedProof.ArmDocumentName}; "
+            + "the command names them as it starts, and each arm's line names its own. A leg another machine runs is refused "
+            + "there, for the proof works in the copy the machine it is typed on keeps. Asked for --json, it answers with the "
+            + "leg ledger on every exit, as every leg command does, each leg's line carrying its arms' proofs - and with that "
+            + "ledger holding no leg where it stops before a leg has a line.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "The arms run by this command alone are never run in an ordinary test run. A repository whose legs check-mutations "
+            + "does not sweep - every leg but one built by CMake with the Ninja generator - keeps its arms as ones the proof "
+            + "alone reads, their target, runner, cases and diag left out, and runs them by this command alone until "
+            + "check-mutations knows every language the codebase graph reads. This tool's own repository keeps its arms so, in "
+            + "tests/affected-arms, and its suite holds each arm's C and G rows to the units its change selects, with no test "
+            + "run.");
 
         return builder.ToString();
     }

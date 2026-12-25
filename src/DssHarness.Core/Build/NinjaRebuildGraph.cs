@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -80,10 +82,11 @@ internal sealed class NinjaRebuildGraph(
     /// <param name="told">Told where the wait for ninja stands, every <see cref="Waits.SaidEvery"/> it lasts; nothing where null.</param>
     /// <param name="clock">Times the wait: ninja is waited for to its end, however long it takes.</param>
     /// <param name="cancellationToken">Stops ninja.</param>
+    /// <param name="empty">Whether an empty answer is one, where nothing need have been compiled there yet.</param>
     /// <exception cref="HarnessException">
-    /// ninja could not be started, failed, or answered with nothing. An empty answer is a failure and
-    /// never a pass - it is indistinguishable from every object having recorded its headers, and from no object
-    /// depending on anything.
+    /// ninja could not be started, failed, or answered with nothing where <paramref name="empty"/> is false. An empty
+    /// answer is then a failure and never a pass - it is indistinguishable from every object having recorded its headers,
+    /// and from no object depending on anything.
     /// </exception>
     internal static async Task<IReadOnlyDictionary<string, DepsRecord>> ReadRecordsAsync(
         IProcessRunner processRunner,
@@ -94,7 +97,8 @@ internal sealed class NinjaRebuildGraph(
         Action<string> say,
         Action<WaitTold>? told,
         TimeProvider clock,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool empty = false)
     {
         ArgumentNullException.ThrowIfNull(processRunner);
 
@@ -119,7 +123,7 @@ internal sealed class NinjaRebuildGraph(
             // as the check that did not run, never as the build failing, and never as a pass.
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"'ninja -t deps' could not be started for '{buildDirectory}': {ex.Message}",
+                $"'ninja -t deps' could not be started for '{buildDirectory}': {ReportText.Sentence(ex.Message)}",
                 ex);
         }
 
@@ -131,9 +135,9 @@ internal sealed class NinjaRebuildGraph(
                 $"'ninja -t deps' failed for '{buildDirectory}' (exit {result.ExitCode}).");
         }
 
-        var records = ReadRecords(result.StandardOutput.Split('\n'));
+        var records = ReadRecords(LineSplitter.LinesOf(result.StandardOutput));
 
-        if (records.Count == 0)
+        if (records.Count == 0 && !empty)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
@@ -150,7 +154,7 @@ internal sealed class NinjaRebuildGraph(
     /// being one - and a backslash literal except before a quote, where each pair of them is one
     /// backslash and an odd one left over makes the quote literal.
     /// </summary>
-    private static List<string> CommandLineArguments(string command)
+    internal static List<string> CommandLineArguments(string command)
     {
         var arguments = new List<string>();
         var argument = new StringBuilder();
@@ -794,7 +798,7 @@ internal sealed class NinjaRebuildGraph(
 
     /// <summary>The build line that has <paramref name="file"/> among its outputs, the manifest naming them from the build directory.</summary>
     /// <param name="file">The file, whole.</param>
-    private NinjaEdge? ProducerOf(string file) => manifest.EdgeFor(Path.GetRelativePath(buildDirectory, file));
+    private NinjaEdge? ProducerOf(string file) => manifest.EdgeFor(FromTheBuild(file));
 
     /// <summary>
     /// The headers ninja keeps that <paramref name="file"/> surely includes in <paramref name="language"/>,
@@ -818,14 +822,14 @@ internal sealed class NinjaRebuildGraph(
         {
             var directory = Path.GetDirectoryName(file) ?? string.Empty;
 
-            headers = fileSystem.FileExists(file)
+            headers = fileSystem.IsFileOrUnlooked(file)
                 ? [.. SurelyCompiledQuotedIncludes(fileSystem.ReadAllText(file), language)
                     .Select(header => Beside(directory, header))
                     .OfType<string>()
                     .Where(Kept)]
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Fails closed: a file that cannot be read excuses nothing.
             headers = null;
@@ -837,7 +841,7 @@ internal sealed class NinjaRebuildGraph(
     }
 
     /// <summary>Whether <paramref name="header"/> is there, and ninja keeps it when cl names it.</summary>
-    private bool Kept(string header) => fileSystem.FileExists(header) && !NinjaTakesForTheSystems(header);
+    private bool Kept(string header) => fileSystem.IsFileOrRaise(header) && !NinjaTakesForTheSystems(header);
 
     /// <summary>
     /// Whether ninja takes <paramref name="header"/> for the system's own under <c>deps = msvc</c>, and
@@ -846,13 +850,15 @@ internal sealed class NinjaRebuildGraph(
     /// <c>CLParser::IsSystemInclude</c> reads it. A tree kept under <c>Program Files</c> keeps its
     /// own headers, which ninja reaches from its build directory without naming that.
     /// </summary>
-    private bool NinjaTakesForTheSystems(string header)
-    {
-        var held = Path.GetRelativePath(buildDirectory, header);
+    private bool NinjaTakesForTheSystems(string header) => TakenForTheSystems(FromTheBuild(header));
 
-        return held.Contains("program files", StringComparison.OrdinalIgnoreCase)
+    /// <summary><paramref name="file"/>, whole, as it is from the build directory.</summary>
+    private string FromTheBuild(string file) => SpeltPath.Relative(buildDirectory, file, PathCase.ComparisonOf(paths));
+
+    /// <summary>Whether <paramref name="held"/>, as ninja holds a path, names one of those.</summary>
+    internal static bool TakenForTheSystems(string held)
+        => held.Contains("program files", StringComparison.OrdinalIgnoreCase)
             || held.Contains("microsoft visual studio", StringComparison.OrdinalIgnoreCase);
-    }
 
     /// <summary><paramref name="path"/> as the build directory resolves it - a record's and a build line's are relative to it.</summary>
     private string? Resolved(string path) => Beside(buildDirectory, path);
@@ -861,15 +867,5 @@ internal sealed class NinjaRebuildGraph(
     /// <paramref name="path"/> resolved in <paramref name="directory"/>, or <see langword="null"/>
     /// where it names no path this machine can hold.
     /// </summary>
-    private static string? Beside(string directory, string path)
-    {
-        try
-        {
-            return Path.GetFullPath(Path.Combine(directory, path));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return null;
-        }
-    }
+    private static string? Beside(string directory, string path) => SpeltPath.Whole(path, directory);
 }

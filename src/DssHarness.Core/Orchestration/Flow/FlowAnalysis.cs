@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -42,6 +43,7 @@ public sealed record FlowAnalysis(
             lines.Add($"[{point.Severity}] {point.Title} ({string.Join(", ", point.Where)})");
             lines.Add($"  impact: {point.Impact}");
             lines.Add($"  recommendation: {point.Recommendation}");
+            lines.AddRange(point.Costs().Select(line => $"  {line}"));
         }
 
         if (Noted.Count > 0)
@@ -77,6 +79,7 @@ public sealed record FlowAnalysis(
             lines.Add($"- impact: {point.Impact}");
             lines.Add($"- cause: {point.Cause}");
             lines.Add($"- recommendation: {point.Recommendation}");
+            lines.AddRange(point.Costs().Select(line => $"- {line}"));
 
             foreach (var cited in point.Evidence)
             {
@@ -124,6 +127,8 @@ public sealed record FlowAnalysis(
                 ["impactTemplate"] = point.ImpactTemplate,
                 ["cause"] = point.Cause,
                 ["recommendation"] = point.Recommendation,
+                ["days"] = point.Days,
+                ["workaround"] = point.Workaround is { } quick ? new JsonObject { ["does"] = quick.Does, ["days"] = quick.Days, ["leaves"] = quick.Leaves } : null,
             })]),
             ["noted"] = new JsonArray([.. Noted.Select(noted => new JsonObject
             {
@@ -140,8 +145,10 @@ public sealed record FlowAnalysis(
 /// <param name="Evidence">The report's own values it rests on, each cited by its section, row and member.</param>
 /// <param name="Impact">The time and dollars it cost, as the tool wrote it from <paramref name="ImpactTemplate"/>: each placeholder there the cited value in the cited member's unit, as the report writes it (<see cref="FlowAnalysisEvidence"/>).</param>
 /// <param name="Cause">What the records show of why, with no number of its own.</param>
-/// <param name="Recommendation">The change to make: a configuration key, a workflow step's key, a prompt's line or a repository fix - the exact text where it is a key, the values it proposes and never a measurement.</param>
+/// <param name="Recommendation">The change to make, the best for the long term and never a workaround: a configuration key, a workflow step's key, a prompt's line or a repository fix - the exact text where it is a key, the values it proposes and never a measurement.</param>
 /// <param name="ImpactTemplate">The impact as the analyst wrote it: no number of its own, every figure a placeholder naming one of <paramref name="Evidence"/> by its place, from <c>{1}</c>.</param>
+/// <param name="Days">What the recommendation takes, in a person's working days; 0 where it makes no work, its cause the request's or a person's waiting.</param>
+/// <param name="Workaround">One quick win beside it, always said to be a workaround and never what is recommended; null where none is sensible.</param>
 public sealed record FlowPainPoint(
     string Title,
     string Severity,
@@ -150,7 +157,18 @@ public sealed record FlowPainPoint(
     string Impact,
     string Cause,
     string Recommendation,
-    string ImpactTemplate);
+    string ImpactTemplate,
+    decimal Days = 0,
+    FlowQuickWin? Workaround = null)
+{
+    /// <summary>What the recommendation takes, and the workaround beside it where there is one, a line each as the text and the Markdown say them.</summary>
+    public IReadOnlyList<string> Costs()
+        =>
+        [
+            Days == 0 ? "takes: no work" : $"takes: {FlowDays.Said(Days)}",
+            .. Workaround is { } quick ? [$"workaround, not the solution: {ReportText.Sentence(quick.Does)} Takes: {FlowDays.Said(quick.Days)}. Leaves unsolved: {ReportText.Sentence(quick.Leaves)}"] : Array.Empty<string>(),
+        ];
+}
 
 /// <summary>
 /// One value of the report a pain point rests on: where the report holds it, and what it says - the citation the
@@ -185,8 +203,9 @@ public sealed record FlowNoted(string What, string Why);
 /// writes (<see cref="Names"/>), the analysis's own word read whole first; and so are a placeholder past its evidence, one whose citation holds
 /// no number of the report's, and one a letter, a number, a currency's sign, <c>%</c> or another placeholder touches, or
 /// a sign before it. The summary, each pain point's title and cause, and each thing noted hold no number of their own
-/// either, but in an id; the recommendation is not read - it states the values it proposes, a key's exact text, and is
-/// no measurement. So the summary, the titles, the causes, the impacts and what was noted cannot invent a measurement:
+/// either, but in an id; the recommendation and its workaround are not read for one - each states the values it proposes, a
+/// key's exact text, and is no measurement - but each estimate of theirs is one a person's work can take
+/// (<see cref="FlowDays"/>), and a workaround says what it does and what it leaves unsolved. So the summary, the titles, the causes, the impacts and what was noted cannot invent a measurement:
 /// their only figures are the citations, the report's own, and the impacts', written by the tool.
 /// </summary>
 public static class FlowAnalysisEvidence
@@ -238,6 +257,16 @@ public static class FlowAnalysisEvidence
 
             var template = point["impact"]?.DeepClone();
             point["impact"] = read.Impacts[at];
+
+            // The value of each citation is the report's, which the analyst names and never copies out.
+            foreach (var (citation, of) in (point["evidence"] as JsonArray ?? []).Select((citation, of) => (citation as JsonObject, of)))
+            {
+                if (citation is not null && citation["said"] is null)
+                {
+                    citation["said"] = read.Said[at][of];
+                }
+            }
+
             point.Insert(point.IndexOf("impact") + 1, "impactTemplate", template);
         }
 
@@ -248,10 +277,11 @@ public static class FlowAnalysisEvidence
     /// Each pain point of <paramref name="analysis"/>'s impact as the tool writes it, in their order, and why the report
     /// does not hold the analysis - each problem a path in the output and what is wrong there.
     /// </summary>
-    private static (IReadOnlyList<string> Impacts, IReadOnlyList<string> Problems) Read(JsonNode analysis, JsonNode report)
+    private static (IReadOnlyList<string> Impacts, IReadOnlyList<IReadOnlyList<string>> Said, IReadOnlyList<string> Problems) Read(JsonNode analysis, JsonNode report)
     {
         var problems = new List<string>();
         var impacts = new List<string>();
+        var values = new List<IReadOnlyList<string>>();
         var steps = (report["steps"] as JsonArray ?? []).OfType<JsonObject>().Select(row => TextOf(row["id"])).ToHashSet(StringComparer.Ordinal);
         var held = Names.Of(report);
         var points = analysis["painPoints"] as JsonArray ?? [];
@@ -289,8 +319,10 @@ public static class FlowAnalysisEvidence
                 }
             }
 
+            values.Add([.. cited.Select(one => one?.Said ?? string.Empty)]);
             impacts.Add(Written(TextOf(point?["impact"]), cited, names, $"painPoints[{at}].impact", problems));
             Written(TextOf(point?["cause"]), cited: null, names, $"painPoints[{at}].cause", problems);
+            Estimated(point, $"painPoints[{at}]", problems);
         }
 
         foreach (var (noted, at) in (analysis["noted"] as JsonArray ?? []).Select((noted, at) => (noted, at)))
@@ -299,7 +331,50 @@ public static class FlowAnalysisEvidence
             Written(TextOf(noted?["why"]), cited: null, every, $"noted[{at}].why", problems);
         }
 
-        return (impacts, problems);
+        return (impacts, values, problems);
+    }
+
+    /// <summary>What is wrong with what a pain point's recommendation is said to take, and with the workaround beside it; a member the schema asks for that is not there is the schema's to say.</summary>
+    private static void Estimated(JsonNode? point, string path, List<string> problems)
+    {
+        var days = DaysOf(point?["days"], $"{path}.days", problems);
+
+        if (days != 0 && FlowDays.Problem(days) is { } wrong)
+        {
+            problems.Add($"{path}.days: {wrong}; 0 says that nothing is to be changed");
+        }
+
+        if (point?["workaround"] is not JsonObject quick)
+        {
+            return;
+        }
+
+        if (days == 0)
+        {
+            problems.Add($"{path}.workaround: its recommendation takes no work, so there is nothing to work around - say null");
+        }
+
+        if (DaysOf(quick["days"], $"{path}.workaround.days", problems) is { } takes && new FlowQuickWin(TextOf(quick["does"]), takes, TextOf(quick["leaves"])).Problem() is { } problem)
+        {
+            problems.Add($"{path}: {problem}");
+        }
+    }
+
+    /// <summary>The estimate <paramref name="days"/> holds; null where there is none, or where it is no number of days that can be told, which is a problem at <paramref name="path"/>.</summary>
+    private static decimal? DaysOf(JsonNode? days, string path, List<string> problems)
+    {
+        if (days is null)
+        {
+            return null;
+        }
+
+        if (decimal.TryParse(days.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var read))
+        {
+            return read;
+        }
+
+        problems.Add($"{path}: {days.ToJsonString()} is no number of a person's working days");
+        return null;
     }
 
     /// <summary>
@@ -429,7 +504,7 @@ public static class FlowAnalysisEvidence
             said.Add($"'{after}' after it");
         }
 
-        return said.Count == 0 ? null : string.Join(" and ", said);
+        return said.Count == 0 ? null : ReportText.Listed(said, "and");
 
         static bool Measures(Rune rune)
             => Rune.IsLetter(rune) || Rune.IsNumber(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.CurrencySymbol || rune.Value == '%';
@@ -563,7 +638,8 @@ public static class FlowAnalysisEvidence
                 : $"{named} is no member the report holds";
         }
 
-        var said = TextOf(citation["said"]);
+        // An analysis of an earlier release says the value it read, which is held to the report's; one that says none is given it.
+        var said = citation["said"] is null ? null : TextOf(citation["said"]);
         var kind = value.GetValueKind();
         var unit = FlowRunReport.UnitOf($"{path}.{of}");
 
@@ -575,18 +651,18 @@ public static class FlowAnalysisEvidence
                 ? decimal.TryParse(said, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var given) && given == exact
                 : double.TryParse(said, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var wide) && wide == double.Parse(holds, CultureInfo.InvariantCulture);
 
-            if (!same)
+            if (said is not null && !same)
             {
                 return $"{named} is {holds}, not '{said}'";
             }
 
-            cited = new Cited(named, unit is { } measured ? (value, measured, of) : null);
+            cited = new Cited(named, holds, unit is { } measured ? (value, measured, of) : null);
             return null;
         }
 
         var text = kind == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString();
 
-        if (!string.Equals(text, said, StringComparison.Ordinal))
+        if (said is not null && !string.Equals(text, said, StringComparison.Ordinal))
         {
             // Said back to the analyst in its own conversation, so written as every JSON an agent reads is: a text with an
             // apostrophe reads as the report holds it, never as an escape.
@@ -597,6 +673,7 @@ public static class FlowAnalysisEvidence
         // in a member the report measures in a unit.
         cited = new Cited(
             named,
+            text,
             kind == JsonValueKind.String && unit is { } textUnit && decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _)
                 ? (value, textUnit, of)
                 : null);
@@ -651,7 +728,8 @@ public static class FlowAnalysisEvidence
     /// </summary>
     /// <param name="Named">What it names.</param>
     /// <param name="Figure">The value, its unit and the member's path below its row as the citation writes it; null where it holds no number the report measures.</param>
-    private sealed record Cited(string Named, (JsonValue Value, FlowUnit Unit, string Member)? Figure);
+    /// <param name="Said">The value as the report holds it.</param>
+    private sealed record Cited(string Named, string Said, (JsonValue Value, FlowUnit Unit, string Member)? Figure);
 
     /// <summary>
     /// The words every member the analysis is checked in is read with as ids, their digits never a number of its own:

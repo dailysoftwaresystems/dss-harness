@@ -1,5 +1,7 @@
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Agents;
 
@@ -18,27 +20,28 @@ namespace DssHarness.Core.Agents;
 /// </para>
 /// <para>
 /// A line holds no line break of its own: a record cut after a break inside it would be taken back as half a record that
-/// looks whole, so such a line is refused before anything is written.
+/// looks whole. Nor does it hold a NUL, which a file system shows where a byte never reached the disk, so that one in the
+/// file says what a power loss left - JSON escapes it, as every control character. A line that holds either is refused before
+/// anything is written.
 /// </para>
 /// <para>
-/// A log written a batch at a time (<see cref="Write"/>) loses, to a power loss, what its last batch had not put on the
-/// disk - and that need not be its last line alone: writes never put on the disk reach it in any order, so the file can
-/// come back with the batch's later lines and its size, and NUL bytes where an earlier page of the batch never landed,
-/// a file system showing a byte it never wrote as NUL. Its lines hold none - each is JSON, which escapes every control
-/// character, and a line holding one is refused as one holding a line break is - so the opening of such a log
-/// (<c>batched</c>) takes back from its first NUL to its end, every line before the last flush being on the disk.
+/// A power loss leaves of a log what had not reached the disk: of one whose every line is put there before the next
+/// (<see cref="Append"/>), part of its last line, of one written a batch at a time (<see cref="Write"/>) any part of its last
+/// batch - and in either the file can come back with its size, its last line feed and NULs before it, where an earlier page
+/// never landed. Which lines are whole is <see cref="LogLines"/>'s one rule, its readers' and this opening's alike: the opening
+/// cuts whatever comes after them.
 /// </para>
 /// </remarks>
 internal sealed class AppendLog : IDisposable
 {
-    /// <summary>How many bytes the opening reads at a time, from the end backwards, looking for the last whole line.</summary>
-    internal const int ScanChunk = 4096;
-
     private readonly IAppendFile _file;
     private readonly Lock _gate = new();
 
     /// <summary>Whether a line was written since the last flush (<see cref="Write"/>), which the next flush puts on the disk.</summary>
     private bool _unflushed;
+
+    /// <summary>Whether a flush its writer asked met a failure: the writer heard it then, and the close never raises it again.</summary>
+    private bool _flushMet;
 
     private AppendLog(IAppendFile file, string path)
     {
@@ -50,12 +53,13 @@ internal sealed class AppendLog : IDisposable
     public string FilePath { get; }
 
     /// <summary>
-    /// Opens <paramref name="path"/> for appending, taking back any torn line a killed writer left - and, for a log written a
-    /// batch at a time, whatever a power loss left of the batch it cut off: from the log's first NUL to its end.
+    /// Opens <paramref name="path"/> for appending, taking back what a killed writer or a power loss left after its last whole
+    /// line (<see cref="LogLines.EndOfWhole"/>): a torn line, one a page of which never reached the disk, or, of a log written a
+    /// batch at a time, whatever comes from its first NUL on.
     /// </summary>
     /// <param name="fileSystem">The file system the log is kept on.</param>
     /// <param name="path">The log's own path, its directory already there.</param>
-    /// <param name="batched">Whether the log's lines are put on the disk a batch at a time (<see cref="Write"/>), each JSON, so no line holds a NUL.</param>
+    /// <param name="batched">Whether the log's lines are put on the disk a batch at a time (<see cref="Write"/>), and not each before the next (<see cref="Append"/>).</param>
     /// <returns>The log, at the end of its last whole line.</returns>
     /// <exception cref="AppendFileHeldException">Another writer holds it, and nothing of it was read or cut.</exception>
     /// <exception cref="IOException">It could not be opened, or a torn line taken back, for any other reason.</exception>
@@ -64,17 +68,42 @@ internal sealed class AppendLog : IDisposable
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var file = fileSystem.OpenForAppend(path);
+        return TakenBack(fileSystem.OpenForAppend(path), path, batched);
+    }
 
+    /// <summary>
+    /// Opens <paramref name="path"/> as <see cref="Open(IFileSystem, string, bool)"/> does - what a killed writer or a power
+    /// loss left after its last whole line taken back - waiting for as long as another open holds it
+    /// (<see cref="OpenFileOnceFree"/>): for a log opened anew for each line whose writer keeps no record of where its lines end.
+    /// </summary>
+    /// <param name="fileSystem">The file system the log is kept on.</param>
+    /// <param name="path">The log's own path, its directory already there.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work the log is written for: it ends a wait for a holder, raised as a stop; none as <paramref name="givenNone"/> says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the work's stop, else - a log of what happened - the holder's letting go, whatever stop came.</param>
+    /// <returns>The log, at the end of its last whole line.</returns>
+    /// <exception cref="IOException">It could not be opened, or a torn line taken back, for any reason but a holder.</exception>
+    /// <exception cref="OperationCanceledException">The stop of the wait stopped a wait for a holder.</exception>
+    public static AppendLog OpenOnceFree(IFileSystem fileSystem, string path, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+        => TakenBack(OpenFileOnceFree(fileSystem, path, told, clock, cancellationToken, givenNone), path, batched: false);
+
+    /// <summary>The log open in <paramref name="file"/>, what comes after its last whole line taken back (<see cref="LogLines.EndOfWhole"/>).</summary>
+    /// <param name="file">The log's file, open to append to; disposed where it cannot be taken back.</param>
+    /// <param name="path">The log's own path.</param>
+    /// <param name="batched">Whether the log's lines are put on the disk a batch at a time.</param>
+    private static AppendLog TakenBack(IAppendFile file, string path, bool batched)
+    {
         try
         {
-            // What a power loss left of a batch never put on the disk begins at its first NUL, which no line holds; every
-            // line before the last flush is on the disk whole.
-            var written = batched ? FirstNul(file) ?? file.Length : file.Length;
-
-            // A torn line cannot end in the newline that a whole one ends in: the write of a line writes its newline last.
-            // Whatever follows the last newline was never whole.
-            var whole = EndOfLastWholeLine(file, written);
+            var whole = LogLines.EndOfWhole(
+                (at, buffer) =>
+                {
+                    file.ReadExactlyAt(at, buffer);
+                    return buffer.Length;
+                },
+                file.Length,
+                batched);
 
             if (whole < file.Length)
             {
@@ -90,15 +119,218 @@ internal sealed class AppendLog : IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens <paramref name="path"/> for appending where its own record says its lines end, cutting whatever was written
+    /// after them - a line appended whose record was never written, or half of one - so the next line is the first after
+    /// <paramref name="at"/>. Of the log, the one byte that ends its last line is read, however long it is: what it holds
+    /// before <paramref name="at"/> is its reader's to check. A log whose record names bytes of it that is not there is
+    /// refused as one cut (<see cref="LogLines.Opened"/>), and nothing is made in its place
+    /// (<see cref="IFileSystem.OpenExistingForAppend"/>), for every writer of a log its record names the bytes of.
+    /// </summary>
+    /// <param name="fileSystem">The file system the log is kept on.</param>
+    /// <param name="path">The log's own path, its directory already there.</param>
+    /// <param name="at">How many bytes its lines hold, as the record that names them says; 0 empties it, made where it is not there.</param>
+    /// <returns>The log, holding its first <paramref name="at"/> bytes.</returns>
+    /// <exception cref="AppendFileHeldException">Another writer holds it, and nothing of it was read or cut.</exception>
+    /// <exception cref="LogCutException">No line of it ends at <paramref name="at"/> - or, where it names any, it is not there - and nothing of it was cut or made.</exception>
+    /// <exception cref="IOException">It could not be opened or cut for any other reason.</exception>
+    public static AppendLog Open(IFileSystem fileSystem, string path, long at)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentOutOfRangeException.ThrowIfNegative(at);
+
+        var file = Opened(path, at, existing => existing ? fileSystem.OpenExistingForAppend(path) : fileSystem.OpenForAppend(path));
+
+        try
+        {
+            Cut(file, path, at);
+            return new AppendLog(file, path);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens <paramref name="path"/> as <see cref="Open(IFileSystem, string, long)"/> does, waiting for as long as another
+    /// open holds it - a program that reads it and shares no writing of it, a virus scanner, another writer's claim
+    /// (<see cref="FileHolds.OnceFree"/>): for a log opened anew for each line, whose writer would otherwise lose a change to
+    /// whoever looks at it. Any other refusal is raised as it came.
+    /// </summary>
+    /// <param name="fileSystem">The file system the log is kept on.</param>
+    /// <param name="path">The log's own path, its directory already there.</param>
+    /// <param name="at">How many bytes its lines hold; 0 empties it.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work the log is written for: it ends a wait for a holder, raised as a stop; none as <paramref name="givenNone"/> says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the work's stop, else - a log of what happened - the holder's letting go, whatever stop came.</param>
+    /// <returns>The log, holding its first <paramref name="at"/> bytes.</returns>
+    /// <exception cref="LogCutException">No line of it ends at <paramref name="at"/> - or, where it names any, it is not there - and nothing of it was cut or made.</exception>
+    /// <exception cref="IOException">It could not be opened or cut for any other reason.</exception>
+    /// <exception cref="OperationCanceledException">The stop of the wait stopped a wait for a holder.</exception>
+    public static AppendLog OpenOnceFree(IFileSystem fileSystem, string path, long at, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(at);
+
+        var file = Opened(path, at, existing => OpenFileOnceFree(fileSystem, path, told, clock, cancellationToken, givenNone, existing));
+
+        try
+        {
+            Cut(file, path, at);
+            return new AppendLog(file, path);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens <paramref name="path"/> to append to, waiting for as long as another open holds it - a program that reads it and
+    /// shares no writing of it, a virus scanner, another writer's claim (<see cref="FileHolds.OnceFree"/>): the one rule of a
+    /// file opened anew for each change - a log of lines, or a record a part at a time - whose writer would otherwise lose a
+    /// change to whoever looks at it. Nothing of it is read or cut. Any other refusal is raised as it came.
+    /// </summary>
+    /// <param name="fileSystem">The file system the file is kept on.</param>
+    /// <param name="path">The file, its directory already there.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work the file is written for: it ends a wait for a holder, raised as a stop; none as <paramref name="givenNone"/> says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the work's stop, else - a record of what happened - the holder's letting go, whatever stop came.</param>
+    /// <param name="existing">Whether the file must be there, nothing made where it is not (<see cref="IFileSystem.OpenExistingForAppend"/>); else it is made where it is not.</param>
+    /// <returns>The file, open to append to.</returns>
+    /// <exception cref="IOException">It could not be opened for any reason but a holder.</exception>
+    /// <exception cref="OperationCanceledException">The stop of the wait stopped a wait for a holder.</exception>
+    public static IAppendFile OpenFileOnceFree(IFileSystem fileSystem, string path, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop, bool existing = false)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(told);
+        ArgumentNullException.ThrowIfNull(clock);
+
+        return FileHolds.OnceFree<IAppendFile>(
+            $"'{path}' to be opened for writing",
+            () =>
+            {
+                try
+                {
+                    return new RetryTry<IAppendFile>.Done(existing ? fileSystem.OpenExistingForAppend(path) : fileSystem.OpenForAppend(path));
+                }
+                catch (IOException held) when (held is AppendFileHeldException || FileHolds.HeldElsewhere(held))
+                {
+                    return FileHolds.Held<IAppendFile>(held.Message);
+                }
+            },
+            told,
+            clock,
+            cancellationToken,
+            givenNone);
+    }
+
+    /// <summary>
+    /// The log at <paramref name="path"/>, opened to be cut to <paramref name="at"/>: only where it is there where its record
+    /// names any of its bytes - one that is not there refused as one cut, nothing made in its place - and made where it is
+    /// not there where its record names none, for it holds no line of it yet.
+    /// </summary>
+    /// <param name="path">The log's own path.</param>
+    /// <param name="at">How many bytes its lines hold, as its record says.</param>
+    /// <param name="open">Opens it, given whether it must be there.</param>
+    /// <exception cref="LogCutException">Its record names bytes of it, and it is not there (<see cref="LogCutException.Missing"/>); nothing was made.</exception>
+    private static IAppendFile Opened(string path, long at, Func<bool, IAppendFile> open)
+        => LogLines.Opened(path, at, () => open(at > 0));
+
+    /// <summary>
+    /// Makes <paramref name="path"/> a log of <paramref name="lines"/>, whole: written beside its place, put on the disk, and
+    /// only then moved there, over whatever stood there. So wherever the log stands it holds every one of them, whatever ended
+    /// the machine, and what they were made of - another form of the same record - may go once it does.
+    /// </summary>
+    /// <param name="fileSystem">The file system the log is kept on.</param>
+    /// <param name="path">The log's own path, its directory made where it is not there.</param>
+    /// <param name="lines">The lines, each without its newline, and holding none.</param>
+    /// <param name="cancellationToken">
+    /// Ends a wait for a program that holds the log's place, raised as a stop, nothing put (<see cref="IFileSystem.WriteAtomic"/>);
+    /// none where the log must stand whatever stop came - a record of what was done.
+    /// </param>
+    /// <returns>Where each of the lines ends, in their order.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">As <see cref="Append"/>; no log was made.</exception>
+    /// <exception cref="IOException">It could not be written, put on the disk or moved into its place; what stood there stands.</exception>
+    public static IReadOnlyList<LogPlace> Make(IFileSystem fileSystem, string path, IEnumerable<string> lines, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(lines);
+
+        var ends = new List<LogPlace>();
+
+        fileSystem.WriteAtomic(
+            path,
+            stream =>
+            {
+                var end = new LogPlace();
+
+                foreach (var line in lines)
+                {
+                    var bytes = BytesOf(line, path);
+
+                    stream.Write(bytes);
+                    ends.Add(end = new LogPlace(end.Bytes + bytes.Length, end.Lines + 1));
+                }
+
+                fileSystem.PutOnDisk(stream);
+            },
+            cancellationToken);
+
+        return ends;
+    }
+
+    /// <summary>
+    /// Removes the log at <paramref name="path"/>, which no writer will open again, with the claim its writers took beside it
+    /// (<see cref="IFileSystem.OpenForAppend"/>): the claim first, so a removal cut off between the two leaves the log, which
+    /// the next removal finds, never a claim nothing names. Each where it is there; nothing where neither is. A removal
+    /// another open's hold refuses - a program that reads the log, a virus scanner - waits for as long as the hold lasts
+    /// (<see cref="FileHolds.OnceFree"/>), as the log's opening does.
+    /// </summary>
+    /// <remarks>
+    /// Only for a log whose every writer is inside the same section as its removal: a claim removed while a writer holds it
+    /// would let another writer open the log beside the first.
+    /// </remarks>
+    /// <param name="fileSystem">The file system the log is kept on.</param>
+    /// <param name="path">The log's own path.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work the log is removed for: it ends a wait for a holder, raised as a stop; none as <paramref name="givenNone"/> says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the work's stop, else the holder's letting go, whatever stop came.</param>
+    /// <exception cref="IOException">The claim or the log could not be removed for any reason but a holder; what was not removed stands.</exception>
+    /// <exception cref="OperationCanceledException">The stop of the wait stopped a wait for a holder; what was not removed stands.</exception>
+    public static void Remove(IFileSystem fileSystem, string path, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(told);
+        ArgumentNullException.ThrowIfNull(clock);
+
+        foreach (var file in new[] { path + PhysicalAppendFile.ClaimSuffix, path })
+        {
+            if (fileSystem.StandsAtNameOrUnlooked(file))
+            {
+                FileHolds.Delete(fileSystem, file, told, clock, cancellationToken, givenNone);
+            }
+        }
+    }
+
     /// <summary>Appends one line, whole, and has it on the disk before any other line may be written.</summary>
     /// <param name="line">The line, without its newline, and holding none.</param>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The line holds a line break of its own, which no line a writer here makes holds - a guard against its writer's
+    /// The line holds a line break of its own, or a NUL, which no line a writer here makes holds - a guard against its writer's
     /// defect, raised as one; nothing was written.
     /// </exception>
     public void Append(string line)
     {
-        var bytes = BytesOf(line);
+        var bytes = BytesOf(line, FilePath);
 
         lock (_gate)
         {
@@ -111,20 +343,10 @@ internal sealed class AppendLog : IDisposable
     /// this process loses none of it - and on the disk at the next <see cref="Flush"/>, with every line written before it.
     /// </summary>
     /// <param name="line">The line, without its newline, and holding none.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// As <see cref="Append"/>, or the line holds a NUL, which no line of a log written a batch at a time holds; nothing was
-    /// written.
-    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">As <see cref="Append"/>; nothing was written.</exception>
     public void Write(string line)
     {
-        var bytes = BytesOf(line);
-
-        if (line.Contains('\0', StringComparison.Ordinal))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(line),
-                $"A line of '{FilePath}' holds a NUL, which its opening would take back as what a power loss left of an unwritten batch; nothing was written.");
-        }
+        var bytes = BytesOf(line, FilePath);
 
         lock (_gate)
         {
@@ -147,16 +369,60 @@ internal sealed class AppendLog : IDisposable
                 return;
             }
 
-            _file.Flush();
-            _unflushed = false;
+            var flushed = false;
+
+            try
+            {
+                _file.Flush();
+                _unflushed = false;
+                flushed = true;
+            }
+            finally
+            {
+                _flushMet |= !flushed;
+            }
         }
     }
 
     /// <summary>
-    /// <paramref name="line"/> as the bytes its writing appends, its newline last - refused, with nothing written, where it
-    /// holds a line break of its own.
+    /// The lines a text from a program or a person is written as in a log - the one place such text is made lines: every line
+    /// end splits it, a lone carriage return as much as a line feed or the two together, and a NUL, which no line of a log
+    /// holds, is kept as a space - so what a program or a person said is kept a line to a line, whatever it holds, and never
+    /// refused as a line no writer here makes. A text that ends with a line end ends with an empty line; an empty one is one.
     /// </summary>
-    private byte[] BytesOf(string line)
+    /// <param name="text">What the program or the person said.</param>
+    /// <returns>Its lines, in order, each without its ending.</returns>
+    public static IReadOnlyList<string> LinesOf(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        var lines = new List<string>();
+        var start = 0;
+
+        for (var at = 0; at < text.Length; at++)
+        {
+            if (text[at] is '\n' or '\r')
+            {
+                lines.Add(text[start..at].Replace('\0', ' '));
+
+                if (text[at] == '\r' && at + 1 < text.Length && text[at + 1] == '\n')
+                {
+                    at++;
+                }
+
+                start = at + 1;
+            }
+        }
+
+        lines.Add(text[start..].Replace('\0', ' '));
+        return lines;
+    }
+
+    /// <summary>
+    /// <paramref name="line"/> as the bytes its writing in the log <paramref name="path"/> appends, its newline last - refused,
+    /// with nothing written, where it holds a line break of its own, or a NUL.
+    /// </summary>
+    private static byte[] BytesOf(string line, string path)
     {
         ArgumentNullException.ThrowIfNull(line);
 
@@ -164,7 +430,14 @@ internal sealed class AppendLog : IDisposable
         {
             throw new ArgumentOutOfRangeException(
                 nameof(line),
-                $"A line of '{FilePath}' holds a line break at character {at}, and would be read back as two; nothing was written.");
+                $"A line of '{path}' holds a line break at character {at}, and would be read back as two; nothing was written.");
+        }
+
+        if (line.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(line),
+                $"A line of '{path}' holds a NUL, and would be read back as one a power loss left unwritten; nothing was written.");
         }
 
         return Encoding.UTF8.GetBytes(line + "\n");
@@ -199,54 +472,31 @@ internal sealed class AppendLog : IDisposable
     /// length is read through and never held whole - what a writer that keeps its log compact reads it by.
     /// </summary>
     public IEnumerable<string> Lines()
-    {
-        var buffer = new byte[1 << 16];
-        using var line = new MemoryStream();
-        var at = 0L;
-
-        while (true)
+        => LogLines.Split((at, buffer) =>
         {
-            int read;
-
             lock (_gate)
             {
-                var left = _file.Length - at;
-
-                if (left <= 0)
-                {
-                    yield break;
-                }
-
-                read = (int)Math.Min(buffer.Length, left);
-                _file.ReadExactlyAt(at, buffer.AsSpan(0, read));
+                return LogLines.Given(_file, at, buffer);
             }
-
-            at += read;
-            var begun = 0;
-
-            for (var end = 0; end < read; end++)
-            {
-                if (buffer[end] != (byte)'\n')
-                {
-                    continue;
-                }
-
-                line.Write(buffer, begun, end - begun);
-                yield return Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
-                line.SetLength(0);
-                begun = end + 1;
-            }
-
-            line.Write(buffer, begun, read - begun);
-        }
-    }
+        }).Select(line => line.Text);
 
     /// <summary>Empties the log, for a log kept to a most: what it held is gone, and the next line is its first.</summary>
-    public void Clear()
+    public void Clear() => CutTo(0);
+
+    /// <summary>
+    /// Cuts the log to its first <paramref name="length"/> bytes: a line appended whose record could not be written after
+    /// it, taken back, so the next line is the first after those the record names.
+    /// </summary>
+    /// <param name="length">How many bytes it keeps, its lines' end.</param>
+    /// <exception cref="LogCutException">No line of it ends there, and nothing of it was cut.</exception>
+    /// <exception cref="IOException">It could not be cut.</exception>
+    public void CutTo(long length)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+
         lock (_gate)
         {
-            _file.TruncateTo(0);
+            Cut(_file, FilePath, length);
         }
     }
 
@@ -257,17 +507,24 @@ internal sealed class AppendLog : IDisposable
     /// <remarks>
     /// A close runs as its writer leaves by a failure too, so it never throws a flush's failure over the one leaving: what
     /// the flush could not put on the disk is the system's still - an end of this process loses none of it - and a writer
-    /// that must hear of it flushes before it closes (<see cref="Flush"/>), as the run's records do.
+    /// that must hear of it flushes before it closes (<see cref="Flush"/>), as the run's records do. Whatever a flush its
+    /// writer asked met - a defect too - was heard by that writer then, and the close's own flush never raises it again. A
+    /// place the walk could not see past is no flush's to meet, the file open, and the close never takes one: it goes on as
+    /// it came.
     /// </remarks>
     public void Dispose()
     {
+        var heard = _flushMet;
+
         try
         {
             Flush();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || (heard && KnownCauses.Meaning(ex) is { Untold: null }))
         {
-            // Heard by the writer's own flush before the close, where it must be; never thrown over a failure in flight.
+            // Heard by the writer's own flush before the close, where it must be; never thrown over a failure in flight, nor
+            // raised a second time. A place the walk could not see past is no flush's to meet - the file is open, no path is
+            // walked - and it is never taken here: it goes on as it came, as every untold place does.
         }
         finally
         {
@@ -276,57 +533,31 @@ internal sealed class AppendLog : IDisposable
     }
 
     /// <summary>
-    /// Where <paramref name="file"/>'s first NUL is, read from its start a chunk at a time; null where it holds none.
+    /// Cuts <paramref name="file"/> to its first <paramref name="at"/> bytes, where the last of them ends a line: that byte
+    /// alone is read, and nothing is cut where it ends none or the file is shorter.
     /// </summary>
     /// <param name="file">The file, open for its writer.</param>
-    private static long? FirstNul(IAppendFile file)
+    /// <param name="path">The file, as a refusal names it.</param>
+    /// <param name="at">How many bytes it keeps.</param>
+    /// <exception cref="LogCutException">No line of it ends there.</exception>
+    private static void Cut(IAppendFile file, string path, long at)
     {
-        var buffer = new byte[1 << 16];
+        var holds = file.Length;
+        Span<byte> last = [(byte)'\n'];
 
-        for (var at = 0L; at < file.Length;)
+        if (at > 0 && at <= holds)
         {
-            var chunk = buffer.AsSpan(0, (int)Math.Min(buffer.Length, file.Length - at));
-            file.ReadExactlyAt(at, chunk);
-
-            if (chunk.IndexOf((byte)0) is var nul and >= 0)
-            {
-                return at + nul;
-            }
-
-            at += chunk.Length;
+            file.ReadExactlyAt(at - 1, last);
         }
 
-        return null;
-    }
-
-    /// <summary>
-    /// How many bytes of <paramref name="file"/>'s first <paramref name="length"/> end at their last whole line, read
-    /// backwards from there a chunk at a time: a long record is not read whole to find the end of its last line, which is
-    /// almost always near the end.
-    /// </summary>
-    /// <param name="file">The file, open for its writer.</param>
-    /// <param name="length">How much of it is read: its whole length, or up to its first NUL.</param>
-    private static long EndOfLastWholeLine(IAppendFile file, long length)
-    {
-        var buffer = new byte[ScanChunk];
-        var end = length;
-
-        while (end > 0)
+        if (holds < at || last[0] != '\n')
         {
-            var size = (int)Math.Min(ScanChunk, end);
-            var start = end - size;
-            var chunk = buffer.AsSpan(0, size);
-
-            file.ReadExactlyAt(start, chunk);
-
-            if (chunk.LastIndexOf((byte)'\n') is var newline and >= 0)
-            {
-                return start + newline + 1;
-            }
-
-            end = start;
+            throw LogCutException.At(path, holds, at);
         }
 
-        return 0;
+        if (holds > at)
+        {
+            file.TruncateTo(at);
+        }
     }
 }

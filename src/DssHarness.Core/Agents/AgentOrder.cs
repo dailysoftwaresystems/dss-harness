@@ -20,6 +20,12 @@ public sealed record AgentRunEntry(string Model, string Provider, string Client,
 
     /// <summary>How it signs in, where its client does; null for the machine's login and where it cannot be used.</summary>
     public AgentCredential? Credential { get; init; }
+
+    /// <summary>
+    /// Whether it cannot be used because its provider refused its key earlier in the run: the step goes on past it, to the
+    /// next model where the model has no other key, as the step whose key was refused did.
+    /// </summary>
+    public bool KeyRefused { get; init; }
 }
 
 /// <summary>
@@ -68,23 +74,33 @@ public static class AgentFallback
         };
     }
 
+    /// <summary>A model's decline, as what passes over its other keys is said.</summary>
+    public const string Decline = "a decline";
+
+    /// <summary>An agent's failure once its retries are spent, as what passes over its model's other keys is said.</summary>
+    public const string Failure = "a failure past the retries";
+
     /// <summary>
-    /// The entry a cause moves the step to, and why each entry passed over before it: a decline takes the next
+    /// The entry a cause moves the step to, and why each entry passed over before it: a decline, as an agent that failed
+    /// past its retries, takes the next
     /// model's entry, past the model's other keys - another account of the same model is asked the same and answers
     /// the same - and a limit and a refused key take the next entry they do not cover, another key of the same model
     /// first, for a limit covers an account and an account is a key or a login. A limit remembered no longer covers
-    /// what it covered once <paramref name="now"/> is past when it lifts. Null where none is left.
+    /// what it covered once <paramref name="now"/> is past when it lifts. No place where none is left, each looked at passed over all the same.
     /// </summary>
     /// <param name="order">The step's order.</param>
-    /// <param name="after">The place to look past: the last entry that served.</param>
-    /// <param name="decline">Whether the cause is a decline, which passes the model's other keys.</param>
+    /// <param name="after">The place to look past: the last entry asked.</param>
+    /// <param name="answered">
+    /// The model whose other keys are passed, for they would answer as it did, and what it answered with
+    /// (<see cref="Decline"/>, <see cref="Failure"/>); null where the cause is the key's alone.
+    /// </param>
     /// <param name="refused">The keys the providers refused, by name, passed over for the rest of the run.</param>
     /// <param name="limits">The limits the run remembers, each with the client whose entry met it.</param>
     /// <param name="now">The time the move is made on the clock.</param>
-    public static (int At, IReadOnlyList<(string Model, string Why)> PassedOver)? Next(
+    public static (int? At, IReadOnlyList<(AgentRunEntry Entry, string Why)> PassedOver) Next(
         IReadOnlyList<AgentRunEntry> order,
         int after,
-        bool decline,
+        (string Model, string With)? answered,
         IReadOnlyCollection<string> refused,
         IReadOnlyList<(AgentAccountLimit Limit, string Client)> limits,
         DateTimeOffset now)
@@ -93,27 +109,26 @@ public static class AgentFallback
         ArgumentNullException.ThrowIfNull(refused);
         ArgumentNullException.ThrowIfNull(limits);
 
-        var serving = after < order.Count ? order[after].Model : null;
-        var passed = new List<(string Model, string Why)>();
+        var passed = new List<(AgentRunEntry Entry, string Why)>();
 
         for (var at = after + 1; at < order.Count; at++)
         {
-            if (decline && order[at].Model == serving)
+            if (answered is { } same && string.Equals(order[at].Model, same.Model, StringComparison.Ordinal))
             {
-                passed.Add((order[at].Model, "a decline passes over the model's other keys"));
+                passed.Add((order[at], $"{same.With} passes over the model's other keys"));
                 continue;
             }
 
             if (Taken(order[at], refused, limits, now) is { } why)
             {
-                passed.Add((order[at].Model, why));
+                passed.Add((order[at], why));
                 continue;
             }
 
             return (at, passed);
         }
 
-        return null;
+        return (null, passed);
     }
 
     /// <summary>

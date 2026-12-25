@@ -88,6 +88,26 @@ public sealed class CtestEntriesTests
     }
 
     /// <summary>
+    /// A property whose value is no string, number, boolean or list of strings - RESOURCE_GROUPS, as ctest 4.3.2 writes it -
+    /// is read as its JSON, and the description it is in is read whole.
+    /// </summary>
+    [Fact]
+    public void APropertyOfAnyShape_IsRead()
+    {
+        var read = CtestEntries.Read(
+            """
+            {"kind": "ctestInfo", "version": {"major": 1}, "tests": [{"name": "gpu", "properties": [
+            {"name": "RESOURCE_GROUPS", "value": [{"requirements": [{".type": "gpus", "slots": 1}]}]},
+            {"name": "TIMEOUT", "value": 5.0}]}]}
+            """);
+
+        Assert.Null(read.Why);
+        Assert.Equal(
+            [("RESOURCE_GROUPS", """[{"requirements": [{".type": "gpus", "slots": 1}]}]"""), ("TIMEOUT", "5")],
+            Assert.Single(read.Tests!).Properties.Select(property => (property.Name, string.Join("|", property.Value.Shown))));
+    }
+
+    /// <summary>
     /// A binary one test starts is that test: the whole entry is its, its cases beside it, and nothing is said of the
     /// other tests of the description, which start another binary.
     /// </summary>
@@ -239,7 +259,8 @@ public sealed class CtestEntriesTests
 
     /// <summary>
     /// A test's working directory counts only where it is another than the one the sweep starts the binary in, however
-    /// each is spelled: the same directory, however written, applies nothing.
+    /// each is spelled: the same directory, however written, a separator after it too, applies nothing. One that can be no
+    /// path is another, and a word of a test's command that can be none is no binary's.
     /// </summary>
     [Fact]
     public void AWorkingDirectory_CountsOnlyWhereItIsAnotherThanTheSweeps()
@@ -251,6 +272,13 @@ public sealed class CtestEntriesTests
 
         Assert.Equal([("WORKING_DIRECTORY", Path.Combine(Start, "tests"))], notApplied.Select(left => (left.Name, string.Join("|", left.Value))));
         Assert.Empty(CtestEntries.NotAppliedOf([another, same], same, Worker, Start, Names));
+
+        var ended = new CtestTest("lex.CacheTest", [Worker], [new CtestProperty("WORKING_DIRECTORY", CtestValue.Of(Start + Path.DirectorySeparatorChar))]);
+        var none = new CtestTest("lex.CacheTest", ["a\0b", Worker], [new CtestProperty("WORKING_DIRECTORY", CtestValue.Of("a\0b"))]);
+
+        Assert.Empty(CtestEntries.NotAppliedOf([ended], ended, Worker, Start, Names));
+        Assert.Equal("WORKING_DIRECTORY", CtestEntries.NotAppliedOf([none], none, Worker, Start, Names)[0].Name);
+        Assert.Equal(CtestMatched.OneTest, CtestEntries.For([none], Worker, ["Fixture.Charge"], Start, Names).Matched);
     }
 
     /// <summary>
@@ -489,7 +517,9 @@ public sealed class CtestDescriptionTests
     private static CtestDescription Description(IProcessRunner processes)
         => new(processes, new HarnessFactory().FileSystem, new HostPlatform());
 
-    private static CtestQuestion Question(TestConfig? settings)
+    /// <summary>A question about one program's tests, of a leg whose tests run as <paramref name="settings"/> say.</summary>
+    /// <param name="settings">The settings.</param>
+    internal static CtestQuestion Question(TestConfig? settings)
         => new(
             Program,
             ["Fixture.Depth"],

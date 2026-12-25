@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
@@ -23,12 +24,12 @@ public sealed class FlowPauseTests
         => JsonNode.Parse(json);
 
     /// <summary>A runner that answers each step as its test scripted it, holding open the steps the test wants to time.</summary>
-    private sealed class FakeRunner : IFlowStepRunner
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<FlowStepRun, CancellationToken, Task<string?>>> _handoffs = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, TaskCompletionSource<FlowStepResult>> _gates = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, TaskCompletionSource> _starts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, StepStarts.Gate<FlowStepResult>> _gates = new(StringComparer.Ordinal);
+        private readonly StepStarts _starts = new();
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
@@ -36,24 +37,16 @@ public sealed class FlowPauseTests
         /// <summary>Every run asked, in the order the coordinator started it: what each attempt was given.</summary>
         public List<FlowStepRun> Runs { get; } = [];
 
-        /// <summary>Waits until the coordinator has asked for <paramref name="instance"/> once.</summary>
-        public Task StartedAsync(string instance)
-            => StartOf(instance).Task;
+        /// <summary>Waits until the coordinator has asked for <paramref name="instance"/> once, failing as soon as the session it waits in ended without it (<see cref="StepStarts"/>).</summary>
+        public RunWait<string> StartedAsync(string instance)
+            => _starts.WaitAsync(instance);
 
-        /// <summary>The completion of one instance's start, made once however often it is asked for.</summary>
-        private TaskCompletionSource StartOf(string instance)
-        {
-            lock (_starts)
-            {
-                if (!_starts.TryGetValue(instance, out var started))
-                {
-                    started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _starts.Add(instance, started);
-                }
+        /// <summary>Waits until the coordinator has asked for <paramref name="instance"/> once in <paramref name="session"/>, driven on another thread, failing as soon as it ended without it (<see cref="StepStarts"/>).</summary>
+        public RunWait<string> StartedAsync(string instance, Task session)
+            => _starts.WaitAsync(instance, session);
 
-                return started;
-            }
-        }
+        /// <inheritdoc/>
+        public StepStarts Starts => _starts;
 
         /// <summary>Answers <paramref name="step"/> with one result, every time it is asked.</summary>
         public FakeRunner On(string step, FlowStepResult result)
@@ -69,6 +62,29 @@ public sealed class FlowPauseTests
             return this;
         }
 
+        /// <summary>
+        /// Answers <paramref name="step"/> by its script, which sees the whole run and may report usage - or, where the script
+        /// answers none, leaves it at work until its handoff is asked or a stop ends it, as an agent that has reported a turn
+        /// and takes another is.
+        /// </summary>
+        public FakeRunner Works(string step, Func<FlowStepRun, FlowStepResult?> script)
+        {
+            _works[step] = script;
+            _ = Hold(step);
+            return this;
+        }
+
+        private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult?>> _works = new(StringComparer.Ordinal);
+
+        /// <summary>Ends <paramref name="step"/>'s attempt with <paramref name="made"/> once its handoff turn is asked, as a client that ends the attempt with what it made would.</summary>
+        public FakeRunner EndsItsHandoffWith(string step, FlowStepResult made)
+        {
+            _handedOff[step] = made;
+            return this;
+        }
+
+        private readonly Dictionary<string, FlowStepResult> _handedOff = new(StringComparer.Ordinal);
+
         /// <summary>Answers <paramref name="step"/>'s handoff turn with one account, as its record holds it once the turn has ended the attempt.</summary>
         public FakeRunner HandsOff(string step, string? account)
         {
@@ -80,6 +96,23 @@ public sealed class FlowPauseTests
         public FakeRunner HandoffFails(string step, string message)
         {
             _handoffs[step] = (_, _) => Task.FromException<string?>(new InvalidOperationException(message));
+            return this;
+        }
+
+        /// <summary>
+        /// Ends the read of <paramref name="step"/>'s handoff turn with its stop, which left <paramref name="left"/> - as a
+        /// read whose stop could not take back what it made would.
+        /// </summary>
+        public FakeRunner HandoffStopLeaves(string step, string left)
+        {
+            _handoffs[step] = (_, token) => Task.FromException<string?>(new StoppedLeavingException(left, token));
+            return this;
+        }
+
+        /// <summary>Raises <paramref name="untold"/> from <paramref name="step"/>'s handoff turn, as a read of its record that met a place it could not see past would.</summary>
+        public FakeRunner HandoffMeets(string step, UntoldPathException untold)
+        {
+            _handoffs[step] = (_, _) => Task.FromException<string?>(untold);
             return this;
         }
 
@@ -99,11 +132,12 @@ public sealed class FlowPauseTests
 
         /// <summary>
         /// Holds <paramref name="step"/> open until the test completes it, or - where it hears the stop - a stop cancels
-        /// it; one that does not hear it runs on until the test ends it, as a build that ignores its token would.
+        /// it; one that does not hear it runs on until the test ends it, as a build that ignores its token would; and one
+        /// that answers it ends failed, incomplete, in words of its own: <c>stopped</c>.
         /// </summary>
-        public HeldStep Hold(string step, bool hearsTheStop = true)
+        public HeldStep Hold(string step, bool hearsTheStop = true, bool answersTheStop = false)
         {
-            var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gate = new StepStarts.Gate<FlowStepResult>(_starts);
             _gates[step] = gate;
 
             if (!hearsTheStop)
@@ -111,27 +145,39 @@ public sealed class FlowPauseTests
                 _deaf.Add(step);
             }
 
+            if (answersTheStop)
+            {
+                _answering.Add(step);
+            }
+
             return new HeldStep(gate);
         }
 
         private readonly HashSet<string> _deaf = new(StringComparer.Ordinal);
 
+        private readonly HashSet<string> _answering = new(StringComparer.Ordinal);
+
         /// <inheritdoc/>
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Started.Add(run.Instance);
+            Started.Add(run.Spelling);
 
             lock (Runs)
             {
                 Runs.Add(run);
             }
 
-            StartOf(run.Instance).TrySetResult();
+            _starts.Made(run.Spelling);
 
             if (_scripts.TryGetValue(run.Step.Name, out var script))
             {
                 return Task.FromResult(script(run));
+            }
+
+            if (_works.TryGetValue(run.Step.Name, out var works) && works(run) is { } answered)
+            {
+                return Task.FromResult(answered);
             }
 
             if (!_gates.TryGetValue(run.Step.Name, out var gate))
@@ -141,7 +187,7 @@ public sealed class FlowPauseTests
 
             if (_deaf.Contains(run.Step.Name))
             {
-                return gate.Task;
+                return gate.Hand();
             }
 
             // The stop ends the step's task in the stop's own thread, before anything else the runner does: registered
@@ -149,36 +195,34 @@ public sealed class FlowPauseTests
             // An engine whose clock makes its drain pass at once then still finds the runner ended.
             var ended = new TaskCompletionSource<FlowStepResult>();
             _ = cancellationToken.Register(() => ended.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "stopped")), useSynchronizationContext: false);
-            _ = gate.Task.ContinueWith(done => ended.TrySetResult(done.Result), cancellationToken, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+            if (_answering.Contains(run.Step.Name) || _heldTurns.ContainsKey(run.Step.Name))
+            {
+                // Held on the test's hand until it opens or the stop ends the step: no longer held once the stop has. What the
+                // hand opens with reaches the step; the stop ends it "stopped", by the registration above.
+                _ = gate.Hand(cancellationToken).ContinueWith(done => ended.TrySetFromTask(done), cancellationToken, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
 
             if (_heldTurns.TryGetValue(run.Step.Name, out var turning))
             {
                 // The turn stays open until the run is stopped or the test ends it; the held turn is said to begin once
                 // the engine has asked for the handoff, as a client that took the question would say it.
-                var asked = run.Telling?.Handoff.WhenAsked ?? new TaskCompletionSource<DssHarness.Core.Agents.AgentHandoffAsked>().Task;
-                _ = asked.ContinueWith(_ => turning.TrySetResult(), cancellationToken, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                _ = run.Telling?.Handoff.WhenAsked.ContinueWith(_ => turning.TrySetResult(), cancellationToken, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 return ended.Task;
             }
 
-            return AnswersAsync(run, gate, cancellationToken);
+            return _answering.Contains(run.Step.Name) ? ended.Task : AnswersAsync(run, gate, cancellationToken);
         }
 
         /// <summary>
         /// A step that hears the run answers the handoff the engine asks for, as a client does: the turn is answered and
         /// the attempt ends, unless the test ends the step first or a stop ends the run.
         /// </summary>
-        private async Task<FlowStepResult> AnswersAsync(FlowStepRun run, TaskCompletionSource<FlowStepResult> gate, CancellationToken cancellationToken)
-        {
-            var asked = run.Telling?.Handoff.WhenAsked ?? new TaskCompletionSource<DssHarness.Core.Agents.AgentHandoffAsked>().Task;
-            var first = await Task.WhenAny(gate.Task, asked).WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            if (first == gate.Task)
-            {
-                return await gate.Task.ConfigureAwait(false);
-            }
-
-            return FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off");
-        }
+        private Task<FlowStepResult> AnswersAsync(FlowStepRun run, StepStarts.Gate<FlowStepResult> gate, CancellationToken cancellationToken)
+            => gate.HandAsync(
+                run.Telling?.Handoff,
+                _ => _handedOff.TryGetValue(run.Step.Name, out var made) ? made : FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off") with { AnswersTheStop = true },
+                cancellationToken);
 
         /// <summary>Every handoff turn asked, with what it was asked with.</summary>
         public List<FlowStepRun> HandoffRuns { get; } = [];
@@ -198,7 +242,7 @@ public sealed class FlowPauseTests
     }
 
     /// <summary>A held step's completion, in the test's hand.</summary>
-    private sealed class HeldStep(TaskCompletionSource<FlowStepResult> gate)
+    private sealed class HeldStep(StepStarts.Gate<FlowStepResult> gate)
     {
         /// <summary>Ends the step as asked.</summary>
         public void Done(JsonNode? output = null)
@@ -221,28 +265,15 @@ public sealed class FlowPauseTests
     /// as the coordinator writes it - the run's own signal, on its own thread - and, where the test asks, what each
     /// change says.
     /// </summary>
-    private sealed class RecordsWatch(Action<FlowChangeKind, FlowSnapshot, string?, string?> written, Action<FlowChangeKind, string?>? said = null, IFlowRecords? inner = null) : IFlowRecords
+    private sealed class RecordsWatch(Action<FlowChangeKind, FlowSnapshot, string?, string?> written, Action<FlowChangeKind, string?>? said = null, IFlowRecords? inner = null) : RecordsOver(inner)
     {
         /// <inheritdoc/>
-        public void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
+        public override void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
         {
-            inner?.Write(kind, snapshot, instance, from, to, attempt, detail);
-            written(kind, snapshot, instance, to);
+            base.Write(kind, snapshot, instance, from, to, attempt, detail);
+            written(kind, snapshot.Said(), snapshot.Said(instance), to);
             said?.Invoke(kind, detail);
         }
-
-        /// <inheritdoc/>
-        public void Question(IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowRefusedAnswer>? refused)
-            => inner?.Question(questions, refused);
-
-        public void Updates(FlowUpdatesFile updates)
-            => inner?.Updates(updates);
-
-        public void AffectedTests(IReadOnlyList<FlowAffectedTests> entries)
-            => inner?.AffectedTests(entries);
-
-        public void Flush()
-            => inner?.Flush();
     }
 
     /// <summary>The run's records, kept on disk in <paramref name="directory"/> as a session keeps them, on <paramref name="clock"/>.</summary>
@@ -284,7 +315,7 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("interrupt");
         gate.Done();
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         // The reason step handed off and is stopped; the build was left to finish and is recorded; nothing more
         // started - 'after' waits for the resume, and the session says what the pause did.
@@ -296,18 +327,115 @@ public sealed class FlowPauseTests
         Assert.Equal("what I did, what is left, what I was in the middle of", think.Handoff.Text);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["gate"].State);
 
-        Assert.Equal(["think"], end.Pause!.Handoffs);
+        Assert.Equal(["think"], end.Pause!.Handoffs.Select(coordinator.Said));
         Assert.Equal("interrupt", end.Pause.Cause);
         Assert.Equal("paused; 1 handoff written", end.Summary);
 
         // The resume goes on: the stopped step runs again, and what waited runs.
         thinking.Done(output: Output("""{"plan": "done"}"""));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(2, runner.Started.Count(started => started == "think"));
         Assert.Contains("after", runner.Started);
+    }
+
+    /// <summary>
+    /// A safe pause asks no handoff of a reason step whose runner has answered, the loop not having read the answer yet: the
+    /// answer is read and ends the step as a machine step's ends one - done here, its output kept - and the pause writes no
+    /// handoff for it, nor starts what waits on it. The runner asks for the pause as it answers, on the loop's own thread, so
+    /// the wake that asks it stands in the loop's channel ahead of the answer, and the loop takes the pause before it reads
+    /// the answer. Red where the pause asks the step for its handoff turn and stops it, its answer then dropped.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepWhoseAnswerTheLoopHasNotReadYet_IsAskedForNoHandoffByASafePause_AndEndsByItsAnswer()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: after
+                type: orient
+                dependsOn: [think]
+            """);
+        FlowCoordinator? coordinator = null;
+        var runner = new FakeRunner()
+            .HandsOff("think", "what I did, what is left, what I was in the middle of")
+            .On("think", _ =>
+            {
+                coordinator!.RequestPause("command");
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "done"}"""));
+            });
+        coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var think = coordinator.Instances["think"];
+
+        Assert.Equal(FlowRunStatus.Paused, end.Status);
+        Assert.Equal<(FlowInstanceState, string?, string?)>((FlowInstanceState.Done, null, """{"plan":"done"}"""), (think.State, think.Handoff?.By, think.Output?.ToJsonString()));
+        Assert.Empty(runner.HandoffRuns);
+        Assert.Empty(end.Pause!.Handoffs);
+        Assert.Equal(["think"], runner.Started);
+    }
+
+    /// <summary>
+    /// A reason step a safe pause hands off keeps what its attempt made as its runner answers, once the handoff has ended the
+    /// attempt: the account its runner gave on the attempt's entry - ended stopped, as the step stands - its first error,
+    /// what its agent assumed and the skills it was given, the step stopped by the pause all the same, what the stop of its
+    /// turn left said once after that ending, in the step and on its entry. Red where the answer of an attempt a handoff
+    /// ended is dropped, and where what its stop left is.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepASafePauseHandsOff_KeepsWhatItsAttemptMade_AsItsRunnerAnswers()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var assumed = new AgentAssumption("the base", "it builds", "nothing said otherwise");
+        var skill = new AgentSkill("review", ".harness-config/skills", "SKILL.md", "digest", "folder digest", "skills/review");
+        var runner = new FakeRunner()
+            .HandsOff("think", "what I did")
+            .EndsItsHandoffWith("think", FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off", Output("""{"red":[{"leg":"native","tail":["error CS1002: ; expected"],"digest":null}]}""")) with
+            {
+                RedDigests = [ResultDigest.Of([new Diagnostic("msbuild", "error", "CS1002", "; expected")], [], [])],
+                Attempt = new FlowStepAttempt(1) { Model = "model-one", Turns = 3 },
+                Assumptions = [assumed],
+                Skills = [skill],
+                AnswersTheStop = true,
+                StopLeft = "the part-made copy 'copies/one' is still there",
+            });
+        _ = runner.Hold("think");
+
+        // A clock that passes no bound of its own: the turn ends only as the step's runner answers it.
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock());
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("think");
+        coordinator.RequestPause("command");
+        var end = await coordinator.Ends(session);
+
+        var think = coordinator.Instances["think"];
+        var entry = Assert.Single(think.Measure!.Attempts!);
+
+        Assert.Equal(FlowRunStatus.Paused, end.Status);
+        Assert.Equal<(FlowInstanceState, string?)>((FlowInstanceState.Stopped, "agent"), (think.State, think.Handoff?.By));
+        Assert.Equal(
+            (nameof(FlowInstanceState.Stopped), "model-one", (int?)3, "; expected"),
+            (entry.Outcome, entry.Model, entry.Turns, entry.FirstError?["message"]?.GetValue<string>()));
+        Assert.Equal([assumed], think.Assumptions);
+        Assert.Equal([skill], think.Skills);
+
+        const string Left = "the step was handed off. Then, met beside it: the part-made copy 'copies/one' is still there.";
+        Assert.Equal<(string?, string?)>((Left, Left), (think.Error, entry.Error));
     }
 
     /// <summary>
@@ -338,16 +466,16 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
         await runner.StartedAsync("think");
         coordinator.RequestPause("command");
-        _ = await session;
+        _ = await coordinator.Ends(session);
 
-        var asked = runner.Runs.Single(run => run.Instance == "think");
+        var asked = runner.Runs.Single(run => run.Spelling == "think");
         var handedOff = Assert.Single(runner.HandoffRuns);
 
         Assert.Same(place, handedOff.Place);
         Assert.Equal("a1", handedOff.WorksIn);
         Assert.Equal(
-            (asked.Instance, asked.Attempt, asked.Visit, asked.Place, asked.WorksIn, asked.Made, asked.Target, asked.Issue),
-            (handedOff.Instance, handedOff.Attempt, handedOff.Visit, handedOff.Place, handedOff.WorksIn, handedOff.Made, handedOff.Target, handedOff.Issue));
+            (asked.Spelling, asked.Attempt, asked.Visit, asked.Place, asked.WorksIn, asked.Made, asked.Target, asked.Issue),
+            (handedOff.Spelling, handedOff.Attempt, handedOff.Visit, handedOff.Place, handedOff.WorksIn, handedOff.Made, handedOff.Target, handedOff.Issue));
         Assert.Equal(asked.Read, handedOff.Read);
         Assert.Null(handedOff.Handoff);
     }
@@ -373,14 +501,14 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("think");
         coordinator.RequestPause("command");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         var think = coordinator.Instances["think"];
         Assert.Equal(FlowInstanceState.Stopped, think.State);
         Assert.Equal("engine", think.Handoff!.By);
         Assert.Equal("Written by the engine: the agent's answer to its handoff turn held no account.", think.Handoff.Text);
         Assert.Equal("the agent's answer to its handoff turn held no account", think.Handoff.Why);
-        Assert.Equal(["think"], end.Pause!.Handoffs);
+        Assert.Equal(["think"], end.Pause!.Handoffs.Select(coordinator.Said));
     }
 
     /// <summary>
@@ -408,13 +536,13 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("think");
         coordinator.RequestPause("command");
 
-        _ = await session;
+        _ = await coordinator.Ends(session);
 
         var think = coordinator.Instances["think"];
         Assert.Equal("engine", think.Handoff!.By);
         Assert.Equal("Written by the engine: the agent's answer to its handoff turn held no account.\n- src/one.cs (create_file)", think.Handoff.Text);
         var asked = Assert.Single(account.Asked);
-        Assert.Equal(("think", runner.Runs.Single().Attempt), (asked.Instance, asked.Attempt));
+        Assert.Equal(("think", runner.Runs.Single().Attempt), (asked.Spelling, asked.Attempt));
     }
 
     /// <summary>
@@ -437,12 +565,49 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), streamAccount: account);
 
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var think = coordinator.Instances["think"];
         Assert.Equal("Written by the engine: 'think' reached its turns.\nThe files the attempt wrote: none.", think.Handoff!.Text);
         Assert.Single(account.Asked);
+    }
+
+    /// <summary>
+    /// A handoff turn past its bound whose read the stop ended, leaving something on its way out, is written by the engine
+    /// saying the bound, then what the stop left - never dropped with the stop. Red where the handoff's stop answers in its
+    /// own words alone (FlowCoordinator.HandoffTurnAsync).
+    /// </summary>
+    [Fact]
+    public async Task AHandoffTurnWhoseReadsStopLeftSomething_IsWrittenSayingWhatItLeft()
+    {
+        const string Left = "'think.part-1', the temporary copy made for 'think', could not be removed: it is held";
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        _ = runner.Hold("think");
+        _ = runner.HandoffHeld("think");
+        _ = runner.HandoffStopLeaves("think", Left);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var session = coordinator.RunAsync(cancel);
+        await runner.StartedAsync("think");
+        coordinator.RequestPause("command");
+
+        var end = await coordinator.Ends(session);
+        var think = coordinator.Instances["think"];
+
+        Assert.Equal(FlowRunStatus.Paused, end.Status);
+        Assert.Equal(
+            ("engine", $"Written by the engine: the agent's handoff turn passed its 180 s. Then, met beside it: {Left}.", $"the agent's handoff turn passed its 180 s. Then, met beside it: {Left}"),
+            (think.Handoff!.By, think.Handoff.Text, think.Handoff.Why));
     }
 
     /// <summary>An account of a stored stream, as a run's runner answers one for the engine's handoff to carry.</summary>
@@ -483,10 +648,10 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("command");
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var think = coordinator.Instances["think"];
@@ -513,10 +678,10 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock());
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("command");
 
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.Ends(session);
 
         var think = coordinator.Instances["think"];
         Assert.Equal("engine", think.Handoff!.By);
@@ -560,9 +725,9 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.Ends(session);
 
         // The next attempt fails before its prompt is written, and never says it took the handoff; the retry after it
         // is given the same handoff, and says so.
@@ -588,12 +753,12 @@ public sealed class FlowPauseTests
             seen.Clear();
         }
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", out var problem), problem);
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["half way through", "half way through"], given);
@@ -624,7 +789,7 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("gate");
         coordinator.RequestPause("frontEnd", all: true);
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["gate"].State);
@@ -634,7 +799,7 @@ public sealed class FlowPauseTests
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         // A second session goes on with the stopped build.
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Contains("wait", runner.Started);
@@ -663,7 +828,7 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("think");
         coordinator.RequestStop();
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         Assert.Equal("stopped", end.Summary);
@@ -708,9 +873,9 @@ public sealed class FlowPauseTests
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.Ends(session);
 
         // The resume's attempt is given the handoff and stopped before it says its prompt holds it.
         var given = new List<string?>();
@@ -731,14 +896,14 @@ public sealed class FlowPauseTests
         });
         stopAtTheStart = true;
 
-        var stopped = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var stopped = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Stopped, stopped.Status);
         Assert.Equal("half way through", coordinator.Instances["think"].Handoff!.Text);
         Assert.Equal("agent", coordinator.Instances["think"].Handoff!.By);
 
         stopAtTheStart = false;
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["half way through", "half way through"], given);
@@ -769,10 +934,10 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock());
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("two").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("two");
         coordinator.RequestStop();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["two"].State);
@@ -780,7 +945,7 @@ public sealed class FlowPauseTests
 
         runner.On("two", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["one", "two", "two", "three"], runner.Started);
@@ -818,10 +983,11 @@ public sealed class FlowPauseTests
         // The stop comes once the question is recommended - the test's advisor obtaining nothing - so it leaves no
         // recommendation owed: the answer between sessions is taken, as an answer to an open question is.
         var session = coordinator.RunAsync(cancel);
-        await Task.WhenAll(runner.StartedAsync("gate"), advised.Task).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
+        await advised.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestStop();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         var asked = Assert.Single(coordinator.OpenQuestions);
@@ -834,7 +1000,7 @@ public sealed class FlowPauseTests
         Assert.True(coordinator.TryAnswer("q1", "approve", out _));
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["gate", "gate", "after"], runner.Started);
@@ -857,7 +1023,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestStop();
 
         // The stop is applied - its drain's bound is armed - and the build runs on: the session waits for it.
@@ -865,7 +1031,7 @@ public sealed class FlowPauseTests
         Assert.False(session.IsCompleted);
         gate.Done();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         var stopped = coordinator.Instances["gate"];
@@ -890,12 +1056,12 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestStop();
         await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         var stopped = coordinator.Instances["gate"];
@@ -928,13 +1094,13 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestStop();
 
         // The stop is applied - its drain's bound is armed - and nothing has moved the clock.
         await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
-        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
-        var (events, _) = FlowEventLog.Read(harness.FileSystem, layout.EventsFile);
+        var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+        var (events, _) = SpeltRun.ReadEvents(layout);
 
         Assert.Equal(nameof(FlowRunStatus.Stopped), flow.Status);
         Assert.Equal(nameof(FlowInstanceState.Running), Assert.Single(flow.Steps).State);
@@ -942,10 +1108,10 @@ public sealed class FlowPauseTests
         Assert.False(session.IsCompleted);
 
         clock.Advance(TimeSpan.FromSeconds(90));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
-        Assert.Equal(nameof(FlowInstanceState.Stopped), Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Steps).State);
+        Assert.Equal(nameof(FlowInstanceState.Stopped), Assert.Single(harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps).State);
         gate.Done();
     }
 
@@ -1004,7 +1170,7 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("interrupt");
         gate.Done();
 
-        var paused = await session;
+        var paused = await coordinator.Ends(session);
 
         // The machine always step runs once the machine step the pause left running has ended; the reason one among
         // them does not run - it is not even drawn, and runs in the next session.
@@ -1013,10 +1179,70 @@ public sealed class FlowPauseTests
         Assert.DoesNotContain("report", runner.Started);
         Assert.False(coordinator.Instances.ContainsKey("report"));
 
-        var resumed = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var resumed = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, resumed.Status);
         Assert.Contains("report", runner.Started);
+    }
+
+    /// <summary>
+    /// A step of an always group that stands open runs once more in the session that goes on, though it ended in the one
+    /// before, and what may still come says so: the group and the step the pause stopped in it, and the step that had ended
+    /// again - which is what the run then makes. Red where the steps of an always group are counted as any group's
+    /// (FlowComing.EachSessionRuns).
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAnAlwaysGroupAPauseLeftOpen_RunsAgainAtTheResume_AsTheMostSaidToBeLeftHolds()
+    {
+        using var temp = new TempDirectory();
+        var cancel = TestContext.Current.CancellationToken;
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: tidy
+                always: true
+                steps:
+                  - name: sweep
+                    type: orient
+                  - name: report
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                    dependsOn: [sweep]
+            """);
+        var runner = new FakeRunner();
+        // The fake holds a step by its declaration's name, as it answers one: the step the pause is to find at work.
+        _ = runner.Hold("report");
+        var clock = new JumpingClock();
+        var (harness, layout, records) = Kept(temp.Path, definition, clock);
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(cancel);
+            await runner.StartedAsync("tidy.report");
+            coordinator.RequestPause("command");
+
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+        }
+
+        var paused = harness.OrchestrationStore.ReadFlow(layout)!;
+
+        Assert.Equal(3, paused.Steps.Count);
+        Assert.Equal(
+            "left      at least 2 step instances, at most 3 step instances (the engine's bounds)",
+            FlowStatus.Facts(paused.PlacedIn(definition), questions: null, updates: null, new FlowEngineState(FlowEngineState.None, null, []), clock.GetUtcNow()).First(fact => fact.StartsWith("left", StringComparison.Ordinal)));
+
+        using (var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition), clock))
+        {
+            var resumed = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), clock, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+
+            Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(cancel)).Status);
+        }
+
+        Assert.Equal(
+            ["tidy", "tidy.report", "tidy.sweep", "tidy.sweep+2"],
+            harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Select(step => step.Instance).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -1049,7 +1275,7 @@ public sealed class FlowPauseTests
         });
         var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock(), records: records);
 
-        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(TestContext.Current.CancellationToken)).Status);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
 
         lock (ended)
         {
@@ -1095,11 +1321,11 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("interrupt");
         gate.Done();
 
-        var paused = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var paused = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
         Assert.Equal(FlowRunStatus.Paused, coordinator.Status);
@@ -1108,7 +1334,7 @@ public sealed class FlowPauseTests
         var report = runner.Hold("report");
         Volatile.Write(ref second, true);
         var resumed = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("report").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("report");
 
         Assert.Equal(FlowRunStatus.Running, coordinator.Status);
         lock (said)
@@ -1118,7 +1344,7 @@ public sealed class FlowPauseTests
 
         report.Done();
 
-        Assert.Equal(FlowRunStatus.Done, (await resumed.WaitAsync(TimeSpan.FromSeconds(30), cancel)).Status);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(resumed)).Status);
         Assert.Equal(FlowRunStatus.Done, coordinator.Status);
     }
 
@@ -1151,9 +1377,9 @@ public sealed class FlowPauseTests
 
         // The question leaves the rest quiescent: the always phase begins, and the pause stops notes in it.
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
-        await runner.StartedAsync("notes").WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await runner.StartedAsync("notes");
         coordinator.RequestPause("command");
-        var paused = await session.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var paused = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["notes"].State);
@@ -1162,7 +1388,7 @@ public sealed class FlowPauseTests
         var asked = Assert.Single(coordinator.OpenQuestions);
         Assert.True(coordinator.TryAnswer(asked.Id, "go", out _));
 
-        var resumed = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var resumed = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, resumed.Status);
         Assert.Equal(["notes", "work", "notes"], runner.Started);
@@ -1192,7 +1418,7 @@ public sealed class FlowPauseTests
         // The build ends incomplete while the pause records it: it is not tried again now.
         gate.Fail(HarnessExit.Incomplete, "stopped between attempts");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var stopped = coordinator.Instances["gate"];
@@ -1203,7 +1429,7 @@ public sealed class FlowPauseTests
         // The resume runs it again from the retry it was owed.
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(2, runner.Started.Count(started => started == "gate"));
@@ -1234,7 +1460,7 @@ public sealed class FlowPauseTests
         // The build ends failed - past what its retries would take - while the pause records it.
         gate.Fail(HarnessExit.CommandFailed, "a leg failed");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         // It is recorded as it ended, and no question is asked while the run records what it left: the failure's
         // policy is owed to the resume.
@@ -1243,14 +1469,14 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowInstanceState.Failed, coordinator.Instances["gate"].State);
 
         // At the resume the policy applies: it asks.
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("failure", coordinator.OpenQuestions.Single().Kind);
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", out _));
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Contains("after", runner.Started);
@@ -1281,7 +1507,7 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("interrupt");
         gate.Done();
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         // The machine step was recorded and the machine always step ran; what only waited - 'after' - never started,
         // for the pause had begun.
@@ -1289,7 +1515,7 @@ public sealed class FlowPauseTests
         Assert.DoesNotContain("after", runner.Started);
         Assert.Contains("sweep", runner.Started);
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Contains("after", runner.Started);
@@ -1323,10 +1549,10 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
-        await runner.StartedAsync("first").WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await runner.StartedAsync("first");
         coordinator.RequestPause("interrupt");
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("sweep", runner.Started);
@@ -1360,17 +1586,17 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("interrupt");
         gate.Done();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("sweep", runner.Started);
         Assert.DoesNotContain("tell", runner.Started);
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Contains("tell", runner.Started);
@@ -1405,14 +1631,14 @@ public sealed class FlowPauseTests
         // The build fails - past its retries - while the pause records it; its sibling has ended.
         gate.Fail(HarnessExit.CommandFailed, "a leg failed");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var work = coordinator.Instances["work"];
         Assert.Equal(FlowInstanceState.Running, work.State);
 
         // At the resume the owed policy applies: the run stops over the group's failure.
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         Assert.Equal(FlowInstanceState.Failed, coordinator.Instances["work.gate"].State);
@@ -1443,14 +1669,14 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("interrupt");
 
         // The pause is complete - it had no agent to hand off - and the build runs on; a later request says all.
         await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command", all: true);
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         // The pause is the first request's, and the later one stopped what it left running.
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -1493,21 +1719,21 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("interrupt");
         await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command", all: true);
 
         // The later request is applied - the build's drain's bound is armed - and nothing has moved the clock.
         await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
-        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
 
         Assert.Equal(nameof(FlowRunStatus.Paused), flow.Status);
         Assert.Equal(("interrupt", true), (flow.Pause!.Cause, flow.Pause.All));
         Assert.Equal(nameof(FlowInstanceState.Running), Assert.Single(flow.Steps).State);
 
         clock.Advance(TimeSpan.FromSeconds(90));
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         gate.Done();
@@ -1534,14 +1760,14 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock());
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
 
         // The pause is writing its handoff; the stop lands while the turn is open, and cancels it.
         await turning.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestStop();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         var think = coordinator.Instances["think"];
@@ -1579,10 +1805,10 @@ public sealed class FlowPauseTests
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         Assert.Null(coordinator.Instances["think"].Handoff);
@@ -1621,18 +1847,18 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
         await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestStop();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("paused; 1 handoff written", end.Summary);
         Assert.True(end.Pause!.All);
-        Assert.Equal(["think"], end.Pause.Handoffs);
+        Assert.Equal(["think"], end.Pause.Handoffs.Select(coordinator.Said));
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["gate"].State);
         Assert.Equal("what I did, what is left", coordinator.Instances["think"].Handoff!.Text);
     }
@@ -1669,12 +1895,12 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("work.gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("work.gate");
         coordinator.RequestPause("interrupt");
         await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command", all: true);
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["work.gate"].State);
@@ -1682,7 +1908,7 @@ public sealed class FlowPauseTests
 
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["work.gate", "work.gate", "after"], runner.Started);
@@ -1710,11 +1936,11 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
         await runner.StartedAsync("gate");
 
-        // The pause step's question is open while the build runs; abort ends both.
-        _ = coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "abort", out _);
+        // The pause step's question is open while the build runs; abort, offered to the loop under way, ends both.
+        Assert.Equal(FlowHandedOver.Taken, (await coordinator.Weighed(coordinator.OfferAnswerAsync(coordinator.OpenQuestions.Single().Id, "abort"))).How);
         gate.Fail(HarnessExit.Incomplete, "stopped");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["gate"].State);
@@ -1736,23 +1962,24 @@ public sealed class FlowPauseTests
                 outputs: work.json
             """);
         var at = 0;
-        var runner = new FakeRunner().On("think", run =>
+        var runner = new FakeRunner().Works("think", run =>
         {
-            // Each attempt reports what the whole conversation has spent so far.
+            // Each attempt reports what the whole conversation has spent so far, and goes on: one that had answered would
+            // end by its answer, and leave the run nothing to ask more for.
             at++;
             run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10 * at));
-            return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+            return null;
         });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "more", out _));
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "yes", out _));
 
         // The amounts allowed once again: the run goes on, and the re-run spends past the doubled reserve, which
         // pauses and asks a second time.
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("runBudget", coordinator.OpenQuestions.Single().Kind);
@@ -1788,12 +2015,105 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("second");
         coordinator.RequestPause("interrupt");
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal(["first", "second"], end.Pause!.Handoffs);
+        Assert.Equal(["first", "second"], end.Pause!.Handoffs.Select(coordinator.Said));
         Assert.Equal("agent", coordinator.Instances["first"].Handoff!.By);
         Assert.Equal("second's account", coordinator.Instances["second"].Handoff!.Text);
+    }
+
+    /// <summary>
+    /// A handoff turn whose answer cannot be read past a place the walk could not see past still leaves its handoff -
+    /// the engine's, saying so - and every other turn leaves its own, before the place is raised, ending the session 13
+    /// naming it.
+    /// </summary>
+    [Fact]
+    public async Task AHandoffTurnWhoseAnswerMeetsAnUntoldPlace_LeavesEveryHandoff_BeforeThePlaceIsRaised()
+    {
+        var definition = Parse("""
+            name: flow
+            maxReasoningAgents: 2
+            steps:
+              - name: first
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: second
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var untold = new UntoldPathException("/repo/.orchestrators/r1/steps/first/x", "/repo/.orchestrators/r1/steps/first", "is a directory this process may not look in");
+        var runner = new FakeRunner()
+            .HandoffMeets("first", untold)
+            .HandsOff("second", "second's account");
+        _ = runner.Hold("first");
+        _ = runner.Hold("second");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock());
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("first");
+        await runner.StartedAsync("second");
+        coordinator.RequestPause("interrupt");
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(async () => await coordinator.Ends(session));
+
+        Assert.Same(untold, raised);
+        var first = coordinator.Instances["first"].Handoff!;
+        Assert.Equal(("engine", $"the agent's answer to its handoff turn could not be read: {untold.Message.TrimEnd('.')}"), (first.By, first.Why));
+        var second = coordinator.Instances["second"].Handoff!;
+        Assert.Equal(("agent", "second's account"), (second.By, second.Text));
+    }
+
+    /// <summary>
+    /// Where the record of one step a pause handed off meets a full disk, every other step's handoff turn is taken all the
+    /// same: the session ends on the disk's failure with each step's handoff its agent's own words, in the records too, so the
+    /// run taken up gives each the account its agent was paid for. Red where a write that fails keeps the writes after it in
+    /// its change from being made (FlowCoordinator.Write).
+    /// </summary>
+    [Fact]
+    public async Task TheHandoffsOfAPause_OneOfWhichMetAFullDisk_AreEachTheirAgentsOwnWords()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            maxReasoningAgents: 2
+            steps:
+              - name: first
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: second
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var full = new IOException("There is not enough space on the disk.");
+        var runner = new FakeRunner()
+            .HandsOff("first", "first's account")
+            .HandsOff("second", "second's account");
+        _ = runner.Hold("first");
+        _ = runner.Hold("second");
+
+        using (var records = WriteFailsOnce.Records(harness, layout, definition, OrchestratorLayout.StepRecordFileName, "\"handoff\"", full))
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), records: records);
+            var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+            await runner.StartedAsync("first");
+            await runner.StartedAsync("second");
+            coordinator.RequestPause("interrupt");
+
+            Assert.Same(full, await Assert.ThrowsAsync<IOException>(async () => await coordinator.Ends(session)));
+        }
+
+        var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+        var resumed = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new ManualClock(), resume: taken);
+        Assert.Equal(
+            [("agent", "first's account"), ("agent", "second's account")],
+            new[] { "first", "second" }.Select(step => (resumed.Instances[step].Handoff!.By, resumed.Instances[step].Handoff!.Text!)));
     }
 
     /// <summary>A run's budget at its reserve pauses the run before it is spent, hands off what is reasoning, leaves the machine steps, and asks.</summary>
@@ -1815,10 +2135,10 @@ public sealed class FlowPauseTests
                 type: build
             """);
         var runner = new FakeRunner()
-            .On("think", run =>
+            .Works("think", run =>
             {
                 run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+                return null;
             })
             .HandsOff("think", "half way through");
         var gate = runner.Hold("gate");
@@ -1828,13 +2148,13 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("gate");
         gate.Done();
 
-        var end = await session;
+        var end = await coordinator.Ends(session);
 
         // The reserve was reached while the reason step ran: the run paused before its budget was spent, the step
         // handed off, the build was left to finish and recorded, and the run holds its question.
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
-        Assert.Equal(["think"], end.Pause.Handoffs);
+        Assert.Equal(["think"], end.Pause.Handoffs.Select(coordinator.Said));
         var think = coordinator.Instances["think"];
         Assert.Equal(FlowInstanceState.Stopped, think.State);
         Assert.Equal("half way through", think.Handoff!.Text);
@@ -1842,7 +2162,7 @@ public sealed class FlowPauseTests
 
         var question = coordinator.OpenQuestions.Single();
         Assert.Equal("runBudget", question.Kind);
-        Assert.Equal(["more", "abort"], question.Options);
+        Assert.Equal(["yes", "no"], question.Options);
         Assert.Equal("run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
         Assert.Equal("paused; 1 handoff written, waiting on q1", end.Summary);
     }
@@ -1874,13 +2194,15 @@ public sealed class FlowPauseTests
                 dependsOn: [think]
             """);
         var runner = new FakeRunner()
-            .On("think", run =>
+            .Works("think", run =>
             {
-                // Only the first attempt reports this spend: the re-run goes on with the same conversation.
+                // Only the first attempt reports this spend, and is at work as it does: the re-run goes on with the same
+                // conversation.
                 if (run.Attempt == 1)
                 {
                     run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0));
                     run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
+                    return null;
                 }
 
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
@@ -1893,7 +2215,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
@@ -1902,9 +2224,9 @@ public sealed class FlowPauseTests
             "run 'r7' has spent at least 2.00 of 50.00 USD (the rest is not known: no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)) (its reserve of 10% was reached)",
             asked.Problem);
 
-        Assert.True(coordinator.TryAnswer(asked.Id, "more", out var problem), problem);
+        Assert.True(coordinator.TryAnswer(asked.Id, "yes", out var problem), problem);
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["think", "think", "after"], runner.Started);
@@ -1914,6 +2236,101 @@ public sealed class FlowPauseTests
         {
             Assert.Equal(new double?[] { 45.0, 88.0, 88.0 }, runner.Runs.Select(run => run.BudgetLeftUsd));
         }
+    }
+
+    /// <summary>
+    /// A part counted as far as it was said - an answer a stop cut - is short of the whole by that answer alone: the run's dollars
+    /// say they are at least what was counted, its budget asks nobody for it, and the run goes on. Red where it is counted as
+    /// nothing, or asked about as a part no price counts.
+    /// </summary>
+    [Fact]
+    public async Task APartCountedAsFarAsItWasSaid_IsSaid_AndAsksNobody()
+    {
+        const string Why = "an answer of 'claude-opus-5-5' was cut before Claude Code said all it used";
+        var definition = Parse("""
+            name: flow
+            budget:
+              usd: 50
+              reservePercent: 10
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var runner = new FakeRunner().On("think", run =>
+        {
+            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0, Uncounted: Why));
+            run.Events.Used(new FlowTurnSpend(AgentUsage.None, 0, Uncounted: "a later reason"));
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+        });
+        FlowSnapshot? last = null;
+        var records = new RecordsWatch((_, snapshot, _, _) => last = snapshot);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, runName: "r7");
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Empty(coordinator.Questions);
+        Assert.Equal((2.0, 1_000L, Why), (last!.Spent.Usd, last.Spent.Tokens, last.Spent.Uncounted));
+        Assert.Equal((2.0, Why), (coordinator.Instances["think"].Measure!.Totals!.Usd, coordinator.Instances["think"].Measure!.Spent.Dollars.Uncounted));
+    }
+
+    /// <summary>
+    /// What is left of the run's dollars before its reserve, each grant of more allowing budget.usd once again, may pass the
+    /// largest number a cost is counted in though budget.usd is within it: the reason step that share would hold is refused
+    /// (12) naming budget.usd, asked of no runner, and the bound it would be held to is refused so too, never cast past a
+    /// decimal's range as a defect. A part not counted reaches the reserve with nothing spent, so the grant doubles the
+    /// share past it. Red where the share is handed on past that range (FlowCoordinator's start of a reason step,
+    /// FlowRunBudget.ShareProblem) or cast so (FlowRunBudget.Bound).
+    /// </summary>
+    [Fact]
+    public async Task AShareTheGrantsMovePastTheLargestNumberACostIsCountedIn_RefusesTheStepItWouldHold_NamingTheKey()
+    {
+        const string Why = "no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)";
+        const string Past = "what is left of budget.usd before its reserve, the amount allowed once again by each grant of more, is past the largest number a cost is counted in (about 7.9e28), found 1.26E+29; a reason step is held to no share no cost can be counted against: start the run again with a smaller budget.usd; where it still stands, stop it or answer its open question with abort first";
+        var definition = Parse("""
+            name: flow
+            budget:
+              usd: 7e28
+              reservePercent: 10
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: after
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [think]
+            """);
+        var runner = new FakeRunner()
+            .On("think", run =>
+            {
+                run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+            })
+            .On("after", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
+        var cancel = TestContext.Current.CancellationToken;
+
+        var end = await coordinator.EndsAsync(cancel);
+
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        var asked = Assert.Single(coordinator.OpenQuestions);
+        Assert.True(coordinator.TryAnswer(asked.Id, "yes", out var problem), problem);
+
+        _ = await coordinator.EndsAsync(cancel);
+
+        Assert.Equal(["think"], runner.Started);
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, Past),
+            (coordinator.Instances["after"].State, coordinator.Instances["after"].Exit, coordinator.Instances["after"].Error));
+
+        var bound = Assert.Throws<HarnessException>(() => FlowRunBudget.Bound(own: null, left: 1.26e29));
+        Assert.Equal((HarnessExit.ConfigInvalid, Past), (bound.ExitCode, bound.Message));
+        Assert.Equal(7.9e28m, FlowRunBudget.Bound(own: null, left: 7.9e28));
     }
 
     /// <summary>
@@ -1941,11 +2358,11 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, runName: "r7");
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
         clock.Advance(TimeSpan.FromMinutes(27));
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
@@ -1967,7 +2384,7 @@ public sealed class FlowPauseTests
               usd: 50
               reservePercent: 10
             answers:
-              runBudget: abort
+              runBudget: 'no'
             steps:
               - name: think
                 type: reason
@@ -1990,7 +2407,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
         var asked = Assert.Single(coordinator.Questions);
@@ -2005,7 +2422,7 @@ public sealed class FlowPauseTests
         Assert.Equal(["think"], runner.Started);
 
         // The next session is held by the question: nothing starts, and it is not asked a second time.
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
@@ -2014,10 +2431,10 @@ public sealed class FlowPauseTests
         Assert.Equal(["think"], runner.Started);
 
         // A person's more allows each amount once again, and the run goes on to its end.
-        Assert.True(coordinator.TryAnswer(asked.Id, "more", out var problem), problem);
+        Assert.True(coordinator.TryAnswer(asked.Id, "yes", out var problem), problem);
         Assert.Equal("each amount is allowed once again", asked.Given[^1].Did);
 
-        end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["think", "think", "after"], runner.Started);
@@ -2047,9 +2464,9 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.Ends(session);
 
         // The first attempt's conversation says what it spent once its attempt is over; the resume's attempt runs.
         FlowStepRun first;
@@ -2061,7 +2478,7 @@ public sealed class FlowPauseTests
 
         first.Events.Used(new FlowTurnSpend(new AgentUsage(9_000, 0, 0, 0, 0, 0), 0));
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
@@ -2093,7 +2510,7 @@ public sealed class FlowPauseTests
         });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("the run has spent 9000 of 10000 tokens (its reserve of 10% was reached)", Assert.Single(coordinator.OpenQuestions).Problem);
@@ -2123,11 +2540,11 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("compile").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("compile");
         clock.Advance(TimeSpan.FromMinutes(40));
         compile.Done();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Empty(coordinator.Questions);
@@ -2145,7 +2562,7 @@ public sealed class FlowPauseTests
               reservePercent: 10
             answers:
               runBudget:
-                answer: more
+                answer: 'yes'
                 times: 1
             steps:
               - name: think
@@ -2166,7 +2583,7 @@ public sealed class FlowPauseTests
             });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The workflow's own answers gave more: the run was not paused, and the question is recorded answered by the
         // configuration.
@@ -2174,7 +2591,7 @@ public sealed class FlowPauseTests
         var question = coordinator.Questions.Single();
         Assert.Equal("runBudget", question.Kind);
         Assert.Equal("answered", question.State);
-        Assert.Equal("more", question.Given[0].Answer);
+        Assert.Equal("yes", question.Given[0].Answer);
         Assert.Equal("configuration", question.Given[0].By);
 
         // A person's more, on a run the budget paused: the same spend no longer reaches the reserve, and the run
@@ -2212,12 +2629,12 @@ public sealed class FlowPauseTests
         await gateRunner.StartedAsync("gate");
         gate.Done();
 
-        end = await session;
+        end = await paused.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.True(paused.TryAnswer(paused.OpenQuestions.Single().Id, "more", out _));
+        Assert.True(paused.TryAnswer(paused.OpenQuestions.Single().Id, "yes", out _));
 
-        end = await paused.RunAsync(TestContext.Current.CancellationToken);
+        end = await paused.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
@@ -2250,15 +2667,15 @@ public sealed class FlowPauseTests
             });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
         Assert.Equal("the run has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
-        Assert.True(coordinator.TryAnswer(question.Id, "more", out _));
+        Assert.True(coordinator.TryAnswer(question.Id, "yes", out _));
 
         // Each amount is allowed once again: the same spend no longer reaches the reserve, and the run goes on.
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
@@ -2284,13 +2701,13 @@ public sealed class FlowPauseTests
         clock.Advance(TimeSpan.FromMinutes(27.5));
         thinking.Done(output: Output("""{"plan": "short"}"""));
 
-        end = await timedSession;
+        end = await run.Ends(timedSession);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("27.5 of 30.0 minutes", run.OpenQuestions.Single().Problem);
         Assert.True(run.TryAnswer(run.OpenQuestions.Single().Id, "abort", out _));
 
-        end = await run.RunAsync(TestContext.Current.CancellationToken);
+        end = await run.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Stopped, end.Status);
     }
@@ -2326,7 +2743,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         clock.Advance(TimeSpan.FromMinutes(1));
         await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command");
@@ -2341,7 +2758,7 @@ public sealed class FlowPauseTests
             clock.Advance(TimeSpan.FromSeconds(90));
         }
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
         var think = coordinator.Instances["think"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -2381,14 +2798,14 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         clock.Advance(TimeSpan.FromMinutes(1));
         await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command");
         await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         gate.Done();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
         var stopped = coordinator.Instances["gate"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -2415,23 +2832,24 @@ public sealed class FlowPauseTests
             """);
         var cancel = TestContext.Current.CancellationToken;
         var runner = new FakeRunner();
-        _ = runner.Hold("gate");
+        _ = runner.Hold("gate", answersTheStop: true);
         var pauseCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var records = new RecordsWatch((kind, _, _, _) => { if (kind == FlowChangeKind.PauseCompleted) { pauseCompleted.TrySetResult(); } });
         var clock = new TimerClock();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("command");
         await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
         var gate = coordinator.Instances["gate"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal((state, HarnessExit.Incomplete, "passed its timeoutMinutes (1)"), (gate.State, gate.Exit, gate.Error));
+        // What its runner answered once its time limit stopped it is said after the time limit's words, never dropped.
+        Assert.Equal((state, HarnessExit.Incomplete, "passed its timeoutMinutes (1). Then, met beside it: stopped."), (gate.State, gate.Exit, gate.Error));
         Assert.Equal(retries == 0 ? FlowFailure.Owed : null, gate.Failure);
     }
 
@@ -2466,8 +2884,8 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("other").WaitAsync(TimeSpan.FromSeconds(30), cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("other");
+        await runner.StartedAsync("gate");
         clock.Advance(TimeSpan.FromMinutes(1));
         await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         coordinator.RequestPause("command");
@@ -2478,7 +2896,7 @@ public sealed class FlowPauseTests
         await clock.WaitingAsync(2).WaitAsync(TimeSpan.FromSeconds(30), cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
         var limited = coordinator.Instances["gate"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -2520,7 +2938,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
 
         // One move past the limit: the clock reads six minutes before the limit's timer fires, so wherever the loop
         // takes its message, the step's own five are all its minutes.
@@ -2529,7 +2947,7 @@ public sealed class FlowPauseTests
         clock.Advance(TimeSpan.FromSeconds(60));
         thinking.Done(output: Output("""{"plan": "late"}"""));
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         Assert.Equal(5.0, spent!.Minutes, 6);
@@ -2558,14 +2976,14 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("gate").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("gate");
         coordinator.RequestPause("frontEnd", all: true);
         await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
 
         Assert.Equal(1, clock.Waiting);
         gate.Done();
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["gate"].State);
@@ -2596,11 +3014,11 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         clock.Advance(TimeSpan.FromSeconds(90));
         coordinator.RequestPause("command");
 
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(0, clock.Waiting);
@@ -2609,7 +3027,7 @@ public sealed class FlowPauseTests
         await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
         thinking.Done(output: Output("""{"plan": "done"}"""));
-        end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal((FlowInstanceState.Done, null), (coordinator.Instances["think"].State, coordinator.Instances["think"].Error));
@@ -2645,13 +3063,13 @@ public sealed class FlowPauseTests
             return FlowStepResult.Ended(passed: true, HarnessExit.Success);
         });
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(TestContext.Current.CancellationToken);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(new double?[] { 45.0, 40.0 }, runner.Runs.Select(run => run.BudgetLeftUsd));
 
         var unbudgeted = new FakeRunner();
-        _ = await TestAdvice.Coordinator(Parse("name: flow\nsteps:\n  - name: think\n    type: reason\n    prompt: work.md\n    outputs: work.json\n"), unbudgeted, new RunnerFacts(), new JumpingClock()).RunAsync(TestContext.Current.CancellationToken);
+        _ = await TestAdvice.Coordinator(Parse("name: flow\nsteps:\n  - name: think\n    type: reason\n    prompt: work.md\n    outputs: work.json\n"), unbudgeted, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Null(unbudgeted.Runs.Single().BudgetLeftUsd);
     }
@@ -2682,7 +3100,7 @@ public sealed class FlowPauseTests
         });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         var think = coordinator.Instances["think"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -2707,7 +3125,7 @@ public sealed class FlowPauseTests
               reservePercent: 10
             answers:
               runBudget:
-                answer: more
+                answer: 'yes'
                 times: 1
             steps:
               - name: think
@@ -2720,11 +3138,11 @@ public sealed class FlowPauseTests
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Null(end.Pause);
-        Assert.Equal(("more", "configuration"), (coordinator.Questions.Single().Given.Single().Answer, coordinator.Questions.Single().Given.Single().By));
+        Assert.Equal(("yes", "configuration"), (coordinator.Questions.Single().Given.Single().Answer, coordinator.Questions.Single().Given.Single().By));
         Assert.Equal(
             "Written by the engine: 'think' spent what was left of the run's budget before its reserve.",
             runner.Runs.Single(run => run.Attempt == 2).Handoff);
@@ -2745,7 +3163,7 @@ public sealed class FlowPauseTests
               reservePercent: 10
             answers:
               runBudget:
-                answer: more
+                answer: 'yes'
                 times: 1
             steps:
               - name: one
@@ -2766,20 +3184,20 @@ public sealed class FlowPauseTests
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // Both launched under the first grant, before either ended.
         Assert.Equal(new double?[] { 90.0, 90.0 }, runner.Runs.Where(run => run.Attempt == 1).Select(run => run.BudgetLeftUsd));
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Null(end.Pause);
         var asked = Assert.Single(coordinator.Questions);
-        Assert.Equal(("runBudget", "more", "configuration"), (asked.Kind, asked.Given.Single().Answer, asked.Given.Single().By));
+        Assert.Equal(("runBudget", "yes", "configuration"), (asked.Kind, asked.Given.Single().Answer, asked.Given.Single().By));
         Assert.Equal(
             [
                 ("one", "Written by the engine: 'one' spent what was left of the run's budget before its reserve."),
                 ("two", "Written by the engine: 'two' spent what was left of the run's budget before its reserve."),
             ],
-            runner.Runs.Where(run => run.Attempt == 2).Select(run => (run.Instance, run.Handoff)).OrderBy(run => run.Instance, StringComparer.Ordinal));
+            runner.Runs.Where(run => run.Attempt == 2).Select(run => (run.Spelling, run.Handoff)).OrderBy(run => run.Spelling, StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -2825,7 +3243,7 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await runner.StartedAsync("think").WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await runner.StartedAsync("think");
         coordinator.RequestPause("command");
 
         // The agent gives no answer: the turn's bound passes, then the drain's, its runner still going.
@@ -2835,18 +3253,157 @@ public sealed class FlowPauseTests
         clock.Advance(TimeSpan.FromSeconds(90));
 
         // The always step is drawn, and waits on the claim the old runner still holds - never started beside it.
-        var first = await Task.WhenAny(tidyWaits.Task, runner.StartedAsync("tidy")).WaitAsync(TimeSpan.FromSeconds(30), cancel);
-        Assert.Same(tidyWaits.Task, first);
+        Assert.Null(await runner.Starts.EitherAsync("tidy", tidyWaits.Task, "'tidy' was never started, nor kept waiting"));
         Assert.DoesNotContain("tidy", runner.Started);
 
         // The old runner answers and gives its claim back: the always step runs, and the run stands paused.
         thinking.Done();
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("tidy", runner.Started);
         Assert.Equal(
             (FlowInstanceState.Stopped, "engine"),
             (coordinator.Instances["think"].State, coordinator.Instances["think"].Handoff!.By));
+
+        // Its attempt ended as its turn was over, and the answer that came after leaves that ending as it stands.
+        var attempt = Assert.Single(coordinator.Instances["think"].Measure!.Attempts!);
+        Assert.Equal<(string?, string?)>((nameof(FlowInstanceState.Stopped), "its runner did not end within 90 s of the stop"), (attempt.Outcome, attempt.Error));
+    }
+
+    /// <summary>
+    /// A reason step a safe pause hands off whose runner never answers ends as its handoff turn is over - the turn's bound
+    /// passed, then the drain's - in the step's own record and on its attempt's entry: stopped, its run closed there, saying
+    /// its runner did not end, as a stop's drain says it. The resume's attempt is one more, beside it. Red where only the
+    /// runner's answer ends such an attempt: its entry says no outcome and its run stays open, so every reader of the
+    /// record - the run's report, its times - reads an attempt that runs for ever.
+    /// </summary>
+    [Fact]
+    public async Task AHandedOffAttemptWhoseRunnerNeverAnswers_EndsAsItsTurnIsOver_SayingSo()
+    {
+        const string Deaf = "its runner did not end within 90 s of the stop";
+
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var clock = new TimerClock();
+        var began = clock.GetUtcNow();
+        var (harness, layout, records) = Kept(temp.Path, definition, clock);
+        var runner = new FakeRunner();
+        var thinking = runner.Hold("think", hearsTheStop: false);
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+
+            var session = coordinator.RunAsync(cancel);
+            await runner.StartedAsync("think");
+            coordinator.RequestPause("command");
+
+            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            clock.Advance(TimeSpan.FromSeconds(180));
+            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            clock.Advance(TimeSpan.FromSeconds(90));
+
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+        }
+
+        var ended = began + TimeSpan.FromSeconds(270);
+        var left = harness.OrchestrationStore.ReadStepRecord(layout.OwnStepRecordFile("think"))!;
+        var entry = Assert.Single(left.Measure!.Attempts!);
+
+        Assert.Equal((nameof(FlowInstanceState.Stopped), Deaf, (DateTimeOffset?)ended), (left.State, left.Error, left.FinishedAt));
+        Assert.Equal((nameof(FlowInstanceState.Stopped), (int?)null, Deaf, (DateTimeOffset?)ended), (entry.Outcome, entry.Exit, entry.Error, entry.FinishedAt));
+        Assert.Equal([new FlowStepSpan(began, ended)], entry.Runs!);
+
+        var (_, _, again) = Kept(temp.Path, definition, clock);
+
+        using (again)
+        {
+            var resumed = TestAdvice.Coordinator(
+                definition,
+                new FakeRunner(),
+                new RunnerFacts(),
+                clock,
+                records: again,
+                resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+
+            Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(cancel)).Status);
+            Assert.Equal(
+                new (int, string?, string?)[] { (1, nameof(FlowInstanceState.Stopped), Deaf), (2, nameof(FlowInstanceState.Done), null) },
+                resumed.Instances["think"].Measure!.Attempts!.Select(attempt => (attempt.N, attempt.Outcome, attempt.Error)));
+        }
+
+        thinking.Done();
+    }
+
+    /// <summary>
+    /// A reason step a pause was handing off as a stop came is stopped in its own record, its attempt ended there: the
+    /// resume takes it up as one a stop ended, and its handoff says the run was stopped. Red where the stop leaves that
+    /// record saying the step runs: the resume reads a step a crash cut off, and tells its agent the engine's process ended.
+    /// </summary>
+    [Fact]
+    public async Task AHardStopWhileAHandoffIsWritten_LeavesTheStepsOwnRecordStopped_NeverOneACrashCutOff()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+
+        // A clock that never fires the turn's bound unless moved: only the stop ends the turn.
+        var clock = new TimerClock();
+        var (harness, layout, records) = Kept(temp.Path, definition, clock);
+        var runner = new FakeRunner();
+        _ = runner.Hold("think");
+        var turning = runner.HandoffHeld("think");
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+
+            var session = coordinator.RunAsync(cancel);
+            await runner.StartedAsync("think");
+            coordinator.RequestPause("interrupt");
+            await turning.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            coordinator.RequestStop();
+
+            Assert.Equal(FlowRunStatus.Stopped, (await coordinator.Ends(session)).Status);
+        }
+
+        var left = harness.OrchestrationStore.ReadStepRecord(layout.OwnStepRecordFile("think"))!;
+
+        Assert.Equal<(string, string?, FlowHandoffRecord?)>(
+            (nameof(FlowInstanceState.Stopped), nameof(FlowInstanceState.Stopped), null),
+            (left.State, Assert.Single(left.Measure!.Attempts!).Outcome, left.Handoff));
+
+        var (_, _, again) = Kept(temp.Path, definition, clock);
+
+        using (again)
+        {
+            var second = new FakeRunner();
+            var resumed = TestAdvice.Coordinator(
+                definition,
+                second,
+                new RunnerFacts(),
+                clock,
+                records: again,
+                resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+
+            Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(cancel)).Status);
+            Assert.Equal("Written by the engine: the run was stopped.", Assert.Single(second.Runs).Handoff);
+        }
     }
 }

@@ -16,7 +16,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// resume, where no reviewer could carry it: reviewers are fresh each round. A round is counted once, by the instance
 /// that routed it, however often that instance runs. Its answer is an output - <c>{rework, homeAudit, reopened}</c> -
 /// never a failure but for findings it cannot route (<see cref="FindingRoutes.Problems"/>), which the reviewers' own
-/// answers were held to before (<see cref="FindingRoutes.HeldTo"/>).
+/// answers were held to before (<see cref="FindingRoutes.HeldTo"/>). Each test a finding names is kept for the item it
+/// works in, named by a check (<see cref="FlowStepResult.Named"/>), whatever the finding is routed to.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -35,14 +36,14 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
 
         if (run.Read is not { } read || !read.TryGetValue("findings", out var given) || given.IsMissing || given.ToNode() is not JsonArray findings)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' routes the findings its findings yields, and it yields no list");
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' routes the findings its findings yields, and it yields no list");
         }
 
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
 
         if ((run.WorksIn ?? run.Target) is not { } agent)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Instance}' is a {Type} step, and it names no agent whose item's closure ledger it keeps");
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' is a {Type} step, and it names no agent whose item's closure ledger it keeps");
         }
 
         // The classes a reopened finding may name: the item's planned classes and those its record added, exactly.
@@ -53,7 +54,7 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' cannot route the review's findings: {string.Join("; ", problems)}. Nothing was routed and the item's ledger was not changed");
+                $"'{run.Spelling}' cannot route the review's findings: {string.Join("; ", problems)}. Nothing was routed and the item's ledger was not changed");
         }
 
         // The findings of one class this round, first to last, and every introduced finding as it was reported: a
@@ -110,6 +111,8 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
             }
         }
 
+        // Each test a finding names is the item's, whatever the finding is routed to: kept for it, run in its next test step
+        // that chooses by its changes and at the gate.
         return FlowStepResult.Ended(
             passed: true,
             HarnessExit.Success,
@@ -122,7 +125,7 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
                     [FindingRoutes.ClassMember] = entry.Class,
                     [FindingRoutes.RoundsMember] = entry.Reopens,
                 })]),
-            });
+            }) with { Named = [.. FindingRoutes.TestsOf(findings).Select(unit => new Testing.Affected.AffectedNamed(unit, Testing.Affected.AffectedNamers.Check))] };
     }
 
     /// <summary>What the engine read for <paramref name="key"/> where the step started; null where it read nothing.</summary>
@@ -173,13 +176,13 @@ public static class FindingRoutes
     /// <summary>
     /// The class ids a reopened finding may name: the id of each class <paramref name="classes"/> - the item's plan - declares,
     /// and the class of each entry of <paramref name="record"/> - the builder's record, which adds those it found - read as
-    /// the class-closure check reads both (<see cref="PlannedClass.In"/>, <see cref="ClassClosureRecord.In"/>), each once.
+    /// the class-closure check reads both (<see cref="PlannedClass.In"/>, <see cref="ClassClosureRecord.ClassOf"/>), each once.
     /// </summary>
     /// <param name="classes">The item's planned classes; null where none were read.</param>
     /// <param name="record">The builder's record; null where none was read.</param>
     public static IReadOnlyList<string> ClassesOf(JsonNode? classes, JsonNode? record)
         => [.. (classes as JsonArray ?? []).Select(PlannedClass.In).OfType<PlannedClass>().Select(planned => planned.Id)
-            .Concat((record as JsonArray ?? []).Select(ClassClosureRecord.In).OfType<ClassClosureRecord>().Select(entry => entry.Class))
+            .Concat((record as JsonArray ?? []).Select(ClassClosureRecord.ClassOf).OfType<string>())
             .Distinct(StringComparer.Ordinal)];
 
     /// <summary>
@@ -188,7 +191,8 @@ public static class FindingRoutes
     /// </summary>
     /// <param name="findings">The findings, as the review gave them.</param>
     /// <param name="classes">The class ids a reopened finding may name (<see cref="ClassesOf"/>).</param>
-    public static IReadOnlyList<string> Problems(JsonNode? findings, IReadOnlyList<string> classes)
+    /// <param name="placed">The place a problem names a finding by, for its index in the list; by that index alone where null.</param>
+    public static IReadOnlyList<string> Problems(JsonNode? findings, IReadOnlyList<string> classes, Func<int, string>? placed = null)
     {
         ArgumentNullException.ThrowIfNull(classes);
 
@@ -202,7 +206,7 @@ public static class FindingRoutes
 
         for (var at = 0; at < list.Count; at++)
         {
-            var place = $"[{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}]";
+            var place = placed?.Invoke(at) ?? $"[{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}]";
 
             if (list[at] is not JsonObject finding)
             {
@@ -222,33 +226,118 @@ public static class FindingRoutes
             }
             else if (@class == Reopened && !classes.Contains(ReopensOf(finding)!, StringComparer.Ordinal))
             {
-                problems.Add($"{place}.reopens: '{ReopensOf(finding)}' is no class of the item: {named}; name one exactly, or class the finding {Introduced}");
+                problems.Add($"{place}.reopens: '{ReopensOf(finding)}' is no class of the item: {named}; name one exactly, or name none where the change made the defect");
             }
 
             if (TextOf(finding["severity"]) is not { } severity || !Severities.Contains(severity, StringComparer.Ordinal))
             {
                 problems.Add($"{place}.severity: '{TextOf(finding["severity"]) ?? "none"}' is not on the scale a finding is graded on: {string.Join(", ", Severities)}");
             }
+
+            // Each test it names is found as it is written in each leg's listing and run for the item, never given to a runner
+            // as its filter: a unit that is no text, or empty, names nothing a listing could hold.
+            if (finding[TestsMember] is { } tests
+                && (tests is not JsonArray units || units.Any(unit => TextOf(unit) is not { } text || string.IsNullOrWhiteSpace(text))))
+            {
+                problems.Add($"{place}.{TestsMember}: holds what is no test unit: each is one unit's or one test's name, exactly as a leg's runner lists it");
+            }
         }
 
         return problems;
     }
 
+    /// <summary>The member of a finding that names the tests the item should run: each a unit's or a test's name, exactly as a leg's runner lists it, never read as a pattern.</summary>
+    public const string TestsMember = "tests";
+
     /// <summary>
-    /// What a reviewer's answer is held to where a <c>route-findings</c> step routes it: the routed member of its output -
-    /// <paramref name="member"/>, the findings - by <see cref="Problems"/>, each problem a path in the output, so the gate
-    /// asks the reviewer again in its own conversation, as a schema's problem is asked.
+    /// The tests <paramref name="findings"/> name for the item, each once in the order named, whatever each finding's aspect:
+    /// every test a check names runs, for the item and at the gate - more tests, never fewer. Findings
+    /// <see cref="Problems"/> refuses are never routed, so each unit here is one.
     /// </summary>
-    /// <param name="member">The member of the reviewer's output the route reads.</param>
-    /// <param name="classes">The class ids a reopened finding may name (<see cref="ClassesOf"/>).</param>
-    public static Func<JsonNode, IReadOnlyList<string>> HeldTo(string member, IReadOnlyList<string> classes)
+    /// <param name="findings">The findings, as the review gave them.</param>
+    public static IReadOnlyList<string> TestsOf(JsonArray findings)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(member);
+        ArgumentNullException.ThrowIfNull(findings);
+
+        return [.. findings.OfType<JsonObject>()
+            .SelectMany(finding => finding[TestsMember] as JsonArray ?? [])
+            .Select(TextOf)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// What a reviewer's answer is held to where a <c>route-findings</c> step routes it: the findings of its output the
+    /// route's own expression takes, evaluated over the output as the route's start evaluates it - both lists a <c>union</c>
+    /// joins, the one side a <c>??</c> takes - by <see cref="Problems"/>, each problem a path in the output, so the gate asks
+    /// the reviewer again in its own conversation, as a schema's problem is asked. What another step's answer gives is not
+    /// known here: it is taken as a list that is there and holds nothing to judge, so a list of this answer read only where
+    /// that one is absent is left to the route, as is an expression that cannot be read.
+    /// </summary>
+    /// <param name="findings">The route's <c>findings</c>, as the definition wrote it.</param>
+    /// <param name="answered">Each path of it that reads the reviewer's output, as written, with how many of its steps lead to that output.</param>
+    /// <param name="known">What each path of it that reads no step's output reads, as written; one it holds nothing by is not known.</param>
+    /// <param name="classes">The class ids a reopened finding may name (<see cref="ClassesOf"/>).</param>
+    internal static Func<JsonNode, IReadOnlyList<string>> HeldTo(
+        string findings,
+        IReadOnlyDictionary<string, int> answered,
+        IReadOnlyDictionary<string, FlowExpression.PathRead> known,
+        IReadOnlyList<string> classes)
+    {
+        ArgumentNullException.ThrowIfNull(answered);
+        ArgumentNullException.ThrowIfNull(known);
         ArgumentNullException.ThrowIfNull(classes);
 
-        return output => output is JsonObject answer && answer[member] is JsonArray findings
-            ? [.. Problems(findings, classes).Select(problem => $"{member}{problem}")]
-            : [];
+        var expression = FlowExpression.Parse(findings);
+
+        // The way down the output each path of it takes, as a problem names it.
+        var written = expression.Paths()
+            .DistinctBy(path => path.Whole, StringComparer.Ordinal)
+            .Where(path => answered.ContainsKey(path.Whole))
+            .ToDictionary(path => path.Whole, path => new FlowExpression.Path(path.Steps[answered[path.Whole]].Key!, [.. path.Steps.Skip(answered[path.Whole] + 1)]).Whole, StringComparer.Ordinal);
+
+        return output =>
+        {
+            var answer = FlowValue.Of(output);
+            JsonArray? taken;
+            FlowExpression.Source? source;
+
+            try
+            {
+                taken = expression.Evaluate(
+                    path => answered.TryGetValue(path.Whole, out var walked) ? new(answer, walked)
+                        : known.TryGetValue(path.Whole, out var read) ? read
+                        : new(FlowValue.Of(new JsonArray()), path.Steps.Count),
+                    out source).ToNode() as JsonArray;
+            }
+            catch (UnresolvedReadException)
+            {
+                // The route's own start says why it cannot be read.
+                return [];
+            }
+
+            if (taken is null || source is null)
+            {
+                return [];
+            }
+
+            // The findings this answer gave, each with its place in the output.
+            var given = new JsonArray();
+            var places = new List<string>();
+
+            for (var index = 0; index < taken.Count; index++)
+            {
+                var (path, at) = source.Path is { } whole ? (whole, index) : source.Members![index];
+
+                if (written.TryGetValue(path.Whole, out var place))
+                {
+                    given.Add(taken[index]?.DeepClone());
+                    places.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{place}[{at}]"));
+                }
+            }
+
+            return Problems(given, classes, index => places[index]);
+        };
     }
 
     /// <summary>
@@ -271,13 +360,16 @@ public static class FindingRoutes
         };
     }
 
-    /// <summary>A finding's class, as it says it; null where it says none as text.</summary>
+    /// <summary>
+    /// A finding's class: as it says it, where its schema asks for one; where it says none, told by whether it names a class it
+    /// reopens. Null where what it says is no text.
+    /// </summary>
     /// <param name="finding">The finding.</param>
     public static string? ClassOf(JsonObject finding)
     {
         ArgumentNullException.ThrowIfNull(finding);
 
-        return TextOf(finding["class"]);
+        return finding.ContainsKey(ClassMember) ? TextOf(finding[ClassMember]) : ReopensOf(finding) is null ? Introduced : Reopened;
     }
 
     /// <summary>The class a reopened finding reopens; null where it names none.</summary>

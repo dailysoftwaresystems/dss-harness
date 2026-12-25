@@ -21,9 +21,11 @@ public sealed class AgentProviderTests
         string currency = "USD",
         string readOn = "2026-10-12",
         List<string>? keys = null,
-        List<AgentModelConfig>? models = null)
+        List<AgentModelConfig>? models = null,
+        double? searches = null)
         => new()
         {
+            PricePerThousandSearches = searches,
             Name = name,
             Type = type,
             Api = api,
@@ -461,6 +463,17 @@ public sealed class AgentProviderTests
 
         Exactly(problems, @"providers 1 and 2 are both named 'zai': a provider's name is listed once");
 
+        // Three of one name are said as one list, and all of them, never as both.
+        var (_, thrice) = Resolve(
+        [
+            Provider(name: "zai"),
+            Provider(name: "zai", key: "OTHER_KEY", models: [Model(code: "other")]),
+            Provider(name: "zai", key: "THIRD_KEY", models: [Model(code: "third")]),
+        ],
+        tiers: new(StringComparer.OrdinalIgnoreCase) { ["balanced"] = ["glm-5.3", "other", "third"] });
+
+        Exactly(thrice, @"providers 1, 2 and 3 are all named 'zai': a provider's name is listed once");
+
         var (_, appointed) = Resolve(
         [
             Provider(name: "zai"),
@@ -653,6 +666,35 @@ public sealed class AgentProviderTests
             largeAlone,
             @"providers[0] 'zai' holds prices and names no currency; a provider says once the currency of every price of its models, three capital letters",
             @"providers[0] 'zai' holds prices and names no readOn; the date its numbers were read (YYYY-MM-DD) is shown wherever a price is, so an old number is not taken for today's");
+    }
+
+    /// <summary>
+    /// A price that is no finite number is refused, naming it - a model's flat price, its large-prompt price and the
+    /// provider's price of a thousand searches alike - for every cost and every sum of costs counted from it is exact, which
+    /// only a finite number is; and a search price below zero is refused as a model's is; and one past the largest number a
+    /// cost is counted in, so no request is sent at a price no cost can be counted at. Red where only a price below zero
+    /// is refused (AgentProviders.PriceProblem), and where one past a decimal's range is taken (AgentPrices.Countable).
+    /// </summary>
+    [Fact]
+    public void APriceThatIsNoFiniteNumber_IsRefusedNamingIt()
+    {
+        var (_, infinite) = Resolve([Provider(models: [Model(miss: double.PositiveInfinity)])]);
+        Exactly(infinite, @"providers[0] 'zai' model 'glm-5.3' priceInputMiss Infinity is not a finite number");
+
+        var (_, notANumber) = Resolve([Provider(models: [Large(new LargePromptPrices { OverTokens = 100_000, PriceInputMiss = 2, PriceOutput = double.NaN })])]);
+        Exactly(notANumber, @"providers[0] 'zai' model 'glm-5.3' largePrompt.priceOutput NaN is not a finite number");
+
+        var (_, searches) = Resolve([Provider(searches: double.NegativeInfinity)]);
+        Exactly(searches, @"providers[0] 'zai' pricePerThousandSearches -Infinity is not a finite number");
+
+        var (_, below) = Resolve([Provider(searches: -1)]);
+        Exactly(below, @"providers[0] 'zai' pricePerThousandSearches -1 is below zero");
+
+        var (_, past) = Resolve([Provider(models: [Model(miss: 1e30)])]);
+        Exactly(past, @"providers[0] 'zai' model 'glm-5.3' priceInputMiss is past the largest number a cost is counted in (about 7.9e28), found 1E+30; give the model a price a cost can be counted at");
+
+        var (_, within) = Resolve([Provider(models: [Model(miss: 7.9e28)])]);
+        Assert.Empty(within);
     }
 
     /// <summary>GLM's entry with a large-prompt set, its flat prices with it or none.</summary>

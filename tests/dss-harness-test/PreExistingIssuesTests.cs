@@ -1,87 +1,111 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
-using DssHarness.Core.Repository;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The run's list of issues it found and left, <c>pre-existing-issues.json</c>: created empty with the run, an entry
-/// added at each triage answer <c>list</c> by one writer alone, always whole and atomically - each entry proven, with
-/// a title and a description, and a quote or an output cut to 4,000 characters, the cut said.
+/// The run's list of issues it found and left, <c>pre-existing-issues.jsonl</c>: a log made empty with the run, a line for
+/// each change of the list (<see cref="OwnedRecordTests"/>), each issue of it numbered in the order added and proven, with
+/// a title and a description, its quote or output whole.
 /// </summary>
 public sealed class PreExistingIssuesTests
 {
+    private static readonly DateTimeOffset At = new(2026, 10, 19, 12, 0, 0, TimeSpan.Zero);
+
     private static WorkflowDefinition Parse(string text)
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
-    /// <summary>The run's records in a directory of its own, with the issues' writer out.</summary>
-    private static (HarnessFactory Harness, OrchestratorLayout Layout, PreExistingIssuesWriter Issues, FlowRunRecords Records) Writer(string directory)
+    /// <summary>The run's records in a directory of its own.</summary>
+    private static (HarnessFactory Harness, OrchestratorLayout Layout, FlowRunRecords Records) Run(string directory)
     {
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(directory, directory), "r1");
         var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", Parse("name: flow\nsteps:\n  - name: one\n    type: orient\n")));
-        return (harness, layout, new PreExistingIssuesWriter(harness.OrchestrationStore, layout, "r1"), records);
+        return (harness, layout, records);
     }
 
-    /// <summary>The list is created empty with the run, and reads back as exactly that.</summary>
+    private static PreExistingIssuesFile Of(params PreExistingIssue[] issues) => new(1, "r1", At, issues);
+
+    private static PreExistingIssue Issue(int n, PreExistingProof proof)
+        => new(PreExistingIssue.IdOf(n), "One", "What it is.", ["src/A.cs"], proof, "not critical, and in no step's way", "one", At);
+
+    /// <summary>
+    /// The list is created empty with the run, as a log of its first line alone, which a resume that finds it missing asks
+    /// for by name, and reads back as exactly that.
+    /// </summary>
     [Fact]
     public void TheListOfIssuesIsCreatedEmptyWithTheRun()
     {
         using var temp = new TempDirectory();
-        var (harness, layout, _, records) = Writer(temp.Path);
+        var (harness, layout, records) = Run(temp.Path);
 
         using (records)
         {
-            var issues = harness.OrchestrationStore.ReadPreExistingIssues(layout);
+            var issues = harness.OrchestrationStore.ReadSpeltPreExistingIssues(layout);
 
             Assert.NotNull(issues);
-            Assert.Equal(1, issues.Schema);
-            Assert.Equal("r1", issues.Run);
+            Assert.Equal((1, "r1"), (issues.Schema, issues.Run));
             Assert.Empty(issues.Issues);
-            Assert.EndsWith("}\n", harness.FileSystem.ReadAllText(layout.PreExistingIssuesFile), StringComparison.Ordinal);
+            Assert.Equal(Path.Combine(layout.Directory, "pre-existing-issues.jsonl"), layout.PreExistingIssuesFile);
+            Assert.StartsWith("{\"schema\":2,\"run\":\"r1\",\"log\":\"", Assert.Single(File.ReadAllLines(layout.PreExistingIssuesFile)), StringComparison.Ordinal);
+            Assert.StartsWith("{\"schema\":2,\"run\":\"r1\",\"log\":\"", Assert.Single(File.ReadAllLines(layout.NextRoundFile)), StringComparison.Ordinal);
         }
     }
 
-    /// <summary>An entry added is the next <c>pe-&lt;n&gt;</c> in the order added, written whole with when it was written, and never loses one or adds one twice.</summary>
+    /// <summary>
+    /// What earlier runs decided is read from each run's own list once, again only where that list stands otherwise, and an id
+    /// has the list of the one run it names read alone - a run the repository lists, never a path an id spells. The asking run's
+    /// own list is not among them. Red where each lookup reads every run's list.
+    /// </summary>
     [Fact]
-    public void AnEntryAddedIsTheNextInOrder_NeverLostNeverTwice()
+    public void EarlierRunsIssues_AreReadOnce_AndAnIdReadsTheRunItNamesAlone()
     {
         using var temp = new TempDirectory();
-        var (harness, layout, issues, records) = Writer(temp.Path);
-        var at = new DateTimeOffset(2026, 10, 19, 12, 0, 0, TimeSpan.Zero);
+        var layouts = new Dictionary<string, OrchestratorLayout>(StringComparer.Ordinal);
+        var harness = new HarnessFactory();
+        var repository = new HarnessLayout(temp.Path, temp.Path);
 
-        using (records)
+        foreach (var name in new[] { "r1", "r2", "r3" })
         {
-            var first = issues.Add(
-                "LegLedger drops the last line",
-                "The ledger reads a leg's output by lines and keeps only those that end in a newline.",
-                ["src/DssHarness.Core/Execution/LegLedger.cs"],
-                new PreExistingProof("read", "3e0b8f5", "src/DssHarness.Core/Execution/LegLedger.cs", "212-219", "…", null, null),
-                "not related to the request's items, not critical, and in no step's way",
-                "rounds#1.items[2].implement",
-                at,
-                at.AddMinutes(1));
+            var layout = layouts[name] = OrchestratorLayout.Of(repository, name);
+            harness.OrchestrationStore.WriteOrchestrator(layout, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "some-model", CreatedAt = DateTimeOffset.UnixEpoch, Parallel = 1 });
+            harness.OrchestrationStore.WritePreExistingIssues(layout, new PreExistingIssuesFile(1, name, At, [Issue(1, new PreExistingProof("read", "3e0b8f5", "src/A.cs", "1-2", Quote: "q")) with { Decided = new("ignore", "a person") }]));
+        }
 
-            Assert.Equal("pe-1", first.Id);
+        var files = new ReadsOfLists(harness.FileSystem);
+        var earlier = new FlowEarlierIssues(new OrchestrationStore(files, harness.Output), files, repository, "r3");
 
-            var second = issues.Add(
-                "Another one",
-                "What it is.",
-                ["src/A.cs"],
-                new PreExistingProof("ran", "3e0b8f5", null, null, null, "dotnet test", "failed"),
-                "not critical",
-                "rounds#1.items[3].implement",
-                at.AddMinutes(2),
-                at.AddMinutes(3));
+        Assert.Equal("r2/pe-1", earlier.Named("r2/pe-1")?.Id);
+        Assert.Equal(["r2"], files.Read.Distinct());
+        var once = files.Read.Count;
+        Assert.Equal(["r1/pe-1", "r2/pe-1"], earlier.All().Select(issue => issue.Id));
+        Assert.Equal((once, once), (files.Read.Count(run => run == "r1"), files.Read.Count(run => run == "r2")));
+        _ = earlier.All();
+        Assert.Null(earlier.Named("r1/pe-2"));
+        Assert.Null(earlier.Named("r3/pe-1"));
+        Assert.Null(earlier.Named("../r1/pe-1"));
+        Assert.Equal(2 * once, files.Read.Count);
+    }
 
-            Assert.Equal("pe-2", second.Id);
+    /// <summary>Says which run's list of issues is read, each time it is.</summary>
+    private sealed class ReadsOfLists(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<string> Read { get; } = [];
 
-            var file = harness.OrchestrationStore.ReadPreExistingIssues(layout);
+        public override Stream OpenRead(string path)
+        {
+            Told(path);
+            return base.OpenRead(path);
+        }
 
-            Assert.NotNull(file);
-            Assert.Equal(["pe-1", "pe-2"], file.Issues.Select(issue => issue.Id));
-            Assert.Equal(at.AddMinutes(3), file.UpdatedAt);
+        private void Told(string path)
+        {
+            if (Path.GetFileName(path) == OrchestratorLayout.PreExistingIssuesFileName)
+            {
+                Read.Add(Path.GetFileName(Path.GetDirectoryName(path)!));
+            }
         }
     }
 
@@ -93,8 +117,7 @@ public sealed class PreExistingIssuesTests
     public void ATwoMegabyteQuoteAndOutput_AreKeptWhole()
     {
         using var temp = new TempDirectory();
-        var (harness, layout, issues, records) = Writer(temp.Path);
-        var at = DateTimeOffset.UtcNow;
+        var (harness, layout, records) = Run(temp.Path);
         var quote = new string('q', 2 * 1024 * 1024);
         // Sixteen characters a line with its separator, and one line more than 2 MiB holds: the join names a
         // separator only between lines, so 2 MiB / 16 lines alone is one character short of 2 MiB.
@@ -102,61 +125,66 @@ public sealed class PreExistingIssuesTests
 
         using (records)
         {
-            _ = issues.Add("A long read", "What it is.", ["src/A.cs"], new PreExistingProof("read", "3e0b8f5", "src/A.cs", "1-65536", Quote: quote), "why", "one", at, at);
-            _ = issues.Add("A long run", "What it is.", ["src/B.cs"], new PreExistingProof("ran", "3e0b8f5", Command: "make test", Output: output), "why", "one", at, at);
+            harness.OrchestrationStore.WritePreExistingIssues(layout, Of(
+                Issue(1, new PreExistingProof("read", "3e0b8f5", "src/A.cs", "1-65536", Quote: quote)),
+                Issue(2, new PreExistingProof("ran", "3e0b8f5", Command: "make test", Output: output))));
         }
 
-        var read = harness.OrchestrationStore.ReadPreExistingIssues(layout)!.Issues;
+        var read = new HarnessFactory().OrchestrationStore.ReadSpeltPreExistingIssues(layout)!.Issues;
 
         Assert.Equal((quote, output), (read[0].Proof.Quote, read[1].Proof.Output));
         Assert.True(output.Length >= 2 * 1024 * 1024, $"{output.Length} characters");
     }
 
-    /// <summary>Every entry is proven: what the triage read or ran on the base commit, never what the reporting agent said, and a proof that names nothing of its kind is refused.</summary>
+    /// <summary>
+    /// Every entry is proven: what the triage read or ran on the base commit, never what the reporting agent said. A proof
+    /// that names nothing of its kind is refused, with nothing written; so is an entry out of its place, as it is written
+    /// and as it is read.
+    /// </summary>
     [Fact]
-    public void EveryEntryIsProven_AndAProofThatNamesNothingIsRefused()
+    public void EveryEntryIsProvenAndInItsPlace_OrRefused()
     {
         using var temp = new TempDirectory();
-        var (harness, layout, issues, records) = Writer(temp.Path);
-        var at = DateTimeOffset.UtcNow;
+        var (harness, layout, records) = Run(temp.Path);
+        var store = harness.OrchestrationStore;
+        var ran = new PreExistingProof("ran", "c", Command: "cmd", Output: "out");
 
         using (records)
         {
-            Assert.Throws<InvalidOperationException>(
-                () => issues.Add(
-                    "No proof of a read",
-                    "What it is.",
-                    ["src/A.cs"],
-                    new PreExistingProof("read", "3e0b8f5", null, "1-2", "quote", null, null),
-                    "why",
-                    "one",
-                    at,
-                    at));
+            var begun = File.ReadAllText(layout.PreExistingIssuesFile);
+            var unproven = Issue(1, new PreExistingProof("read", "3e0b8f5", null, "1-2", "quote", null, null));
 
-            Assert.Empty(harness.OrchestrationStore.ReadPreExistingIssues(layout)!.Issues);
+            Assert.Equal(
+                $"Refusing to write '{layout.PreExistingIssuesFile}', which would not read back: {unproven.Proof.Problem()}.",
+                Assert.Throws<InvalidOperationException>(() => store.WritePreExistingIssues(layout, Of(unproven))).Message);
+            Assert.Equal(
+                $"Refusing to write '{layout.PreExistingIssuesFile}', which would not read back: ids are pe-<n>, in the order added.",
+                Assert.Throws<InvalidOperationException>(() => store.WritePreExistingIssues(layout, Of(Issue(2, ran)))).Message);
+            Assert.Equal("ids are pe-<n>, in the order added", Of(Issue(2, ran)).Problem());
+            Assert.Equal("ids are pe-<n>, in the order added", Of(Issue(1, ran), Issue(1, ran)).Problem());
+            Assert.Null(Of(Issue(1, ran), Issue(2, ran)).Problem());
+            Assert.Equal(begun, File.ReadAllText(layout.PreExistingIssuesFile));
         }
     }
 
-    /// <summary>The file is written whole and read back strictly: ids out of order, a member no type declares and a duplicate member are refused, never guessed at.</summary>
+    /// <summary>An issue the list holds is never taken out of it: a list without one it held is the engine's fault, said before anything is written.</summary>
     [Fact]
-    public void TheFileIsReadStrictly_NeverGuessedAt()
+    public void AnIssueIsNeverTakenOut()
     {
         using var temp = new TempDirectory();
-        var (harness, layout, issues, records) = Writer(temp.Path);
-        var at = DateTimeOffset.UtcNow;
+        var (harness, layout, records) = Run(temp.Path);
+        var store = harness.OrchestrationStore;
+        var ran = new PreExistingProof("ran", "c", Command: "cmd", Output: "out");
 
         using (records)
         {
-            issues.Add("One", "What it is.", ["src/A.cs"], new PreExistingProof("ran", "c", null, null, null, "cmd", "out"), "why", "one", at, at);
+            store.WritePreExistingIssues(layout, Of(Issue(1, ran), Issue(2, ran)));
+            var written = File.ReadAllText(layout.PreExistingIssuesFile);
 
-            var file = harness.OrchestrationStore.ReadPreExistingIssues(layout)!;
-            var outOfOrder = file with { Issues = [.. file.Issues.Select((issue, at) => issue with { Id = $"pe-{at + 2}" })] };
-
-            Assert.NotNull(outOfOrder.Problem());
-
-            var raised = Assert.Throws<InvalidOperationException>(() => harness.OrchestrationStore.WritePreExistingIssues(layout, outOfOrder));
-
-            Assert.Contains("pe-<n>", raised.Message, StringComparison.Ordinal);
+            Assert.Equal(
+                "The entry 'pe-2' is gone, and nothing takes an entry out of its record.",
+                Assert.Throws<InvalidOperationException>(() => store.WritePreExistingIssues(layout, Of(Issue(1, ran)))).Message);
+            Assert.Equal(written, File.ReadAllText(layout.PreExistingIssuesFile));
         }
     }
 }

@@ -11,9 +11,10 @@ internal static class AnswerOrchestratorCommand
 
     private static readonly Argument<string> RunArgument = OrchestrationArguments.Orchestrator("The run whose question is answered.");
 
-    private static readonly Argument<string> AnswerArgument = new("answer")
+    private static readonly Argument<string?> AnswerArgument = new("answer")
     {
-        Description = "The answer, spelled as the question's options spell them.",
+        Description = "The answer, spelled as the question's options spell them; left out, the text is your own idea, which every question takes.",
+        Arity = ArgumentArity.ZeroOrOne,
     };
 
     private static readonly Option<string?> QuestionOption = new("--question")
@@ -29,13 +30,13 @@ internal static class AnswerOrchestratorCommand
 
     private static readonly Option<string?> TextOption = new("--text")
     {
-        Description = "The text an answer that takes one is given.",
+        Description = "The text an answer that takes one is given; with no answer, your own idea in your own words: the run's advisor - of a disagreement with a work item, the step that plans an update - weighs it against the code and the run's record, and the run goes on by the answer that carries it out, or asks again saying why it does not hold.",
     };
 
     private static readonly Option<string?> TextFileOption = new("--text-file")
     {
         HelpName = "path",
-        Description = "A file holding the text an answer that takes one is given, read relative to --directory.",
+        Description = "A file holding the text an answer that takes one is given, or your own idea, read relative to --directory.",
     };
 
     internal static Command Create()
@@ -59,7 +60,7 @@ internal static class AnswerOrchestratorCommand
                 (interrupts, token) => context.Get<IFlowService>().AnswerAsync(
                     context.Directory,
                     context.ParseResult.GetRequiredValue(RunArgument),
-                    context.ParseResult.GetRequiredValue(AnswerArgument),
+                    context.ParseResult.GetValue(AnswerArgument),
                     context.ParseResult.GetValue(QuestionOption),
                     context.ParseResult.GetValue(TextOption),
                     context.ParseResult.GetValue(TextFileOption),
@@ -95,19 +96,26 @@ internal static class AmendOrchestratorRequestCommand
         Description = "A file holding the amendment, read relative to --directory, in the place of the text argument.",
     };
 
+    private static readonly Option<string?> ItemOption = new("--item")
+    {
+        HelpName = "name",
+        Description = "The one work item you disagree with: its whole name, or its instance as the status spells it where two have one name. The text is then the way you would have it done, which is judged against the code before anything is planned; where it does not hold, the item goes on as it is and the run asks you, saying why. Without it, the amendment is said of the whole request.",
+    };
+
     internal static Command Create()
     {
         var command = new Command(Name, "Amend the request a run was started with: handed to the engine where one is running the run, else recorded as a plan update that the next session takes first. Starts nothing.");
         command.Arguments.Add(RunArgument);
         command.Arguments.Add(TextArgument);
         command.Options.Add(FileOption);
+        command.Options.Add(ItemOption);
         command.Options.Add(OrchestrationArguments.Json);
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(
             command,
             (context, cancellationToken) => context.Get<IFlowService>()
-                .AmendAsync(context.Directory, context.ParseResult.GetRequiredValue(RunArgument), context.ParseResult.GetValue(TextArgument), context.ParseResult.GetValue(FileOption), context.Json, cancellationToken),
+                .AmendAsync(context.Directory, context.ParseResult.GetRequiredValue(RunArgument), context.ParseResult.GetValue(TextArgument), context.ParseResult.GetValue(FileOption), context.Json, context.ParseResult.GetValue(ItemOption), cancellationToken),
             FlowCommands.Answer);
 
         return command;

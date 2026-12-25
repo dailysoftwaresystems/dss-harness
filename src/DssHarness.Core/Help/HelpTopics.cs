@@ -40,6 +40,12 @@ public static partial class HelpTopics
     public const string UnknownTopicPrefix = "Unknown topic";
 
     /// <summary>
+    /// That no command reads a file of words (a response file): said in the overview for every command, since the parser of
+    /// every one - those a host's agent runs for the machine that asks among them - reads none.
+    /// </summary>
+    public const string NoFileOfWords = "No command reads a file of words: a word that begins with '@' is that word.";
+
+    /// <summary>
     /// What a command asked for --json answers with where it stops before it has anything of its own to say, and the one
     /// exit where it answers with none: said in the overview for every command and wherever a listing's document is
     /// described, since most documents carry exitCode and summary only then.
@@ -56,33 +62,46 @@ public static partial class HelpTopics
     /// Every topic, in the order the overview lists them: the one list the overview, the topic argument, the answer to an
     /// unknown topic and the rendering all read, so no topic is ever advertised by one and missing from another.
     /// </summary>
-    private static readonly IReadOnlyList<HelpTopic> Topics =
+    private static readonly IReadOnlyList<HelpTopic> Topics = AsNamed(
     [
-        new("exit-codes", ["exit"], "What each exit code means", RenderExitCodes),
-        new("config", ["configuration"], "What config.json declares", RenderConfig),
-        new("legs", ["hosts", "emulators"], "Hosts, emulators, and how a leg finds where it runs", RenderLegs),
-        new("space", ["disk", "clean"], "Freeing a full disk, and the room a build needs", RenderSpace),
-        new("admission", ["heavy"], "How heavy legs share a machine: its slots, its memory and its room", RenderAdmission),
-        new("worktrees", ["worktree"], "Naming rules, the path budget, and when deleting refuses", RenderWorktrees),
-        new("orchestrators", ["orchestrator", "agents", "agent"], "Orchestrators, their agents, and folding an agent's work", RenderOrchestrators),
-        new("workflows", ["workflow"], "Workflow definitions: what config.json declares and the yml file defines", RenderWorkflows),
-        new("codebase-graph", ["graph", "graphify-codebase"], "A run's map of the repository: what it reads, and what it does not see", RenderCodebaseGraph),
-        new(CodebaseGraphLanguages, ["graph-languages"], "Each language the codebase graph reads: what it reads, and each limit by its short name", RenderCodebaseGraphLanguages),
-        new("web-search", ["search", "web_search", "agentwebsearch"], "The harness's own web search: its sources, their kinds and keys", RenderWebSearch),
-        new("agent-clients", ["clients", "models"], "Providers, models, tiers and keys in config.json", RenderAgentClients),
-        new("side-tasks", ["side-task"], "An agent outside every workflow: run-side-task, its chat and its records", RenderSideTasks),
-        new("agent-definitions", ["agent-definition", "definition", "definitions"], "The agent files of a workflow's directory: what each may name", RenderAgentDefinitions),
-        new("skills", ["skill"], "A step's prompt names one: {skill.<name>}", RenderSkills),
-        new("anchors", ["anchor"], "Anchor registries and the commands that change them", RenderAnchors),
-        new("layout", [], "What init creates, and what git tracks", RenderLayout),
-        new("secrets", ["hosts-secrets"], "Where each host's connection data lives", RenderSecrets),
-        new("tools", [], "What install-missing-tools installs, and where", RenderTools),
-        new("runners", ["runner", "actions"], "Predefined runners, action files and excused failures", RenderRunners),
-        new("setups", ["setup", "set-up", "set-ups", "up", "down"], "Set-ups a run brings up around its work, and down after", RenderSetUps),
-        new("verdicts", ["verdict"], "What each leg verdict means, and what to do about it", RenderVerdicts),
-        new("mutations", ["mutation", "check-mutations", "arms", "self-test"], "Mutation testing: the registry, its workers, and the self-test", RenderMutations),
-        new("ci", ["check-ci-legs"], "How check-ci-legs finds a workflow's legs and budgets", RenderCi),
-    ];
+        new(HelpTopicNames.ExitCodes, ["exit"], "What each exit code means", RenderExitCodes),
+        new(HelpTopicNames.Config, ["configuration"], "What config.json declares", RenderConfig),
+        new(HelpTopicNames.Legs, ["hosts", "emulators"], "Hosts, emulators, and how a leg finds where it runs", RenderLegs),
+        new(HelpTopicNames.Space, ["disk", "clean"], "Freeing a full disk, and the room a build needs", RenderSpace),
+        new(HelpTopicNames.Admission, ["heavy"], "How heavy legs share a machine: its slots, its memory and its room", RenderAdmission),
+        new(HelpTopicNames.Shards, ["shard"], "A leg's tests in several processes at once: how they are split and what they come to", RenderShards),
+        new(HelpTopicNames.Affected, ["affected-tests"], "Only the tests what you changed affects: test --affected, and what it chose", RenderAffected),
+        new(HelpTopicNames.Worktrees, ["worktree"], "Naming rules, the path budget, and when deleting refuses", RenderWorktrees),
+        new(HelpTopicNames.Orchestrators, ["orchestrator", "agents", "agent"], "Orchestrators, their agents, and folding an agent's work", RenderOrchestrators),
+        new(HelpTopicNames.Workflows, ["workflow"], "Workflow definitions: what config.json declares and the yml file defines", RenderWorkflows),
+        new(HelpTopicNames.CodebaseGraph, ["graph", "graphify-codebase"], "A run's map of the repository: what it reads, and what it does not see", RenderCodebaseGraph),
+        new(HelpTopicNames.CodebaseGraphLanguages, ["graph-languages"], "Each language the codebase graph reads: what it reads, and each limit by its short name", RenderCodebaseGraphLanguages),
+        new(HelpTopicNames.WebSearch, ["search", "web_search", "agentwebsearch"], "The harness's own web search: its sources, their kinds and keys", RenderWebSearch),
+        new(HelpTopicNames.AgentClients, ["clients", "models"], "Providers, models, tiers and keys in config.json", RenderAgentClients),
+        new(HelpTopicNames.SideTasks, ["side-task"], "An agent outside every workflow: run-side-task, its chat and its records", RenderSideTasks),
+        new(HelpTopicNames.AgentDefinitions, ["agent-definition", "definition", "definitions"], "The agent files of a workflow's directory: what each may name", RenderAgentDefinitions),
+        new(HelpTopicNames.Skills, ["skill"], "A step's prompt names one: {skill.<name>}", RenderSkills),
+        new(HelpTopicNames.Anchors, ["anchor"], "Anchor registries and the commands that change them", RenderAnchors),
+        new(HelpTopicNames.Layout, [], "What init creates, and what git tracks", RenderLayout),
+        new(HelpTopicNames.Secrets, ["hosts-secrets"], "Where each host's connection data lives", RenderSecrets),
+        new(HelpTopicNames.Tools, [], "What install-missing-tools installs, and where", RenderTools),
+        new(HelpTopicNames.Runners, ["runner", "actions"], "Predefined runners, action files and excused failures", RenderRunners),
+        new(HelpTopicNames.SetUps, ["setup", "set-up", "set-ups", "up", "down"], "Set-ups a run brings up around its work, and down after", RenderSetUps),
+        new(HelpTopicNames.Verdicts, ["verdict"], "What each leg verdict means, and what to do about it", RenderVerdicts),
+        new(HelpTopicNames.Mutations, ["mutation", "check-mutations", "arms", "self-test", "prove-affected-tests"], "Mutation testing: the registry, its workers, the self-test, and the proof of affected tests", RenderMutations),
+        new(HelpTopicNames.Ci, ["check-ci-legs"], "How check-ci-legs finds a workflow's legs and budgets", RenderCi),
+    ]);
+
+    /// <summary>
+    /// <paramref name="topics"/>, each named by <see cref="HelpTopicNames"/> in its order - the one list of the names, which
+    /// what offers a topic below the help reads - or refused as the help starts where they differ, so no topic is offered by
+    /// a name the help renders nothing for, and none rendered that nothing offers.
+    /// </summary>
+    internal static IReadOnlyList<HelpTopic> AsNamed(IReadOnlyList<HelpTopic> topics)
+        => topics.Select(topic => topic.Name).SequenceEqual(HelpTopicNames.All, StringComparer.Ordinal)
+            ? topics
+            : throw new InvalidOperationException(
+                $"The help's topics are {string.Join(", ", topics.Select(topic => topic.Name))}, and {nameof(HelpTopicNames)} names {string.Join(", ", HelpTopicNames.All)}.");
 
     /// <summary>
     /// Every topic's name and one-line summary, in the order the overview lists them: what the command's own description
@@ -162,24 +181,12 @@ public static partial class HelpTopics
         builder.AppendLine(line.ToString());
     }
 
-    /// <summary>
-    /// How the forms of git's commands that write its state (<see cref="Agents.Policy.AgentPolicy.GitStateForms"/>) are met
-    /// among a command's words, said once for the worktree rules and the hold a run puts on a side-task.
-    /// </summary>
-    private const string GitStateFormsMet =
-        "the option met wherever it stands among the command's words, by any cluster that holds its letter or any start "
-        + "of its name git takes, and a word the shell expands held as one that may be it where its expansion may give "
-        + "it - a word it begins, quoted or not, one after a start the option's own may have (-f$X), or one the shell "
-        + "splits into words of their own where it stands unquoted (--depth=$n), the refusal saying that quoting it "
-        + "lets it through - never a quoted one inside a word that begins otherwise (--depth=\"$n\", "
-        + "\"refs/heads/$b:refs/remotes/o/$b\"), nor a pattern whose every match begins so (refs/heads/*)";
-
     /// <summary>One reference topic.</summary>
     /// <param name="Name">The name it is asked for by, and advertised under.</param>
     /// <param name="Aliases">The other names it answers to.</param>
     /// <param name="Summary">What the overview says of it.</param>
     /// <param name="Render">What renders it.</param>
-    private sealed record HelpTopic(string Name, IReadOnlyList<string> Aliases, string Summary, Func<string> Render);
+    internal sealed record HelpTopic(string Name, IReadOnlyList<string> Aliases, string Summary, Func<string> Render);
 }
 
 /// <summary>What a front end needs to know of one reference topic: its name and what the overview says of it.</summary>

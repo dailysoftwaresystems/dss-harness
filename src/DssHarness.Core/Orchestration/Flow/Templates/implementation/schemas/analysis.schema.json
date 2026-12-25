@@ -25,7 +25,9 @@
           "evidence",
           "impact",
           "cause",
-          "recommendation"
+          "recommendation",
+          "days",
+          "workaround"
         ],
         "properties": {
           "title": {
@@ -54,15 +56,14 @@
           },
           "evidence": {
             "type": "array",
-            "description": "The report's own values it rests on, each a citation: the section, the row by its id, the member and the value exactly as the report holds it. A citation the report does not hold is refused and you are asked again.",
+            "description": "The report's own values it rests on, each a citation: the section, the row by its id and the member; the tool writes the value from the report. A citation the report does not hold is refused and you are asked again.",
             "items": {
               "type": "object",
               "additionalProperties": false,
               "required": [
                 "section",
                 "row",
-                "of",
-                "said"
+                "of"
               ],
               "properties": {
                 "section": {
@@ -72,6 +73,7 @@
                     "totals",
                     "steps",
                     "criticalPath",
+                    "attempts",
                     "errors",
                     "people",
                     "convergence",
@@ -81,17 +83,12 @@
                 },
                 "row": {
                   "type": "string",
-                  "description": "The id of the row that holds it, as the row's own id member says it - a step's and a critical path link's its instance, a failed attempt's <instance>@<attempt>, a signal's <kind>#<n>, a question's its id, a dollars group's its name, a convergence row's its id; empty where the member sits in the section itself (theRun, totals)."
+                  "description": "The id of the row that holds it, as the row's own id member says it - a step's and a critical path link's its instance, an attempt's <instance>@<attempt>, a signal's <kind>#<n>, a question's its id, a dollars group's its name, a convergence row's its id; empty where the member sits in the section itself (theRun, totals)."
                 },
                 "of": {
                   "type": "string",
                   "pattern": "\\S",
                   "description": "The member of the row that holds it, a path of members joined by '.' where it is inside one: seconds, usd, tokens.input, budget.usd."
-                },
-                "said": {
-                  "type": "string",
-                  "pattern": "\\S",
-                  "description": "The value as the report holds it: a number as the report writes it (30, 0.03) - read for its value - a text word for word."
                 }
               }
             },
@@ -110,7 +107,46 @@
           "recommendation": {
             "type": "string",
             "pattern": "\\S",
-            "description": "The change to make: a configuration key, a workflow step's key, a prompt's line or a repository fix - the exact text where it is a key, as the configuration or the yml spells it. It states the values it proposes and is never a measurement, and it is not read: the figures are the impact's and the evidence's."
+            "description": "The change to make, the best for the long term and never a workaround: a configuration key, a workflow step's key, a prompt's line or a repository fix - the exact text where it is a key, as the configuration or the yml spells it. It states the values it proposes and is never a measurement, and it is not read: the figures are the impact's and the evidence's."
+          },
+          "days": {
+            "type": "number",
+            "minimum": 0,
+            "description": "How many of a person's working days the recommendation takes, a fraction where it is less than one; 0 where nothing is to be changed, for the cause is the request's or a person's waiting."
+          },
+          "workaround": {
+            "description": "One quick win beside the recommendation, where a sensible one exists: a workaround, never the solution. null where none does - make none up - and where the recommendation takes no work.",
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "does",
+                  "days",
+                  "leaves"
+                ],
+                "properties": {
+                  "does": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "description": "What it changes, and where, as exactly as the recommendation."
+                  },
+                  "days": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "How many of a person's working days it takes, more than 0, a fraction where it is less than one."
+                  },
+                  "leaves": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "description": "What it leaves unsolved."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }

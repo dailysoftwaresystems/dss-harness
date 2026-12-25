@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="a71f9c73-9ea8-413d-9cde-077faca1cd13" name="user@machine 2026-11-30 12:28:01" runUser="user_machine" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-30T15:28:01.8565327Z" queuing="2026-11-30T15:28:01.8565329Z" start="2026-11-30T15:28:01.2346401Z" finish="2026-11-30T15:28:01.8600018Z" />
+  <TestSettings name="default" id="1c230795-d478-4682-89f7-f6ca392f0113">
+    <Deployment runDeploymentRoot="user_machine_2026-11-30_15_28_01" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="04a4b779-49b2-48a2-bc1f-cfcedcc2eccd" testId="c9011f8c-bd6c-657f-db18-39e60f89899d" testName="Gamma.Only.InU" computerName="machine" duration="00:00:00.0022332" startTime="2026-11-30T15:28:01.7519933Z" endTime="2026-11-30T15:28:01.7621749Z" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="04a4b779-49b2-48a2-bc1f-cfcedcc2eccd" />
+    <UnitTestResult executionId="cd1ca23b-851c-4bb3-88c8-38ae275e4d4f" testId="9f8abe9b-7315-4cc7-fee9-d86e87d299b2" testName="Alpha.Plain.Four" computerName="machine" duration="00:00:00.0022973" startTime="2026-11-30T15:28:01.7505696Z" endTime="2026-11-30T15:28:01.7591917Z" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cd1ca23b-851c-4bb3-88c8-38ae275e4d4f" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Gamma.Only.InU" storage="C:\work\build\leg\bin\u\release\u.dll" id="c9011f8c-bd6c-657f-db18-39e60f89899d">
+      <Execution id="04a4b779-49b2-48a2-bc1f-cfcedcc2eccd" />
+      <TestMethod codeBase="C:\work\build\leg\bin\U\release\U.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Gamma.Only" name="InU" />
+    </UnitTest>
+    <UnitTest name="Alpha.Plain.Four" storage="C:\work\build\leg\bin\u\release\u.dll" id="9f8abe9b-7315-4cc7-fee9-d86e87d299b2">
+      <Execution id="cd1ca23b-851c-4bb3-88c8-38ae275e4d4f" />
+      <TestMethod codeBase="C:\work\build\leg\bin\U\release\U.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Alpha.Plain" name="Four" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="c9011f8c-bd6c-657f-db18-39e60f89899d" executionId="04a4b779-49b2-48a2-bc1f-cfcedcc2eccd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="9f8abe9b-7315-4cc7-fee9-d86e87d299b2" executionId="cd1ca23b-851c-4bb3-88c8-38ae275e4d4f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="2" passed="2" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 10.0.15)&#xD;
+[xUnit.net 00:00:00.07]   Discovering: U&#xD;
+[xUnit.net 00:00:00.10]   Discovered:  U&#xD;
+[xUnit.net 00:00:00.11]   Starting:    U&#xD;
+[xUnit.net 00:00:00.15]   Finished:    U&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

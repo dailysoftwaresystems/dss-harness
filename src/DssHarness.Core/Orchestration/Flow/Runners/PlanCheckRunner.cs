@@ -7,7 +7,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
 /// The <c>validate-plan</c> step: the work items its <c>items</c> yields, checked by <see cref="PlanValidator"/>; its
-/// answer is an output - <c>ok</c>, each problem as a line, and the items it checked - never a failure. The pieces of a
+/// answer is an output - <c>ok</c>, each problem as a line, the items it checked, and the test units they name that are
+/// there before any is built (<see cref="PlanValidator.ExistingTests"/>) - never a failure. The pieces of a
 /// plan update its <c>scope</c> yields are checked with them, and with the items of the round they join, the main tree as
 /// it now is asked of every item still to be built and of none an opened round holds that nothing is to build again,
 /// whose names the engine hands the check (<c>opened</c>), nor any a removed piece takes back
@@ -56,6 +57,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                     ["ok"] = found.Problems.Count == 0,
                     ["problems"] = new JsonArray([.. found.Problems.Select(problem => (JsonNode)problem)]),
                     ["items"] = found.Items!.DeepClone(),
+                    ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items).Select(unit => (JsonNode)unit)]),
                 });
     }
 
@@ -95,15 +97,15 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
     {
         if (given is not { } read || !read.TryGetValue("items", out var yielded) || yielded.IsMissing || yielded.ToNode() is not JsonArray items)
         {
-            return ([], null, $"'{run.Instance}' checks the work items its items yields, and it yields no list");
+            return ([], null, $"'{run.Spelling}' checks the work items its items yields, and it yields no list");
         }
 
         var problems = new List<string>();
         var checkedItems = items;
 
-        // The names every instance of the work-item group carries, over every round: the run knows a work item by its name
-        // alone - its tests, its updates and its account are kept under it - so no round opens with one of them, and no
-        // added piece takes one.
+        // The names every instance of the work-item group carries, over every round: an update finds a work item by its
+        // name, and its tests and its updates are kept under it, so no round opens with one of them, and no added piece takes
+        // one.
         var carried = Names(read, "carried");
 
         // The names of the work items opened rounds hold that nothing owed is to build again: each was checked as its round
@@ -140,7 +142,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
 
         if (updating && pieces is not (JsonArray or null))
         {
-            return ([], null, $"'{run.Instance}' is given the pieces of a plan update its scope yields, and it yields no list");
+            return ([], null, $"'{run.Spelling}' is given the pieces of a plan update its scope yields, and it yields no list");
         }
 
         if (opening)
@@ -153,7 +155,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
 
             checkedItems = new JsonArray(
                 [.. items
-                    .Where(item => FlowWorkItems.NameOf(item) is not { } named || !owedNames.Contains(named, StringComparer.Ordinal) && !withdrawn.Contains(named, StringComparer.Ordinal))
+                    .Where(item => FlowWorkItems.NameOf(item) is not { } named || !owedNames.Contains(named, StringComparer.Ordinal) && !withdrawn.Holds(named))
                     .Select(item => item?.DeepClone()),
                  .. owed!.Select(item => item?.DeepClone())]);
 
@@ -169,7 +171,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                 place.Run,
                 place.Definition,
                 place.Directories,
-                carried: owedAlone ? [] : [.. carried.Where(name => !owedNames.Contains(name, StringComparer.Ordinal))],
+                carried: owedAlone ? null : carried.Without(owedNames),
                 checkedBefore: PlanValidator.CheckedBefore([.. pieces as JsonArray ?? []], opened)));
         }
         else
@@ -226,7 +228,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         List<string> nextProblems =
         [
             .. held
-                .Where(item => Settling(item) is { } names && settleable?.Contains(names, StringComparer.Ordinal) != true)
+                .Where(item => Settling(item) is { } names && settleable?.Holds(names) != true)
                 .Select(item => settleable is null
                     ? $"{Settles(item)}, and the items this check reads settle no issue: only an item a round opens with settles one the run owes its next round, and a recovery's remedy never does"
                     : $"{Settles(item)}, which is not an issue the run owes its next round"),
@@ -242,7 +244,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         // recovery's - refuses every need, saying why: its items are never held for a fix, whatever issue they name.
         var fixes = Handed(read, "fixes");
         problems.AddRange(held.SelectMany(item => FlowWorkItems.NeedsOf(item)
-            .Where(id => fixes?.Contains(id, StringComparer.Ordinal) != true)
+            .Where(id => fixes?.Holds(id) != true)
             .Select(id => (FlowWorkItems.NameOf(item) is { } named ? $"the item '{named}' needs the fix of '{id}'" : $"an item needs the fix of '{id}'")
                 + (fixes is null
                     ? ", and the items this check reads need no fix: only an item a round opens with is held for one, and a recovery's remedy never is"
@@ -263,19 +265,17 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         return ([.. problems.Distinct(StringComparer.Ordinal)], checkedItems, null);
     }
 
-    /// <summary>The names the engine hands the step under <paramref name="key"/>, each a text; none where it hands none.</summary>
-    private static IReadOnlyList<string> Names(IReadOnlyDictionary<string, FlowValue> read, string key)
-        => Handed(read, key) ?? [];
+    /// <summary>The names the engine hands the step under <paramref name="key"/>; none where it hands none.</summary>
+    private static FlowNames Names(IReadOnlyDictionary<string, FlowValue> read, string key)
+        => Handed(read, key) ?? FlowNames.None;
 
     /// <summary>
-    /// The names the engine hands the step under <paramref name="key"/>, each a text - none where it hands an empty list;
+    /// The names the engine hands the step under <paramref name="key"/> - none where it hands an empty list;
     /// null where it hands none at all, so a refusal says why the step was not handed them rather than that one is not
     /// among them.
     /// </summary>
-    private static IReadOnlyList<string>? Handed(IReadOnlyDictionary<string, FlowValue> read, string key)
-        => read.TryGetValue(key, out var given) && !given.IsMissing && given.ToNode() is JsonArray list
-            ? [.. list.Select(name => name is JsonValue value && value.TryGetValue<string>(out var text) ? text : null).OfType<string>()]
-            : null;
+    private static FlowNames? Handed(IReadOnlyDictionary<string, FlowValue> read, string key)
+        => read.TryGetValue(key, out var given) ? given.AsNames() : null;
 
     /// <summary>A value of an issue or an item as text; null where it is none, or not text.</summary>
     private static string? TextOf(JsonNode? node)

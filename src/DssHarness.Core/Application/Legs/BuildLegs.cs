@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using DssHarness.Core.Build;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
@@ -7,6 +8,14 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Runs;
 
 namespace DssHarness.Core.Application.Legs;
+
+/// <summary>What a command's <c>--force-lock</c> comes to: <see cref="LockForce.Given"/> where it was given, else <see cref="LockForce.Offered"/> - the one way a command that has the option says so.</summary>
+public static class LockForces
+{
+    /// <summary>The force of a command that has <c>--force-lock</c>, <paramref name="given"/> or not.</summary>
+    /// <param name="given">Whether the option was given.</param>
+    public static LockForce Of(bool given) => given ? LockForce.Given : LockForce.Offered;
+}
 
 /// <summary>
 /// What every command that runs legs was asked, as its command line gave it: the directory, the legs, the lock, the
@@ -21,8 +30,13 @@ public abstract record LegCommandRequest
     /// <summary>Only these legs or leg sets, as they were named; <see langword="null"/> for every declared leg.</summary>
     public IReadOnlyList<string>? LegNames { get; init; }
 
-    /// <summary>Take a lock another run holds, on this host or another. Always a human decision.</summary>
-    public bool ForceLock { get; init; }
+    /// <summary>
+    /// What the command's <c>--force-lock</c> comes to (<see cref="LockForces.Of"/>): a lock another run holds, on this host
+    /// or another, taken where given and it stood as the command began - always a human decision. <see cref="LockForce.Unoffered"/> where the asking command
+    /// has no such option - a flow's leg step, an agent's <c>build_leg</c> and <c>measure</c> - so its refusals name the
+    /// file to remove rather than an option it lacks.
+    /// </summary>
+    public LockForce ForceLock { get; init; }
 
     /// <summary>Whether the per-leg ledger is asked for as data.</summary>
     public bool Json { get; init; }
@@ -43,6 +57,12 @@ public abstract record LegCommandRequest
     public ILegRunWatch? Watch { get; init; }
 
     /// <summary>
+    /// Whether each leg waits for a lock another run holds, for as long as that run stands, in place of ending
+    /// refused-locked: said by a step of an orchestrator run and by an agent's leg tool call, and by no command line.
+    /// </summary>
+    public bool WaitsForLocks { get; init; }
+
+    /// <summary>
     /// What holds the work of each leg this machine runs inside the operating system's isolation
     /// (<see cref="LegRunRequest.Isolation"/>), or <see langword="null"/> where none does: no command line gives one, and a
     /// step of an orchestrator run holds what its agents wrote in it.
@@ -57,8 +77,9 @@ public abstract record LegCommandRequest
 }
 
 /// <summary>
-/// What a build, a test run and a run of a runner were asked beyond what every command that runs legs takes: the timing,
-/// whether the legs they build go on past failing units, and the two options that say where this run's own legs work,
+/// What a build, a test run and a run of a runner were asked beyond what every command that runs legs takes: the commit a
+/// leg tool's call reads the configuration at, the timing, whether the legs they build go on past failing units, and the
+/// two options that say where this run's own legs work,
 /// whose rule (<see cref="DssHarness.Core.Legs.LegTrees.Asked(bool, bool)"/>) is asked in the core: by a build and a test
 /// before any configuration is read, and by a run of a runner once the runner it names is read, since whether that runner
 /// writes the tree is part of where its legs work. A sweep of check-mutations takes none of them, and its request has
@@ -67,6 +88,17 @@ public abstract record LegCommandRequest
 /// </summary>
 public abstract record LegWorkRequest : LegCommandRequest
 {
+    /// <summary>
+    /// Where this run reads the tree's <see cref="Repository.HarnessLayout.DirectoryName"/> from: the commit the tree's HEAD
+    /// named as a leg tool's call began, before its check (<see cref="Repository.CommittedHarness"/>), so no write of the tree
+    /// after the check is what its legs run
+    /// by - the configuration every read of it the run makes, where its legs are placed and where each is run
+    /// (<see cref="LegRunRequest.Committed"/>), and each action a runner's legs run (<see cref="Runners.RunnerRunRequest.Committed"/>).
+    /// Null where the tree's files are read: a person's command. A leg tool's call builds, tests and runs a runner alone, so a
+    /// sweep of check-mutations and a proof of the affected tests, which no call makes, take none.
+    /// </summary>
+    public Repository.CommittedHarness? Committed { get; init; }
+
     /// <summary>Report the profile timing.</summary>
     public bool Time { get; init; }
 
@@ -81,6 +113,13 @@ public abstract record LegWorkRequest : LegCommandRequest
 
     /// <summary>Whether <c>--in-place</c> was given.</summary>
     public bool InPlace { get; init; }
+
+    /// <summary>
+    /// What the run holds of the trees its legs read and work in, once each leg that works in its tree itself is admitted
+    /// (<see cref="LegRunRequest.TreeHold"/>), or <see langword="null"/> where it holds nothing of them: no command line
+    /// gives one, and a side-task's leg tool call holds the main tree's write lock by it.
+    /// </summary>
+    public Func<CancellationToken, Task<IDisposable?>>? TreeHold { get; init; }
 }
 
 /// <summary>
@@ -125,13 +164,15 @@ public sealed class BuildLegs(IBuildService builds, LegRunService runs) : IBuild
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(run);
 
+        var forcing = await _runs.ForcingAsync(request.Directory, request.ForceLock, run, cancellationToken).ConfigureAwait(false);
+
         return await _runs.ExecuteAsync(
             BuildService.CommandName,
             run,
             new LegRunRequest(
                 request.Directory,
                 request.LegNames,
-                request.ForceLock,
+                forcing,
                 request.Json,
                 request.UseStaged,
                 request.Time,
@@ -139,9 +180,12 @@ public sealed class BuildLegs(IBuildService builds, LegRunService runs) : IBuild
                 RemoteArguments(request))
             {
                 Workload = LegWorkload.BuildOnly,
+                Committed = request.Committed,
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
                 Watch = request.Watch,
+                WaitsForLocks = request.WaitsForLocks,
                 Isolation = request.Isolation,
+                TreeHold = request.TreeHold,
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
@@ -187,7 +231,11 @@ public sealed class BuildLegs(IBuildService builds, LegRunService runs) : IBuild
     private static string Detail(BuildResult result)
         => result.Verdict.Detail.Length > 0
             ? result.Verdict.Detail
-            : result.Dependencies is { } dependencies && dependencies.Excused.Count > 0
-                ? $"{ReportText.Counted(dependencies.ObjectsRead, "object")} read, {dependencies.Excused.Count} excused"
-                : string.Empty;
+            : string.Join("; ", new[]
+            {
+                result.WitnessedSaid,
+                result.Dependencies is { } dependencies && dependencies.Excused.Count > 0
+                    ? $"{ReportText.Counted(dependencies.ObjectsRead, "object")} read, {dependencies.Excused.Count} excused"
+                    : null,
+            }.OfType<string>());
 }

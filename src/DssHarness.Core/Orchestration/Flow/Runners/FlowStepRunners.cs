@@ -1,4 +1,5 @@
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
@@ -21,8 +22,8 @@ public interface IFlowStepTypeRunner
 
 /// <summary>
 /// The runner of a step type whose steps judge a reason step's answer - a <c>validate-plan</c> step a plan's work items, a
-/// <c>class-closure</c> step a builder's closing record (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so
-/// can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
+/// <c>class-closure</c> step a builder's closing record, a <c>shard-form</c> step the form it would keep
+/// (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
 /// conversation, as a schema's is, and puts it right before anything after the answer is paid for
 /// (<see cref="FlowStepRun.AnswerChecks"/>). The step itself still runs at its own moment, records what it finds and gates
 /// as it always did.
@@ -51,14 +52,22 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 {
     /// <summary>The step types this build serves, in the order help says them: the tool registers a runner for each, and none other.</summary>
     public static IReadOnlyList<string> Served { get; } =
-        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
+        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", WorkflowStepTypes.ShardForm, "anchor-balance", "anchor-citations", "class-closure", "route-findings", ReviewDeltaStepRunner.StepType, "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
 
     /// <summary>
-    /// The step types whose view of the run's codebase graph is synced where they start, before their runner is asked: a
-    /// reason step, served the graph as it works, and a class-closure check, which reads what the agent's worktree still
-    /// declares from its view after the work its builder did since that view was last synced.
+    /// Whether <paramref name="step"/>'s view of the run's codebase graph is synced where it starts, before its runner is
+    /// asked: a reason step's, served the graph as it works; a class-closure check's, which reads what the agent's worktree
+    /// still declares from its view after the work its builder did since that view was last synced; and a test step's whose
+    /// units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>), which asks what they affect of the
+    /// view of the tree its tests run in.
     /// </summary>
-    public static IReadOnlyList<string> ReadsViewAtStart { get; } = ["reason", "class-closure"];
+    /// <param name="step">The step, its templates filled.</param>
+    public static bool ReadsViewAtStart(WorkflowStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return step.Type is "reason" or "class-closure" || step is { Type: "test", FiltersByChanges: true };
+    }
 
     private readonly IReadOnlyDictionary<string, IFlowStepTypeRunner> _byType;
     private readonly FlowGraphSyncs _graph;
@@ -95,14 +104,14 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 
         // A person may have changed the main tree by hand, and an agent its own since its last step: a step that reads the
         // graph's view is served it as it stands where it starts.
-        if (run.Step.Type is { } reading && ReadsViewAtStart.Contains(reading, StringComparer.Ordinal))
+        if (ReadsViewAtStart(run.Step))
         {
             await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
         }
 
         // The checks that judge the step's answer, each asked by its own type's runner at the answer: the agent is handed
         // what they find in its own conversation, and the check after the answer finds none of it.
-        if (run.AnswerChecks is [_, ..] checks && CorrectionsOf(checks, cancellationToken) is { } corrections)
+        if (run.AnswerChecks is [_, ..] checks && CorrectionsOf(checks, run.AnswerTurnsDown, cancellationToken) is { } corrections)
         {
             run = run with { AnswerCorrections = corrections };
         }
@@ -115,13 +124,15 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <summary>
     /// What <paramref name="checks"/> find wrong with an answer's output: each check run, as at its own start, by the runner
     /// of its type (<see cref="IFlowAnswerCheckRunner"/>), its read holding, under each key it reads of the answer, what the
-    /// output holds there (<see cref="FlowAnswerCheck.ReadOf"/>), and its view of the codebase graph synced first where its
+    /// output holds there (<see cref="FlowAnswerCheck.ReadOf"/>) - one that reads what the answer does not decide finds
+    /// nothing here, and is left to its own start - and its view of the codebase graph synced first where its
     /// type reads one where it starts - the tree as the answer leaves it - every problem any of them finds, in their order,
     /// each said once. Null where no runner of their types judges answers.
     /// </summary>
     /// <param name="checks">The checks that judge the answer.</param>
+    /// <param name="turnsDown">Whether an answer holds no plan to judge (<see cref="FlowStepRun.AnswerTurnsDown"/>); null where every answer is judged.</param>
     /// <param name="cancellationToken">Stops the checks: the reason step's own.</param>
-    private Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? CorrectionsOf(IReadOnlyList<FlowAnswerCheck> checks, CancellationToken cancellationToken)
+    private Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? CorrectionsOf(IReadOnlyList<FlowAnswerCheck> checks, Func<System.Text.Json.Nodes.JsonNode, bool>? turnsDown, CancellationToken cancellationToken)
     {
         List<(FlowAnswerCheck Check, IFlowAnswerCheckRunner Runner)> judging =
         [
@@ -138,13 +149,23 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 
         return async output =>
         {
+            if (turnsDown?.Invoke(output) is true)
+            {
+                return [];
+            }
+
             var problems = new List<string>();
 
             foreach (var (check, runner) in judging)
             {
-                var run = check.Run with { Read = check.ReadOf(output) };
+                if (check.ReadOf(output) is not { } read)
+                {
+                    continue;
+                }
 
-                if (ReadsViewAtStart.Contains(run.Step.Type, StringComparer.Ordinal))
+                var run = check.Run with { Read = read };
+
+                if (ReadsViewAtStart(run.Step))
                 {
                     await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
                 }
@@ -184,9 +205,10 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <exception cref="HarnessException">
     /// The run is held in memory alone, with no repository to work in (<see cref="HarnessExit.InternalError"/>); or the
-    /// repository could not be loaded.
+    /// repository could not be loaded - unmeasured where git gave no answer or the system had no room to
+    /// start it (<see cref="Unanswered.Ending"/>), so the step is run again and never read as its work failing.
     /// </exception>
-    public static async Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOf(
+    public static Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOf(
         FlowStepRun run,
         IHarnessContextLoader contextLoader,
         IHostPlatform platform,
@@ -194,9 +216,44 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        var place = run.Place
-            ?? throw new HarnessException(HarnessExit.InternalError, $"'{run.Instance}' is a {run.Step.Type} step of a run held in memory alone, which has no repository for it to work in");
+        return PlaceOf(run.Place, () => $"'{run.Spelling}' is a {run.Step.Type} step", contextLoader, platform, cancellationToken);
+    }
 
-        return (place, await MainTree.LoadAsync(contextLoader, platform, place.Repository, cancellationToken).ConfigureAwait(false));
+    /// <summary>
+    /// The run <paramref name="place"/> says, and the repository's context loaded from its main checkout, for what works
+    /// for a run and is no step of it - its advisor, an agent that reads its records - as for each of its steps.
+    /// </summary>
+    /// <param name="place">Where the run works; null for a run held in memory alone.</param>
+    /// <param name="who">What works for the run, as the refusal of one held in memory alone says it: "'x' is a push step".</param>
+    /// <param name="contextLoader">Finds the repository and its configuration.</param>
+    /// <param name="platform">This machine.</param>
+    /// <param name="cancellationToken">Cancels the load.</param>
+    /// <exception cref="HarnessException">
+    /// The run is held in memory alone, with no repository to work in (<see cref="HarnessExit.InternalError"/>); or the
+    /// repository could not be loaded - unmeasured where git gave no answer or the system had no room to
+    /// start it (<see cref="Unanswered.Ending"/>), so the step is run again and never read as its work failing.
+    /// </exception>
+    public static async Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOf(
+        FlowRunPlace? place,
+        Func<string> who,
+        IHarnessContextLoader contextLoader,
+        IHostPlatform platform,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(who);
+
+        if (place is null)
+        {
+            throw new HarnessException(HarnessExit.InternalError, $"{who()} of a run held in memory alone, which has no repository for it to work in");
+        }
+
+        try
+        {
+            return (place, await MainTree.LoadAsync(contextLoader, platform, place.Repository, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        {
+            throw ending;
+        }
     }
 }

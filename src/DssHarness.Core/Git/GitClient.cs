@@ -12,6 +12,7 @@ namespace DssHarness.Core.Git;
 /// <inheritdoc cref="IGitClient"/>
 /// <param name="processRunner">Runs git.</param>
 /// <param name="output">Where git's own output is echoed, for the commands that echo it.</param>
+/// <param name="windows">What Windows says of where a place is: which machine a path names, and what a place of this machine really opens.</param>
 /// <param name="filePermissions">
 /// Says whether a file has an execute bit, for the mode an index entry records; this platform's own
 /// where none is given.
@@ -29,22 +30,41 @@ namespace DssHarness.Core.Git;
 /// The git directories of each tree an isolated agent works over, as git named them before its launch, which every git of
 /// this tool's in that tree's root is given; none where left out.
 /// </param>
+/// <param name="mirrors">
+/// The mirrors of the pinned trees, over which a question is asked instead of the tree (<see cref="GitMirrors"/>); the
+/// tool's own where left out.
+/// </param>
+/// <param name="filtersRun">
+/// Whether the filters the configuration names run where the repository's attributes name them: so for every git of the
+/// tool's, but those an agent's tools ask and those of a process an agent's tool started, which run none
+/// (<see cref="GitOwnSettings.NoFilters"/>).
+/// </param>
 public sealed partial class GitClient(
     IProcessRunner processRunner,
     IHarnessOutput output,
+    IWindowsPlaces windows,
     IFilePermissions? filePermissions = null,
     GitLocalVariables? localVariables = null,
     IFileSystem? fileSystem = null,
     IHostPlatform? platform = null,
-    GitDirectoryPins? pins = null) : IGitClient
+    GitDirectoryPins? pins = null,
+    GitMirrors? mirrors = null,
+    bool filtersRun = true) : IGitClient
 {
-    private const string GitExecutable = "git";
+    internal const string GitExecutable = "git";
 
     /// <summary>
-    /// What the index a copy's staging builds is called, beside the index git reads. Nothing else writes
-    /// a file of this name, so one a stopped sync left, and the lock git took on it, are this tool's own.
+    /// What a git of the tool's refused over a pinned tree answers (<see cref="GitMirrors.MeetAsync"/>): git's own code for a
+    /// command it would not run, which no caller reads as an answer - a difference's 1 among them.
     /// </summary>
-    private const string StagingIndexSuffix = ".harness-sync";
+    private const int Refused = 128;
+
+    /// <summary>
+    /// What the copy of the index a command split in two over a mirror (<c>commit -a</c>) stages into and commits from is
+    /// called after the index, beside it in the mirror of the git directory: put in the index's place once the commit is
+    /// made, and removed before what the writer did is carried back, so it is never carried.
+    /// </summary>
+    private const string StagedIndex = ".dssharness-all";
 
     /// <summary>
     /// How git says a directory is in no repository it can open: in none at all, or below a .git file naming one that is
@@ -52,17 +72,67 @@ public sealed partial class GitClient(
     /// </summary>
     private static readonly string[] NotARepositoryAnswers = ["not a git repository", "gitfile does not point to a valid repository"];
 
+    /// <summary>
+    /// What git says, untranslated, asked for the top of a work tree where it tells of none: a bare repository, or a git
+    /// directory itself - and, where it found a bare repository it was not named (<see cref="GitOwnSettings.NoBareDiscovery"/>),
+    /// that it takes none such (<see cref="UnnamedBareAnswer"/>).
+    /// </summary>
+    private const string NoWorkTreeAnswer = "this operation must be run in a work tree";
+
+    /// <summary>What git says, untranslated, where its look for a repository met a bare one no command named, which it does not take.</summary>
+    private const string UnnamedBareAnswer = "cannot use bare repository";
+
+    /// <summary>The git setting that names the excludes file git reads beside a tree's <c>.gitignore</c> files and its <c>info/exclude</c>.</summary>
+    public const string ExcludesFileSetting = "core.excludesFile";
+
     private readonly IProcessRunner _processRunner = processRunner;
     private readonly IHarnessOutput _output = output;
     private readonly IFilePermissions _filePermissions = filePermissions ?? FilePermissionsFactory.Create();
     private readonly GitLocalVariables _localVariables = localVariables ?? new GitLocalVariables(processRunner);
     private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(filePermissions ?? FilePermissionsFactory.Create());
     private readonly PlatformId _system = (platform ?? new HostPlatform()).Current;
+    private readonly GitMirrors _mirrors = mirrors ?? new GitMirrors(fileSystem ?? new PhysicalFileSystem(filePermissions ?? FilePermissionsFactory.Create()), windows, platform: platform);
 
     /// <summary>The version the git this client runs names itself by, once read (<see cref="InstalledVersionAsync"/>).</summary>
     private string? _installed;
 
-    public bool IsInstalled() => _processRunner.FindExecutable(GitExecutable) is not null;
+    /// <summary>Whether the filters the configuration names run where the repository's attributes name them.</summary>
+    internal bool FiltersRun => filtersRun;
+
+    public bool IsInstalled() => _processRunner.Locate(GitExecutable).Found != ProgramFound.Nowhere;
+
+    /// <summary>
+    /// That git is missing, as every reader of it says it - verify-git, init, every command's context, every git this
+    /// client starts and gh's runs, which ask git first: where only its start found it so and no look could establish its
+    /// place, given what that start said (<paramref name="why"/>), that whether it was there could not be established before
+    /// it started, said beside (<see cref="UnplacedStarts.Said"/>); what a caller's call left undone said after it, where
+    /// the caller names it (<paramref name="notDone"/>).
+    /// </summary>
+    /// <param name="why">
+    /// What git's start said, where no look could establish its place; null where a look found it nowhere, or found it
+    /// as the start failed.
+    /// </param>
+    /// <param name="notDone">What the caller's call leaves undone, as "so CI was NOT read"; null where it says none.</param>
+    public static string Missing(string? why, string? notDone = null)
+        => $"{UnplacedStarts.Said(notDone is null ? "git is not installed or not on PATH" : $"git is not installed or not on PATH, {notDone}", why)}.";
+
+    /// <summary>
+    /// A start of git's by this tool - each the client makes, and the question of git's local variables asked before them
+    /// (<see cref="GitLocalVariables"/>) - read through the one reading of a start that finds no program
+    /// (<see cref="UnplacedStarts.OrMissingAsync"/>): git it finds none of raised in git's words for it missing
+    /// (<see cref="Missing"/>), what it kept beside (<see cref="ProgramMissingException"/>), so a reader over any git start
+    /// says it as over the start itself.
+    /// </summary>
+    /// <typeparam name="T">What the start answers.</typeparam>
+    /// <param name="processRunner">Starts git, and looks for it once its start found none.</param>
+    /// <param name="start">Starts git, and answers what it gave.</param>
+    /// <exception cref="ProgramMissingException">The start found no git.</exception>
+    internal static Task<T> StartedAsync<T>(IProcessRunner processRunner, Func<Task<T>> start)
+        => UnplacedStarts.OrMissingAsync(
+            processRunner,
+            GitExecutable,
+            start,
+            why => throw new ProgramMissingException(GitExecutable, why, Missing(why)));
 
     public async Task<bool> IsRepositoryAsync(string directory, CancellationToken cancellationToken = default)
     {
@@ -87,32 +157,74 @@ public sealed partial class GitClient(
         string directory,
         CancellationToken cancellationToken = default)
     {
+        var (top, _, noWorkTree) = await TopOfWorkTreeAsync(directory, prefixed: false, cancellationToken).ConfigureAwait(false);
+
+        return noWorkTree is null ? top : throw GitFailure.Of(noWorkTree);
+    }
+
+    public async Task<(string Root, string Prefix)?> GetRepositoryRootAndPrefixAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var (top, prefix, noWorkTree) = await TopOfWorkTreeAsync(directory, prefixed: true, cancellationToken).ConfigureAwait(false);
+
+        return noWorkTree is not null ? throw GitFailure.Of(noWorkTree) : top is null ? null : (top, prefix);
+    }
+
+    public async Task<string?> GetWorkTreeTopAsync(string directory, CancellationToken cancellationToken = default)
+        => (await TopOfWorkTreeAsync(directory, prefixed: false, cancellationToken).ConfigureAwait(false)).Top;
+
+    /// <summary>
+    /// The top of the work tree git tells of at <paramref name="directory"/> - null where it is inside no repository - or,
+    /// where git tells of no work tree there, what says so: git refusing to run outside a work tree, or to take a bare
+    /// repository no command named, or a git before 2.25 answering a bare repository with success and no line. Every other failure is refused (<see cref="EnsureNotAnError"/>),
+    /// and so is a place no reader can tell (<see cref="Placed"/>).
+    /// </summary>
+    /// <param name="directory">The directory git is asked in.</param>
+    /// <param name="prefixed">Whether git is asked, by the same question, how far below that top the directory is too; else the prefix is empty.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    private async Task<(string? Top, string Prefix, string? NoWorkTree)> TopOfWorkTreeAsync(string directory, bool prefixed, CancellationToken cancellationToken)
+    {
         var result = await RunQueryAsync(
             directory,
-            ["rev-parse", "--show-toplevel"],
+            prefixed ? ["rev-parse", "--show-toplevel", "--show-prefix"] : ["rev-parse", "--show-toplevel"],
             cancellationToken).ConfigureAwait(false);
 
         if (!result.Succeeded)
         {
+            if (!result.TimedOut
+                && (result.StandardError.Contains(NoWorkTreeAnswer, StringComparison.OrdinalIgnoreCase)
+                    || result.StandardError.Contains(UnnamedBareAnswer, StringComparison.OrdinalIgnoreCase)))
+            {
+                return (null, string.Empty, CouldNotInspect(directory, result));
+            }
+
             EnsureNotAnError(result, directory);
-            return null;
+            return (null, string.Empty, null);
         }
 
-        var root = result.StandardOutput.Trim();
-        if (root.Length == 0)
+        // Read as git spells it, never trimmed: a name may end in a space. By position, for the prefix is an empty line at the top.
+        var lines = prefixed ? GitLines.Of(result.StandardOutput) : result.OutputLines;
+
+        if (lines is not [{ Length: > 0 } root, ..] || prefixed && lines.Count < 2)
         {
             // Older git answers a bare repository with success and no output.
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"git found a repository at '{directory}' but reported no working tree for it.");
+            return (null, string.Empty, $"git found a repository at '{directory}' but reported no working tree for it.");
         }
 
-        return NormalizeDirectory(root);
+        return (Placed(root, $"for the top of the work tree of '{directory}'", GitPlaceRemedy.Moving("that work tree")), prefixed ? lines[1] : string.Empty, null);
     }
 
-    public async Task<GitWorktree?> GetMainWorktreeAsync(
-        string directory,
-        CancellationToken cancellationToken = default)
+    public async Task<GitWorktree?> GetMainWorktreeAsync(string directory, CancellationToken cancellationToken = default)
+        => (await MainWorktreeAsync(directory, top: null, cancellationToken).ConfigureAwait(false))?.Main;
+
+    public Task<(GitWorktree Main, GitWorktreeList Listed)?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(top);
+
+        return MainWorktreeAsync(directory, top, cancellationToken);
+    }
+
+    /// <summary>The main worktree of the repository at <paramref name="directory"/>, the top of whose work tree is <paramref name="top"/> where the caller asked git for it already.</summary>
+    private async Task<(GitWorktree Main, GitWorktreeList Listed)?> MainWorktreeAsync(string directory, string? top, CancellationToken cancellationToken)
     {
         // Taken from git's worktree list rather than derived from --git-common-dir. Asked
         // from the main checkout, that answer is the relative ".git", so the root would be
@@ -135,42 +247,57 @@ public sealed partial class GitClient(
         // printed nothing and left with success, as one was once seen to on a shared runner. Read as an
         // empty listing it reaches the caller as "names no checkout", which says a repository answered a
         // question it was never asked; refused here, the answer that named nothing names itself.
-        var worktrees = ParseWorktrees(result.StandardOutput);
+        var worktrees = ParseWorktrees(result.StandardOutput, directory);
 
-        if (worktrees.Count == 0)
+        if (worktrees.Placed.Count == 0 && worktrees.Unplaced.Count == 0 && worktrees.UnplacedMain is null)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git listed no worktrees of '{directory}' (exit code {result.ExitCode}, no answer at all)");
+        }
+
+        // A main worktree no reader can tell is no main checkout of any: refused, never trimmed into another place.
+        if (worktrees.UnplacedMain is { } unplaced)
+        {
+            throw GitFailure.Of(
+                $"{PlatformPaths.Untold($"git lists '{unplaced.Spelled}' as the main worktree of '{directory}'", unplaced.Why)}; {GitPlaceRemedy.Moving("that checkout").For(unplaced.Spelled)}.");
         }
 
         // git always lists the main worktree first - named for the git directory its worktrees share:
         // that directory's parent, where it is called .git, and the directory itself otherwise, which is
         // no checkout. A submodule's is named so, kept under its superproject's .git/modules, and so is
-        // one made apart from its checkout with --separate-git-dir.
-        return worktrees.FirstOrDefault() is { IsBare: false } main
+        // one made apart from its checkout with --separate-git-dir. One that is the top of the work tree asked from is that
+        // checkout, whatever else it is: a git directory whose own configuration records itself as its work tree is answered
+        // with that same place below, so git need not be asked which it is.
+        var told = worktrees.Placed.FirstOrDefault() is { IsBare: false } main
+            && !string.Equals(main.Path, top, StringComparison.Ordinal)
             && await IsGitDirectoryAsync(main.Path, cancellationToken).ConfigureAwait(false)
             ? await CheckoutOfAsync(directory, main, worktrees, cancellationToken).ConfigureAwait(false)
-            : worktrees.FirstOrDefault();
+            : worktrees.Placed.FirstOrDefault();
+
+        return told is null ? null : (told, worktrees);
     }
 
     /// <summary>
     /// Whether <paramref name="path"/>, as git spells a worktree it lists, is a git directory itself: git
     /// asked there names it as its own git directory, where a checkout's is the <c>.git</c> in it.
-    /// <see langword="false"/> where git cannot say.
+    /// <see langword="false"/> where git cannot say; refused where it answers a place no reader can tell
+    /// (<see cref="Placed"/>).
     /// </summary>
     /// <remarks>
     /// Asked where the git directory is, never with <c>--is-inside-git-dir</c>: in a submodule's git
     /// directory, whose <c>core.worktree</c> names its checkout, git 2.43 answers that false and git 2.55
     /// true. <c>--absolute-git-dir</c> resolves the path as the list does, so the two compare as written.
+    /// The path is named as the git directory (<see cref="NamingGitDirectory"/>): every git of the tool's takes a
+    /// bare-looking one only where it is named (<see cref="GitOwnSettings.NoBareDiscovery"/>), and one made apart with
+    /// <c>--separate-git-dir</c> is found by looking as no repository at all; a checkout named so is none, and refused.
     /// </remarks>
     private async Task<bool> IsGitDirectoryAsync(string path, CancellationToken cancellationToken)
     {
-        var result = await RunQueryAsync(path, ["rev-parse", "--absolute-git-dir"], cancellationToken).ConfigureAwait(false);
+        var result = await RunQueryAsync(path, NamingGitDirectory(path, ["rev-parse", "--absolute-git-dir"]), cancellationToken).ConfigureAwait(false);
 
         return result.Succeeded
-            && result.StandardOutput.Trim() is { Length: > 0 } gitDirectory
-            && string.Equals(NormalizeDirectory(gitDirectory), path, StringComparison.Ordinal);
+            && result.OutputLines is [var gitDirectory, ..]
+            && string.Equals(Placed(gitDirectory, $"for the git directory of '{path}'", GitPlaceRemedy.Moving("that git directory")), path, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -180,26 +307,43 @@ public sealed partial class GitClient(
     /// where <paramref name="worktrees"/> lists it as no linked worktree. <see langword="null"/> where
     /// neither says which checkout it is.
     /// </summary>
+    /// <remarks>
+    /// The git directory is named (<see cref="NamingGitDirectory"/>), as <see cref="IsGitDirectoryAsync"/> names it; git
+    /// asked so in it takes that directory itself for the work tree where its configuration records none, which is no
+    /// checkout: an answer of the git directory is read as none recorded.
+    /// </remarks>
     private async Task<GitWorktree?> CheckoutOfAsync(
         string directory,
         GitWorktree listed,
-        IReadOnlyList<GitWorktree> worktrees,
+        GitWorktreeList worktrees,
         CancellationToken cancellationToken)
     {
-        var recorded = await RunQueryAsync(listed.Path, ["rev-parse", "--show-toplevel"], cancellationToken).ConfigureAwait(false);
+        var recorded = await RunQueryAsync(listed.Path, NamingGitDirectory(listed.Path, ["rev-parse", "--show-toplevel"]), cancellationToken).ConfigureAwait(false);
 
-        if (recorded.Succeeded && recorded.StandardOutput.Trim() is { Length: > 0 } checkout)
+        if (recorded.Succeeded
+            && recorded.OutputLines is [var checkout, ..]
+            && Placed(checkout, $"for the work tree of '{listed.Path}'", GitPlaceRemedy.Moving("that work tree")) is var placed
+            && !string.Equals(placed, listed.Path, StringComparison.Ordinal))
         {
-            return listed with { Path = NormalizeDirectory(checkout) };
+            return listed with { Path = placed, Spelled = checkout };
         }
 
-        // git spells a worktree it lists as it spells the top of one it is asked from.
+        // git spells a worktree it lists as it spells the top of one it is asked from - each a place, for one no reader can
+        // tell may be the tree asked from.
         var here = await GetRepositoryRootAsync(directory, cancellationToken).ConfigureAwait(false);
 
-        return here is not null && !worktrees.Skip(1).Any(worktree => string.Equals(worktree.Path, here, StringComparison.Ordinal))
-            ? listed with { Path = here }
+        return here is not null && !worktrees.EachPlaced().Any(worktree => !worktree.IsMain && string.Equals(worktree.Path, here, StringComparison.Ordinal))
+            ? listed with { Path = here, Spelled = here }
             : null;
     }
+
+    /// <summary>
+    /// <paramref name="arguments"/> asked of <paramref name="gitDirectory"/> named as the git directory - one git listed as
+    /// the main worktree of the repository it was asked in, so its own - which git takes, bare-looking or apart from its
+    /// checkout, where a look for it would not (<see cref="GitOwnSettings.NoBareDiscovery"/>).
+    /// </summary>
+    private static IReadOnlyList<string> NamingGitDirectory(string gitDirectory, IReadOnlyList<string> arguments)
+        => [$"--git-dir={gitDirectory}", .. arguments];
 
     public async Task<bool> IsDirtyAsync(string directory, CancellationToken cancellationToken = default)
     {
@@ -209,6 +353,25 @@ public sealed partial class GitClient(
 
     public Task<IReadOnlyList<GitStatusEntry>> GetStatusAsync(string directory, CancellationToken cancellationToken = default)
         => StatusAsync(directory, "normal", cancellationToken);
+
+    public Task<IReadOnlyList<GitStatusEntry>> GetStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => StatusAsync(directory, "normal", cancellationToken, LeftOut(directory, leftOut));
+
+    /// <summary>
+    /// The pathspecs a status question leaves each of <paramref name="leftOut"/> out by - the one spelling of that exclusion,
+    /// for every status asked with what it leaves out: the whole tree, from its top, less each, which is spelt from the top of
+    /// the tree with '/' between its names and taken literally, so a name is never read as magic. None where none is left out.
+    /// </summary>
+    /// <param name="directory">The work tree's top.</param>
+    /// <param name="leftOut">Directories in it, each as this machine spells it.</param>
+    private static IReadOnlyList<string> LeftOut(string directory, IReadOnlyList<string> leftOut)
+    {
+        ArgumentNullException.ThrowIfNull(leftOut);
+
+        return leftOut.Count == 0
+            ? []
+            : [":(top)", .. leftOut.Select(each => ":(top,exclude,literal)" + PathContainment.Forward(Path.GetRelativePath(directory, each)))];
+    }
 
     public async Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken = default)
     {
@@ -227,6 +390,9 @@ public sealed partial class GitClient(
 
     public Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, CancellationToken cancellationToken = default)
         => StatusAsync(directory, "all", cancellationToken);
+
+    public Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => StatusAsync(directory, "all", cancellationToken, LeftOut(directory, leftOut));
 
     public async Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default)
         => GitName.PathsOf(await ListNamesChangedSinceAsync(directory, commit, cancellationToken).ConfigureAwait(false));
@@ -289,12 +455,15 @@ public sealed partial class GitClient(
     /// file keeps the old spelling on macOS and takes the new one on Windows, so a fold of the one file wrote it, then
     /// stopped part way at its other name.
     /// </para>
+    /// <para>
+    /// Asked with <paramref name="pathspecs"/>, it lists what they take alone; none, the whole tree.
+    /// </para>
     /// </remarks>
-    private async Task<IReadOnlyList<GitStatusEntry>> StatusAsync(string directory, string untracked, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GitStatusEntry>> StatusAsync(string directory, string untracked, CancellationToken cancellationToken, IReadOnlyList<string>? pathspecs = null)
     {
         var result = await RunForBytesAsync(
             directory,
-            ["--no-optional-locks", "status", "--porcelain", "-z", $"--untracked-files={untracked}", GitOwnSettings.SubmoduleCommits],
+            ["--no-optional-locks", "status", "--porcelain", "-z", $"--untracked-files={untracked}", GitOwnSettings.SubmoduleCommits, .. pathspecs is { Count: > 0 } ? ["--", .. pathspecs] : (IEnumerable<string>)[]],
             cancellationToken).ConfigureAwait(false);
 
         // An empty list must mean "nothing changed", never "the question failed": a caller reads it as a clean tree and
@@ -415,7 +584,7 @@ public sealed partial class GitClient(
 
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return false;
         }
@@ -535,15 +704,11 @@ public sealed partial class GitClient(
 
         Ensure(result, $"read {unknown}");
 
-        var lines = result.StandardOutput
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.TrimEnd('\r'))
-            .ToList();
+        var lines = result.OutputLines;
 
         if (lines.Count != commits.Count + pairs.Count)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git answered {ReportText.Counted(lines.Count, "line")} for the {commits.Count + pairs.Count} it was asked about {about}, so {untold} cannot be told.");
         }
 
@@ -551,7 +716,7 @@ public sealed partial class GitClient(
         {
             if (!lines[at].StartsWith("commit ", StringComparison.Ordinal))
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git cannot read commit {commits[at]}, so {untold} cannot be told: {lines[at]}");
+                throw GitFailure.Of($"git cannot read commit {commits[at]}, so {untold} cannot be told: {lines[at]}");
             }
         }
 
@@ -559,7 +724,7 @@ public sealed partial class GitClient(
         return [.. lines.Skip(commits.Count).Select(line => line.Split(' ') is [var type and ("blob" or "tree" or "commit" or "tag"), var id] ? (type, id) : ((string Type, string Id)?)null)];
     }
 
-    public async Task<IReadOnlyList<GitWorktree>> ListWorktreesAsync(
+    public async Task<GitWorktreeList> ListWorktreesAsync(
         string directory,
         CancellationToken cancellationToken = default)
     {
@@ -572,7 +737,7 @@ public sealed partial class GitClient(
         // which is a different answer from "I could not find out".
         Ensure(result, "list the worktrees");
 
-        return ParseWorktrees(result.StandardOutput);
+        return ParseWorktrees(result.StandardOutput, directory);
     }
 
     public async Task<GitLocation?> GetLocationAsync(
@@ -592,48 +757,76 @@ public sealed partial class GitClient(
 
         // Read by position: at the root of a work tree the prefix is an empty line, and
         // dropping empty lines would take the git directory for the prefix.
-        var lines = result.StandardOutput.Split('\n');
-
-        if (lines.Length < 2 || lines[1].TrimEnd('\r').Length == 0)
+        if (GitLines.Of(result.StandardOutput) is not [var prefix, { Length: > 0 } gitDirectory, ..])
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git did not report where '{directory}' sits in its repository.");
         }
 
-        return new GitLocation(lines[0].TrimEnd('\r'), NormalizeDirectory(lines[1].TrimEnd('\r')));
+        return new GitLocation(prefix, Placed(gitDirectory, $"for the git directory of '{directory}'", GitPlaceRemedy.Moving("that git directory")));
     }
 
     public async Task IndexExactlyAsync(
         string directory,
         IReadOnlyCollection<string> paths,
+        IReadOnlySet<string> executable,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(executable);
 
         // Its own index and no other. A directory inside another repository's work tree is part of that
         // repository: staging there puts these files into a history that is not theirs, and takes out
         // whatever that repository tracks below the directory.
         if (await GetLocationAsync(directory, cancellationToken).ConfigureAwait(false) is not { Prefix.Length: 0 })
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' is not the top of a git repository of its own, so nothing was staged there: git "
                 + "finds it inside another repository's work tree, or in none, and staging would write that "
                 + "repository's index.");
         }
 
         var index = await GetIndexFileAsync(directory, cancellationToken).ConfigureAwait(false);
-        var staging = index + StagingIndexSuffix;
+        var staging = index + GitLockFile.StagingSuffix;
+        var name = Path.GetFileName(index);
 
-        Remove(staging);
-        Remove(staging + ".lock");
+        // A lock on the index a sync of this tool's own left between the two renames of git's lock protocol - provably its
+        // own, by the record it wrote first - is let go before anything is built; every other lock is a git's that may still
+        // run, met as the index is put in place (GitLockFile).
+        try
+        {
+            using var held = IndexDirectory(directory, index);
+            GitLockFile.LetGoOwnLeft(held, name);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"The lock on '{index}' a staging that stopped part way left could not be let go: {why}");
+        }
+
+        // What a stopped sync left of its own staging, removed through the index's directory held - never through a link
+        // the work put on the way to it.
+        foreach (var left in new[] { staging, staging + ".lock" })
+        {
+            try
+            {
+                using var held = IndexDirectory(directory, index);
+
+                if (held.KindOf(Path.GetFileName(left)) is PathKind.File)
+                {
+                    held.DeleteFile(Path.GetFileName(left));
+                }
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{left}', left by a staging that stopped part way, could not be removed: {why}");
+            }
+        }
 
         var wanted = paths
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
-            .Where(path => File.Exists(Path.Combine(directory, path)))
+            .Where(path => _fileSystem.IsFileOrRaise(Path.Combine(directory, path)))
             .ToList();
 
         // Each file's bytes as they stand, through no filter and no line-ending conversion. Staging a file runs it
@@ -643,7 +836,7 @@ public sealed partial class GitClient(
         // failed every sync. Nothing here needs what a filter makes of a file: the index names the files a tree holds,
         // and a build reads each one's bytes itself.
         var ids = await HashAsync(directory, wanted, new Hashing(Written: true, Filtered: false), "read what the tree holds", cancellationToken).ConfigureAwait(false);
-        var modes = await ModesAsync(directory, wanted, cancellationToken).ConfigureAwait(false);
+        var trusts = await TrustsExecutableAsync(directory, cancellationToken).ConfigureAwait(false);
 
         // Built afresh in an index of this tool's own, and put in place whole. Staging into the index git
         // reads took its lock, and a sync stopped part way - a dropped connection kills git where it
@@ -662,7 +855,9 @@ public sealed partial class GitClient(
 
             for (var at = 0; at < wanted.Count; at++)
             {
-                entries.Append(modes[at]).Append(' ').Append(ids[at]).Append(" 0\t").Append(wanted[at]).Append('\0');
+                var runs = trusts ? _filePermissions.IsRecordedExecutable(Path.Combine(directory, wanted[at])) : executable.Contains(wanted[at]);
+
+                entries.Append(runs ? GitEntry.ExecutableMode : GitEntry.FileMode).Append(' ').Append(ids[at]).Append(" 0\t").Append(wanted[at]).Append('\0');
             }
 
             var written = await RunWithIndexAsync(
@@ -676,17 +871,33 @@ public sealed partial class GitClient(
             Ensure(written, "write the index");
         }
 
+        // Put in place by git's own lock protocol, through the index's directory held, never by the path alone (GitLockFile).
+        // Where the tree is one an isolated agent works over, git wrote the staging in the mirror, and the way back carried it
+        // in.
         try
         {
-            File.Move(staging, index, overwrite: true);
+            using var held = IndexDirectory(directory, index);
+            GitLockFile.Put(held, index, remove: false, directory, $"The index built for '{directory}' could not replace '{index}'", "the index's");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The index built for '{directory}' could not replace '{index}': {ex.Message}");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"The index built for '{directory}' could not replace '{index}': {why}");
         }
     }
+
+    /// <summary>
+    /// The directory <paramref name="index"/> of the repository at <paramref name="directory"/> is in, held by its handle from
+    /// the repository's top where it is below it - its <c>.git</c> a link refused where the work writes the tree, and followed
+    /// where none does (<see cref="GitDirectoryFiles"/>) - and from itself where it is elsewhere, a linked worktree's: where
+    /// the tool itself writes the files of an index.
+    /// </summary>
+    private HeldDirectory IndexDirectory(string directory, string index) => GitDirectoryFiles.Held(_fileSystem, directory, index, WorkWrites);
+
+    /// <summary>
+    /// Whether any live launch's work may write <paramref name="place"/>, as the pins answer it (<see cref="GitDirectoryPins.WorkWrites"/>):
+    /// none this client knows of where it keeps no pins.
+    /// </summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(pins, place);
 
     public async Task CheckOutAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
@@ -736,7 +947,7 @@ public sealed partial class GitClient(
         // An index of this question's own, holding the commit's entry for each file asked about and nothing else: git then
         // compares each with the work tree as it would once the work tree's index held it, whatever that index holds now -
         // nothing, for a file never added. Its own name, so two questions at once never share one.
-        var index = Path.Combine(Path.GetTempPath(), $"dssharness-index-{Guid.NewGuid():N}");
+        var index = Path.Combine(_fileSystem.TemporaryDirectory, $"dssharness-index-{Guid.NewGuid():N}");
 
         try
         {
@@ -779,32 +990,37 @@ public sealed partial class GitClient(
         }
         finally
         {
-            Discard(index);
-            Discard(index + ".lock");
+            // Never said: their names are this question's alone, nothing reads them again, and the system clears its own
+            // temporary directory - said, a removal would read as the comparison failing.
+            _ = Discard(() => _fileSystem.DeleteFile(index));
+            _ = Discard(() => _fileSystem.DeleteFile(index + ".lock"));
         }
     }
 
     /// <summary>
-    /// Removes <paramref name="path"/>, a file of one question's own in the system's temporary directory, where it is
-    /// there and can be: one that cannot is left for the system to clear, and nothing is raised for it.
+    /// The one removal of a file of the git client's own that never raises - one of a question's own, a lock or a record a
+    /// write of git's lock protocol took (<see cref="GitLockFile"/>), a copy of an index staged into: <paramref name="removal"/>
+    /// done, and why it could not be answered, a file failure's words; a caller that does not say it says why it may not.
     /// </summary>
+    /// <param name="removal">Removes the file: a removal of a file not there does nothing.</param>
+    /// <returns>Why it could not be removed, or <see langword="null"/> where it was, or was not there.</returns>
     /// <remarks>
-    /// Never <see cref="Remove"/>, which raises: raised from a <see langword="finally"/> it took the place of whatever the
-    /// question itself had failed with - git's own words for why a comparison could not be made - and failed a
-    /// comparison that had been made, in the words of a staging that stopped part way, which this is not.
+    /// Never a removal that raises: raised from a <see langword="finally"/> or a <see langword="catch"/>, it would take the
+    /// place of whatever the work itself had failed with - git's own words for why a comparison could not be made, a stop -
+    /// and fail work that had been done.
     /// </remarks>
-    internal static void Discard(string path)
+    internal static string? Discard(Action removal)
     {
+        ArgumentNullException.ThrowIfNull(removal);
+
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            removal();
+            return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // Nothing reads it again: its name is this question's alone.
+            return ex.Message.TrimEnd('.');
         }
     }
 
@@ -863,28 +1079,27 @@ public sealed partial class GitClient(
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
 
         // A path given for them all names their rules, and git reads no list of files on its standard input beside it:
-        // they are named as arguments, a handful of this client's own. Otherwise every name that can travel on standard
-        // input does, and each that cannot is asked about on its own.
-        var alone = how.AsPath is null ? files.Where(NeedsAHashOfItsOwn).ToHashSet(StringComparer.Ordinal) : [];
+        // they are named as arguments, a handful of this client's own. So are files of this client's own read unfiltered,
+        // each named whole - a handful too, outside every tree - so a git over a tree an isolated agent works over knows it
+        // opens no name of the work tree, and meets the mirror of the git directories alone (GitMirrors.HashesNoTreeFile).
+        // Otherwise every name that can travel on standard input does, and each that cannot is asked about on its own.
+        var named = how.AsPath is not null || !how.Filtered && files.All(Path.IsPathFullyQualified);
+        var alone = !named ? files.Where(NeedsAHashOfItsOwn).ToHashSet(StringComparer.Ordinal) : [];
         var together = files.Where(file => !alone.Contains(file)).ToList();
 
         if (together.Count > 0)
         {
-            var hashed = how.AsPath is null
+            var hashed = !named
                 ? await RunAsync(["--stdin-paths"], string.Join('\n', together) + '\n').ConfigureAwait(false)
                 : await RunAsync(["--", .. together], null).ConfigureAwait(false);
 
             Ensure(hashed, what);
 
-            var answers = hashed.StandardOutput
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Select(line => line.TrimEnd('\r'))
-                .ToList();
+            var answers = hashed.OutputLines;
 
             if (answers.Count != together.Count)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git named {ReportText.Counted(answers.Count, "object")} for the {ReportText.Counted(together.Count, "file")} it was given to read.");
             }
 
@@ -914,17 +1129,15 @@ public sealed partial class GitClient(
             || path.Contains('\r', StringComparison.Ordinal)
             || path.StartsWith('"');
 
-    /// <summary>The mode git itself would record for each of <paramref name="paths"/>, in the same order.</summary>
-    /// <remarks>
-    /// Where the repository trusts file modes - <c>core.filemode</c>, which git sets false where the
-    /// file system keeps none - a file is executable as its execute bit says. Where it does not, an entry
-    /// the index already holds keeps its mode, and a file new to it is not executable.
-    /// </remarks>
-    private async Task<IReadOnlyList<string>> ModesAsync(
-        string directory,
-        IReadOnlyList<string> paths,
-        CancellationToken cancellationToken)
+    public async Task<bool> TrustsExecutableAsync(string directory, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        if (!_filePermissions.KeepsExecutable)
+        {
+            return false;
+        }
+
         var trusted = await RunQueryAsync(
                 directory,
                 ["config", "--bool", "--get", "core.filemode"],
@@ -932,43 +1145,82 @@ public sealed partial class GitClient(
             .ConfigureAwait(false);
 
         // Unset is git's own default, which trusts them.
-        var trustsModes = !trusted.Succeeded || !string.Equals(trusted.StandardOutput.Trim(), "false", StringComparison.Ordinal);
-
-        var held = trustsModes
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
-            : (await ListIndexAsync(directory, cancellationToken).ConfigureAwait(false))
-                .Where(entry => entry.Stage == 0 && entry.IsRegularFile)
-                .GroupBy(entry => entry.Path, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.First().Mode, StringComparer.Ordinal);
-
-        return
-        [
-            .. paths.Select(path => trustsModes
-                ? _filePermissions.IsExecutable(Path.Combine(directory, path)) ? "100755" : "100644"
-                : held.GetValueOrDefault(path, "100644")),
-        ];
+        return !trusted.Succeeded || !string.Equals(trusted.StandardOutput.Trim(), "false", StringComparison.Ordinal);
     }
 
-    /// <summary>Removes <paramref name="path"/> where it is there.</summary>
-    private static void Remove(string path)
+    public async Task<RecordedExecutable?> RecordedExecutableAsync(
+        string directory,
+        IReadOnlyCollection<string> nested,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(nested);
+
+        if (await TrustsExecutableAsync(directory, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var recorded = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var unlisted = new HashSet<string>(StringComparer.Ordinal);
+
+        Record(string.Empty, await ListIndexAsync(directory, cancellationToken).ConfigureAwait(false));
+
+        // Each by its own index, over a copy of it the tree's git is handed: never by a git of its own, which would run what
+        // its configuration names. One before those nested in it, so a file is recorded by the repository it is in.
+        var files = new NestedRepositoryFiles(this, _fileSystem, directory, _ => { });
+
+        foreach (var below in nested.Order(StringComparer.Ordinal))
+        {
+            var listed = await IndexBelowAsync(files, Path.Combine(directory, below), cancellationToken).ConfigureAwait(false);
+
+            if (listed.Count == 0)
+            {
+                unlisted.Add(below);
+            }
+
+            Record(below + "/", listed);
+        }
+
+        return new RecordedExecutable(recorded, unlisted);
+
+        void Record(string below, IReadOnlyList<GitIndexEntry> entries)
+        {
+            var stages = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            foreach (var entry in entries)
+            {
+                // The entry of no conflict, then this side's, then what both came from, then the other's.
+                var rank = entry.Stage switch { 0 => 0, 2 => 1, 1 => 2, _ => 3 };
+
+                if (!stages.TryGetValue(entry.Path, out var held) || rank < held)
+                {
+                    stages[entry.Path] = rank;
+                    recorded[below + entry.Path] = entry.Mode == GitEntry.ExecutableMode;
+                }
+            }
+        }
+    }
+
+    /// <summary>What the index of the repository whose work tree is <paramref name="workTree"/> lists; nothing where it could not be told or read.</summary>
+    private async Task<IReadOnlyList<GitIndexEntry>> IndexBelowAsync(NestedRepositoryFiles files, string workTree, CancellationToken cancellationToken)
     {
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            return await files
+                .ListIndexAsync(await NestedRepository.AtAsync(_fileSystem, workTree, cancellationToken).ConfigureAwait(false), cancellationToken)
+                .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"'{path}', left by a staging that stopped part way, could not be removed: {ex.Message}");
+            return [];
         }
     }
 
     public Task<string> GetIndexFileAsync(string directory, CancellationToken cancellationToken = default)
-        => GitPathAsync(directory, "index", "find the index", cancellationToken);
+        => GitPathAsync(directory, "index", names: false, "find the index", cancellationToken);
+
+    public Task<string> GetGitFileAsync(string directory, string name, CancellationToken cancellationToken = default)
+        => GitPathAsync(directory, name, names: false, $"say where '{directory}' keeps its {name}", cancellationToken);
 
     public async Task<IReadOnlyList<string>> FindEditedFilesAsync(
         string directory,
@@ -1032,7 +1284,9 @@ public sealed partial class GitClient(
 
         if (result.Succeeded)
         {
-            return NormalizeDirectory(result.StandardOutput.Trim());
+            var asked = $"for the git directory '{path}' names";
+
+            return Placed(PlaceAnswered(result, asked), asked, GitPlaceRemedy.Moving("that git directory"));
         }
 
         // "not a gitdir" is git's answer that the path is no repository; any other failure is git
@@ -1042,9 +1296,8 @@ public sealed partial class GitClient(
             return null;
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
-            $"git could not tell whether '{path}' is a repository: {result.FailureMessage}");
+        throw GitFailure.Of(
+            $"git could not tell whether '{path}' is a repository: {result.FailureSentence}");
     }
 
     public async Task<int> CountCommitsAsync(
@@ -1065,28 +1318,27 @@ public sealed partial class GitClient(
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(
+        var result = await AskRepositoryAsync(
             gitDirectory,
             // The '--' ends the revisions: this command runs in the git directory, whose work tree it
             // also is, where a file named HEAD always sits - and a git that reads a name both ways
             // refuses it rather than guessing (measured on git 2.45.1: "fatal: ambiguous argument
             // 'HEAD': both revision and filename", where later releases take the revision). Every
             // revision is a revision; no path follows.
-            [.. RepositoryOnly(gitDirectory), "rev-list", "--count", .. revisions, "--"],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            ["rev-list", "--count", .. revisions, "--"],
+            cancellationToken).ConfigureAwait(false);
 
         return ReadCount(result);
     }
 
     public async Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
-        string from,
+        string? from,
         string to,
         IReadOnlyList<string> paths,
         StringComparison comparison,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(from);
         ArgumentException.ThrowIfNullOrWhiteSpace(to);
         ArgumentNullException.ThrowIfNull(paths);
 
@@ -1103,12 +1355,12 @@ public sealed partial class GitClient(
                 directory,
                 [
                     "--literal-pathspecs", "log", "--name-status", "--find-renames", "-z",
-                    "--no-color", "--no-show-signature", "--no-relative", "--format=@%H", $"{from}..{to}",
+                    "--no-color", "--no-show-signature", "--no-relative", "--format=@%H", from is null ? to : $"{from}..{to}",
                 ],
                 cancellationToken)
             .ConfigureAwait(false);
 
-        Ensure(result, $"count the commits between {from} and {to} that touched {ReportText.Counted(paths.Count, "path")}");
+        Ensure(result, $"count the commits {(from is null ? "up to" : $"between {from} and")} {to} that touched {ReportText.Counted(paths.Count, "path")}");
 
         var watched = paths.ToHashSet(StringComparer.FromComparison(comparison));
         var touches = new List<GitTouch>();
@@ -1127,8 +1379,7 @@ public sealed partial class GitClient(
 
             if (commit is null)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered the commits between {from} and {to} in a shape this build cannot read.");
             }
 
@@ -1140,8 +1391,7 @@ public sealed partial class GitClient(
 
             if (named.Length < takes)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered the commits between {from} and {to} in a shape this build cannot read.");
             }
 
@@ -1160,10 +1410,7 @@ public sealed partial class GitClient(
 
     public async Task<bool> HasStashAsync(string gitDirectory, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(
-            gitDirectory,
-            [.. RepositoryOnly(gitDirectory), "rev-parse", "--verify", "--quiet", "refs/stash^{commit}"],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var result = await AskRepositoryAsync(gitDirectory, ["rev-parse", "--verify", "--quiet", "refs/stash"], cancellationToken).ConfigureAwait(false);
 
         // With --verify --quiet, git answers "no stash" with exit code 1 and nothing else; any other
         // failure is git being unable to look.
@@ -1171,9 +1418,8 @@ public sealed partial class GitClient(
         {
             0 when !result.TimedOut => true,
             1 when !result.TimedOut => false,
-            _ => throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not look for a stash in '{gitDirectory}': {result.FailureMessage}"),
+            _ => throw GitFailure.Of(
+                $"Could not look for a stash in '{gitDirectory}': {result.FailureSentence}"),
         };
     }
 
@@ -1196,9 +1442,8 @@ public sealed partial class GitClient(
         {
             0 when !result.TimedOut => true,
             1 when !result.TimedOut => false,
-            _ => throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not determine whether '{path}' is ignored: {result.FailureMessage}"),
+            _ => throw GitFailure.Of(
+                $"Could not determine whether '{path}' is ignored: {result.FailureSentence}"),
         };
     }
 
@@ -1278,7 +1523,7 @@ public sealed partial class GitClient(
 
         if (result.TimedOut || !Answered(await CheckIgnoreAsync(directory, ["."], cancellationToken, consultIndex).ConfigureAwait(false)))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not ask git {asked}: {result.FailureMessage}");
+            throw GitFailure.Of($"Could not ask git {asked}: {result.FailureSentence}");
         }
 
         var decisions = new List<IgnoreDecision>(paths.Count);
@@ -1307,7 +1552,7 @@ public sealed partial class GitClient(
                 }
                 else if (answer.TimedOut)
                 {
-                    throw new HarnessException(HarnessExit.CommandFailed, $"Could not ask git {asked}: {answer.FailureMessage}");
+                    throw GitFailure.Of($"Could not ask git {asked}: {answer.FailureSentence}");
                 }
                 else
                 {
@@ -1358,8 +1603,7 @@ public sealed partial class GitClient(
 
         if (fields.Length != (paths.Count * 4) + 1)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git answered which rules decide {ReportText.Counted(paths.Count, "path")} in a form this build cannot read.");
         }
 
@@ -1375,8 +1619,7 @@ public sealed partial class GitClient(
             // git names each path as it was asked, literally.
             if (!string.Equals(answered, Literally(path), StringComparison.Ordinal))
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered about '{answered}' where it was asked about '{Literally(path)}'.");
             }
 
@@ -1388,8 +1631,7 @@ public sealed partial class GitClient(
 
             if (!int.TryParse(fields[(index * 4) + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var line))
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered which rule decides '{path}' in a form this build cannot read: "
                     + $"'{fields[(index * 4) + 1]}' is not a line number.");
             }
@@ -1426,9 +1668,8 @@ public sealed partial class GitClient(
             return null;
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
-            $"Could not resolve '{reference}': {result.FailureMessage}");
+        throw GitFailure.Of(
+            $"Could not resolve '{reference}': {result.FailureSentence}");
     }
 
     public async Task<IReadOnlyList<string>> ParentsOfAsync(
@@ -1444,13 +1685,10 @@ public sealed partial class GitClient(
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not read the commit {commit}: {result.FailureMessage}");
+            throw GitFailure.Of($"git could not read the commit {commit}: {result.FailureSentence}");
         }
 
-        return [.. result.StandardOutput.Split('\n')
-            .TakeWhile(line => line.Length > 0)
-            .Where(line => line.StartsWith("parent ", StringComparison.Ordinal))
-            .Select(line => line["parent ".Length..].Trim())];
+        return ParentsNamedBy(result.StandardOutput);
     }
 
     public async Task<string?> MergeBaseAsync(
@@ -1502,38 +1740,31 @@ public sealed partial class GitClient(
                             + "and run again.");
 
                 default:
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
+                    throw GitFailure.Of(
                         $"git found nothing {named} share, and could not say whether this clone holds their whole history: {answer}");
             }
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
-            $"Could not find where {named} part: {result.FailureMessage}");
+        throw GitFailure.Of(
+            $"Could not find where {named} part: {result.FailureSentence}");
     }
 
     public async Task<IReadOnlyList<string>> ListMergeHeadsAsync(string directory, CancellationToken cancellationToken = default)
     {
         // One line per commit coming in: an octopus merge brings several.
-        var path = await GitPathAsync(directory, "MERGE_HEAD", "find where git records a merge in progress", cancellationToken).ConfigureAwait(false);
+        var path = await GitPathAsync(directory, "MERGE_HEAD", names: false, "find where git records a merge in progress", cancellationToken).ConfigureAwait(false);
 
+        // Read through its directory held, a pipe the work put there refused (GitDirectoryFiles), never waited on; none
+        // there - the merge finished, or given up, between the look and the read - is no merge.
         try
         {
-            return File.Exists(path)
-                ? [.. File.ReadAllText(path).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
+                ? [.. Encoding.UTF8.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // The merge was finished, or given up, between the look and the read.
-            return [];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not read '{path}', where git records the merge in progress: {ex.Message.TrimEnd('.')}.");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Could not read '{path}', where git records the merge in progress: {why}");
         }
     }
 
@@ -1542,8 +1773,8 @@ public sealed partial class GitClient(
 
     /// <summary>
     /// Whether the clone at <paramref name="directory"/> is shallow, or <see langword="null"/> where git could not say,
-    /// with git's answer in words for a message: its failure, or output that is neither answer - the option itself,
-    /// which a git older than 2.15 echoes back.
+    /// with git's answer in words ending a message's sentence: its failure, or output that is neither answer - the option
+    /// itself, which a git older than 2.15 echoes back.
     /// </summary>
     private async Task<(bool? Shallow, string Answer)> ShallowAnswerAsync(string directory, CancellationToken cancellationToken)
     {
@@ -1554,14 +1785,14 @@ public sealed partial class GitClient(
 
         if (!result.Succeeded)
         {
-            return (null, result.FailureMessage);
+            return (null, result.FailureSentence);
         }
 
         return result.StandardOutput.Trim() switch
         {
             "true" => (true, "true"),
             "false" => (false, "false"),
-            var other => (null, $"'{other}'"),
+            var other => (null, $"'{other}'."),
         };
     }
 
@@ -1596,7 +1827,7 @@ public sealed partial class GitClient(
                 return null;
             }
 
-            if ((await ParentsNamedByAsync(directory, otherCommit, cancellationToken).ConfigureAwait(false)).Contains(firstCommit, StringComparer.Ordinal))
+            if ((await ParentsOfAsync(directory, otherCommit, cancellationToken).ConfigureAwait(false)).Contains(firstCommit, StringComparer.Ordinal))
             {
                 return firstCommit;
             }
@@ -1607,33 +1838,9 @@ public sealed partial class GitClient(
         // The other way round against one commit alone: measured against a merge, first may share more with a commit
         // merged in than with the parent it names.
         return otherCommits is [var only]
-            && (await ParentsNamedByAsync(directory, firstCommit, cancellationToken).ConfigureAwait(false)).Contains(only, StringComparer.Ordinal)
+            && (await ParentsOfAsync(directory, firstCommit, cancellationToken).ConfigureAwait(false)).Contains(only, StringComparer.Ordinal)
             ? only
             : null;
-    }
-
-    /// <summary>
-    /// The parents <paramref name="commit"/>'s own object names, read from the object itself: where a shallow clone cut
-    /// the history behind it, every view of the history answers that it has none.
-    /// </summary>
-    private async Task<IReadOnlyList<string>> ParentsNamedByAsync(string directory, string commit, CancellationToken cancellationToken)
-    {
-        var result = await RunAsync(directory, ["cat-file", "commit", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (!result.Succeeded)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not read commit {commit}: {result.FailureMessage}");
-        }
-
-        // The header ends at the first empty line, before the message, which may hold anything.
-        return [.. result.StandardOutput
-            .Split('\n')
-            .Select(line => line.TrimEnd('\r'))
-            .TakeWhile(line => line.Length > 0)
-            .Where(line => line.StartsWith("parent ", StringComparison.Ordinal))
-            .Select(line => line["parent ".Length..].Trim())];
     }
 
     public async Task<string?> ReadFileAtCommitAsync(
@@ -1646,7 +1853,7 @@ public sealed partial class GitClient(
 
         // Spelled by this machine, so its own separator is turned into git's; nothing else is, as a
         // backslash is an ordinary character in a name on Linux.
-        var path = relativePath.Replace(Path.DirectorySeparatorChar, '/');
+        var path = PathContainment.Forward(relativePath);
         var read = await ReadFilesAtCommitAsync(directory, commit, [path], cancellationToken).ConfigureAwait(false);
 
         return read[path];
@@ -1700,7 +1907,7 @@ public sealed partial class GitClient(
     /// <param name="unanswered">The paths git answered "missing" for.</param>
     /// <param name="files">The commit's listing, where it was read already.</param>
     /// <param name="cancellationToken">Stops the question.</param>
-    /// <exception cref="HarnessException">One of them is listed, and could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">One of them is listed, and could not be read (<see cref="GitFailure.Exit"/>).</exception>
     private async Task RefuseListedButUnreadAsync(
         string directory,
         string commit,
@@ -1719,9 +1926,7 @@ public sealed partial class GitClient(
 
         if (missing.FirstOrDefault(files.ContainsKey) is { } unread)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"git lists '{unread}' at {commit} but could not read it. Check the repository with 'git fsck'.");
+            throw Unread(unread, commit);
         }
     }
 
@@ -1732,6 +1937,25 @@ public sealed partial class GitClient(
         => [.. (await ListTreeAsync(directory, commit, cancellationToken).ConfigureAwait(false))
             .Where(entry => entry.IsFile)
             .Select(entry => entry.Name)];
+
+    public async Task<IReadOnlyList<GitTreeFile>> ListFilesUnderAtCommitAsync(
+        string directory,
+        string commit,
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var result = await RunForBytesAsync(directory, ["ls-tree", "-r", "-z", "--full-tree", commit, "--", .. Included([path])], cancellationToken)
+            .ConfigureAwait(false);
+
+        Ensure(result, $"list the files under '{path}' at {commit}");
+
+        return [.. TreeEntries(result.StandardOutput)
+            .Where(entry => entry.IsFile)
+            .Select(entry => new GitTreeFile(entry.Name, new GitEntry(entry.Mode, entry.Type, entry.ObjectId)))];
+    }
 
     public async Task<IReadOnlyList<GitName>> ListDirectoriesAtCommitAsync(
         string directory,
@@ -1753,9 +1977,10 @@ public sealed partial class GitClient(
     public async Task<IReadOnlyList<GitName>> ListNamesAsync(
         string directory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null)
     {
-        var result = await RunForBytesAsync(directory, arguments, cancellationToken).ConfigureAwait(false);
+        var result = await RunForBytesAsync(directory, arguments, cancellationToken, nested: nested).ConfigureAwait(false);
 
         Ensure(result, $"run git {string.Join(' ', arguments)}");
 
@@ -1791,8 +2016,7 @@ public sealed partial class GitClient(
             entry.IndexOf('\t', StringComparison.Ordinal) is var tab and > 0
                 && entry[..tab].Split(' ') is [var mode, var type, var objectId]
                 ? new TreeEntry(mode, type, objectId, GitName.FromBytes(entry[(tab + 1)..]))
-                : throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                : throw GitFailure.Of(
                     $"git listed a tree entry in a form this build cannot read: '{GitName.FromBytes(entry).Quoted}'"))];
     }
 
@@ -1826,7 +2050,8 @@ public sealed partial class GitClient(
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken,
         ChildInput? standardInput = null,
-        ObjectStore? objects = null)
+        ObjectStore? objects = null,
+        NestedRepository? nested = null)
         => RunCoreAsync(
             directory,
             arguments,
@@ -1835,7 +2060,8 @@ public sealed partial class GitClient(
             standardInput,
             cancellationToken,
             Encoding.Latin1,
-            objects);
+            objects,
+            nested: nested);
 
     /// <summary>
     /// The objects <paramref name="objects"/> names, in order, read by one <c>git cat-file --batch</c>:
@@ -1853,15 +2079,11 @@ public sealed partial class GitClient(
         IReadOnlyList<string> objects,
         CancellationToken cancellationToken)
     {
-        var answers = await ReadBatchAsync(directory, [$"{commit}^{{commit}}", .. objects], $"read {ReportText.Counted(objects.Count, "file")} at {commit}", store: null, cancellationToken)
+        var what = $"read {ReportText.Counted(objects.Count, "file")} at {commit}";
+        var answers = await ReadBatchAsync(directory, [$"{commit}^{{commit}}", .. objects], what, store: null, cancellationToken)
             .ConfigureAwait(false);
 
-        if (answers[0] is not { Type: "commit" })
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not read {ReportText.Counted(objects.Count, "file")} at {commit}: git cannot read that commit.");
-        }
+        CommitRead(answers[0]?.Type, what);
 
         return [.. answers.Skip(1).Select(answer => answer is { Type: "blob" } blob ? Decoded(blob.Content) : null)];
     }
@@ -1892,9 +2114,16 @@ public sealed partial class GitClient(
 
         Ensure(result, what);
 
-        var answers = new BatchAnswers(result.StandardOutput);
+        using var output = new StringReader(result.StandardOutput);
+        var answers = new GitBatchAnswers(output);
+        var read = new List<(string Type, string Content)?>(names.Count);
 
-        return [.. names.Select(_ => answers.Next())];
+        foreach (var _ in names)
+        {
+            read.Add(await answers.NextWholeAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        return read;
     }
 
     /// <summary>A file's bytes, carried one to a character, as the text they are.</summary>
@@ -1916,49 +2145,17 @@ public sealed partial class GitClient(
     }
 
     /// <summary>
-    /// Reads git's batch answers in order: for each object asked about, its header, then as many
-    /// bytes as the header names, then a line break; or one line saying it names nothing.
+    /// Refuses where the first answer of a batch - the commit its files are read at, asked first in the same process - is
+    /// no commit: git answers "missing" for a commit it cannot read exactly as it does for a file that was not there, and
+    /// an unreadable commit passed off as absent files would pass a check that read nothing.
     /// </summary>
-    private sealed class BatchAnswers(string output)
+    /// <exception cref="HarnessException">The commit could not be read (<see cref="GitFailure.Exit"/>).</exception>
+    private static void CommitRead(string? type, string what)
     {
-        private int _position;
-
-        /// <summary>The next object's type and bytes, or <see langword="null"/> when it names nothing.</summary>
-        /// <exception cref="HarnessException">git answered for fewer objects, or with fewer bytes, than it said.</exception>
-        public (string Type, string Content)? Next()
+        if (type != "commit")
         {
-            var end = output.IndexOf('\n', _position);
-
-            if (end < 0)
-            {
-                throw Short();
-            }
-
-            var header = output[_position..end].Split(' ');
-            _position = end + 1;
-
-            // '<object id> <type> <size>'; anything else - '<name> missing', '<name> ambiguous' -
-            // names nothing, and has no content after it.
-            if (header is not [var id, var type, var bytes]
-                || !id.All(char.IsAsciiHexDigit)
-                || !int.TryParse(bytes, NumberStyles.None, CultureInfo.InvariantCulture, out var size))
-            {
-                return null;
-            }
-
-            if (_position + size >= output.Length)
-            {
-                throw Short();
-            }
-
-            var content = output.Substring(_position, size);
-            _position += size + 1;
-
-            return (type, content);
+            throw GitFailure.Of($"Could not {what}: git cannot read that commit.");
         }
-
-        private static HarnessException Short()
-            => new(HarnessExit.CommandFailed, "git cat-file answered with less than it said it would.");
     }
 
     /// <summary>One entry of a commit's tree, as <c>git ls-tree</c> lists it.</summary>
@@ -1981,6 +2178,10 @@ public sealed partial class GitClient(
         bool echoOutput = false,
         CancellationToken cancellationToken = default)
         => RunCoreAsync(directory, arguments, echoOutput, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        => RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
 
     /// <inheritdoc/>
     public Task<GitCommandResult> RunWithinAsync(
@@ -2092,7 +2293,14 @@ public sealed partial class GitClient(
         ObjectStore? objects = null,
         TimeSpan? limit = null,
         HookRun? hooks = null,
-        IReadOnlyDictionary<string, string>? values = null)
+        IReadOnlyDictionary<string, string>? values = null,
+        NestedRepository? nested = null,
+        bool fetches = true,
+        GitOver? over = null,
+        string? outputLog = null,
+        IReadOnlyList<(string Name, string Value)>? settings = null,
+        Stream? outputTo = null,
+        bool makes = false)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2102,10 +2310,49 @@ public sealed partial class GitClient(
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         UnattendedCommands.Apply(environment);
 
+        // Where the caller asked, whatever git works over below.
+        var comparedIn = GitHooks.SubcommandAt(arguments) is >= 0 and var verb && arguments[verb] == "diff" && !arguments.Contains("--no-index", StringComparer.Ordinal) ? directory : null;
+
         // What a stop of git could not reach or end is said under git, by the command line asked for: the settings the tool
         // adds of its own below name nothing the caller asked.
         var asked = $"'{GitExecutable} {string.Join(' ', arguments)}'";
         Action<string> say = line => _output.Warn(GitExecutable, line);
+
+        // No git of the tool's starts in, or names, a repository of the work's own: a place an isolated launch's work writes
+        // that no pinned tree covers (GitMirrors.InTheWorks) - before every other rule, hooked or not, over a mirror or not.
+        if (GitMirrors.InTheWorks(pins, directory, arguments) is { } theWorks)
+        {
+            say(theWorks);
+
+            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
+        }
+
+        // A client that runs no filter gives every git it runs - but the question that reads which drivers the configuration
+        // names - the settings that keep each from running (GitOwnSettings.NoFilters), read of the same repository just
+        // before, so no driver the attributes name runs, whoever wrote them: where they could not be read, what git answered
+        // is the command's answer, and the command is not run.
+        if (!filtersRun && GitHooks.SubcommandAt(arguments) is >= 0 and var named && arguments[named] != "config")
+        {
+            var configured = await RunCoreAsync(
+                    directory,
+                    GitOwnSettings.ConfiguredFilters,
+                    echoOutput: false,
+                    indexFile: null,
+                    standardInput: null,
+                    cancellationToken,
+                    nested: nested,
+                    over: over,
+                    makes: makes)
+                .ConfigureAwait(false);
+
+            // 1 says that none is set.
+            if (configured is not { TimedOut: false, ExitCode: 0 or 1 })
+            {
+                return configured;
+            }
+
+            settings = [.. settings ?? [], .. GitOwnSettings.NoFilters(GitOwnSettings.FilterDrivers(configured.StandardOutput))];
+        }
 
         // Cleared before every question, not only before every change. Each outranks the repository,
         // the working tree or the index that `-C <directory>` would otherwise select, so a hook, or a
@@ -2123,56 +2370,523 @@ public sealed partial class GitClient(
         arguments = GitOwnSettings.Arguments(arguments);
         GitOwnSettings.Apply(environment, _system, arguments, hooksRun: hooks is not null, directory, pins);
 
-        // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
-        // it writes as unchanged, and every comparison made with it would then read an edited file as its entry's blob.
-        if (indexFile is not null)
+        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): every one runs over the mirror of
+        // the tree and of its git directories, never over either - but a verb of worktrees that writes their records where the
+        // isolation seals them, which runs where it is asked - the mirror synced now, the mirrors of the git directories
+        // given wherever git is asked in the tree, nothing of the tree's or of its git directories' opened by git: a question
+        // with the copy of the index the mirror keeps, a verb that reads the git directory alone with the mirror's own index,
+        // and a writer - or a verb that may write the git directory - with that index too, what the mirror leaves out left
+        // out of what stages from the work tree, and what it did carried back once it has run, however it ended; and a verb
+        // of no class is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
+        IReadOnlyList<string>? before = null;
+        Func<HarnessException?>? back = null;
+        GitAnswered? mapped = null;
+
+        // A hooked git runs over the tree itself, so only where the pins let it (GitMirrors.Hooked).
+        if (hooks is not null && GitMirrors.Hooked(pins, directory, arguments) is { } unhooked)
         {
-            environment["GIT_INDEX_FILE"] = indexFile;
-            arguments = ["-c", "core.ignoreStat=false", .. arguments];
+            say(unhooked);
+
+            return new GitCommandResult(Refused, string.Empty, unhooked, TimedOut: false);
         }
 
-        // As the index is: an object directory a caller asks for is set once the inherited one is gone. What git writes
-        // goes there, and the repository's own objects are still read, beside it.
-        if (objects is not null)
+        if (over is null && hooks is null)
         {
-            environment["GIT_OBJECT_DIRECTORY"] = objects.Directory;
-            environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects.AlternateList;
+            var askedIn = directory;
+            var met = await _mirrors.MeetAsync(
+                pins,
+                directory,
+                arguments,
+                nested,
+                indexFile,
+                objects?.Alternate,
+                cancellationToken,
+                given => RefreshAsync(given, cancellationToken),
+                (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
+                (remotes, legacy, mirrored) => ReachAsync(mirrored?.Directory ?? askedIn, remotes, legacy, mirrored, cancellationToken),
+                say).ConfigureAwait(false);
+
+            if (met.Refused is { } refused)
+            {
+                say(refused);
+
+                return new GitCommandResult(Refused, string.Empty, refused, TimedOut: false);
+            }
+
+            if (met.Over is { } meeting)
+            {
+                over = meeting;
+                indexFile = met.Index ?? indexFile;
+                arguments = met.Arguments ?? arguments;
+                before = met.Before;
+                back = met.Back;
+                mapped = met.Answered;
+            }
+
+            // The objects a store of the question's own reads beside its own as the mirror of the repository's git directories
+            // holds them, never a pinned git directory; a git apart from the tree, in a scratch of its own, that reads them so
+            // holds that mirror until it has run.
+            if (met.Objects is { } alternate && objects is not null)
+            {
+                objects = objects with { Alternate = alternate };
+                back ??= met.Back;
+            }
         }
 
-        // What a command that runs the hooks is handed as values - a push's credential - set last, so nothing above
-        // clears it.
-        foreach (var (name, value) in hooks?.Values ?? values ?? new Dictionary<string, string>())
+        GitCommandResult answered;
+        HarnessException? uncarried = null;
+        var ranWhole = false;
+
+        try
         {
-            environment[name] = value;
+            // Every git over a mirror is given where it works by one owner (GitOver.Given), the refresh as a question.
+            if (over is { } mirror)
+            {
+                directory = mirror.Directory;
+                indexFile = mirror.Given(environment, indexFile);
+            }
+
+            // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
+            // it writes as unchanged, and every comparison made with it would then read an edited file as its entry's blob.
+            if (indexFile is not null)
+            {
+                environment["GIT_INDEX_FILE"] = indexFile;
+                arguments = ["-c", "core.ignoreStat=false", .. arguments];
+            }
+
+            // The git directory stays the tree's own, as git finds it from there or as it was pinned, and none of the other
+            // repository's configuration is read (NestedRepository); over a mirror, its work tree and index are the mirror's
+            // (GitOver).
+            if (nested is not null && over is null)
+            {
+                environment["GIT_WORK_TREE"] = nested.WorkTree;
+                environment["GIT_INDEX_FILE"] = nested.Index;
+            }
+
+            if (nested is not null || !fetches)
+            {
+                GitOwnSettings.FetchNothing(environment);
+            }
+
+            // As the index is: an object directory a caller asks for is set once the inherited one is gone. What git writes
+            // goes there, and the repository's own objects are still read, beside it.
+            if (objects is not null)
+            {
+                environment["GIT_OBJECT_DIRECTORY"] = objects.Directory;
+
+                if (objects.AlternateList is { } alternates)
+                {
+                    environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = alternates;
+                }
+            }
+
+            // What a command that runs the hooks is handed as values - a push's credential - set last, so nothing above
+            // clears it.
+            foreach (var (name, value) in hooks?.Values ?? values ?? new Dictionary<string, string>())
+            {
+                environment[name] = value;
+            }
+
+            // Settings given whole, as git reads them from its environment: a filter's name or command may hold an equals sign.
+            if (settings is { Count: > 0 })
+            {
+                GitOwnSettings.Counted(environment, settings);
+            }
+
+            var request = new ProcessRequest
+            {
+                FileName = GitExecutable,
+                Arguments = arguments,
+                WorkingDirectory = directory,
+                OnOutputLine = echoOutput ? _output.Raw : null,
+                OnErrorLine = echoOutput ? _output.RawError : null,
+                Environment = environment,
+                StandardInput = standardInput,
+                StandardOutputEncoding = outputEncoding,
+                Timeout = limit,
+                Isolation = hooks?.Isolation,
+                MakesItsRepository = makes,
+
+                // An answer a caller reads from a file of its own is written there whole as it arrives, and only its tail is
+                // held here: what one cat-file of a commit's every file answers is as large as the commit.
+                OutputLog = outputLog,
+                OutputKept = outputLog is null ? StreamKept.Whole : StreamKept.Tail,
+
+                // An answer that is no text - a pack - written on as git writes it, byte for byte, and held nowhere whole.
+                StandardOutputTo = outputTo,
+            };
+
+            // A command split in two over the mirror (commit -a) runs its first half first, given as the command is - its
+            // own options before its subcommand - and the second only where the first succeeded: both over a copy of the
+            // index beside it, as git's own commit -a stages into an index of its own, put in the index's place only once the
+            // commit is made, so a commit that fails - no message, no identity - leaves the index as it was.
+            var staged = before is not null && indexFile is not null ? indexFile + StagedIndex : null;
+            var stagedGone = staged is null;
+            string? unplaced = null;
+            ProcessResult result;
+
+            // git a look could not place is left to its start (IsInstalled), and one that start finds none of is missing in
+            // git's words for it (StartedAsync), so a reader over this client says it as over the start.
+            async Task<ProcessResult> Started(ProcessRequest starting)
+            {
+                try
+                {
+                    return await StartedAsync(_processRunner, () => _processRunner.RunAsync(starting, cancellationToken).SayingUnreached(asked, say)).ConfigureAwait(false);
+                }
+                catch (HarnessException above) when (KnownCauses.Answerable(above) && above.NoTreeOfItsOwn)
+                {
+                    // As git says it beneath a root it was told: no repository there.
+                    return new ProcessResult(128, string.Empty, $"fatal: not a git repository: '{starting.WorkingDirectory}'", TimeSpan.Zero, TimedOut: false);
+                }
+            }
+
+            try
+            {
+                if (staged is not null)
+                {
+                    // None where the repository has no index yet: git makes the copy as it would the index.
+                    _fileSystem.DeleteFile(staged);
+
+                    if (_fileSystem.IsFileOrUnlooked(indexFile!))
+                    {
+                        _fileSystem.CopyFile(indexFile!, staged);
+                    }
+
+                    request = request with { Environment = new Dictionary<string, string?>(environment, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = staged } };
+                }
+
+                var first = before is null
+                    ? null
+                    : await Started(request with { Arguments = [.. arguments.Take(GitGlobalOptions.SubcommandAt(arguments)).Where(word => word != "--literal-pathspecs"), .. before], StandardInput = null })
+                        .ConfigureAwait(false);
+                result = first is { ExitCode: not 0 } or { TimedOut: true }
+                    ? first
+                    : await Started(request).ConfigureAwait(false);
+
+                // The commit made, its index is finished in place whatever the stop: left as it was, it would read as every
+                // change the commit holds staged against it, undone. A refusal no wait changes is answered in git's place:
+                // the commit made, the index not, and how to put it right.
+                if (staged is not null && result is { ExitCode: 0, TimedOut: false })
+                {
+                    try
+                    {
+                        await _fileSystem.ReplaceFileAsync(staged, indexFile!, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                    {
+                        unplaced = $"the commit was made, but its index could not be put in place of '{indexFile}': {ex.Message.TrimEnd('.')}; "
+                            + $"that index is still the one from before the commit - 'git reset --mixed' in '{directory}' sets it to the "
+                            + "commit's, the work tree left as it is";
+                    }
+                }
+            }
+            catch (OperationCanceledException stopped) when (staged is not null && KnownCauses.Stop(stopped))
+            {
+                // A stop takes the copy away; one it cannot is carried by the stop it is, never raised in its place.
+                stagedGone = true;
+
+                if (Discard(() => _fileSystem.DeleteFile(staged)) is { } left)
+                {
+                    var leaving = $"'{staged}', the copy of the index the commit staged into, could not be removed: {left}";
+                    throw new StoppedLeavingException(mapped?.Of(leaving, null) ?? leaving, stopped.CancellationToken, stopped);
+                }
+
+                throw;
+            }
+            finally
+            {
+                // However else git ended, the copy is taken away; one that cannot be is said, never raised in place of how
+                // git ended.
+                if (!stagedGone && Discard(() => _fileSystem.DeleteFile(staged!)) is { } left)
+                {
+                    var kept = $"'{staged}', the copy of the index the commit staged into, could not be removed: {left}";
+                    say(mapped?.Of(kept, null) ?? kept);
+                }
+            }
+
+            // An answer over a mirror names the tree, never the mirror (GitAnswered).
+            if (unplaced is not null)
+            {
+                var words = mapped?.Of(unplaced, null) ?? unplaced;
+                say(words);
+                answered = new GitCommandResult(Refused, mapped?.Of(result.StandardOutput, outputEncoding) ?? result.StandardOutput, words, TimedOut: false);
+            }
+            else
+            {
+                answered = new GitCommandResult(
+                    result.ExitCode,
+                    mapped?.Of(result.StandardOutput, outputEncoding) ?? result.StandardOutput,
+                    mapped?.Of(result.StandardError, null) ?? result.StandardError,
+                    result.TimedOut);
+            }
+
+            ranWhole = true;
+        }
+        finally
+        {
+            // The mirror let go however git ended, what a writer did over it carried back to the tree first. What could not be
+            // is a file failure the harness met in its own mirror, never git's refusal: raised in its own code once git's run
+            // ended whole; beside an end its run raised, said, that end raised as it came.
+            if (back?.Invoke() is { } failed)
+            {
+                if (ranWhole)
+                {
+                    uncarried = failed;
+                }
+                else
+                {
+                    say(failed.Message);
+                }
+            }
         }
 
-        var request = new ProcessRequest
-        {
-            FileName = GitExecutable,
-            Arguments = arguments,
-            WorkingDirectory = directory,
-            OnOutputLine = echoOutput ? _output.Raw : null,
-            OnErrorLine = echoOutput ? _output.RawError : null,
-            Environment = environment,
-            StandardInput = standardInput,
-            StandardOutputEncoding = outputEncoding,
-            Timeout = limit,
-            Isolation = hooks?.Isolation,
-        };
-
-        var result = await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(asked, say).ConfigureAwait(false);
-
-        return new GitCommandResult(
-            result.ExitCode,
-            result.StandardOutput,
-            result.StandardError,
-            result.TimedOut);
+        return uncarried is null ? comparedIn is null ? answered : Compared(answered, comparedIn) : throw uncarried;
     }
 
-    /// <summary>Parses <c>git worktree list --porcelain</c>, whose first entry is the main worktree.</summary>
-    private static List<GitWorktree> ParseWorktrees(string output)
+    /// <summary>The usage git's <c>diff</c> prints where it compares two paths outside a repository: of a command that asked no such thing, that it found none.</summary>
+    private const string PathsAlone = "usage: git diff --no-index";
+
+    /// <summary>
+    /// What a comparison answered in <paramref name="directory"/>: as git gave it, but where git found no repository there. Its <c>diff</c> then takes the
+    /// question for one of two paths outside any (<see cref="PathsAlone"/>), warns, or knows no option it was given, and prints that whole usage where every other question ends in one line: that is said in one line
+    /// too, naming the directory, in words read as git's own are (<see cref="NotARepositoryAnswers"/>).
+    /// </summary>
+    private static GitCommandResult Compared(GitCommandResult answered, string directory)
+        => answered is { Succeeded: false, TimedOut: false } && (SaysNoRepository(answered) || answered.StandardError.Contains(PathsAlone, StringComparison.Ordinal))
+            ? answered with { StandardError = $"'{directory}' is not a git repository: its .git is gone, or holds nothing git can read" }
+            : answered;
+
+    /// <summary>Whether git answered that a directory is in no repository it can open (<see cref="NotARepositoryAnswers"/>): the one reading of it.</summary>
+    private static bool SaysNoRepository(GitCommandResult answered) => NotARepositoryAnswers.Any(answer => answered.StandardError.Contains(answer, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// What git reaches by the remotes a command line asks of (<see cref="GitMirrors.RemotesAsked"/>), asked of git itself in
+    /// <paramref name="directory"/> as every git of the tool's there is asked, with the command line's own options before
+    /// its verb (<see cref="GitRemotes"/>): its configuration, listed whole once - every level and include git reads; the
+    /// branch HEAD names, where a default is asked and a branch's remote is set; and the addresses chosen, listed once as git
+    /// reaches them, its rewrites made - three questions at most, however many words, remotes and groups. Where git could
+    /// not answer one, what it reaches is not known, and why is said. Given where git works over a mirror, asked there, over
+    /// it, as git there reads its configuration (<see cref="GitOver.Given"/>), under the hold the meeting has.
+    /// </summary>
+    /// <param name="directory">Where git is asked, as the command was; over a mirror, where git works there.</param>
+    /// <param name="asked">What the command line asks of git's remotes.</param>
+    /// <param name="legacy">The remote git's legacy files keep by a name (<see cref="GitRemotes.Legacy"/>).</param>
+    /// <param name="over">Where git works over a mirror, once its sync is done; null before it.</param>
+    /// <param name="cancellationToken">Stops the questions.</param>
+    private async Task<GitRemoteReach> ReachAsync(string directory, GitRemoteAsk asked, Func<string, GitLegacyRemote?> legacy, GitOver? over, CancellationToken cancellationToken)
     {
+        var listed = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.ConfigurationAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
+
+        if (!listed.Succeeded)
+        {
+            return GitRemoteReach.NotKnown($"git could not list its configuration ({listed.FailureMessage})");
+        }
+
+        var settings = GitRemoteSettings.Of(listed.StandardOutput);
+        string? branch = null;
+
+        if (GitRemotes.AsksBranch(asked, settings))
+        {
+            var head = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.BranchAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
+
+            // 1 says HEAD names no branch.
+            if (head is not { TimedOut: false, ExitCode: 0 or 1 })
+            {
+                return GitRemoteReach.NotKnown($"git could not say which branch HEAD names ({head.FailureMessage})");
+            }
+
+            branch = head.Succeeded ? GitRemotes.BranchOf(head.StandardOutput) : null;
+        }
+
+        var choice = GitRemotes.Chosen(asked, settings, branch, legacy);
+
+        // Git is asked nothing more where the choice is not known or chooses none.
+        if (choice.Unknown is not null || choice.Raws.Count == 0)
+        {
+            return GitRemotes.Reached(choice, string.Empty);
+        }
+
+        var listedAddresses = await RunCoreAsync(directory, [.. asked.Global, .. GitRemotes.AddressesAsked], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over, settings: choice.Settings).ConfigureAwait(false);
+
+        return listedAddresses.Succeeded
+            ? GitRemotes.Reached(choice, listedAddresses.StandardOutput)
+            : GitRemoteReach.NotKnown($"git could not list the addresses it reaches ({listedAddresses.FailureMessage})");
+    }
+
+    /// <summary>
+    /// Refreshes the mirror's copy of the tree's index once, in place (<see cref="GitMirrors"/>): git's own refresh, over the
+    /// mirror's work tree, with the copy named - so each entry records how its file stands now that the link moved its
+    /// change time, and a question over the copy costs what one over the tree's own index did (measured: 14 ms a status).
+    /// git answers 1 where files stand modified, a tree's ordinary state; any other answer is said, and the question is asked
+    /// over the copy as it is, which costs the reading of every file again and changes no answer.
+    /// </summary>
+    /// <param name="over">Where it runs: the mirror's work tree, with the copy named, given as every git over a mirror is (<see cref="GitOver.Given"/>).</param>
+    /// <param name="cancellationToken">Ends the refresh.</param>
+    private async Task RefreshAsync(GitOver over, CancellationToken cancellationToken)
+    {
+        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the mirror of the git directory - which
+        // the next sync takes from under the copy.
+        var refreshed = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
+
+        if (refreshed.ExitCode is not (0 or 1))
+        {
+            _output.Warn(GitExecutable, $"the mirror's copy of the index was not refreshed (git answered {refreshed.ExitCode}): {GitLines.Of(refreshed.StandardError).FirstOrDefault()?.Trim()}; the question is asked over it as it is");
+        }
+    }
+
+    /// <summary>
+    /// Marks in the mirror's copy of the tree's index each tracked entry at or below a path of <paramref name="leftOut"/> - a
+    /// path the mirror leaves out - as one git leaves unexamined in the work tree (git's skip-worktree), and unmarks each of
+    /// <paramref name="marked"/>, the ones this tool marked, that is at none of them now (<see cref="GitMirrors"/>): the
+    /// copy's entries listed by git over the mirror (<c>ls-files -t</c>, its tags telling an entry the index marks already),
+    /// then each change made by git's own <c>update-index</c>, the paths handed on its input, ended by NULs. Every path as the
+    /// system gave its bytes, one character a byte, so a name that is no UTF-8 is named exactly; compared as the system
+    /// compares names (<see cref="PathCase.Compared"/>). Linear in the copy's entries and the paths left out.
+    /// </summary>
+    /// <param name="over">Where git runs: the mirror's work tree, the copy named.</param>
+    /// <param name="leftOut">The paths the mirror leaves out, from the tree's root, one character a byte.</param>
+    /// <param name="marked">The entries this tool marked in the copy before.</param>
+    /// <param name="cancellationToken">Ends the gits.</param>
+    /// <returns>The entries this tool has marked in the copy now.</returns>
+    /// <exception cref="IOException">git could not list or mark the copy: the question is not asked over a copy that would answer an entry left out as gone.</exception>
+    private async Task<IReadOnlySet<string>> MarkAsync(GitOver over, IReadOnlyList<string> leftOut, IReadOnlySet<string> marked, CancellationToken cancellationToken)
+    {
+        var comparison = PathCase.Compared;
+        var listed = await RunCoreAsync(over.Directory, ["ls-files", "-z", "-t"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, outputEncoding: Encoding.Latin1, over: over).ConfigureAwait(false);
+
+        if (!listed.Succeeded)
+        {
+            throw new IOException($"git could not list the mirror's copy of the index to mark what the mirror leaves out: {listed.FailureSentence}");
+        }
+
+        // The paths left out, by their names one level at a time, each it ends at marked: an entry is held where a walk of its
+        // names down them meets one so marked - O(the path's length) for each entry, however many paths are left out.
+        var top = new LeftOutLevel(comparison);
+
+        foreach (var path in leftOut)
+        {
+            var level = top;
+
+            foreach (var name in path.Split('/'))
+            {
+                level = level.Below.TryGetValue(name, out var below) ? below : (level.Below[name] = new LeftOutLevel(comparison));
+            }
+
+            level.Out = true;
+        }
+
+        var now = new HashSet<string>(StringComparer.Ordinal);
+        var marking = new List<string>();
+        var unmarking = new List<string>();
+
+        foreach (var item in listed.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // Each entry as its tag, a space, and its path.
+            if (item.Length < 3 || item[1] != ' ')
+            {
+                continue;
+            }
+
+            var path = item[2..];
+            var under = Holds(path);
+
+            switch (item[0])
+            {
+                case 'H' when under:
+                    marking.Add(path);
+                    now.Add(path);
+                    break;
+
+                case 'S' when marked.Contains(path):
+                    if (under)
+                    {
+                        now.Add(path);
+                    }
+                    else
+                    {
+                        unmarking.Add(path);
+                    }
+
+                    break;
+            }
+        }
+
+        await UpdatedAsync("--skip-worktree", marking).ConfigureAwait(false);
+        await UpdatedAsync("--no-skip-worktree", unmarking).ConfigureAwait(false);
+
+        return now;
+
+        // Whether a path left out is the entry's own or a directory above it.
+        bool Holds(string path)
+        {
+            var level = top;
+
+            foreach (var name in path.Split('/'))
+            {
+                if (!level.Below.TryGetValue(name, out var below))
+                {
+                    return false;
+                }
+
+                if (below.Out)
+                {
+                    return true;
+                }
+
+                level = below;
+            }
+
+            return false;
+        }
+
+        async Task UpdatedAsync(string flag, List<string> paths)
+        {
+            if (paths.Count == 0)
+            {
+                return;
+            }
+
+            var input = ChildInput.WrittenBy(stream =>
+            {
+                foreach (var path in paths)
+                {
+                    stream.Write(Encoding.Latin1.GetBytes(path));
+                    stream.WriteByte(0);
+                }
+            });
+            var updated = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-z", flag, "--stdin"], echoOutput: false, indexFile: null, input, cancellationToken, over: over).ConfigureAwait(false);
+
+            if (!updated.Succeeded)
+            {
+                throw new IOException($"git could not mark what the mirror leaves out in its copy of the index: {updated.FailureSentence}");
+            }
+        }
+    }
+
+    /// <summary>One level of the paths a mirror leaves out, by their names (<see cref="MarkAsync"/>).</summary>
+    /// <param name="comparison">How the system compares names.</param>
+    private sealed class LeftOutLevel(StringComparison comparison)
+    {
+        /// <summary>The names below this level, each with its own.</summary>
+        public Dictionary<string, LeftOutLevel> Below { get; } = new(StringComparer.FromComparison(comparison));
+
+        /// <summary>Whether a path left out ends here: all below it is left out too.</summary>
+        public bool Out { get; set; }
+    }
+
+    /// <summary>
+    /// Parses <c>git worktree list --porcelain</c> of <paramref name="tree"/>, whose first entry is the main worktree: each
+    /// worktree as git printed it, never trimmed, its place made whole by the one reading of a directory
+    /// (<see cref="PlatformPaths.TryMadeWhole"/>), and one that reading makes none of handed out apart
+    /// (<see cref="UnplacedWorktree"/>), never trimmed into another.
+    /// </summary>
+    private static GitWorktreeList ParseWorktrees(string output, string tree)
+    {
+        var gitOnWindows = OperatingSystem.IsWindows();
         var worktrees = new List<GitWorktree>();
+        var unplaced = new List<UnplacedWorktree>();
+        UnplacedWorktree? unplacedMain = null;
+        var main = true;
         string? path = null;
         string? commit = null;
         string? branch = null;
@@ -2186,16 +2900,20 @@ public sealed partial class GitClient(
                 return;
             }
 
-            worktrees.Add(new GitWorktree(
-                NormalizeDirectory(path),
-                commit,
-                branch,
-                IsMain: worktrees.Count == 0,
-                IsBare: bare)
+            if (PlatformPaths.TryMadeWhole(path, gitOnWindows, directory: true, out var whole, out var why))
             {
-                LockReason = lockReason,
-            });
+                worktrees.Add(new GitWorktree(whole, commit, branch, IsMain: main, IsBare: bare) { LockReason = lockReason, Spelled = path });
+            }
+            else if (main)
+            {
+                unplacedMain = new UnplacedWorktree(path, why);
+            }
+            else
+            {
+                unplaced.Add(new UnplacedWorktree(path, why));
+            }
 
+            main = false;
             path = null;
             commit = null;
             branch = null;
@@ -2203,7 +2921,7 @@ public sealed partial class GitClient(
             lockReason = null;
         }
 
-        foreach (var line in output.Split('\n').Select(l => l.TrimEnd('\r')))
+        foreach (var line in GitLines.Of(output))
         {
             if (line.Length == 0)
             {
@@ -2241,7 +2959,7 @@ public sealed partial class GitClient(
         }
 
         Flush();
-        return worktrees;
+        return new GitWorktreeList(tree, worktrees, unplaced) { UnplacedMain = unplacedMain };
     }
 
     /// <summary>
@@ -2261,8 +2979,7 @@ public sealed partial class GitClient(
 
             if (field.Length < 4 || field[2] != ' ')
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git named a changed path in a form this build cannot read: '{GitName.FromBytes(field).Quoted}'");
             }
 
@@ -2276,7 +2993,7 @@ public sealed partial class GitClient(
             {
                 if (++index >= fields.Length)
                 {
-                    throw new HarnessException(HarnessExit.CommandFailed, $"git named a rename of '{entry.Path.Quoted}' with no path it was renamed from.");
+                    throw GitFailure.Of($"git named a rename of '{entry.Path.Quoted}' with no path it was renamed from.");
                 }
 
                 entry = entry with { Source = GitName.FromBytes(fields[index]) };
@@ -2289,12 +3006,23 @@ public sealed partial class GitClient(
     }
 
     /// <summary>
-    /// Options that aim git at a git directory alone. The work tree is pointed at the git directory
+    /// Asks git of a git directory alone, which a submodule's is. The work tree is pointed at the git directory
     /// as well, because a submodule's repository names its checkout in core.worktree, and git stops
-    /// when that checkout is gone, even for a question that never reads it.
+    /// when that checkout is gone, even for a question that never reads it. Its configuration can be an
+    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>). Named so, git opens it as it stands:
+    /// where trees are pinned, it is asked so only where it is a submodule's repository the isolation seals
+    /// (<see cref="GitDirectoryPins.Seals"/>), and refused, said, anywhere else in a pinned tree or git directory
+    /// (<see cref="GitMirrors.MeetAsync"/>), never asked over what the work wrote there.
     /// </summary>
-    private static string[] RepositoryOnly(string gitDirectory)
-        => [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}"];
+    private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        => RunCoreAsync(
+            gitDirectory,
+            [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
+            echoOutput: false,
+            indexFile: null,
+            standardInput: null,
+            cancellationToken,
+            fetches: false);
 
     /// <summary>Reads the count <c>git rev-list --count</c> printed, or throws when git failed.</summary>
     private static int ReadCount(GitCommandResult result)
@@ -2305,8 +3033,7 @@ public sealed partial class GitClient(
 
         return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
             ? count
-            : throw new HarnessException(
-                HarnessExit.CommandFailed,
+            : throw GitFailure.Of(
                 $"git counted commits in a form this build cannot read: '{text}'");
     }
 
@@ -2343,9 +3070,8 @@ public sealed partial class GitClient(
     {
         if (!result.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not {what}: {result.FailureMessage}");
+            throw GitFailure.Of(
+                $"Could not {what}: {result.FailureSentence}");
         }
     }
 
@@ -2357,16 +3083,20 @@ public sealed partial class GitClient(
     /// </summary>
     private static void EnsureNotAnError(GitCommandResult result, string directory)
     {
-        if (!result.TimedOut
-            && NotARepositoryAnswers.Any(answer => result.StandardError.Contains(answer, StringComparison.OrdinalIgnoreCase)))
+        if (!result.TimedOut && SaysNoRepository(result))
         {
             return;
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
-            $"git could not inspect '{directory}': {result.FailureMessage}");
+        throw GitFailure.Of(CouldNotInspect(directory, result));
     }
+
+    /// <summary>
+    /// What is said where git could not inspect <paramref name="directory"/>, in git's own words: by a refusal
+    /// (<see cref="EnsureNotAnError"/>) and by an answer that tells of no work tree there (<see cref="TopOfWorkTreeAsync"/>).
+    /// </summary>
+    private static string CouldNotInspect(string directory, GitCommandResult result)
+        => $"git could not inspect '{directory}': {result.FailureSentence}";
 
     /// <summary>Reduces a full ref to the branch name a person would type.</summary>
     private static string StripRefPrefix(string reference)
@@ -2375,12 +3105,76 @@ public sealed partial class GitClient(
             : reference;
 
     /// <summary>
-    /// Renders a directory path in the platform's own separator form with no trailing
-    /// separator, so paths from git (which always answers with forward slashes) compare
-    /// equal to paths the harness built from them.
+    /// A place git printed - <paramref name="spelled"/>, as git spells it, never trimmed, for a name may end in a space -
+    /// made whole by the one reading of a place (<see cref="PlatformPaths.MadeWhole"/>), from <paramref name="from"/>, the
+    /// directory git answered in or reads it from, where it is relative there: in the platform's own separator form with no
+    /// separator after it, so a path git answers, with forward slashes, compares equal to one the harness built from it.
+    /// Refused where that reading makes none of it - no whole path, or a form Windows reads as another place, as a
+    /// directory whose last name ends in a space - never trimmed into another place, in one sentence ending in a full stop,
+    /// which a caller may follow with its own, the remedy after a semicolon: moving
+    /// what is there or setting the setting whose value git printed, one or the other (<see cref="GitPlaceRemedy"/>).
+    /// The one reading of every place git answers a command of the tool's - where something is, and a setting's value -
+    /// that refuses the command where it is none, whichever reader asked git for it. Three readers of places git prints read
+    /// them by the same reading of a place (<see cref="PlatformPaths.TryMadeWhole"/>, <see cref="PlatformPaths.MadeWhole"/>)
+    /// but not through this, for none refuses a command over one: the worktree list (<see cref="ParseWorktrees"/>), which
+    /// hands one it cannot place out apart for each reader of the list to say or refuse (<see cref="UnplacedWorktree"/>);
+    /// the isolation's places of a tree and its configuration files (<see cref="Agents.Isolation.AgentIsolation"/>), one of
+    /// which keeps a launch from any isolation, naming the setting that moves it; and the alternates <c>count-objects</c>
+    /// prints (<see cref="Repository.AgentRepositoryMark.BorrowsAsync"/>), one of which no reader can tell is never the
+    /// object directory asked about.
     /// </summary>
-    private static string NormalizeDirectory(string path)
-        => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    /// <param name="spelled">The place as git printed it.</param>
+    /// <param name="asked">What git answered it for, as the refusal says it: <c>for the top of the work tree of 'x'</c>.</param>
+    /// <param name="remedy">What the refusal asks of the person: what is moved, or the setting set.</param>
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    /// <param name="from">The directory git answered in, or reads it from, which a relative place is read from; none where git printed it whole.</param>
+    /// <param name="rootedBelowFrom">
+    /// Whether a place rooted with no drive - <c>\x</c>, <c>/x</c> on Windows - is read from <paramref name="from"/> too, as
+    /// git-lfs reads its store (fs/fs.go, <c>New</c>: <c>filepath.Join(GitStorageDir, lfsdir)</c> unless
+    /// <c>filepath.IsAbs(lfsdir)</c>, which on Windows holds only with a volume); else from the root of the drive it is read
+    /// on, as git reads one. A drive's letter and colon with no separator after them is read as git reads it either way.
+    /// </param>
+    /// <exception cref="HarnessException">That reading makes none of it (<see cref="GitFailure.Exit"/>).</exception>
+    internal static string Placed(string spelled, string asked, GitPlaceRemedy remedy, bool directory = true, string? from = null, bool rootedBelowFrom = false)
+    {
+        ArgumentNullException.ThrowIfNull(remedy);
+
+        var gitOnWindows = OperatingSystem.IsWindows();
+        var read = from is null ? spelled
+            : rootedBelowFrom && Path.IsPathRooted(spelled) && !Path.IsPathFullyQualified(spelled) && !PlatformPaths.NamesADrive(spelled) ? Path.Join(from, spelled)
+            : Path.Combine(from, spelled);
+
+        return PlatformPaths.TryMadeWhole(read, gitOnWindows, directory, out var whole, out var why)
+            ? whole
+            : throw GitFailure.Of($"{PlatformPaths.Untold($"git answered '{spelled}' {asked}", why)}; {remedy.For(read)}.");
+    }
+
+    /// <summary>
+    /// The place git printed in <paramref name="result"/>, a success, as git spells it: its first line, or - where git ends
+    /// each answer with a NUL (<paramref name="nul"/>, <c>-z</c>) - what is before its first NUL, so no line break in a
+    /// value ends it early. Refused where git printed none - no place at all, never read as an empty one, which joined to
+    /// the directory git ran in is that directory itself.
+    /// </summary>
+    /// <param name="result">git's successful answer.</param>
+    /// <param name="asked">What git was asked it for, as the refusal says it: <c>for where it keeps index in 'x'</c>.</param>
+    /// <param name="nul">Whether git ends its answer with a NUL; else with a line break.</param>
+    /// <exception cref="HarnessException">git printed no line, or no NUL (<see cref="GitFailure.Exit"/>).</exception>
+    internal static string PlaceAnswered(GitCommandResult result, string asked, bool nul = false)
+    {
+        string? place;
+
+        if (nul)
+        {
+            var end = result.StandardOutput.IndexOf('\0');
+            place = end >= 0 ? result.StandardOutput[..end] : null;
+        }
+        else
+        {
+            place = result.OutputLines.FirstOrDefault();
+        }
+
+        return place ?? throw GitFailure.Of($"git answered nothing {asked}, so no place of it can be told.");
+    }
 
     /// <summary>How a command that runs the repository's hooks on purpose runs: inside an isolation or none, and the values its environment is given.</summary>
     /// <param name="Isolation">The operating system's isolation it runs inside; null for none.</param>

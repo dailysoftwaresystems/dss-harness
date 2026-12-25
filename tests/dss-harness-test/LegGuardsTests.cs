@@ -106,7 +106,7 @@ public sealed class LegGuardsTests
             TestContext.Current.CancellationToken))
         {
             Assert.Equal((1, 0), (kind.Starts, kind.Stops));
-            Assert.Equal([WatchTarget.NamesOnly(temp.Path), WatchTarget.Entries(temp.Combine("src"))], kind.Targets);
+            Assert.Equal([WatchTarget.NamesOnly(temp.Path), WatchTarget.Entries(temp.Combine("src"), temp.Path)], kind.Targets);
         }
 
         Assert.Equal(1, kind.Stops);

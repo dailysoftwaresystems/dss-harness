@@ -91,8 +91,8 @@ public sealed class WebSearchKeys(AgentKeyStore slot, GhProcess gh, TimeProvider
 
         return forms is [_, ..]
             ? new Runners.ActionValues(
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                forms.Select((form, at) => (Name: $"web-search-key-{(at + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}", Form: form)).ToDictionary(pair => pair.Name, pair => pair.Form, StringComparer.OrdinalIgnoreCase))
+                new Platform.EnvironmentVariables(),
+                new Platform.EnvironmentVariables(forms.Select((form, at) => KeyValuePair.Create($"web-search-key-{(at + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}", form))))
             : null;
     }
 

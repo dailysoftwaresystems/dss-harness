@@ -859,7 +859,7 @@ public sealed class AgentRebaseTests
         await kit.GitAsync(worktree, "checkout", "--quiet", "--detach", to);
         var git = new InterceptingGitClient(kit.Harness.GitClient)
         {
-            MergeBaseFailure = new HarnessException(HarnessExit.CommandFailed, "Could not find where they part: fatal: bad object."),
+            MergeBaseFailure = DssHarness.Core.Git.GitFailure.Of("Could not find where they part: fatal: bad object."),
         };
         var agents = kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git);
 
@@ -869,7 +869,7 @@ public sealed class AgentRebaseTests
             await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token),
         })
         {
-            Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
+            Assert.Equal(HarnessExit.FileFailed, outcome.ExitCode);
             Assert.Equal(
                 $"Agent 'ag' of 'o1''s HEAD is {ReportText.Commit(to)}, and its base is {ReportText.Commit(from)}, and how its HEAD came off its base - "
                 + "moved by hand, or a commit made inside it - cannot be told: Could not find where they part: fatal: bad object. Nothing was changed.",
@@ -1130,7 +1130,7 @@ public sealed class AgentRebaseTests
             new LockRequest { Host = HostId.Local.ToString(), Tree = kit.Harness.FileSystem.ResolveLinks(worktree), Variant = "linux-x86_64-debug", Scope = LockScope.TreeShared, RunId = RunId.New(), Command = "build" },
             Token);
 
-        await using (building.Handle)
+        await using (HeldLock.Of(building))
         {
             var held = await RebaseAsync(kit, apply: true);
 
@@ -1141,7 +1141,7 @@ public sealed class AgentRebaseTests
         var unreadable = new UnlookableFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, "docs", "new.md"));
         var unread = await kit.Harness.Agents(unreadable, kit.Harness.AnchorRegistryService, kit.Harness.GitClient).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, unread.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, unread.ExitCode);
         Assert.Equal(
             "The base of agent 'ag' of 'o1' was not moved: what it holds cannot be read - Access to the path is denied. Nothing was changed.",
             unread.Message);
@@ -1505,13 +1505,55 @@ public sealed class AgentRebaseTests
         TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(worktree, "src"), outside.Path));
         OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((9, "MAIN 9")));
         await kit.Harness.CommitAllAsync(kit.Main, "the main tree's change", Token);
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(worktree, "src"));
 
-        var refused = await RebaseAsync(kit, apply: true, Merging(Both));
+        var refused = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService).RebaseAsync(kit.Main, "o1", "ag", Merging(Both), apply: true, Token);
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith($"  '{Both}': ", StringComparison.Ordinal)
             && line.EndsWith("; no three-way merge is offered: one of its versions is a link, or is reached through one, and only files are merged", StringComparison.Ordinal));
         Assert.Equal(AgentFoldMergeTests.Text((2, "AGENT 2")), OrchestrationKit.Read(outside.Path, "m.txt"));
+        Assert.Empty(files.Looked);
+    }
+
+    /// <summary>
+    /// Below a link the agent made of its directory nothing is looked at, and nothing is written or deleted, though the
+    /// link leads to the very files its base and the new one hold: a path its base held is refused where the main tree
+    /// changed it, as the agent's change - one the main tree deleted too, where git looks through the link, and gone from
+    /// both where it does not - and the link is in the way of one that is new there.
+    /// </summary>
+    [Fact]
+    public async Task NothingBelowALinkTheAgentMade_IsLookedAt_Written_OrDeleted()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "docs/y.md", "y\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "another file the agent will reach through a link", Token);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        Directory.Delete(Path.Combine(worktree, "docs"), recursive: true);
+        OrchestrationKit.Write(outside.Path, "x.md", "x\n");
+        OrchestrationKit.Write(outside.Path, "y.md", "y\n");
+        OrchestrationKit.Write(outside.Path, "new.md", "new\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(worktree, "docs"), outside.Path));
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+        OrchestrationKit.Write(kit.Main, "docs/new.md", "new\n");
+        File.Delete(Path.Combine(kit.Main, "docs", "y.md"));
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(worktree, "docs"));
+
+        var refused = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        var at = ReportText.Commit(from);
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains(refused.Details!, line => line.StartsWith($"  'docs/x.md': the agent changed it, and the main tree committed a change to it since the agent's base {at}", StringComparison.Ordinal));
+        Assert.Contains($"  'docs': the agent made it, and the main tree committed 'docs/new.md' under it since the agent's base {at}, which needs a directory there: move it aside, and run again", refused.Details!);
+        Assert.Equal(
+            OperatingSystem.IsWindows(),
+            refused.Details!.Contains($"  'docs/y.md': the agent changed it, and the main tree committed a change to it since the agent's base {at}"));
+        Assert.Equal(["new\n", "x\n", "y\n"], Directory.GetFiles(outside.Path).Order(StringComparer.Ordinal).Select(File.ReadAllText));
+        Assert.Empty(files.Looked);
     }
 
     /// <summary>
@@ -2053,6 +2095,115 @@ public sealed class AgentRebaseTests
         Assert.Equal(from, await HeadAsync(worktree));
     }
 
+    /// <summary>
+    /// A file the agent's session puts, once the move is weighed, in a directory a file of the new base replaces stops the move
+    /// before git writes anything, exit 21, naming it: git would remove the directory whole. Red where only the paths the move
+    /// takes are asked again.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentsSessionPutsInADirectoryTheMoveReplaces_StopsTheMove_AndIsNotRemoved()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(kit.Main, "docs", "a file now\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var agents = kit.Harness.Agents(
+            new WrittenMeanwhileFileSystem(kit.Harness.FileSystem, kit.Layout.AgentRecordFile("ag"), "\"moving\"", () => OrchestrationKit.Write(worktree, "docs/late.md", "the session's\n")),
+            kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal("the session's\n", OrchestrationKit.Read(worktree, "docs/late.md"));
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.Contains(
+            "stopped part way: 'docs/late.md' stands in the way of 'docs' in the agent's worktree now, and did not when it was measured, so it was not written over or removed.",
+            stopped.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(from, await HeadAsync(worktree));
+    }
+
+    /// <summary>
+    /// A file the agent's session puts there once git emptied that directory, before the new base's file is written in its place,
+    /// stops the move there too, exit 21, naming it: the last checkout would remove it. Red where what stands in the way is
+    /// asked before the first checkout alone.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAgentsSessionPutsInADirectoryTheMoveEmptied_StopsTheMoveBeforeItsLastWrite_AndIsNotRemoved()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(kit.Main, "docs", "a file now\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            AfterCheckOut = paths =>
+            {
+                if (paths.Contains("docs/x.md", StringComparer.Ordinal))
+                {
+                    OrchestrationKit.Write(worktree, "docs/late.md", "the session's\n");
+                }
+            },
+        };
+
+        var stopped = await kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal("the session's\n", OrchestrationKit.Read(worktree, "docs/late.md"));
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.Contains("stopped part way: 'docs/late.md' stands in the way of 'docs' in the agent's worktree now,", stopped.Message, StringComparison.Ordinal);
+
+        // Out of the way, the move is finished by running it again.
+        File.Move(Path.Combine(worktree, "docs", "late.md"), Path.Combine(worktree, "late.md"));
+        var finished = await RebaseAsync(kit, apply: true);
+
+        Assert.True(finished.Succeeded, OrchestrationKit.Describe(finished));
+        Assert.Equal("a file now\n", OrchestrationKit.Read(worktree, "docs"));
+    }
+
+    /// <summary>
+    /// A file the move takes whose directory the agent's session turns into a link after it was weighed is no file of the
+    /// worktree's any more, though the link leads to the very file that was weighed: the move stops before git writes
+    /// anything, exit 21, naming it, and nothing is written through the link.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseDirectoryTheAgentsSessionMakesALinkAfterItWasWeighed_StopsTheMove_AndNothingIsWrittenThroughIt()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var to = await HeadAsync(kit.Main);
+        OrchestrationKit.Write(outside.Path, "x.md", "x\n");
+
+        // Once the move is weighed under its hold, and before git writes anything, the session makes the directory a link
+        // to a copy of what was weighed there.
+        var agents = kit.Harness.Agents(
+            new WrittenMeanwhileFileSystem(kit.Harness.FileSystem, kit.Layout.AgentRecordFile("ag"), "\"moving\"", () =>
+            {
+                Directory.Delete(Path.Combine(worktree, "docs"), recursive: true);
+                TestLinks.DirectoryLink(Path.Combine(worktree, "docs"), outside.Path);
+            }),
+            kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.StartsWith(
+            $"Moving the base of agent 'ag' of 'o1' from {ReportText.Commit(from)} to the main tree's HEAD {ReportText.Commit(to)} stopped part way: 'docs/x.md' is no "
+                + "longer a file in the agent's worktree, so it was not replaced with what the new base holds there.",
+            stopped.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(["x\n"], Directory.GetFiles(outside.Path).Select(File.ReadAllText));
+        Assert.Equal(from, await HeadAsync(worktree));
+    }
+
     /// <summary>--merge reaches a move from the command line, once for each path, and a path no tree could hold is a usage error there.</summary>
     [Fact]
     public async Task TheCommandLine_TakesMergeOnceForEachPath()
@@ -2090,7 +2241,7 @@ public sealed class AgentRebaseTests
     /// <summary>The real file system, except that writing <paramref name="file"/> holding <paramref name="holding"/> fails, as a full disk would, writing nothing.</summary>
     private sealed class UnwritableFileSystem(IFileSystem inner, string file, string holding) : PassThroughFileSystem(inner)
     {
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             var (contents, again) = WrittenText(write);
 
@@ -2099,7 +2250,7 @@ public sealed class AgentRebaseTests
                 throw new IOException("There is not enough space on the disk.");
             }
 
-            base.WriteAtomic(path, again);
+            base.WriteAtomic(path, again, cancellationToken);
         }
     }
 
@@ -2108,10 +2259,10 @@ public sealed class AgentRebaseTests
     {
         private int _done;
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             var (contents, again) = WrittenText(write);
-            base.WriteAtomic(path, again);
+            base.WriteAtomic(path, again, cancellationToken);
 
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase)
                 && contents.Contains(holding, StringComparison.Ordinal)

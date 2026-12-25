@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Processes;
 
@@ -15,13 +16,13 @@ namespace DssHarness.Core.Processes;
 /// system's settings by the names a build asks (never another process's arguments or environment), a terminal, the
 /// network by address, the services that resolve names and trust certificates, every file read - and writes nowhere but
 /// the devices a shell writes to; then lays the profile's own rules after, for the last rule an operation meets is the one
-/// that holds: the launch's temporary directory written, each write rule in the profile's order, parent first (written
+/// that holds: the child's temporary directory written, each write rule in the profile's order, parent first (written
 /// at a writable root, denied where a place inside it is written by nobody), each hidden place neither read nor written,
 /// each place it reopens read again, each anchor neither renamed nor removed, and last the two file controls that change
 /// a file through a descriptor opened only to read it, past every write rule.
 /// </para>
 /// <para>
-/// No Unix socket is reached but the system's name resolver, those under the launch's temporary directory and the
+/// No Unix socket is reached but the system's name resolver, those under the child's temporary directory and the
 /// profile's own (<see cref="IsolationProfile.Sockets"/>: a commit's or a push's SSH agent's), so no command reaches a
 /// terminal multiplexer, an editor's server or a container engine that runs what it is asked outside.
 /// The sandbox judges the place the file system names, every link followed - the profile's places come at their real
@@ -159,44 +160,36 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     /// <summary>The sandbox denies every write at the path a rule stands at, there or not, so a file that is not there is held against its creation.</summary>
     public bool HoldsAnAbsentFile => true;
 
-    /// <summary>The launch's own temporary directory is written and named to the child; the system's stays read-only.</summary>
+    /// <summary>The child's own temporary directory is written and named to it; the system's stays read-only.</summary>
     public bool OwnTemp => false;
 
-    /// <summary>The isolated shell becomes the sandbox in a command's place.</summary>
-    public bool TakesHandedCommands => true;
-
-    /// <summary>What a record says of why a program that hands its commands to the sandbox runs outside it.</summary>
-    public const string NoSandboxInside = "macOS starts no sandbox inside another";
-
-    /// <summary>macOS starts no sandbox inside another, so a program that hands its commands over runs outside every one.</summary>
-    public string? Unnested => NoSandboxInside;
-
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var (text, parameters) = Policy(profile);
+        var (text, parameters, held) = Policy(profile);
         IReadOnlyList<string> started = profile.Environment.Count == 0
             ? [program, .. arguments]
             : [EnvironmentProgram, .. profile.Environment.Select(variable => $"{variable.Key}={variable.Value}"), program, .. arguments];
 
-        return (ProgramPath, ["-p", text, .. parameters.Select(parameter => $"-D{parameter.Name}={parameter.Value}"), "--", .. started]);
+        return new IsolatedCommand(ProgramPath, ["-p", text, .. parameters.Select(parameter => $"-D{parameter.Name}={parameter.Value}"), "--", .. started], held);
     }
 
     /// <summary>
     /// The profile's text for <paramref name="profile"/> and the parameters its rules name, in the order they are handed
     /// over: the temporary directory, then each write rule's place, each hidden place's, each reopened one's and each
-    /// anchor's.
+    /// anchor's; and the hidden places it holds.
     /// </summary>
     /// <param name="profile">What the child is denied.</param>
-    public (string Text, IReadOnlyList<(string Name, string Value)> Parameters) Policy(IsolationProfile profile)
+    public (string Text, IReadOnlyList<(string Name, string Value)> Parameters, IReadOnlyList<string> Hidden) Policy(IsolationProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
         var lines = new List<string>(Baseline);
         var parameters = new List<(string Name, string Value)>();
+        var held = new List<string>();
 
         if (profile.Temp is { } temp)
         {
@@ -224,7 +217,8 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
 
         foreach (var hidden in profile.Hidden)
         {
-            lines.Add($"(deny file-read* file-write* {Filter("HIDDEN", hidden.Path, hidden.Directory, parameters)})");
+            lines.Add($"(deny file-read* file-write* {Filter("HIDDEN", HiddenAt(hidden.Path), hidden.Directory, parameters, real: true)})");
+            held.Add(hidden.Path);
         }
 
         foreach (var reopened in profile.Reopened)
@@ -244,7 +238,7 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
 
         lines.Add(ReadOnlyDescriptorWrites);
 
-        return (string.Join("\n", lines) + "\n", parameters);
+        return (string.Join("\n", lines) + "\n", parameters, held);
     }
 
     /// <summary>
@@ -252,11 +246,36 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     /// directory's rule is, else alone - at its real spelling, handed over as a parameter of its own, named by
     /// <paramref name="kind"/> and the count of that kind so far.
     /// </summary>
-    private string Filter(string kind, string place, bool beneath, List<(string Name, string Value)> parameters)
+    /// <param name="kind">What the rule is of.</param>
+    /// <param name="place">The place.</param>
+    /// <param name="beneath">Whether it holds all beneath it too.</param>
+    /// <param name="parameters">What is handed over so far.</param>
+    /// <param name="real">Whether <paramref name="place"/> is its real spelling already.</param>
+    private string Filter(string kind, string place, bool beneath, List<(string Name, string Value)> parameters, bool real = false)
     {
         var name = new StringBuilder(kind).Append('_').Append(parameters.Count(parameter => parameter.Name.StartsWith(kind + "_", StringComparison.Ordinal))).ToString();
-        parameters.Add((name, _realPath(place)));
+        parameters.Add((name, real ? place : _realPath(place)));
 
         return $"({(beneath ? "subpath" : "literal")} (param \"{name}\"))";
     }
+
+    /// <summary>
+    /// The real spelling of the hidden <paramref name="place"/>; as it is spelt where that cannot be told, for what this process
+    /// cannot walk to the child, as the same user, cannot either, and one such place would else stop every command. A written or a
+    /// guarded place's is raised instead.
+    /// </summary>
+    private string HiddenAt(string place)
+    {
+        try
+        {
+            return _realPath(place);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return AsSpelt(place, ex);
+        }
+    }
+
+    /// <summary>The hidden place as it is spelt, for one whose way could not be followed (<paramref name="unfollowed"/>): the one receiver of that, which stops no command.</summary>
+    private static string AsSpelt(string place, Exception unfollowed) => place;
 }

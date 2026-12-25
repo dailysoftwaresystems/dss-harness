@@ -29,14 +29,16 @@ public sealed record AgentProviderList(
 /// <param name="Source">The source.</param>
 /// <param name="Name">The variable it is sent.</param>
 /// <param name="Held">Whether the slot declares it, holding something.</param>
-public sealed record AgentSourceKeyListing(string Source, string Name, bool Held);
+/// <param name="Unusable">Why it cannot be used though the slot holds it, with the command that mends it (<see cref="DssHarness.Core.Secrets.AgentSlotPresent.Unusable"/>); null where it can, and where it is not held.</param>
+public sealed record AgentSourceKeyListing(string Source, string Name, bool Held, string? Unusable);
 
 /// <summary>One setting a client reads from the slot, as the listing holds it: no key, and one the slot need not hold.</summary>
 /// <param name="Client">The client that reads it.</param>
 /// <param name="Key">The entry's key that renames it: <c>executable</c>, <c>configDir</c>.</param>
 /// <param name="Name">The variable it is read under.</param>
 /// <param name="Held">Whether the slot declares it, holding something.</param>
-public sealed record AgentSettingListing(string Client, string Key, string Name, bool Held);
+/// <param name="Unusable">Why it cannot be used though the slot holds it, with the command that mends it (<see cref="DssHarness.Core.Secrets.AgentSlotPresent.Unusable"/>); null where it can, and where it is not held.</param>
+public sealed record AgentSettingListing(string Client, string Key, string Name, bool Held, string? Unusable);
 
 /// <summary>One provider as the listing holds it.</summary>
 /// <param name="Name">The provider's name.</param>
@@ -60,7 +62,8 @@ public sealed record AgentProviderListing(
 /// <summary>One appointed name, as the listing holds it: whether the slot declares it, and never a value.</summary>
 /// <param name="Name">The variable's name.</param>
 /// <param name="Held">Whether the slot declares it, holding something.</param>
-public sealed record AgentKeyListing(string Name, bool Held);
+/// <param name="Unusable">Why it cannot be used though the slot holds it, with the command that mends it (<see cref="DssHarness.Core.Secrets.AgentSlotPresent.Unusable"/>); null where it can, and where it is not held.</param>
+public sealed record AgentKeyListing(string Name, bool Held, string? Unusable);
 
 /// <summary>One model as the listing holds it.</summary>
 /// <param name="Code">What is sent to the API, and how everything names the model.</param>

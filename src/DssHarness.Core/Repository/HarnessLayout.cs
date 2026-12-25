@@ -1,3 +1,5 @@
+using DssHarness.Core.Git;
+
 namespace DssHarness.Core.Repository;
 
 /// <summary>
@@ -13,6 +15,17 @@ namespace DssHarness.Core.Repository;
 /// </param>
 public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoot)
 {
+    /// <summary>
+    /// Where in the main checkout the directory it was located from stands, as git told it while it placed it (<see cref="RepositoryLocator"/>): null where that is a tree's top, or in
+    /// another tree than the main checkout. What <see cref="WorktreeStart"/> decides by, asking git nothing.
+    /// </summary>
+    internal StartBelow? Start { get; init; }
+
+    /// <summary>A start below the main checkout's top.</summary>
+    /// <param name="Names">The names from the top down to it, every link followed, as git tells them.</param>
+    /// <param name="Trees">The repository's worktrees, as git lists them.</param>
+    internal sealed record StartBelow(string[] Names, GitWorktreeList Trees);
+
     /// <summary>Name of the harness directory, at the root of a repository.</summary>
     public const string DirectoryName = ".harness-config";
 
@@ -27,6 +40,12 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>Name of the marker a sync leaves in the copy of a tree it makes on a host.</summary>
     public const string SyncedCopyMarkerName = "synced-copy.json";
+
+    /// <summary>
+    /// Where that marker is in a copy, relative to the copy's root, with forward separators: the one place it is spelt,
+    /// which every path to one (<see cref="SyncedCopyMarkerIn"/>) and every list of what a removal leaves to last reads.
+    /// </summary>
+    public const string SyncedCopyMarkerRelative = DirectoryName + "/" + SyncedCopyMarkerName;
 
     /// <summary>Name of the file holding one item's connection settings, as <c>NAME=value</c> lines.</summary>
     public const string ItemEnvFileName = ".env";
@@ -120,6 +139,21 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string SyncPiecesDirectoryName = "sync-pieces";
 
     /// <summary>
+    /// The directory, under <see cref="DirectoryName"/> in every tree, of what each build of a leg there said of what it made
+    /// as it ended, by its build directory and its project (<see cref="Build.MSBuildWitness"/>): the tool's own state, which
+    /// the leg's isolated work cannot write - never the build directory, which it can - so the tests a build made, the work's
+    /// own code, cannot rewrite what they are held to. It ignores itself (<see cref="SelfIgnoreRule"/>).
+    /// </summary>
+    public const string BuildsSaidDirectoryName = "builds-said";
+
+    /// <summary>
+    /// Name of the directory a checkout's own codebase graph is kept in, under <see cref="DirectoryName"/> of the tree it is
+    /// of: the graph <c>query-codebase-graph</c> answers from where it is given no run (<see cref="Codebase.CheckoutGraph"/>).
+    /// It ignores itself (<see cref="CodebaseGraphIgnoreFile"/>).
+    /// </summary>
+    public const string CodebaseGraphDirectoryName = Orchestration.OrchestratorLayout.GraphDirectoryName;
+
+    /// <summary>
     /// Name of the directory a mutation worker keeps the dependency sources its leg's own build fetched in, one
     /// directory to each: never carried by a sync, nor deleted by one, nor removed by a build from clean.
     /// </summary>
@@ -183,8 +217,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string OrchestratorsDirectoryName = ".orchestrators";
 
     /// <summary>
-    /// The directory, in each orchestrator's under the orchestrators', where every temporary directory a run's launches
-    /// and their children keep is put away with the run: one directory for each launch, made with it and held for the
+    /// The directory, in each orchestrator's under the orchestrators', where every temporary directory a run's step launches
+    /// and their children keep is put away with its records - a reporter's or an analyst's, whose ground names no run's
+    /// directory, lies in its call's own directory instead: one directory for each launch, made with it and held for the
     /// run's life, and taken away whole with the run's directory - so a run's temp never lands in the user's own places,
     /// and all of it is there to be looked at for as long as the run is.
     /// </summary>
@@ -318,7 +353,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// slots (<see cref="RootSlots"/>), the former ones (<see cref="FormerRootSlots"/>), and what it keeps under the
     /// harness directory - its runs,
     /// its hosts' copies record, its mutation record, a worker's dependency sources, the pieces of a
-    /// file a sync is bringing in, the run lock and a synced copy's marker. One list, from the names this layout already holds, so whatever
+    /// file a sync is bringing in, what its builds said, the checkout's own codebase graph, the run lock and a synced copy's marker. One list, from the names this layout already holds, so whatever
     /// refuses a write to the tool's own state reads the layout and not a list of its own: a place
     /// the layout gains joins this the day it is added.
     /// </summary>
@@ -337,21 +372,27 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
             MutationRecordDirectoryRelative,
             DependencySourcesDirectoryRelative,
             SyncPiecesDirectoryRelative,
-            DirectoryName + "/" + LockFileName,
-            DirectoryName + "/" + SyncedCopyMarkerName,
+            BuildsSaidDirectoryRelative,
+            CodebaseGraphDirectoryRelative,
+            .. StateFileNames.Select(name => DirectoryName + "/" + name),
         ];
     }
 
     /// <summary>
     /// The state paths (<see cref="StatePaths"/>) that are files, by their names: the run lock and a synced copy's
-    /// marker. Every other state path is a directory.
+    /// marker, the files the tool keeps in its directory itself. What this build keeps beside each, which a released build
+    /// never reads - the systems of the lock's holders, the origin of the marker's tree - lies in the sync pieces directory
+    /// (<see cref="Execution.BesideRecord.FileOf"/>), a state path whose whole every release's managed block ignores. Every
+    /// other state path is a directory.
     /// </summary>
     public static IReadOnlyList<string> StateFileNames { get; } = [LockFileName, SyncedCopyMarkerName];
 
     /// <summary>
     /// The tool's own state (<see cref="StatePaths"/>) under one tree an agent works over: each place joined to
-    /// <paramref name="tree"/> - a worktrees root configured outside it standing as configured - each once. The one list a
-    /// step's ground and a side-task's guard, so neither reads the tree itself as state.
+    /// <paramref name="tree"/> - a worktrees root configured outside it standing as configured - each once, by the one rule
+    /// of whether two paths are one place (<see cref="FileSystem.PathCase.Comparer"/>), so a configured root spelt
+    /// as a slot in another case is a place of its own where the system tells the two apart. The one list a step's ground
+    /// and a side-task's guard, so neither reads the tree itself as state.
     /// </summary>
     /// <param name="tree">The tree's root.</param>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
@@ -359,7 +400,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
 
-        return [.. StatePaths(worktreesRoot).Select(path => Path.Combine(tree, path)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        return [.. StatePaths(worktreesRoot).Select(path => Path.Combine(tree, path)).Distinct(FileSystem.PathCase.Comparer)];
     }
 
     /// <summary>
@@ -465,13 +506,22 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// </remarks>
     public string WorktreesDirectory => Path.Combine(MainHarnessDirectory, WorktreesDirectoryName);
 
-    /// <summary>The worktrees root a configuration declares, resolved against the main checkout.</summary>
+    /// <summary>
+    /// The worktrees root a configuration declares, resolved against the main checkout, and held as a ceiling git never looks above from
+    /// a tree beneath it (<see cref="Git.GitCeilings"/>): whoever finds a worktree's place finds it here.
+    /// </summary>
     /// <param name="root">The configured root, relative to the main checkout.</param>
-    public string WorktreesDirectoryUnder(string root)
+    public string WorktreesDirectoryUnder(string root) => Git.GitCeilings.Holding(WorktreesRootAt(root));
+
+    /// <summary>Where <paramref name="root"/> is, as <see cref="WorktreesDirectoryUnder"/> resolves it, and nothing held: for the one look that decides whether a start may stand there (<see cref="WorktreeStart"/>).</summary>
+    /// <param name="root">The configured root, relative to the main checkout.</param>
+    internal string WorktreesRootAt(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
 
-        return Path.GetFullPath(Path.Combine(MainCheckoutRoot, root));
+        // Read as the configuration reads every path it writes (PathPatterns.Slashed), as the check of it at load and the
+        // floor a tree never moves read it.
+        return Path.GetFullPath(Path.Combine(MainCheckoutRoot, PathPatterns.Slashed(root)));
     }
 
     /// <summary>
@@ -489,7 +539,35 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// gitignored and never synced, so a copy on a host holds none: what reads as a setup step left undone in a
     /// checkout is the arrangement working as intended in a copy.
     /// </remarks>
-    public string SyncedCopyMarkerFile => Path.Combine(MainHarnessDirectory, SyncedCopyMarkerName);
+    public string SyncedCopyMarkerFile => SyncedCopyMarkerIn(MainCheckoutRoot);
+
+    /// <summary>The marker a sync leaves in the copy at <paramref name="root"/>, where it is (<see cref="SyncedCopyMarkerRelative"/>).</summary>
+    /// <param name="root">The copy's root, as this machine spells it.</param>
+    public static string SyncedCopyMarkerIn(string root)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+
+        return Path.Combine([root, .. SyncedCopyMarkerRelative.Split('/')]);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/>, held, carries the marker a sync leaves in a copy (<see cref="SyncedCopyMarkerRelative"/>),
+    /// each name on the way to it asked of the directory that holds it, so none is gone through that is a link by then.
+    /// </summary>
+    /// <param name="directory">The directory, held as itself.</param>
+    internal static bool HoldsACopysMarker(FileSystem.HeldDirectory directory)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+
+        if (directory.KindOf(DirectoryName) != FileSystem.PathKind.Directory)
+        {
+            return false;
+        }
+
+        using var own = directory.Below(DirectoryName, make: false);
+
+        return own.KindOf(SyncedCopyMarkerName) != FileSystem.PathKind.None;
+    }
 
     /// <summary>The WSL distributions directory, resolved against the main checkout for the same reason.</summary>
     public string WslDistrosDirectory => Path.Combine(MainHarnessDirectory, WslDistrosDirectoryName);
@@ -617,6 +695,12 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <summary>Where a file on its way into a tree is kept in pieces, relative to the tree's root, with forward separators.</summary>
     public const string SyncPiecesDirectoryRelative = DirectoryName + "/" + SyncPiecesDirectoryName;
 
+    /// <summary>The directory of what each build of a leg said as it ended (<see cref="BuildsSaidDirectoryName"/>), relative to its tree.</summary>
+    public const string BuildsSaidDirectoryRelative = DirectoryName + "/" + BuildsSaidDirectoryName;
+
+    /// <summary>The directory of a checkout's own codebase graph (<see cref="CodebaseGraphDirectoryName"/>), relative to its tree, with forward separators.</summary>
+    public const string CodebaseGraphDirectoryRelative = DirectoryName + "/" + CodebaseGraphDirectoryName;
+
     /// <summary>
     /// Where the values actions read live, resolved against the main checkout because they are
     /// gitignored and therefore absent from a worktree's checkout.
@@ -658,7 +742,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// What a directory of the harness's own state holds in its ignore file - <see cref="RunsIgnoreFile"/>,
-    /// <see cref="HostCopiesIgnoreFile"/> or <see cref="MutationRecordIgnoreFile"/> - so that it keeps itself, and all it
+    /// <see cref="HostCopiesIgnoreFile"/>, <see cref="MutationRecordIgnoreFile"/> or <see cref="CodebaseGraphIgnoreFile"/> - so that it keeps itself, and all it
     /// holds, out of git.
     /// </summary>
     public const string SelfIgnoreRule = "*\n";
@@ -702,6 +786,12 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>The ignore file <see cref="MutationRecordDirectory"/> holds for itself: <see cref="SelfIgnoreRule"/>.</summary>
     public string MutationRecordIgnoreFile => Path.Combine(MutationRecordDirectory, ".gitignore");
+
+    /// <summary>
+    /// The ignore file the checkout's own codebase graph's directory holds for itself: <see cref="SelfIgnoreRule"/>. The graph
+    /// is the acted-on tree's, a worktree's its own, as each checkout holds files of its own; it goes with the tree.
+    /// </summary>
+    public string CodebaseGraphIgnoreFile => Path.Combine(HarnessDirectory, CodebaseGraphDirectoryName, ".gitignore");
 
     /// <summary>
     /// Directory of one named worktree under the default root. Callers validate the name first; the

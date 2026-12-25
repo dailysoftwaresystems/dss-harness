@@ -116,10 +116,13 @@ public sealed partial class HelpTests
                 + "spent least in the last seven days, counted back from the moment it starts, keys that spent alike in the list's order, "
                 + "whatever tier, model, step, run or side-task spent it; the key is kept for the step, its conversation staying with one "
                 + "account, and a limit or a rejected key moves it to the next in the same order. What a key spent is what the engine "
-                + $"counts for each request served with it, at the configuration's prices - or, for a Claude Code launch, what the launch reports - recorded by the key's name (never its value) in {HarnessLayout.OrchestratorsDirectoryName}/key-spend.jsonl, "
-                + "one line for each key and model of each entry of a step's order that ran, so a run that moved keys while it worked "
-                + "books what each key spent to that key, read for a key's week and its lines older than seven days dropped "
-                + "when it is next written; what the same key spends elsewhere - another repository, another machine, another tool - is not "
+                + $"counts for each request served with it, at the configuration's prices - or, for a Claude Code launch, what the launch reports - recorded by the key's name (never its value) in {HarnessLayout.OrchestratorsDirectoryName}/.key-spend/<week>.jsonl, "
+                + "a file for each week named by its first day, one line for each key and model of each entry of a step's order that ran - "
+                + "one that was stopped or refused on its way among them - appended to the file of its week, so a run that moved keys while "
+                + "it worked books what each key spent to that key, a key's week read of this week's file and the last's, and a week's file "
+                + "dropped whole, after an entry's line, once its week ended seven days before that entry, a file another program holds "
+                + $"waited for and what cannot be dropped said apart from the line, which stands ({HarnessLayout.OrchestratorsDirectoryName}/key-spend.jsonl, which an "
+                + "earlier release kept, read with them until none of its lines is within the week, then dropped); what the same key spends elsewhere - another repository, another machine, another tool - is not "
                 + "seen. Each request an API client sends, and each Claude Code launch, goes through the gate of its provider and key "
                 + "(below), beside the orchestrator's maxReasoningAgents.",
             prose,
@@ -127,7 +130,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "validate-workflow says, under the line that says a definition holds, every step's models and levels, each provider's "
                 + "prices for the models its steps may run on and the date they were read, and each key a step's model would read that "
-                + "the slot lacks, with the steps that would read it.",
+                + "the slot lacks, or holds and cannot be used, with the steps that would read it.",
             prose,
             StringComparison.Ordinal);
 
@@ -147,27 +150,62 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
 
-        // A step that goes on with earlier work is given the continuation record, nothing of it cut, its pages by
-        // read_result - its old keys retired - and the first user message's parts - the record only of a new
+        // A step that goes on with another's work is given each thing of it once, one an answer goes on with the continuation
+        // record, nothing of it cut, its pages by read_result - its old keys retired - and the first user message's parts - the record only of a new
         // conversation - with the message kept as user.md.
         Assert.Contains(
-            "A step that goes on with earlier work is given the engine's record of it: the continuation record, text put "
+            "A step that goes on with another step's work is given each thing of that work once, in its first message: "
+                + "what that step was asked, by an id; its notes and its answer whole, but the lists it left empty and what the"
+                + " task already holds word for word, which are named; its handoff; what it ran that none of these tells, each "
+                + "call by its number with what it came to, those the files may have changed under since apart, to be asked "
+                + "anew; the last red build or test; what a person decided; and every file changed. The work is the agent's whole one: "
+                + "that step is the one that answered last, whatever step wrote in its tree since is named, and every step that "
+                + "ended is in one file the message names, each appended there once, and a step that still waits is said by where its notes "
+                + "are. read_result gives each answer named there by the call's number, and the work's "
+                + $"conversation, which is not sent, by '{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}', the "
+                + "newest iteration first. The next attempt of a step that was cut off is told its calls in the same way, in "
+                + "the engine's handoff, those of every attempt before it that the last handoff its agent wrote does not name among them, with the conversation of each since by an id. "
+                + "A step whose own work an answer goes on with, on a launch that begins a conversation of its own, is given the engine's record of that work: the continuation record, "
+                + "text put "
                 + "together from the step directories of the agent - what it is, the last iterations of the newest attempt word "
                 + "for word from its stored stream, the newest first and every one of them, every run of the attempt numbered as "
                 + "one, each message the engine sent the agent in its place, then the handoff, the last red build or test, the "
-                + "steps so far, the newest first, with each one's notes and output whole, and every file changed - nothing in it "
+                + "steps so far, the oldest first, with each one's notes and output whole - a work's earlier visits named by the file "
+                + "the run keeps them in as it goes, each written there once - and every file changed - where the run keeps the "
+                + "visits, and in the record of a step's own work an answer goes on with, named by the log of the changes of the "
+                + $"files, {DssHarness.Core.Agents.AgentChangedPaths.FileName}, each change a line written there once and the record saying only "
+                + "the lines it added - nothing in it "
                 + "written or shortened by a model, and nothing of it cut. It is kept whole among the results of the conversation "
                 + "it begins and laid in pages as every long answer is: the step's first message holds its first page, an index "
-                + $"of the pages each part of it is on, and how read_result with id '{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}' gives every page of it; "
-                + $"what it reads is copied to the step's own {DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectoryName}/{DssHarness.Core.Agents.AgentContinuation.CopiesFolder}/, "
-                + "which the tool alone writes and the agent reads, never where its commands write. The keys of "
+                + $"of the pages each part of it is on, and how read_result with id '{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}' gives every page of it, "
+                + "every step's alike; "
+                + $"what it reads is copied to the step's own {DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectoryName}/{DssHarness.Core.Agents.AgentContinuation.CopiesFolder}/ - "
+                + $"the earlier visits' file, their notes and outputs and the log of the files changed, once each, to the first visit's own "
+                + $"{DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectoryName}/{DssHarness.Core.Agents.AgentContinuedVisits.FolderName}/ (the log of a "
+                + "step's own work that goes on with no visits to the step's own) - "
+                + "which the tool alone writes and the agent reads, never where it writes; the record names each copy, the visits' "
+                + "file and the log by its path to a step that reads files, to any other by the id read_result reads it by. "
+                + "The record of a step's own work an "
+                + "answer goes on with, on a launch that begins a conversation of its own (a client no conversation can be handed to, or a fallback to another client or provider), is written whole at the first answer, and "
+                + "each answer after it appends its own part alone - the iterations since the part before, the newest first, and "
+                + "what changed since - which the step's first message holds in place of the record's first page; the step's "
+                + "stream is copied from where the copy before ended, and each result it names once - each answer reads of the "
+                + "stream what it gained since the answer before alone within a session - a session's first answer reads it once - "
+                + "never the stream whole again, and the record's pages are laid "
+                + "on from its last page over the part alone, the marks of its new pages appended to a log beside it, so "
+                + "read_result finds them with that page read alone, never laying the record whole "
+                + "again. The keys of "
                 + "agentContext.continuation that once bounded it are retired and refused, naming what replaces them",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "The record is sent only where the conversation is a new one - every launch on claude-code, and on the API "
-                + "clients a conversation that cannot be gone on with - for a handed conversation goes on with one more "
-                + $"user message alone; the message as sent is kept in the step's {OrchestratorLayout.StepUserFileName}, masked.",
+            "The record is made and sent only where the conversation is a new one - every launch on claude-code, and on the "
+                + "API clients a conversation that cannot be gone on with - for a handed conversation goes on with one more "
+                + "user message alone, and an answer that goes on in one writes no record; where the attempt's first launch "
+                + "sends it, it is made before the attempt begins, so a record it reads that does not read refuses the step "
+                + "with no attempt begun, and an attempt whose first launch cannot begin - none of its first model's keys held, its "
+                + "client or price refusing it - makes none; "
+                + $"the message as sent is kept in the step's {OrchestratorLayout.StepUserFileName}, masked.",
             prose,
             StringComparison.Ordinal);
 
@@ -180,12 +218,12 @@ public sealed partial class HelpTests
                 + "input always the same record - the run context and the task whole as they were first sent, the last "
                 + $"{DssHarness.Core.Agents.AgentCompactionBounds.LastIterations} iterations word for word, every earlier message of the agent its text whole "
                 + "with its thinking left out, every earlier call one line (the tool, its input cut at callInputChars, how it "
-                + "ended, the path where its input names one), every earlier result left out, and every message the engine sent "
+                + "ended and, to a step that reads files, the path where its input names one), every earlier result left out, and every message the engine sent "
                 + "since the first whole. The reduced part is at most agentContext.compaction.reducedChars "
                 + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultReducedChars}); a call's input is cut at callInputChars "
                 + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultCallInputChars}); where the reduced part is more, the "
-                + "oldest messages of the agent are given by reference instead, oldest first, until it fits - each whole in the "
-                + "stored stream, by the id read_result gives it by - and the record says how many were; nothing of one is cut.",
+                + "oldest messages of the agent are given by reference instead, oldest first, until it fits - each kept whole among "
+                + "the step's results by the compaction, once, by the id read_result gives it by, every step's alike - and the record says how many were; nothing of one is cut.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -242,6 +280,7 @@ public sealed partial class HelpTests
 
         Assert.Contains("The Claude Code this tool uses is the one npm installs, and no other", prose, StringComparison.Ordinal);
         Assert.Contains($"'npm install -g @anthropic-ai/claude-code@{DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService.Needed}'", prose, StringComparison.Ordinal);
+        Assert.Contains($"`{DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService.InstallCommand()}` - never with sudo, never past the version needed", Prose.Document("README.md"), StringComparison.Ordinal);
         Assert.Contains("never with sudo, never 'npm update -g', never past the version needed", prose, StringComparison.Ordinal);
         Assert.Contains(
             "never beside a session of that installation that is running (its program, node running its script, a claude node runs, or a "

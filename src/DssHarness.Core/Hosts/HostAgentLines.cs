@@ -18,14 +18,24 @@ namespace DssHarness.Core.Hosts;
 /// </remarks>
 /// <param name="nonce">The request's nonce.</param>
 /// <param name="onNote">Told each whole note the command the request ran wrote, as it arrives; <see langword="null"/> where the machine that asked reads none, and each is dropped.</param>
-public sealed class HostAgentLines(string nonce, Action<string, string>? onNote = null)
+/// <param name="ownWordsAlone">
+/// Whether nothing but the agent's own words follow its started line on standard error - a sync's request, which runs no
+/// program that writes there - so a line there where the runtime says an exception ended the process is the agent failing
+/// as a defect (<see cref="Start"/>); <see langword="false"/> where a command the request ran writes its own lines there,
+/// a leg's run among them, whose crash is its own.
+/// </param>
+public sealed class HostAgentLines(string nonce, Action<string, string>? onNote = null, bool ownWordsAlone = false)
 {
     private readonly string _nonce = nonce;
     private readonly Action<string, string>? _onNote = onNote;
+    private readonly bool _ownWordsAlone = ownWordsAlone;
 
     // Whether the agent has begun answering, on each stream.
     private bool _serving;
     private bool _reporting;
+
+    // Whether a line of the agent's own after its started line on standard error said an exception ended its process.
+    private bool _endedAsADefect;
 
     // The note being read: its kind, and the pieces of its text, whole notes never interleaving on the host that writes them.
     private string? _note;
@@ -42,6 +52,21 @@ public sealed class HostAgentLines(string nonce, Action<string, string>? onNote 
     /// request ran had begun its work by then, since a note says what that work did.
     /// </summary>
     public bool Noted { get; private set; }
+
+    /// <summary>
+    /// Whether the agent's started line has arrived, on either stream: ssh reached the host, logged in, and the agent began
+    /// serving the request - so a request with no completion line after it lost the connection or the machine under it
+    /// (<see cref="HostOutages.Classify"/>).
+    /// </summary>
+    public bool Started => _serving || _reporting;
+
+    /// <summary>
+    /// What the agent said of its own start, as its lines arrived (<see cref="HostAgentStart"/>): unheard, heard, or heard
+    /// and then, by a line of its own after it on standard error, ended as a defect - read so only where nothing but its own
+    /// words follow that line (<c>ownWordsAlone</c>).
+    /// </summary>
+    public HostAgentStart Start
+        => !Started ? HostAgentStart.Unheard : _endedAsADefect ? HostAgentStart.HeardThenEndedAsADefect : HostAgentStart.Heard;
 
     /// <summary>Whether <paramref name="line"/>, from standard output, is the agent's.</summary>
     /// <param name="line">A line the host wrote to standard output.</param>
@@ -75,6 +100,10 @@ public sealed class HostAgentLines(string nonce, Action<string, string>? onNote 
             _serving = true;
             return false;
         }
+
+        // Read as it arrives, never searched for again in the stream's kept end, which past its length holds nothing of the
+        // started line: after that line, where only the agent's own words follow it, the runtime's line is the agent's own.
+        _endedAsADefect |= _ownWordsAlone && _serving && Results.DotNetStackParser.EndedTheProcess(line);
 
         return !ReadNote(line) && (_serving || HostAgentProtocol.IsAgentsOwnLine(line));
     }

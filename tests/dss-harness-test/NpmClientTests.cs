@@ -136,6 +136,57 @@ public sealed class NpmClientTests
         Assert.Equal("no npm is on the PATH. Looked for: npm.exe and npm.cmd, and the node.exe and npm-cli.js npm.cmd starts", found.Missing);
     }
 
+    /// <summary>
+    /// A PATH entry that is no whole path is passed by - where npm found there starts is not known here - so npm found in
+    /// none of its other directories is not established, never said missing, and the entry is never read from where this
+    /// process stands: every file outside the test's own directory is one that would start. Red where such an npm is said
+    /// missing (NpmClient.Missing), or one is found from this process's directory (ProcessRunner.WholeDirectories).
+    /// </summary>
+    [Fact]
+    public async Task AnNpmOnlyAnEntryThatIsNoWholePathCouldHold_IsNotEstablished_NeverMissing()
+    {
+        using var temp = new TempDirectory();
+        var (client, runner) = Client(
+            temp,
+            ["empty"],
+            PlatformId.Linux,
+            pathVariable: string.Join(Path.PathSeparator, "bin", Path.Combine(temp.Path, "empty")),
+            there: file => !file.StartsWith(temp.Path, StringComparison.Ordinal));
+
+        var found = await client.FindAsync(UnreachedSaid.Nowhere, cancellationToken: Token);
+
+        Assert.Null(found.Npm);
+        Assert.Equal(
+            "whether 'npm' is there could not be established: the PATH's entry 'bin' is no whole path, which a command reads from the directory it "
+                + "starts in, not known here: make it a whole path or remove it from the PATH. Looked for: npm",
+            found.Missing);
+        Assert.Empty(runner.Ran);
+    }
+
+    /// <summary>
+    /// An npm.cmd with node neither beside it nor in the PATH's whole directories, where the PATH lists an entry that is no
+    /// whole path, says whether one is there could not be established - never that none is. Red where it says none is
+    /// (NpmClient.BesideCmdAsync).
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AnNpmCmdWhoseNodeOnlyAnEntryThatIsNoWholePathCouldHold_IsNotEstablished()
+    {
+        using var temp = new TempDirectory();
+        var dance = new Dance(temp);
+        File.Delete(dance.Node);
+        var (client, runner) = Client(temp, ["path"], pathVariable: string.Join(Path.PathSeparator, Path.Combine(temp.Path, "path"), "tools"));
+
+        var found = await client.FindAsync(UnreachedSaid.Nowhere, cancellationToken: Token);
+
+        Assert.Null(found.Npm);
+        Assert.Equal(
+            $"'{dance.Cmd}' is on the PATH, but no node.exe is beside it or in the PATH's whole directories, and whether one is there to start what it "
+                + "starts could not be established: the PATH's entry 'tools' is no whole path, which a command reads from the directory it starts in, not "
+                + "known here: make it a whole path or remove it from the PATH. Looked for: npm.exe and npm.cmd, and the node.exe and npm-cli.js npm.cmd starts",
+            found.Missing);
+        Assert.Empty(runner.Ran);
+    }
+
     /// <summary>An npm.cmd with node nowhere is said as that: npm.cmd is on the PATH, and nothing can start what it starts.</summary>
     [Fact]
     public async Task OnWindows_AnNpmCmdWithNodeNowhere_SaysSo()
@@ -246,11 +297,17 @@ public sealed class NpmClientTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static (NpmClient Client, RecordingRunner Runner) Client(TempDirectory temp, string[] directories, PlatformId system = PlatformId.Windows, Func<RecordingRunner, IProcessRunner>? runs = null)
+    private static (NpmClient Client, RecordingRunner Runner) Client(
+        TempDirectory temp,
+        string[] directories,
+        PlatformId system = PlatformId.Windows,
+        Func<RecordingRunner, IProcessRunner>? runs = null,
+        string? pathVariable = null,
+        Func<string, bool>? there = null)
     {
-        var path = string.Join(Path.PathSeparator, directories.Select(named => Path.Combine(temp.Path, named)));
+        var path = pathVariable ?? string.Join(Path.PathSeparator, directories.Select(named => Path.Combine(temp.Path, named)));
         var runner = new RecordingRunner { Prefix = Path.Combine(temp.Path, "prefix") };
-        var files = new FilesThatAreThere();
+        var files = new FilesThatAreThere(there ?? File.Exists);
 
         return (new NpmClient(
             runs?.Invoke(runner) ?? runner,
@@ -261,15 +318,24 @@ public sealed class NpmClientTests
     }
 
     /// <summary>Every file private, and a file that is there one this machine starts, as Windows decides it.</summary>
-    private sealed class FilesThatAreThere : IFilePermissions
+    /// <param name="there">Whether a file is there.</param>
+    private sealed class FilesThatAreThere(Func<string, bool> there) : IFilePermissions
     {
         public void ProtectSecret(string path)
         {
         }
 
-        public bool IsExecutable(string path) => File.Exists(path);
+        public bool KeepsExecutable => false;
+
+        public bool IsRecordedExecutable(string path) => false;
+
+        public bool IsExecutable(string path) => there(path);
 
         public void SetExecutable(string path, bool executable)
+        {
+        }
+
+        public void SetReadOnly(string path)
         {
         }
 
@@ -294,12 +360,14 @@ public sealed class NpmClientTests
 
         public int Looked { get; private set; }
 
-        public string? FindExecutable(string command)
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command)
         {
             Looked++;
 
-            return null;
+            return new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
         }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

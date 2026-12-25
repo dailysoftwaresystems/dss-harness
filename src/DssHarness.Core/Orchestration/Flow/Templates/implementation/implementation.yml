@@ -6,8 +6,8 @@
 #
 # A run of it ends done, or asks a person only what a person must settle. Every step of
 # the flow says what its failure does, itself or through its group. A reasoning step
-# asks ('onFailure: pause'); the graph of the codebase, the CI read and the catch-ups
-# pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
+# asks ('onFailure: pause'); the graph of the codebase, the CI read, the baseline and the
+# catch-ups pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
 # which gives a failure no handler takes to 'recover', at the end of this file, where an
 # agent finds what went wrong and, where the run can put it right, builds, reviews and
 # folds the fix as a work item is; then the step that failed runs again
@@ -15,13 +15,18 @@
 # diagnosis says only a person can lift what stands in the way, with the advisor's
 # recommendation and the choices; where a step still fails after five recoveries; and
 # at the end, for what the run left. An issue a step meets that was there before the run is
-# fixed at its root the same way where it is in the way, related to the work or critical,
-# and otherwise listed, proven, for the person ('onPreExisting', at the end of the flow).
+# fixed at its root the same way where it is in the way or critical; about any other a person is
+# asked - build the best solution, a workaround where one is sensible, a plan of the fix, or ignore it - and only the
+# run's end waits for the answer
+# ('onPreExisting', at the end of the flow).
 #
 # The item pipeline - an item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - is not written in this file: it is a workflow of its own,
 # item-pipeline/item-pipeline.yml, used by the rounds and by the recovery alike ('use'), each
-# use handing it its prompt, its failure's name and the facts of the run its steps read.
+# use handing it its prompt, its failure's name and the facts of the run its steps read. So is
+# the way a leg's tests are split where nothing says how, shard-tests/shard-tests.yml, which
+# uses the pipeline too: where a test step here is given shards, one is built before any
+# runs, and no later run builds it again.
 name: implementation
 description: From a request to a pull request whose checks are green - triage, a plan that is audited and approved, each work item built in an agent of its own and reviewed, the gate, a self-audit, the handoff, the pull request, and its checks.
 maxReasoningAgents: 4
@@ -44,14 +49,19 @@ pushCheckpoints: false
 # judged; issues-before.md is what a step does with an issue that was there before
 # the run, read by the prompt of every step that reports one; fixes.md is the one
 # saying of what an issue being fixed is to the work items, which the planner's
-# prompts and the self-audit read beside the issues the run has taken: the
-# recovery's, and an item that needs its fix names it (needs) and waits for it.
+# prompts, the plan audit's and the self-audit read beside where they look up the issues the run has taken: the
+# recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
+# is what the baseline can say of a red test and what it cannot, read by each who judges one;
+# affected.md is how the engine chooses the tests a work item runs, read by every prompt that
+# names an item's tests or judges them.
 texts:
   recommendations: recommendations.md
   closure: closure.md
   done: done.md
   issuesBefore: issues-before.md
   fixes: fixes.md
+  baseline: baseline.md
+  affected: affected.md
 advisor:
   agent: advisor
   tier: high
@@ -62,7 +72,7 @@ advisor:
 reporter:
   agent: reporter
   tier: fast
-  effort: low
+  effort: medium
   statusPrompt: prompts/status.md
   askPrompt: prompts/ask.md
   retries: 3
@@ -72,6 +82,11 @@ amend:
   changedAnswerMinutes: 1
   before: notes
   step: planning.plan-update
+  # Where a person disagrees with how one work item is done (amend-orchestrator-request --item),
+  # that step says first, here, whether their way holds. One that does not, or is not clear,
+  # changes nothing: the item goes on as it is, the person is asked, told why, and 'before'
+  # waits for their answer.
+  judged: disagreement
   then: check
   scope: 'plan.latest.scope'
   whenAddScope: rounds.items.implement
@@ -112,9 +127,13 @@ inputs:
     description: A tracked file of work to choose from, and where what the reviews and the audit left is written; empty, there is none.
     default: ''
   - name: finalTests
-    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - the units every item built in this run ran, its plan''s and those its builder added, each once - and none where no item names one. all: every test of every leg. Each item is tested on its own units alone either way.'
+    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - what every item built in this run kept, leg by leg, each unit once, a leg an item ran whole run whole - and none where no item kept one. all: every test of every leg. Each item is tested as affectedFrom says either way.'
     options: [affected, all]
     default: affected
+  - name: affectedFrom
+    description: 'Where a work item''s tests come from: its verify steps'' filterFrom. changes: what its own changes affect, found by the engine from the codebase graph, with every test a review names for it - the default; the plan''s tests run in the baseline. named: its plan''s tests and those its builder adds, alone. both: the two together. A later round''s items, which the self-audit gives, a remedy''s and a way to split tests'' run both, for no baseline ran their tests.'
+    options: [changes, named, both]
+    default: changes
 steps:
   - name: orient
     type: orient
@@ -129,14 +148,21 @@ steps:
     type: graphify-codebase
     dependsOn: [build]
     onFailure: continue
-  - name: baseline
-    type: test
-    dependsOn: [build]
-    when: 'orient.hasLegs'
-    alone: true
-    failOn: never
-    skippable: true
+  # Each way to split tests that a test step with shards needs and nothing gives: found, built
+  # and shown to hold before any step runs them, one for all the legs that would use it, and
+  # kept in config.json, with the CI job as a matrix, in this run's pull request. None where
+  # no test step says shards, as none here does. Its items are built by the item pipeline,
+  # whose steps go by the graph the codebase step makes.
+  - name: shard-ways
+    dependsOn: [codebase]
+    when: '!empty(orient.unsharded)'
+    forEach: 'orient.unsharded'
     onFailure: recover
+    use: ./shard-tests/shard-tests.yml
+    with:
+      leg: 'item.leg'
+      shards: 'item.shards'
+      orient: 'orient'
   - name: ci
     type: ci-read
     dependsOn: [orient]
@@ -146,7 +172,7 @@ steps:
     skippable: true
     onFailure: continue
   - name: intake
-    dependsOn: [codebase, baseline, ci]
+    dependsOn: [shard-ways, ci]
     gather: [blockers, stops]
     onFailure: recover
     steps:
@@ -191,7 +217,7 @@ steps:
   - name: planning
     dependsOn: [blocked]
     repeat:
-      until: "check.ok && plan-audit.go && approval.answer == 'approve'"
+      until: "check.ok && empty(plan-audit.findings) && approval.answer == 'approve'"
       maxIterations: 3
     onFailure: recover
     steps:
@@ -199,7 +225,7 @@ steps:
         type: reason
         agent: planner
         tier: best
-        effort: xhigh
+        effort: high
         ask: true
         resume: plan
         retries: 3
@@ -226,7 +252,7 @@ steps:
         graph: tools
         agent: plan-auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [check]
         retries: 3
@@ -239,7 +265,7 @@ steps:
         type: pause
         person: true
         dependsOn: [check, plan-audit]
-        when: 'check.ok && plan-audit.go'
+        when: 'check.ok && empty(plan-audit.findings)'
         preAnswer:
           - when: "input.preapproved == 'yes'"
             answer: approve
@@ -266,13 +292,30 @@ steps:
         onPreExisting: triage-pre-existing-issue
         prompt: prompts/plan-update.md
         outputs: schemas/plan.schema.json
+  # What the work can be judged by: the tests the approved plan names that are there already, run
+  # on the code as it is, before any item is built. Whoever reads a red test later - a builder's
+  # repair, the recovery, the self-audit - reads this beside it and what it can say (baseline.md):
+  # where a cause is to be looked for, and never a reason to leave a test red. A test an item has
+  # still to write is not among them (newTests), nor one named later: of those this says nothing.
+  # It is evidence and never a gate: where it could not run, the run goes on and what it would say
+  # is unknown. The rounds wait for the planning too, which a change made while this runs reopens.
+  - name: baseline
+    type: test
+    dependsOn: [planning]
+    when: 'orient.hasLegs'
+    filter: 'planning.check.existingTests'
+    noTests: 'the plan names no test that is there before its work is built'
+    alone: true
+    failOn: never
+    skippable: true
+    onFailure: continue
   # A round is judged by its self-audit, which reads every check of it - the item audit's
   # findings among them, made before the round's items were built - and turns each it finds
   # unsettled into a work item of the next round; the machine's own checks hold it as well.
   - name: rounds
-    dependsOn: [planning]
+    dependsOn: [planning, baseline]
     repeat:
-      until: 'self-audit.clean && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings) && empty(run.nextRound)'
+      until: 'empty(self-audit.items) && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings)'
       maxIterations: 2
       leftover: 'self-audit.findings'
     answers:
@@ -308,7 +351,7 @@ steps:
         graph: tools
         agent: plan-auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [item-problems]
         when: 'iteration != 1'
@@ -334,8 +377,12 @@ steps:
           alternatives: 'true'
           failTo: recover
           orient: 'orient'
+          baselinePassed: 'baseline.passed ?? null'
+          baselineRed: 'baseline.red ?? null'
           planSummary: 'planning.plan.latest.summary'
           testsKey: '{item.name}'
+          # The approved plan's items take the run's affectedFrom; a later round's, which the self-audit gives, run both.
+          affectedFrom: 'run.laterFilterFrom ?? input.affectedFrom'
       - name: round-checks
         dependsOn: [items]
         when: 'orient.anchors'
@@ -344,21 +391,23 @@ steps:
         steps:
           - name: balance
             type: anchor-balance
+            letWaiting: true
             base: '{orient.startCommit}'
             failOn: never
           - name: citations
             type: anchor-citations
             failOn: never
-      # The round's gate tests what the run's work affects: the units every work item built in this run kept in the
-      # run's record of affected tests (run.affectedTests) - the input finalTests set to all tests every test instead.
-      # Where no item names a unit, it runs no test and ends skipped, saying so.
+      # The round's gate tests what the run's work affects: what every work item built in this run kept in the run's
+      # record of affected tests, together, leg by leg - a leg an item ran whole, kept no choice on or owes one, runs whole - the
+      # input finalTests set to all tests every test instead. Where no item kept a unit, it runs no test and ends
+      # skipped, saying so.
       - name: gate
         type: test
         dependsOn: [items, round-checks]
         when: 'orient.hasLegs'
-        filter: 'run.affectedTests'
+        filterFrom: items
         filterWhen: "input.finalTests == 'affected'"
-        noTests: 'no work item built in this run names a test its change affects'
+        noTests: 'no work item built in this run kept a test its change affects'
         alone: true
         failOn: never
         onFailure: recover
@@ -374,7 +423,7 @@ steps:
         type: reason
         agent: auditor
         tier: high
-        effort: xhigh
+        effort: high
         independent: true
         dependsOn: [gate, mutations]
         retries: 3
@@ -384,8 +433,15 @@ steps:
         graphFrom: changes
         prompt: prompts/self-audit.md
         outputs: schemas/self-audit.schema.json
+  # The run's end begins here: it waits until every older issue a step met is decided - by its
+  # triage, or by the person it was asked of - and its fix has ended, or its plan is made, so the
+  # handoff and the pull request say what became of each. The scribe's work holds, from its start,
+  # what each workaround the run built leaves open, and the fold below puts it where the repository
+  # keeps its issues. To have the question answered beforehand, say 'answers: { olderIssue: fix }' -
+  # or workaround, plan or ignore - on the triage step at the end of the flow.
   - name: notes
     type: create-agent
+    takesIssues: true
     agent: scribe
     dependsOn: [rounds]
     onFailure: recover
@@ -401,6 +457,7 @@ steps:
     retries: 3
     backoffSeconds: 30
     onFailure: pause
+    filesIssues: true
     onPreExisting: triage-pre-existing-issue
     graph: off
     prompt: prompts/deferrals.md
@@ -423,8 +480,6 @@ steps:
   - name: notes-fold
     type: fold
     of: notes
-    allow:
-      new: 'deferrals.latest.newRows'
     answers:
       foldNewRows: allow
       foldTwoChanges: merge
@@ -438,6 +493,7 @@ steps:
     steps:
       - name: balance
         type: anchor-balance
+        letWaiting: true
         base: '{orient.startCommit}'
         rows: 'notes-fold.rows'
       - name: citations
@@ -502,14 +558,18 @@ steps:
   # Raised once for each issue a reasoning step reports as there before the run - never
   # scheduled, as the recovery is not. It checks the issue on the base commit - its tree is
   # that commit (commit), read and searched as any tree is, its graph that tree's - then gives it
-  # to the recovery to fix at its root now (onAddress: recover) where it is in a step's way,
-  # related to the work or critical - at once, beside any other fix at work, and a work item
+  # to the recovery to fix at its root now (onAddress: recover) where it is in a step's way or
+  # critical - at once, beside any other fix at work, and a work item
   # that owns a file the fix holds, or names the issue under needs, starts once the fix is
-  # done (fixes.md says so to the planner and the self-audit); joins it, by its id, to the fix
+  # done (fixes.md says so to the planner, the plan audit and the self-audit); joins it, by its id, to the fix
   # of an issue taken before it, being triaged, being fixed or fixed, whose root cause it shares
   # - one fix settles both, or one fixed already gives it a fix of its own, told what that one
-  # did; otherwise it is added, proven, to the run's pre-existing-issues.json,
-  # shown in the pull request and the handoff.
+  # did; and has a person asked about any other, related to the work or not, in the triage's own
+  # words: what is wrong, the best solution, its size and its days, and a workaround where one is
+  # sensible. Answered fix or workaround, it is the recovery's as the rest are; answered plan, the
+  # 'fix-plan' step below makes the plan; answered ignore, nothing is done. Nothing waits for the
+  # answer but the run's end. One too small to ask about is added, proven, to
+  # the run's pre-existing-issues.jsonl, shown in the pull request and the handoff.
   - name: triage-pre-existing-issue
     type: reason
     agent: pre-existing-triage
@@ -523,6 +583,24 @@ steps:
     onFailure: pause
     prompt: prompts/pre-existing.md
     outputs: schemas/pre-existing.schema.json
+  # Raised once for each question a person answers with plan - never scheduled. The planner plans
+  # the fix by the solution the answer names, changing no code; the plan is a file of the run, which
+  # the run's status, its report and its --json name by its path. Its tree is the last commit of the
+  # run, so it holds up no fold.
+  - name: fix-plan
+    type: reason
+    agent: planner
+    tier: best
+    effort: high
+    commit: HEAD
+    raised: plan
+    retries: 3
+    backoffSeconds: 30
+    onFailure: pause
+    onPreExisting: triage-pre-existing-issue
+    graph: off
+    prompt: prompts/fix-plan.md
+    outputs: schemas/fix-plan.schema.json
 recover:
   # Reached by a failure of a step that says onFailure: recover - a test, a fold, a commit,
   # a push, the wait for the checks - and by an issue triage-pre-existing-issue sends to be
@@ -542,7 +620,12 @@ recover:
   # the diagnosis says only a person can lift what stands in the way. The recovery never
   # calls itself: its steps have their own retries, and where its own work still fails, a
   # person is asked (onFailure: pause). Past five recoveries of one step the run asks
-  # (recoveryBound), with the advisor's recommendation of a fix and the choices.
+  # (recoveryBound), with the advisor's recommendation of a fix and the choices. Each step it
+  # sends the run back to - when it ends, or later, when a triage settles a builder's last issue
+  # that stops it - first has the tree it works in catch up (take-in, of: source): the remedies
+  # fold into the main tree, and a person's retry may have mended it by hand, so a step that runs
+  # again in an item's agent - a verify, a fold, a builder an issue stopped - runs on what was
+  # put right, never on the tree that failed.
   onSuccess: failed-step
   onFailure: pause
   maxVisits: 5
@@ -613,10 +696,27 @@ recover:
         alternatives: 'false'
         failTo: pause
         orient: 'orient'
+        baselinePassed: 'baseline.passed ?? null'
+        baselineRed: 'baseline.red ?? null'
         diagnose: 'diagnose.latest'
         failed: 'source.step'
         testsKey: 'remedy {item.name} for {source.step}, visit {visit}'
+        # A remedy's tests are a diagnosis's, in no baseline: they run beside what its changes affect.
+        affectedFrom: "'both'"
     - name: publish
       type: push
       dependsOn: [remedies]
       when: "orient.onForge && !empty(pr.url) && diagnose.latest.course == 'fix'"
+    # Raised, never scheduled: once for each step the recovery sends the run back to, at the
+    # moment it is sent back, the agent that step works in takes in what the main tree holds then -
+    # none where it works in the main tree - and the step runs again once it has. What conflicts
+    # with the agent's own work is left as it is, and passed over: the step runs again all the
+    # same, and its item's fold settles the rest as any two changes meet.
+    - name: take-in
+      type: refresh
+      of: source
+      all: true
+      answers:
+        foldTwoChanges: merge
+        foldConflicts: fail
+      onFailure: continue

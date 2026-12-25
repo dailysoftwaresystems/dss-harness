@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Mutations;
 
@@ -131,7 +132,8 @@ public static class MutationRegistryValidation
                 await SoundAsync(control.After, control.Line, empty: false).ConfigureAwait(false);
             }
 
-            if (arm.Kind == RedKind.TestRed)
+            // An arm the proof alone reads leaves its diag out: no run of it is held to a text.
+            if (arm.Kind == RedKind.TestRed && !arm.OnlyProved)
             {
                 await SoundAsync(arm.Diagnostic, arm.Line, empty: true).ConfigureAwait(false);
             }
@@ -177,7 +179,7 @@ public static class MutationRegistryValidation
                     + "tree holds the file, so no two share a byte of it"),
             ];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // The site, there and not read: nothing can be said of its texts here, and the arm's pre-flight reads them
             // again in each worker's copy, where an overlap is the arm's own violation.
@@ -188,9 +190,13 @@ public static class MutationRegistryValidation
     /// <summary>
     /// What is wrong with the text <paramref name="cited"/> on line <paramref name="line"/>, or <see langword="null"/>:
     /// no file of the tree, one a sync withholds, so that no copy of the tree would hold it, or, where
-    /// <paramref name="empty"/> says a text holding nothing cannot be swept, one holding nothing - or one that could not
-    /// be read to tell.
+    /// <paramref name="empty"/> says a text holding nothing cannot be swept, one holding nothing.
     /// </summary>
+    /// <exception cref="HarnessException">
+    /// The text is there and the disk would not give it - another program's hold, a right this account lacks: a file failure
+    /// the harness met (<see cref="HarnessExit.FileFailed"/>, through <see cref="KnownCauses.UnplacedInOtherWords"/>), never
+    /// a problem of the registry's.
+    /// </exception>
     private static async Task<string?> TextProblemAsync(IRegistryFiles files, string cited, int line, bool empty, CancellationToken cancellationToken)
     {
         if (!files.Exists(cited))
@@ -214,9 +220,9 @@ public static class MutationRegistryValidation
                 ? $"line {line}: the text in '{cited}' holds nothing, which occurs everywhere and which every run says"
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return $"line {line}: text '{cited}' could not be read: {ex.Message}";
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"the text '{cited}', which line {line} of the arms registry cites, could not be read: {why}");
         }
     }
 }

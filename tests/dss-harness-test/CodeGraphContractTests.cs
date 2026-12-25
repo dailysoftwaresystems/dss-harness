@@ -13,7 +13,7 @@ public sealed class CodeGraphContractTests
     private static readonly CodeGraphFixture A = new("src/a.toy", "class A\ncall B\n")
     {
         Nodes = [new("toy:A", CodeNodeKinds.Type, (1, 1))],
-        Edges = [new("toy:A", "toy:B", CodeEdgeKinds.Instantiates, 2, CodeConfidences.Unique)],
+        Edges = [new("toy:A", "toy:B", CodeEdgeKinds.Instantiates, 2, CodeConfidences.Doubted)],
     };
 
     private static readonly CodeGraphFixture B = new("src/b.toy", "class B\n") { Nodes = [new("toy:B", CodeNodeKinds.Type, (1, 1))] };
@@ -113,6 +113,23 @@ public sealed class CodeGraphContractTests
         Red(() => CodeGraphContract.Tolerant(new Toy { Answer = input => Toy.Read(input) with { Dynamic = [.. Toy.Read(input).Dynamic.Select(mark => mark with { Kind = "other-call" })] } }, [marked]), "as 'other-call'");
     }
 
+    /// <summary>A member marked a test that says nothing a runner lists it by fails, but for one that holds a test: a group of them.</summary>
+    [Fact]
+    public void Sound_Fails_OnATestThatSaysNothingARunnerListsItBy()
+    {
+        var fixture = new CodeGraphFixture("src/c.toy", "class C\n");
+
+        CodeGraphContract.Sound(new Toy { Answer = _ => Grouped(new ExtractTest([]) { Name = "adds" }) }, [fixture]);
+        Red(() => CodeGraphContract.Sound(new Toy { Answer = _ => Grouped(null) }, [fixture]), "marks 'toy:group.adds' of src/c.toy a test, and nothing of it says what a runner lists it by");
+
+        static FileExtract Grouped(ExtractTest? listed)
+            => new(
+                [
+                    new("toy:group", CodeNodeKinds.Member, "group", "group", 1, 1, "group") { Test = true },
+                    new("toy:group.adds", CodeNodeKinds.Member, "adds", "group.adds", 1, 1, "adds") { Parent = "toy:group", Test = true, Listed = listed },
+                ]);
+    }
+
     /// <summary>An exception on an empty file, and an unsound extract of a cut of a fixture, each fail.</summary>
     [Fact]
     public void Tolerant_Fails_OnAnExceptionOrAnUnsoundExtract_OfACutOrAnEmptyFile()
@@ -186,6 +203,26 @@ public sealed class CodeGraphContractTests
 
         File.WriteAllText(Path.Combine(stored.Path, "toy", "v1", "src_gone.toy.json"), "{}\n");
         Red(() => CodeGraphContract.Stored(toy, [B], stored.Path, store: false), "src_gone.toy.json");
+    }
+
+    /// <summary>
+    /// An implementation at a version below one its extracts are stored for fails, naming that version's folder - a raise of
+    /// its version taken back while what the raise stored stands is red - and one at that version, or past it, passes: the
+    /// versions are told by their numbers, never by their names' order.
+    /// </summary>
+    [Fact]
+    public void Stored_Fails_WhereExtractsAreStoredForALaterVersion_AsARaiseTakenBackLeavesThem()
+    {
+        using var stored = new TempDirectory();
+        CodeGraphContract.Stored(new Toy(), [B], stored.Path, store: true);
+        CodeGraphContract.Stored(new Toy { Version = 2 }, [B], stored.Path, store: true);
+
+        Red(() => CodeGraphContract.Stored(new Toy(), [B], stored.Path, store: false), $"'toy' is at version 1, and extracts are stored for a later one of it in {Path.Combine(stored.Path, "toy")}: v2; a raise of its version is never taken back");
+
+        CodeGraphContract.Stored(new Toy { Version = 2 }, [B], stored.Path, store: false);
+        CodeGraphContract.Stored(new Toy { Version = 10 }, [B], stored.Path, store: true);
+
+        Red(() => CodeGraphContract.Stored(new Toy { Version = 2 }, [B], stored.Path, store: false), $"in {Path.Combine(stored.Path, "toy")}: v10; a raise");
     }
 
     /// <summary>An edge a fixture names that linking does not give - another target, line or confidence - fails.</summary>

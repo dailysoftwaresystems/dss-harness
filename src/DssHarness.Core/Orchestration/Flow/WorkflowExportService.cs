@@ -69,12 +69,14 @@ public interface IWorkflowExportService : DssHarness.Core.Application.IUseCase
     /// name or <c>--shipped</c> given beside <c>--from</c>, a <c>--from</c> that names no remote workflow, or no folder to
     /// write to (<see cref="HarnessExit.UsageError"/>); a declared workflow that does not hold
     /// (<see cref="HarnessExit.ConfigInvalid"/>, naming each problem); a workflow that uses one outside its folder or a
-    /// remote one, a vendored directory holding a file named as the note, a folder for it that is there already or could
-    /// not be looked at - looked at before anything is fetched - or a file that could not be written
-    /// (<see cref="HarnessExit.Refused"/>); a remote workflow's fetch that could not run, with its own code
+    /// remote one, a vendored directory holding a file named as the note, or a folder for it that is there already
+    /// (<see cref="HarnessExit.Refused"/>); a folder for it that could not be looked at - looked at before anything is
+    /// fetched - or a file that could not be written, in the code of a file failure the harness met
+    /// (<see cref="HarnessExit.FileFailed"/>); a folder given relative to a current directory that cannot be read, in the
+    /// same code; a remote workflow's fetch that could not run, with its own code
     /// (<see cref="WorkflowRemoteFetcher.ResolveAsync"/>); stopped while it wrote (<see cref="HarnessExit.Cancelled"/>,
     /// where what it wrote could not be taken back; otherwise the cancellation itself). What was written before a failure
-    /// is taken back, every folder the export made with it, or the refusal says why it could not be; a failure after a
+    /// is taken back, every folder the export made with it, or the end says why it could not be; a failure after a
     /// remote workflow was fetched names the workflow cache it was fetched into.
     /// </exception>
     Task<WorkflowExport> ExportAsync(string startDirectory, WorkflowExportRequest request, CancellationToken cancellationToken = default);
@@ -85,6 +87,7 @@ public sealed class WorkflowExportService(
     IWorkflowValidationService validation,
     IFileSystem fileSystem,
     IProcessContext process,
+    IToolIdentityProvider tool,
     DssHarness.Core.Repository.IHarnessContextLoader? contextLoader = null,
     WorkflowRemoteFetcher? remotes = null,
     WorkflowCache? cache = null) : IWorkflowExportService
@@ -98,6 +101,7 @@ public sealed class WorkflowExportService(
     private readonly IWorkflowValidationService _validation = validation;
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IProcessContext _process = process;
+    private readonly IToolIdentityProvider _tool = tool;
     private readonly DssHarness.Core.Repository.IHarnessContextLoader? _contextLoader = contextLoader;
     private readonly WorkflowRemoteFetcher? _remotes = remotes;
     private readonly WorkflowCache? _cache = cache;
@@ -169,9 +173,17 @@ public sealed class WorkflowExportService(
     /// </summary>
     private sealed record Vendored(string Said, IReadOnlyList<(string File, Func<string, Task> Write)> Files, string? FetchedInto);
 
-    /// <summary>The folder made for the workflow <paramref name="workflow"/>: the folder <paramref name="to"/> names, the workflow's name under it.</summary>
+    /// <summary>
+    /// The folder made for the workflow <paramref name="workflow"/>: the folder <paramref name="to"/> names, the workflow's
+    /// name under it - the folder made whole from where the command was typed only where it is not whole
+    /// (<see cref="CurrentDirectory.Whole"/>).
+    /// </summary>
+    /// <exception cref="HarnessException">The folder is not whole and the current directory could not be read, in the code its one reader gives; nothing was written.</exception>
     private string DestinationOf(string to, string workflow)
-        => Path.Combine(Path.GetFullPath(to, _process.CurrentDirectory), workflow);
+        => Path.Combine(
+            CurrentDirectory.Whole(to, () => _process.CurrentDirectory, "--to", out var unread)
+                ?? throw KnownCauses.InOtherWords(unread!, static why => $"{why} Nothing was written."),
+            workflow);
 
     /// <summary>
     /// The outermost folder the export makes on the way to <paramref name="destination"/>, once it is told that nothing is
@@ -192,9 +204,9 @@ public sealed class WorkflowExportService(
 
             return Outermost(destination);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.Refused, $"'{destination}' could not be looked at: {ex.Message.TrimEnd('.')}. {NothingWritten(fetchedInto)}", ex);
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{destination}' could not be looked at: {why} {NothingWritten(fetchedInto)}");
         }
     }
 
@@ -220,23 +232,25 @@ public sealed class WorkflowExportService(
                 cancellationToken.ThrowIfCancellationRequested();
                 await write(Path.Combine(destination, file.Replace('/', Path.DirectorySeparatorChar))).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex))
             {
                 // Taken back whole, with every folder the export made above it that is still empty: a folder with part
                 // of a workflow in it would read as a workflow that names files it does not have, and a folder above it
                 // another export has since written into is that export's.
                 var left = TakeBack(destination, made);
 
-                if (ex is OperationCanceledException && left is null)
+                var stopped = KnownCauses.Stop(ex);
+
+                if (stopped && left is null)
                 {
                     throw;
                 }
 
-                var stopped = ex is OperationCanceledException;
                 var why = stopped ? "the export was stopped" : ex.Message.TrimEnd('.');
                 var after = left ?? $"what was written before it was taken back, and '{made}' is not there";
 
-                throw new HarnessException(stopped ? HarnessExit.Cancelled : HarnessExit.Refused, $"'{file}' could not be written to '{destination}': {why}; {after}.{Kept(fetchedInto)}", ex);
+                // In the code its one owner gives what stopped the export: a stop interrupted, a file failure the harness met.
+                throw new HarnessException(KnownCauses.CodeOfWhatStopped(ex), $"'{file}' could not be written to '{destination}': {ReportText.Clause(why)}; {after}.{Kept(fetchedInto)}", ex);
             }
 
             written.Add(file);
@@ -264,10 +278,11 @@ public sealed class WorkflowExportService(
         {
             resolution = await _remotes.ResolveAsync(parsed, context.Config.WorkflowSources, Environment.GetEnvironmentVariable, recorded: null, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException failed) when (!WorkflowResolution.RefusesTheSource(failed) && _cache.DirectoryIfNamed is { } kept)
+        catch (Exception failed) when (WorkflowResolution.CouldNotRun(failed) && _cache.DirectoryIfNamed is { } kept)
         {
-            // A fetch that could not run names the cache, where what it fetched before it stopped is kept.
-            throw new HarnessException(failed.ExitCode, $"{failed.Message.TrimEnd('.')}; {WorkflowValidationService.CacheSaid(kept)}. Nothing was written.", failed);
+            // A fetch that could not run names the cache, where what it fetched before it stopped is kept - a place it met
+            // among it, said as the place's refusal and carried on.
+            throw KnownCauses.InOtherWords(failed, said => $"{said.TrimEnd('.')}; {WorkflowValidationService.CacheSaid(kept)}. Nothing was written.");
         }
 
         var fetchedInto = _cache.DirectoryIfNamed;
@@ -313,7 +328,7 @@ public sealed class WorkflowExportService(
             _fileSystem.WriteAllTextAtomic(
                 path,
                 $"Vendored from {parsed.Repository}/{parsed.File}@{parsed.Ref}, which resolved to the commit {entry.Commit}{how}, and was fetched on {entry.FetchedAt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}.\n"
-                    + $"Use it as ./{folder}/{parsed.File[(parsed.File.LastIndexOf('/') + 1)..]} from a workflow of this repository, and take this note away when you have made it your own.\n");
+                    + $"Use it as ./{folder}/{parsed.File[(parsed.File.LastIndexOf('/') + 1)..]} from a workflow of this repository, and take this note away when you have made it your own.\n", cancellationToken);
             return Task.CompletedTask;
         }));
 
@@ -362,30 +377,44 @@ public sealed class WorkflowExportService(
 
         return (
         [
-            .. Named(definition, name, fetchedInto).Select(file => (file, (Func<string, Task>)(path => VerifiedFileCopy.CopyAsync(
+            .. Named(definition, name, TextIn, fetchedInto).Select(file => (file, (Func<string, Task>)(path => VerifiedFileCopy.CopyAsync(
                 _fileSystem,
-                Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar)),
+                In(file),
                 path,
                 cancellationToken: cancellationToken)))),
         ], fetchedInto);
+
+        string In(string file) => Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar));
+
+        string? TextIn(string file)
+        {
+            try
+            {
+                return _fileSystem.ReadAllText(In(file));
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{In(file)}' could not be read, so which files '{name}' is made of cannot be told: {why} {NothingWritten(fetchedInto)}");
+            }
+        }
     }
 
     /// <summary>
-    /// The files of the workflow this tool ships, read from this build and held to <see cref="WorkflowValidator"/>'s
+    /// The files of a workflow this tool ships, read from this build and held to <see cref="WorkflowValidator"/>'s
     /// rules (<see cref="WorkflowTemplates.ShippedDefinition"/>), each written as <c>init</c> writes it.
     /// </summary>
     private IReadOnlyList<(string File, Func<string, Task> Write)> Shipped(string name)
     {
-        if (!string.Equals(name, WorkflowTemplates.ShippedWorkflowName, StringComparison.Ordinal))
+        if (!WorkflowTemplates.ShippedWorkflows.Contains(name, StringComparer.Ordinal))
         {
             throw new HarnessException(
                 HarnessExit.UsageError,
-                $"this tool ships one workflow, '{WorkflowTemplates.ShippedWorkflowName}', not '{name}'; "
-                    + $"'{ToolPackage.Command} {CommandName} {WorkflowTemplates.ShippedWorkflowName} --shipped --to <dir>' exports it.");
+                $"this tool ships the workflows {ReportText.Listed(WorkflowTemplates.ShippedWorkflows.Select(shipped => $"'{shipped}'"), "and")}, not '{name}'; "
+                    + $"'{ToolPackage.Command} {CommandName} {WorkflowTemplates.ShippedWorkflowName} --shipped --to <dir>' exports the first.");
         }
 
-        var texts = Named(WorkflowTemplates.ShippedDefinition(), name)
-            .Select(file => (File: file, Text: WorkflowTemplates.TextOf(file)))
+        var texts = Named(WorkflowTemplates.ShippedDefinition(name), name, file => WorkflowTemplates.TextOf(file, name))
+            .Select(file => (File: file, Text: WorkflowTemplates.TextOf(file, name)))
             .ToList();
 
         // Read whole before anything is written, so a build with a broken set writes nothing rather than part of a workflow.
@@ -396,35 +425,39 @@ public sealed class WorkflowExportService(
                 $"this build embeds no {string.Join(", ", absent)}; the {name} workflow is incomplete in it");
         }
 
+        // With the record of what was written, so a copy nobody edited is told as one by any later version; the definition last.
+        var record = ShippedCopies.RecordOf(name, texts.Select(entry => entry.File), ShippedCopies.VersionOf(_tool));
+
         return
         [
-            .. texts.Select(entry => (entry.File, (Func<string, Task>)(path =>
+            .. texts[..^1].Append((File: ShippedCopies.RecordName, Text: record)).Append(texts[^1]).Select(entry => (entry.File, (Func<string, Task>)(path =>
             {
                 _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
-                _fileSystem.WriteAllTextAtomic(path, entry.Text!);
+                _fileSystem.WriteAllTextAtomic(path, entry.Text!, CancellationToken.None);
                 return Task.CompletedTask;
             }))),
         ];
     }
 
     /// <summary>
-    /// Every file the definition names, each with '/', and the definition last: a folder that has its yml has every
-    /// file it names - a used workflow's own yml among them, and each file under the used workflow's place in the set.
+    /// Every file the definition names, and each one a schema of it takes definitions in from, each with '/', and the
+    /// definition last: a folder that has its yml has every file it is read by - a used workflow's own yml among them,
+    /// and each file under the used workflow's place in the set.
     /// </summary>
     /// <exception cref="HarnessException">
     /// A use names a workflow outside the workflow's folder, or a remote one (<see cref="HarnessExit.Refused"/>): the
     /// folder does not hold it, so a copy of the folder would name a workflow it has not got - said for each, a remote
     /// one with the <c>--from</c> that vendors it, and the workflow cache named where the check fetched into it.
     /// </exception>
-    private static IReadOnlyList<string> Named(WorkflowDefinition definition, string name, string? fetchedInto = null)
+    private static IReadOnlyList<string> Named(WorkflowDefinition definition, string name, Func<string, string?> textOf, string? fetchedInto = null)
     {
-        var placed = WorkflowFiles.AllUnder(definition);
+        var placed = WorkflowFiles.AllUnder(definition, textOf);
 
         if (placed.Beyond.Count > 0)
         {
             var said = placed.Beyond.Select(use => use.Remote
-                ? $"step '{use.Path}' uses '{use.Source}', a remote workflow, which '{ToolPackage.Command} {CommandName} --from {use.Source} --to <dir>' vendors into the repository"
-                : $"step '{use.Path}' uses '{use.Source}', a workflow outside its folder, which is exported on its own");
+                ? $"step '{use.Step.Path}' uses '{use.Source}', a remote workflow, which '{ToolPackage.Command} {CommandName} --from {use.Source} --to <dir>' vendors into the repository"
+                : $"step '{use.Step.Path}' uses '{use.Source}', a workflow outside its folder, which is exported on its own");
 
             throw new HarnessException(
                 HarnessExit.Refused,
@@ -457,7 +490,7 @@ public sealed class WorkflowExportService(
 
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return $"what was written before it could not be taken back from '{made}': {ex.Message.TrimEnd('.')}";
         }

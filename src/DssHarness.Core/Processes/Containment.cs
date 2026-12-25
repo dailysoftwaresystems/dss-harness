@@ -2,7 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
@@ -49,8 +51,10 @@ internal static class Containment
     /// how far it got.
     /// </summary>
     /// <param name="job">The Windows job object to join, for full containment there.</param>
+    /// <param name="counted">The Windows job object the program is counted in, joined after <paramref name="job"/>; none for none.</param>
     /// <param name="group">Whether the group alone is asked for, apart from the terminal within the session.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals (<see cref="Landlock.Scope"/>), on Linux.</param>
+    /// <param name="utf8">Whether the program's console, which is this process's own, is made UTF-8, on Windows.</param>
     /// <param name="program">The program, by its resolved path.</param>
     /// <param name="arguments">The program's arguments.</param>
     /// <param name="status">The channel the process runner reads the start from.</param>
@@ -59,9 +63,10 @@ internal static class Containment
     /// The program's own exit code on Windows; on Linux and macOS no return where the program was
     /// become. <see cref="ContainExec.Failed"/> where the step failed, the failure said on the channel.
     /// </returns>
-    public static int Place(string? job, bool group, bool scope, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    /// <exception cref="ContainExec.StartUnsaidException">How far it got could not be said on the channel; no program of the step's runs.</exception>
+    public static int Place(string? job, string? counted, bool group, bool scope, bool utf8, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
         => OperatingSystem.IsWindows()
-            ? PlaceOnWindows(job, program, arguments, status, error)
+            ? PlaceOnWindows(job, counted, utf8, program, arguments, status, error)
             : PlaceOnPosix(group, scope, program, arguments, status);
 
     /// <summary>
@@ -358,6 +363,67 @@ internal static class Containment
     /// </summary>
     /// <param name="leader">The id of the group, its leader's whether or not the leader stands.</param>
     public static bool GroupHolds(int leader) => Posix.Calls().SignalGroup(leader, 0) != -1;
+
+    /// <summary>
+    /// Whether all that is left of the group <paramref name="leader"/> led is a process named <paramref name="name"/> with no child
+    /// left, on Linux: a mechanism's own, on its way out (<see cref="IIsolationMechanism.EndsAfter"/>). Not where anything else is, or
+    /// one it still waits for, in the group or out of it, which the program left running; nor where the system's table cannot be read.
+    /// One pass over the table.
+    /// </summary>
+    /// <param name="leader">The id of the group.</param>
+    /// <param name="name">The process's name.</param>
+    internal static bool HoldsOnly(int leader, string name)
+    {
+        IReadOnlyList<int> ids;
+
+        try
+        {
+            ids = Kernel.Listed();
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
+
+        var own = new HashSet<long>();
+        var parents = new HashSet<long>();
+
+        foreach (var id in ids)
+        {
+            string stat;
+
+            try
+            {
+                stat = Kernel.Stat(id);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                continue;
+            }
+
+            if (ProcStat.FieldsAfterName(stat) is not { } fields || fields[0] is "Z" or "X")
+            {
+                continue;
+            }
+
+            if (ProcStat.Number(fields, ProcStat.ParentField) is { } parent)
+            {
+                parents.Add(parent);
+            }
+
+            if (ProcStat.Number(fields, ProcStat.GroupField) == leader)
+            {
+                if (ProcStat.Name(stat) != name)
+                {
+                    return false;
+                }
+
+                own.Add(id);
+            }
+        }
+
+        return own.Count > 0 && !own.Overlaps(parents);
+    }
 
     /// <summary>
     /// Ends <paramref name="root"/> and its whole tree - and, where <paramref name="group"/>, on Linux and macOS, the process
@@ -850,7 +916,7 @@ internal static class Containment
 
         refused = error == Windows.InvalidParameter
             ? null
-            : new Win32Exception(error, $"pid {id.ToString(System.Globalization.CultureInfo.InvariantCulture)} could not be ended: {new Win32Exception(error).Message}");
+            : new ProcessUnendedException(id, error);
 
         return null;
     }
@@ -1015,7 +1081,7 @@ internal static class Containment
 
             var refused = ended.Hold(id);
 
-            if (refused == Posix.NoSuchProcess)
+            if (refused == UnixErrors.NoSuchProcess)
             {
                 return HoldAnswer.NoneAnswered;
             }
@@ -1024,7 +1090,7 @@ internal static class Containment
 
             if (refused != 0)
             {
-                failed?.Add(new Win32Exception(refused, $"pid {id.ToString(System.Globalization.CultureInfo.InvariantCulture)} could not be ended: {new Win32Exception(refused).Message}"));
+                failed?.Add(new ProcessUnendedException(id, refused));
                 return HoldAnswer.Refused;
             }
 
@@ -1319,7 +1385,7 @@ internal static class Containment
         {
             ids = Kernel.Listed();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -1344,7 +1410,7 @@ internal static class Containment
         {
             return ProcStat.Number(ProcStat.FieldsAfterName(Kernel.Stat(id)), field);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -1452,7 +1518,7 @@ internal static class Containment
         {
             return (await read(CancellationToken.None).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (ex is ProgramStartException or IOException or UnauthorizedAccessException or Win32Exception)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ProgramStartException or Win32Exception)
         {
             return (null, ex.Message);
         }
@@ -1520,6 +1586,77 @@ internal static class Containment
     }
 
     /// <summary>
+    /// A job object that counts what its members take and ends none of them, on Windows: what one operation's children
+    /// join beside the job that holds them (<see cref="ChildrenMemory"/>).
+    /// </summary>
+    /// <param name="name">The job's name, unique to this run of this tool.</param>
+    /// <returns>The job's one lasting handle.</returns>
+    /// <exception cref="Win32Exception">The job could not be made.</exception>
+    internal static SafeWaitHandle CountingJob(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var job = Windows.CreateJobObjectW(IntPtr.Zero, name);
+
+        return job.IsInvalid ? throw new Win32Exception(Marshal.GetLastPInvokeError()) : job;
+    }
+
+    /// <summary>The most memory every process that was ever in <paramref name="job"/> had committed at once, in bytes, as Windows keeps it; <see langword="null"/> where it will not say.</summary>
+    /// <param name="job">The job.</param>
+    internal static long? PeakOf(SafeWaitHandle job)
+    {
+        var size = Marshal.SizeOf<Windows.JobObjectExtendedLimitInformation>();
+        var kept = Marshal.AllocHGlobal(size);
+
+        try
+        {
+            return Windows.QueryInformationJobObject(job, Windows.JobObjectExtendedLimit, kept, (uint)size, out _)
+                ? (long)Marshal.PtrToStructure<Windows.JobObjectExtendedLimitInformation>(kept).JobMemoryPeak
+                : null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(kept);
+        }
+    }
+
+    /// <summary>
+    /// What the processes of the trees <paramref name="roots"/> lead hold now, in bytes, each counted once, on Linux and
+    /// macOS: of each its own memory, never what it shares with others (<see cref="ProcessKernel.OwnMemory"/>);
+    /// <see langword="null"/> where the table could not be read. One pass over the table, and one over the trees.
+    /// </summary>
+    /// <param name="roots">The leaders, each a process that stands.</param>
+    internal static long? MemoryOfTrees(IEnumerable<int> roots)
+    {
+        if (Parents() is not { } table)
+        {
+            return null;
+        }
+
+        var children = table.ToLookup(process => process.Parent, process => process.Id);
+        var counted = new HashSet<int>();
+        var left = new Stack<int>(roots);
+        var held = 0L;
+
+        while (left.TryPop(out var id))
+        {
+            if (!counted.Add(id))
+            {
+                continue;
+            }
+
+            held += Kernel.OwnMemory(id) ?? 0;
+
+            foreach (var child in children[id])
+            {
+                left.Push(child);
+            }
+        }
+
+        return held;
+    }
+
+    /// <summary>
     /// Ends every process in <paramref name="job"/> at once, on Windows: the machine's own end of a job, which
     /// <see cref="EndJob"/> makes once it has kept each member.
     /// </summary>
@@ -1568,15 +1705,25 @@ internal static class Containment
     }
 
     /// <summary>
-    /// The Windows half of the step: the job joined where one is named, the program started in a
-    /// process group of its own, the handle it was created with and its start said, and the program waited for with no
+    /// The Windows half of the step: the job joined where one is named, the console made UTF-8 where that is asked, the
+    /// program started in a process group of its own, the handle it was created with and its start said, and the program waited for with no
     /// console signal ending the step before it.
     /// </summary>
-    private static int PlaceOnWindows(string? job, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    private static int PlaceOnWindows(string? job, string? counted, bool utf8, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
     {
         if (job is { } named && !JoinJob(named, out var why))
         {
             status.Failed(ContainExec.Stage.Job, why);
+            return ContainExec.Failed;
+        }
+
+        // Counted where it can be: what a leg takes is never a reason not to run it.
+        _ = counted is null || JoinJob(counted, out _);
+
+        // The console is this process's and the program's alone, made with them and gone with them, so nothing is put back.
+        if (utf8 && !Windows.SetConsoleOutputCP(Windows.Utf8CodePage))
+        {
+            status.Failed(ContainExec.Stage.Console, Marshal.GetLastPInvokeError());
             return ContainExec.Failed;
         }
 
@@ -1597,23 +1744,84 @@ internal static class Containment
             // The handle the program was created with, held until the program has ended, is said by its value: the process
             // runner copies it out of this process, so a stop ends and waits for the program by it whatever the program's
             // own security refuses another.
-            status.Program(started.DangerousGetHandle());
-            status.Placed();
-            status.Dispose();
-
-            // The step stands in for the program and ends when it does: an interruption sent to its
-            // console reaches the program by the program's own group, where it reaches it at all.
-            Windows.IgnoreInterruptions();
-
             try
             {
-                return Wait(started);
+                status.Program(started.DangerousGetHandle());
+                status.Placed();
             }
-            catch (Win32Exception ex)
+            catch (ContainExec.StartUnsaidException)
             {
-                error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ex.Message}");
-                return ContainExec.Failed;
+                // The process runner takes it for a program that was not started: it is never left running untold.
+                using var untold = new SafeProcessHandle(started.DangerousGetHandle(), ownsHandle: false);
+
+                _ = Windows.TerminateProcess(untold, unchecked((uint)-1));
+                throw;
             }
+
+            status.Dispose();
+
+            return CodeOf(started, program, error);
+        }
+    }
+
+    /// <summary>
+    /// Makes this process's console UTF-8, on Windows, then starts <paramref name="program"/> in it, with this process's own
+    /// streams, and waits for it: the step inside what isolates the program, which places nothing.
+    /// </summary>
+    /// <param name="program">The program, by its whole path.</param>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="error">Where a failure of the step's own is said.</param>
+    /// <returns>The program's own exit code, or <see cref="ContainExec.Failed"/> where the step failed.</returns>
+    public static int InUtf8Console(string program, IReadOnlyList<string> arguments, TextWriter error)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            error.WriteLine("contain-exec was asked for a UTF-8 console alone, which only Windows' programs need.");
+            return ContainExec.Failed;
+        }
+
+        if (!Windows.SetConsoleOutputCP(Windows.Utf8CodePage))
+        {
+            var why = new Win32Exception(Marshal.GetLastPInvokeError()).Message;
+
+            error.WriteLine($"contain-exec could not {ContainExec.Doing(ContainExec.Stage.Console)}, so it did not start '{program}': {ReportText.Sentence(why)}");
+            return ContainExec.Failed;
+        }
+
+        SafeWaitHandle started;
+
+        try
+        {
+            started = StartInOwnGroup(program, arguments);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not start '{program}': {ReportText.Sentence(ex.Message)}");
+            return ContainExec.Failed;
+        }
+
+        using (started)
+        {
+            return CodeOf(started, program, error);
+        }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="started"/>, the program the step stands in for, and answers its exit code: an interruption
+    /// sent to the step's console reaches the program by the program's own group, where it reaches it at all.
+    /// </summary>
+    private static int CodeOf(SafeWaitHandle started, string program, TextWriter error)
+    {
+        Windows.IgnoreInterruptions();
+
+        try
+        {
+            return Wait(started);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ReportText.Sentence(ex.Message)}");
+            return ContainExec.Failed;
         }
     }
 
@@ -1670,7 +1878,7 @@ internal static class Containment
 
         // A path holds no quote, so the program's name is quoted as it is: it is read back by other
         // rules than the arguments after it.
-        var commandLine = $"\"{program}\" {DetachedProcessLauncher.CommandLine(arguments)}";
+        var commandLine = BatchFiles.CommandLine(program, arguments);
 
         if (!Windows.CreateProcessW(
                 null,
@@ -1714,12 +1922,6 @@ internal static class Containment
 
         /// <summary>The signal a process cannot refuse.</summary>
         public const int Kill = 9;
-
-        /// <summary>ESRCH: no process, or no group, carries the id signalled.</summary>
-        public const int NoSuchProcess = 3;
-
-        /// <summary>EPERM: the process may not be signalled by this one - another user's.</summary>
-        public const int NotPermitted = 1;
 
         /// <summary><c>PROC_ALL_PIDS</c>: libproc's listing of every process, a zombie and one in its exit among them.</summary>
         public const uint EveryProcess = 1;
@@ -1839,7 +2041,7 @@ internal static class Containment
                 }
             }
 
-            throw new InvalidOperationException($"no C library loads as {string.Join(", ", Libraries.SkipLast(1))} or {Libraries[^1]}");
+            throw new InvalidOperationException($"no C library loads as {ReportText.Listed(Libraries, "or")}");
         }
 
         /// <summary>One call of <paramref name="library"/>, by name.</summary>
@@ -1860,7 +2062,7 @@ internal static class Containment
         public int Signal(int process, int signal) => _signal(process, signal);
 
         /// <summary>Whether a process carries the id that this one may not signal - another user's - asked by the signal with no number, which asks nothing of it.</summary>
-        public bool MayNotSignal(int process) => _signal(process, 0) == -1 && Marshal.GetLastPInvokeError() == NotPermitted;
+        public bool MayNotSignal(int process) => _signal(process, 0) == -1 && Marshal.GetLastPInvokeError() == UnixErrors.NotPermitted;
 
         /// <summary>The session <paramref name="process"/> is in, by its leader's id; -1 where it cannot be told.</summary>
         public int SessionOf(int process) => _sessionOf(process);
@@ -2098,6 +2300,14 @@ internal static class Containment
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool GetExitCodeProcess(SafeWaitHandle process, out uint exitCode);
+
+        /// <summary>UTF-8, as Windows numbers it (CP_UTF8).</summary>
+        internal const uint Utf8CodePage = 65001;
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetConsoleOutputCP(uint codePage);
 
         [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

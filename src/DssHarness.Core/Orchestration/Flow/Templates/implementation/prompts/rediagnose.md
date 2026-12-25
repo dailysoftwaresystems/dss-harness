@@ -5,6 +5,14 @@ recovery's visit {visit} for this step; it goes on until the step passes, so fin
 no longer shows it - nor the proof of any issue joined to it, which this visit's fix settles too; empty where none is:
 {source.joined}
 
+Where the line below names what was built of that issue, it was not this visit's work: the issue stopped another step as
+well, whose fix this one waited for, or it is a workaround whose solution is now asked for. Where nothing you set out for
+this issue has been built yet, nothing of yours failed; else what is told above failed on top of it. It is in the tree
+already, folded: check the proof on the tree as it is first, and never build it again. Where it was a solution and the
+proof shows the issue no more, the course is retry, with no item and why nothing is left to do; where something is left,
+your items add that alone; where it was a workaround, the solution takes its place. Empty where neither is so:
+{source.builtBefore}
+
 ## The failure as it now stands
 
 The step `{source.step}` ended with exit code {source.code}:
@@ -13,9 +21,15 @@ The step `{source.step}` ended with exit code {source.code}:
 
 What it found, where it is a check: {source.red}
 
-The fix a person gave when the recovery met its bound; empty where none was: {source.direction}
+The solution a person chose for this visit; empty where none was: {source.direction}
 
 Where there is one, your course carries it out; where the evidence shows it cannot work, choose person and say why.
+
+The solution given for an issue, and whether a person said yes to it: {source.solution} - {source.approved}
+
+Where nobody was asked, better it where what you read shows a better one at the root, saying why, and never put a quicker
+one in its place. One a person said yes to stands, save where one a person chose since says otherwise: build it, and where what happened
+shows that it cannot work, choose person and say so, never another in its place unsaid.
 
 ## What the run did since
 
@@ -31,8 +45,10 @@ Where a line says that a step left no output, that thing was not read or did not
 
 1. Read the failure as it is now, against what you diagnosed before and what you set out to do: did your remedy reach
    the cause, was it built at all, or did it fail on its way - and why? Start from each red entry's digest, its
-   `first` the first thing that went wrong in the order the tool met it, the lines its `log` names those of the entry's
-   own `log` file.
+   `first` the first thing that went wrong in the order the tool met it, the lines its `log` names those of the log the
+   entry names - by its path, or by an id `read_result` gives it by; null where it is not here or your policy keeps you
+   from it. `read_result` gives each item whole, asked with the item's id and the entry's: the id in `read`, or the one in
+   `log` where that is an id.
 2. Find the cause again where the last one was wrong, or the part of it the remedy missed.
 3. Decide the course by what you found, and never set out again a remedy or a retry that already failed for the same
    cause:

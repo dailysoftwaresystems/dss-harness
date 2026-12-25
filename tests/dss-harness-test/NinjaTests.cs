@@ -121,7 +121,8 @@ public sealed class NinjaTests
             + "build my$ dir/a.o | my$ dir/a.o.d: cc a.c\n"
             + "build my: cc my.c\n"
             + "build app: link my$ dir/a.o\n");
-        var manifest = NinjaManifest.Read(new PhysicalFileSystem(FilePermissionsFactory.Create()), temp.Combine("build"));
+        // Read as ninja run on Windows puts a path in a command, as the job line below says it.
+        var manifest = NinjaManifest.Read(new PhysicalFileSystem(FilePermissionsFactory.Create()), temp.Combine("build"), PlatformId.Windows);
 
         Assert.Equal(["my dir/a.o"], Ninja.FailedOutputs(["FAILED: my dir/a.o my dir/a.o.d "], program: null, manifest));
         Assert.Equal(["my"], Ninja.FailedOutputs(["FAILED: my "], program: null, manifest));
@@ -157,7 +158,7 @@ public sealed class NinjaTests
             + "build ext-prefix/src/ext-stamp/ext-build: CUSTOM_COMMAND\n  COMMAND = cd /b/ext && cmake --build .\n  DESC = Performing build step for 'ext'\n"
             + "build term-prefix/src/term-stamp/term-build: CUSTOM_COMMAND\n  COMMAND = cd /b/term && cmake --build .\n  DESC = Performing build step for 'term'\n  pool = console\n");
 
-        return NinjaManifest.Read(new PhysicalFileSystem(FilePermissionsFactory.Create()), temp.Combine("build"));
+        return NinjaManifest.Read(new PhysicalFileSystem(FilePermissionsFactory.Create()), temp.Combine("build"), new HostPlatform().Current);
     }
 
     /// <summary>
@@ -245,7 +246,7 @@ public sealed class NinjaTests
              + "[5/8] QUICK q4\n[7/8] QUICK after1\n[8/8] BAD after2\nFAILED: after2 \nsleep 0.2; echo bad-output; false\nbad-output\n"
              + "ninja: build stopped: cannot make progress due to previous errors.\n").Split('\n'),
             "/usr/bin/ninja",
-            NinjaManifest.Read(fileSystem, temp.Combine("build")));
+            NinjaManifest.Read(fileSystem, temp.Combine("build"), new HostPlatform().Current));
 
         Assert.Equal(["b1=Own", "after2=Own"], own.Said.Select(line => $"{line.Step}={line.Whose}"));
         Assert.Null(own.Progress);
@@ -412,7 +413,8 @@ public sealed class NinjaTests
             new BuildRequest("a", temp.Path, new ProjectConfig { Name = "app", Type = "cmake" }, new VariantKey("x86_64", "cc", "debug", null), "linux", 1, temp.Combine("runs")) { KeepGoing = true },
             temp.Combine("build"),
             new BuildDirectoryRecord(null, null, null, null, MakeProgram: "/usr/bin/ninja", Generator: "Ninja"),
-            fileSystem);
+            fileSystem,
+            PlatformId.Linux);
 
         var units = Ninja.FailedUnitsOf(failed, keptGoing: true);
 
@@ -504,6 +506,18 @@ public sealed class NinjaTests
                 $"build exited 1, and whether samu failed it or something stopped it from outside could not be read: {PhaseOutputTests.Unread.Said}"),
             unread);
         Assert.Null(Ninja.Stopped(Phase(0, stalled: false, "unused") with { Output = new PhaseOutputTests.Unread() }, program: null));
+
+        // The detail is said after the leg's verdict, so it ends as a fragment: the stop the system's words end with is
+        // taken off, whether ninja was told to go on past failing steps or not.
+        foreach (var keptGoing in new[] { false, true })
+        {
+            Assert.Equal(
+                ReachedVerdict.Of(
+                    LegVerdict.Unmeasured,
+                    "build exited 1, and whether samu failed it or something stopped it from outside could not be read: "
+                    + "what the phase printed could not be read back from its log 'build.log': the device stopped answering"),
+                Ninja.Stopped(Phase(1, stalled: false, "unused") with { Output = new PhaseOutputTests.UnreadFor("the device stopped answering.") }, "/usr/bin/samu", keptGoing));
+        }
     }
 
     /// <summary>

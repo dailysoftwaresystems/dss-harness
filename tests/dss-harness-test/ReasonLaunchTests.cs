@@ -1,5 +1,6 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
@@ -21,7 +22,7 @@ public sealed class ReasonLaunchTests
     /// <summary>An API model's entry, and Claude Code's.</summary>
     private static readonly AgentRunEntry Api = new("glm-5.3", "zai", "glm", "ZAI_API_KEY", null, Usable: true);
 
-    private static readonly AgentRunEntry Claude = new("claude-sonnet-5-5", "anthropic", ClaudeCodeClient.ClientName, null, null, Usable: true);
+    private static readonly AgentRunEntry Claude = new("claude-sonnet-5-6", "anthropic", ClaudeCodeClient.ClientName, null, null, Usable: true);
 
     /// <summary>
     /// With npm off the PATH and an order whose first entry an API client serves, the launch is not refused: its order
@@ -71,13 +72,13 @@ public sealed class ReasonLaunchTests
     [Fact]
     public async Task AProgramThatIsReady_IsGivenWithItsVersion_TheOrderStanding()
     {
-        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340");
         IReadOnlyList<AgentRunEntry> order = [Api, Claude];
 
         var launched = await Launch(kit).ProgramAsync(kit.Layout, Providers(), order, ClaudeCodeAsker.Run(), change: true, Token);
 
         Assert.Same(order, launched.Order);
-        Assert.Equal((kit.Program, "2.1.296", (ClaudeCodeAnswer?)null), (launched.Program, launched.Version, launched.Refusal));
+        Assert.Equal((kit.Program, "2.1.340", (ClaudeCodeAnswer?)null), (launched.Program, launched.Version, launched.Refusal));
     }
 
     /// <summary>The launch over the kit's machine, its Claude Code asked of the kit's finder.</summary>
@@ -85,7 +86,9 @@ public sealed class ReasonLaunchTests
     {
         var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
 
-        return new ReasonLaunch(files, kit.Platform, new AgentKeyStore(files, FilePermissionsFactory.Create(), kit.Platform), kit.Service(), new TestIsolation());
+        var keys = new AgentKeyStore(files, FilePermissionsFactory.Create(), kit.Platform);
+
+        return new ReasonLaunch(files, keys, kit.Service(), new TestIsolation { GroundReader = new HiddenGroundReader(files, kit.Platform, keys) });
     }
 
     /// <summary>The template's providers, resolved.</summary>

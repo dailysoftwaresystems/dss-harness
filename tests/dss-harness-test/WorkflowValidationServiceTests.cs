@@ -42,19 +42,27 @@ public sealed class WorkflowValidationServiceTests
         Assert.Equal(HarnessExit.ConfigInvalid, outside.ExitCode);
         Assert.StartsWith("'../flow.yml', a pull request's body, does not name a file inside the workflow's directory", outside.Message, StringComparison.Ordinal);
 
-        // A workflow's directory the file system cannot resolve - a loop of links - is the definition's problem too.
+        // A workflow's directory whose links lead round to themselves is the definition's problem too; one the disk would
+        // not let be walked is a file failure the harness met, in its own code, never the definition's.
         var looping = Substitute.For<IFileSystem>();
-        looping.ResolveLinks(Arg.Any<string>()).Returns(_ => throw new IOException("too many levels of links"));
+        looping.ResolveLinks(Arg.Any<string>()).Returns(_ => throw new LinkCycleException("/flow", "/flow"));
         var unresolved = Assert.Throws<HarnessException>(() => new WorkflowNamedFiles(looping, harness.Platform.PathComparison).ReadText(layout, "flow", "body.md", "a pull request's body"));
+        var failing = Substitute.For<IFileSystem>();
+        failing.ResolveLinks(Arg.Any<string>()).Returns(_ => throw new IOException("the disk would not say"));
+        var unwalked = Assert.Throws<HarnessException>(() => new WorkflowNamedFiles(failing, harness.Platform.PathComparison).ReadText(layout, "flow", "body.md", "a pull request's body"));
 
         Assert.Equal(HarnessExit.ConfigInvalid, unresolved.ExitCode);
-        Assert.EndsWith("could not be resolved: too many levels of links", unresolved.Message, StringComparison.Ordinal);
+        Assert.EndsWith("could not be resolved: The links along '/flow' lead back to '/flow', which is still being followed: they form a cycle.", unresolved.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'body.md', a pull request's body, could not be read: the workflow's directory '{layout.WorkflowDirectory("flow")}' could not be resolved: the disk would not say."),
+            (unwalked.ExitCode, unwalked.Message));
     }
 
     /// <summary>
     /// A file the workflow may hold and owes none of is read by the same rule, with one difference: one looked for and
-    /// not there answers nothing, never a refusal - and one the file system would not let be looked at, or that is spelt
-    /// out of the workflow's directory, is refused all the same, never taken for one that is not there.
+    /// not there answers nothing, never a refusal - one spelt out of the workflow's directory is refused all the same, and
+    /// one the file system would not let be looked at ends in the code of a file failure the harness met (16), never taken
+    /// for one that is not there nor for the definition's fault.
     /// </summary>
     [Fact]
     public void AFileTheWorkflowMayHold_IsNoneOnlyWhereItWasLookedForAndIsNotThere()
@@ -73,7 +81,7 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.StartsWith("'../flow.yml', a workflow file, does not name a file inside the workflow's directory", outside.Message, StringComparison.Ordinal);
 
-        // A file the file system would not let be looked at: it may be there, and is refused saying why.
+        // A file the file system would not let be looked at: it may be there, and the harness could not tell, saying why.
         var unlookable = Substitute.For<IFileSystem>();
         unlookable.ResolveLinks(Arg.Any<string>()).Returns(call => call.Arg<string>());
         unlookable.FileExists(Arg.Any<string>()).Returns(false);
@@ -81,14 +89,62 @@ public sealed class WorkflowValidationServiceTests
         var denied = Assert.Throws<HarnessException>(() => new WorkflowNamedFiles(unlookable, harness.Platform.PathComparison).ReadTextIfThere(layout, "flow", "recommendations.md", "a workflow file"));
 
         Assert.Equal(
-            (HarnessExit.ConfigInvalid, "'recommendations.md', a workflow file, could not be looked at: access to the path is denied"),
+            (HarnessExit.FileFailed, "'recommendations.md', a workflow file, could not be looked at: access to the path is denied"),
             (denied.ExitCode, denied.Message));
+    }
+
+    /// <summary>
+    /// A workflow's directory, or a file it names, whose walk meets a place it cannot see past is raised as the file is
+    /// read, naming the place: the harness cannot look there, which says nothing of the definition - never a refusal (12)
+    /// of a file that could not be resolved.
+    /// </summary>
+    [Fact]
+    public void AWorkflowsDirectoryOrAFileItNamesUntoldPastAPlace_IsRaisedAsTheFileIsRead_NeverTheDefinitionsProblem()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var directory = Directory.CreateDirectory(layout.WorkflowDirectory("flow")).FullName;
+        var body = Path.Combine(directory, "body.md");
+        File.WriteAllText(body, "the body\n");
+        var walled = new UntoldPast(harness.FileSystem, directory);
+        var past = new UntoldPast(harness.FileSystem, harness.FileSystem.ResolveLinks(body));
+
+        var ofDirectory = Assert.Throws<UntoldPathException>(() => new WorkflowNamedFiles(walled, harness.Platform.PathComparison).ReadText(layout, "flow", "body.md", "a pull request's body"));
+        var ofFile = Assert.Throws<UntoldPathException>(() => new WorkflowNamedFiles(past, harness.Platform.PathComparison).ReadText(layout, "flow", "body.md", "a pull request's body"));
+
+        Assert.Same(Assert.Single(walled.Raised), ofDirectory);
+        Assert.Equal(walled.Message(Path.GetFullPath(layout.WorkflowDirectory("flow"))), ofDirectory.Message);
+        Assert.Same(Assert.Single(past.Raised), ofFile);
+        Assert.Equal(past.Place, ofFile.Place);
+    }
+
+    /// <summary>
+    /// A declared workflow whose directory's walk meets a place it cannot see past is raised as the workflows are checked,
+    /// naming the place: never that workflow's problem, the others checked on.
+    /// </summary>
+    [Fact]
+    public async Task AWorkflowsDirectoryUntoldPastAPlace_IsRaisedAsItIsChecked_NeverItsProblem()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", "name: small\nsteps: []\n", cancellationToken);
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var untold = new UntoldPast(repository.Harness.FileSystem, layout.WorkflowDirectory("small"));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => Service(repository, untold).CheckAsync(repository.Path, named: null, cancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
     }
 
     /// <summary>
     /// The implementation workflow, initialized into a repository and declared in its config, passes its check: the one
     /// line says what it is, and under it each reason step's models and the level each runs at - the plan's own among
-    /// them, xhigh on Fable 5.2 and on GLM 5.4 - and the outcome says every one checked.
+    /// them, high on Fable 5.2 and on GLM 5.4, as every agent of the shipped workflow but its fast tier's runs - and the
+    /// outcome says every one checked.
     /// </summary>
     [Fact]
     public async Task TheImplementationWorkflow_InitializedIntoARepository_PassesItsCheck()
@@ -99,15 +155,15 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.True(report.Passed);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
-        Assert.Contains("step 'planning.plan' (best): claude-fable-5-2 at xhigh, glm-5.4 at xhigh", report.Lines);
-        Assert.Contains("step 'intake.triage' (high): claude-opus-5-5 at high, glm-5.4 at high", report.Lines);
+        Assert.Equal($"ok {Shown(Default)} (200 steps, 80 recovering, 105 reasoning)", report.Lines[0]);
+        Assert.Contains("step 'planning.plan' (best): claude-fable-5-2 at high, glm-5.4 at high", report.Lines);
+        Assert.Contains("step 'intake.triage' (high): claude-opus-5-6 at high, glm-5.4 at high", report.Lines);
 
         // Whether each model a step may run on has a price, and when its provider's numbers were read: every model of
         // the configuration init writes is priced, each provider's line naming its date.
         Assert.Equal(
             [
-                "prices of 'anthropic' (USD, read 2026-11-27): all 4 models priced",
+                "prices of 'anthropic' (USD, read 2026-12-21): all 4 models priced",
                 "prices of 'zai' (USD, read 2026-11-27): all 2 models priced",
             ],
             report.Lines.Where(line => line.StartsWith("prices of", StringComparison.Ordinal)));
@@ -122,9 +178,16 @@ public sealed class WorkflowValidationServiceTests
         Assert.StartsWith(
             $"no file under '{DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative}/' declares 'ZAI_API_KEY', the name provider 'zai' appoints for its key (its apiKeyNames); "
                 + "add ZAI_API_KEY= to a file there, holding the Z.AI API key (it is read from this slot and nowhere else). "
-                + "The steps that would read it: step 'intake.priority' (a later model of its tier), step 'intake.triage' (a later model of its tier), step 'planning.plan' (a later model of its tier)",
+                + "The steps that would read it: step 'shard-ways.ways.find' (a later model of its tier), step 'shard-ways.ways.items.implement' (a later model of its tier), step 'shard-ways.ways.items.unblock' (a later model of its tier)",
             missing);
         Assert.EndsWith(", advisor (a later model of its tier), reporter (a later model of its tier)", missing);
+
+        // The item pipeline's redo and undo start only where a round uses it: where the way to split tests and the recovery
+        // use it, they never start, and read no key.
+        string[] heldOff = ["shard-ways.ways.items.redo", "shard-ways.ways.items.undo", "recover.remedies.redo", "recover.remedies.undo"];
+
+        Assert.Equal([], heldOff.Where(step => missing.Contains($"step '{step}'", StringComparison.Ordinal)));
+        Assert.Contains("step 'rounds.items.redo' (a later model of its tier), step 'rounds.items.undo' (a later model of its tier)", missing, StringComparison.Ordinal);
         Assert.DoesNotContain(report.Lines, line => line.Contains("ANTHROPIC_API_KEY", StringComparison.Ordinal));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -199,14 +262,14 @@ public sealed class WorkflowValidationServiceTests
               - name: think
                 type: reason
                 agent: worker
-                model: claude-opus-5-5
+                model: claude-opus-5-6
                 client: claude-api
                 prompt: prompts/work.md
                 outputs: schemas/work.json
               - name: write
                 type: reason
                 agent: worker
-                model: claude-sonnet-5-5
+                model: claude-sonnet-5-6
                 prompt: prompts/work.md
                 outputs: schemas/work.json
             """,
@@ -221,10 +284,10 @@ public sealed class WorkflowValidationServiceTests
         Assert.Equal(
             [
                 $"ok {Shown("small")} (2 steps, 2 reasoning)",
-                "step 'think': claude-opus-5-5 at its own default",
-                "step 'write': claude-sonnet-5-5 at its own default",
+                "step 'think': claude-opus-5-6 at its own default",
+                "step 'write': claude-sonnet-5-6 at its own default",
                 AdvisorsLevels,
-                "prices of 'anthropic' (USD, read 2026-11-27): claude-opus-5-5, claude-sonnet-5-5 priced",
+                "prices of 'anthropic' (USD, read 2026-12-21): claude-opus-5-6 and claude-sonnet-5-6 priced",
                 "prices of 'zai' (USD, read 2026-11-27): glm-5.4 priced",
                 $"no file under '{DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative}/' declares 'ANTHROPIC_API_KEY', the name provider 'anthropic' appoints for its key (its apiKeyNames); "
                     + "add ANTHROPIC_API_KEY= to a file there, holding the Anthropic API key (it is read from this slot and nowhere else). The steps that would read it: step 'think'",
@@ -257,7 +320,7 @@ public sealed class WorkflowValidationServiceTests
               - name: think
                 type: reason
                 agent: worker
-                model: claude-sonnet-5-5
+                model: claude-sonnet-5-6
                 search: [qa, npm]
                 prompt: prompts/work.md
                 outputs: schemas/work.json
@@ -330,6 +393,16 @@ public sealed class WorkflowValidationServiceTests
             ],
             one.Lines.Where(line => line.StartsWith("no file under", StringComparison.Ordinal)));
 
+        // A key the slot holds in a file others can read is one no run is given: said with why, never as one it lacks.
+        var shared = await Service(repository, privateKeys: false).CheckAsync(repository.Path, named: null, cancellationToken);
+
+        Assert.True(shared.Passed);
+        Assert.Contains(
+            $"'ZAI_API_KEY' cannot be used: other users can read '{slot}', and it holds ZAI_API_KEY; "
+                + $"{DssHarness.Core.Secrets.ItemEnvironment.HowToProtect(repository.Harness.Platform, slot)}. The steps that would read it: step 'write', advisor",
+            shared.Lines);
+        Assert.StartsWith($"{prefix} 'ZAI_API_KEY_TWO', ", Assert.Single(shared.Lines, line => line.StartsWith("no file under", StringComparison.Ordinal)), StringComparison.Ordinal);
+
         // A model with no price is said so, with the run's cost of it unknown, beside the levels.
         Assert.Contains("prices of 'zai': none; the cost of glm-5.3 is unknown", one.Lines);
 
@@ -359,7 +432,7 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.False(report.Passed);
         Assert.Equal(
-            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is the implementation one",
+            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships (implementation or shard-tests)",
             Assert.Single(report.Lines));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -394,7 +467,7 @@ public sealed class WorkflowValidationServiceTests
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
 
         // A check given no workflow cache names none; one given the cache names it on every report (RemoteWorkflowUseTests).
-        Assert.Equal("""{"workflows":[],"passed":false,"cache":null}""", JsonSerializer.Serialize(document.RootElement));
+        Assert.Equal("""{"workflows":[],"passed":false,"cache":null,"shipped":[]}""", JsonSerializer.Serialize(document.RootElement));
     }
 
     /// <summary>
@@ -427,7 +500,7 @@ public sealed class WorkflowValidationServiceTests
 
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (200 steps, 80 recovering, 105 reasoning)", report.Lines[0]);
         Assert.All(
             report.Lines.Skip(1).TakeWhile(line => !line.StartsWith(Shown("small"), StringComparison.Ordinal)),
             line => Assert.True(
@@ -819,43 +892,11 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
-    /// A definition the disk will not give up - held by another process, or not this user's to read - is that workflow's
-    /// problem, named with the disk's reason, and every other declared workflow is still checked: raised, it ended the
-    /// whole check as the tool's own failure (70).
+    /// A schema the disk will not give up ends the check in the code of a file failure the harness met (16), naming it with
+    /// the disk's reason - never listed as the definition's problem (12), which would send the person to mend a file that holds.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ADefinitionThatCannotBeRead_IsThatWorkflowsProblem_AndEveryOtherIsStillChecked(bool denied)
-    {
-        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small", Default] });
-        var cancellationToken = TestContext.Current.CancellationToken;
-
-        await WriteAsync(repository, "small", "name: small\nsteps: []\n", cancellationToken);
-
-        var held = new Held(repository.Harness.FileSystem, Path.Combine(repository.Path, ".harness-config", "workflows", "small", "small.yml"), denied);
-        var report = await Service(repository, held).CheckAsync(repository.Path, named: null, cancellationToken);
-
-        Assert.Equal($"{Shown("small")} could not be read: {Held.Why}", report.Lines[0]);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[1]);
-        Assert.All(
-            report.Lines.Skip(2),
-            line => Assert.True(
-                line.StartsWith("step ", StringComparison.Ordinal)
-                    || line.StartsWith("advisor ", StringComparison.Ordinal)
-                    || line.StartsWith("reporter ", StringComparison.Ordinal)
-                    || line.StartsWith("prices of", StringComparison.Ordinal)
-                    || line.StartsWith("no file under", StringComparison.Ordinal)
-                    || IsResolution(line),
-                $"a level, price, resolution or missing-key line: {line}"));
-
-        // Z.AI's key alone: Anthropic's models are reached through claude-code, which reads none.
-        Assert.Equal(1, report.Lines.Count(line => line.StartsWith("no file under", StringComparison.Ordinal)));
-    }
-
-    /// <summary>A schema the disk will not give up is a problem naming it, with the disk's reason, as a missing one is.</summary>
     [Fact]
-    public async Task ASchemaThatCannotBeRead_IsAProblemNamingIt()
+    public async Task ASchemaThatCannotBeRead_EndsInTheCodeOfAFileFailure_NamingIt()
     {
         using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -877,12 +918,13 @@ public sealed class WorkflowValidationServiceTests
             "prompts/work.md",
             "schemas/work.json");
 
-        var held = new Held(repository.Harness.FileSystem, Path.Combine(repository.Path, ".harness-config", "workflows", "small", "schemas", "work.json"));
-        var report = await Service(repository, held).CheckAsync(repository.Path, "small", cancellationToken);
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var held = new Held(repository.Harness.FileSystem, repository.Harness.FileSystem.ResolveLinks(Path.Combine(layout.WorkflowDirectory("small"), "schemas", "work.json")));
+        var failure = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, held).CheckAsync(repository.Path, "small", cancellationToken));
 
         Assert.Equal(
-            [$"{Shown("small")}: 'schemas/work.json', step 'draft''s outputs, could not be read: {Held.Why}"],
-            report.Lines);
+            (HarnessExit.FileFailed, $"'schemas/work.json', step 'draft''s outputs, could not be read: {Held.Why}."),
+            (failure.ExitCode, failure.Message));
     }
 
     /// <summary>
@@ -1031,8 +1073,8 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
-    /// V27: the agents a run makes are named 'a' and a number that grows to the workflow's most step instances, each
-    /// agent made by one at the most, and every name fits worktrees.maxNameLength as an agent's must when it is made. A
+    /// V27: the agents a run makes are named 'a' and a number that grows to the most step instances the caps allow of the
+    /// steps that make one, each agent made by one at the most, and every name fits worktrees.maxNameLength as an agent's must when it is made. A
     /// workflow that makes no agent, or whose bound keeps the number short enough, holds.
     /// </summary>
     [Fact]
@@ -1054,8 +1096,8 @@ public sealed class WorkflowValidationServiceTests
             [$"{Shown("small")}: the workflow creates agents, whose generated names ('a' and up to 4 digits) are 5 characters, and worktrees.maxNameLength is 4"],
             (await Service(repository).CheckAsync(repository.Path, "small", cancellationToken)).Lines);
 
-        // A bound of 999 instances numbers no agent past a999.
-        await WriteAsync(repository, "small", Makes.Replace("name: small\n", "name: small\nmaxInstances: 999\n", StringComparison.Ordinal), cancellationToken, "agents/worker.md");
+        // A bound of 998 instances numbers no agent past a999, the run's own name passed over among them.
+        await WriteAsync(repository, "small", Makes.Replace("name: small\n", "name: small\nmaxInstances: 998\n", StringComparison.Ordinal), cancellationToken, "agents/worker.md");
 
         Assert.Equal(
             [$"ok {Shown("small")} (1 step, 0 reasoning)", .. AdvisorsOwn],
@@ -1066,6 +1108,42 @@ public sealed class WorkflowValidationServiceTests
         Assert.Equal(
             [$"ok {Shown("small")} (1 step, 0 reasoning)", .. AdvisorsOwn],
             (await Service(repository).CheckAsync(repository.Path, "small", cancellationToken)).Lines);
+    }
+
+    /// <summary>
+    /// V27, of a workflow whose agents a use under its own limits makes: the number of one grows to the maxInstances of that
+    /// use, in the place of the workflow's own, for that is the cap the steps making them are counted against - and where
+    /// steps of both make them, to the two together, for one count of names serves them all.
+    /// </summary>
+    /// <param name="run">The workflow's own maxInstances.</param>
+    /// <param name="used">The used workflow's maxInstances.</param>
+    /// <param name="makes">Whether a step of the workflow's own makes an agent too.</param>
+    /// <param name="digits">How many digits the longest name holds where worktrees.maxNameLength refuses it; 0 where it holds.</param>
+    [Theory]
+    [InlineData(5000, 998, false, 0)]
+    [InlineData(5000, 999, false, 4)]
+    [InlineData(999, 5000, false, 4)]
+    [InlineData(500, 498, true, 0)]
+    [InlineData(500, 500, true, 4)]
+    public async Task TheAgentsAUseMakes_AreNamedWithinTheBoundOfTheCapThatGovernsThem(int run, int used, bool makes, int digits)
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"], Worktrees = new WorktreeSettings { MaxNameLength = 4 } });
+        var directory = Path.Combine(repository.Path, ".harness-config", "workflows", "small");
+        const string Making = "  - name: make\n    type: create-agent\n    agent: worker\n";
+
+        await WriteAsync(
+            repository,
+            "small",
+            $"name: small\nmaxInstances: {run}\nsteps:\n  - name: items\n    use: ./pipeline/pipeline.yml\n    useParentLimits: false\n{(makes ? Making : string.Empty)}",
+            TestContext.Current.CancellationToken,
+            "agents/worker.md");
+        Directory.CreateDirectory(Path.Combine(directory, "pipeline", "agents"));
+        File.WriteAllText(Path.Combine(directory, "pipeline", "agents", "worker.md"), "the worker\n");
+        File.WriteAllText(Path.Combine(directory, "pipeline", "pipeline.yml"), $"name: pipeline\nmaxInstances: {used}\nsteps:\n{Making}");
+
+        Assert.Equal(
+            digits == 0 ? [] : [$"{Shown("small")}: the workflow creates agents, whose generated names ('a' and up to {digits} digits) are {digits + 1} characters, and worktrees.maxNameLength is 4"],
+            (await Service(repository).CheckAsync(repository.Path, "small", TestContext.Current.CancellationToken)).Lines.Where(line => line.Contains("creates agents", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -1124,8 +1202,9 @@ public sealed class WorkflowValidationServiceTests
 
     /// <summary>
     /// The help, the README and the architecture say what validate-workflow holds a definition to of the configuration it
-    /// is checked under: a runner that writes the tree in an agent's worktree, the agents' names within the worktrees'
-    /// bound, and a commit step's variables against the commit template.
+    /// is checked under: a runner that writes the tree in an agent's worktree, a shard-form step where tests run in shards
+    /// nothing says how to split, the agents' names within the worktrees' bound, and a commit step's variables against the
+    /// commit template.
     /// </summary>
     [Fact]
     public void TheHelpTheReadmeAndTheArchitecture_SayWhatADefinitionIsHeldToOfTheConfiguration()
@@ -1137,15 +1216,21 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner its run checks "
                 + "name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since the run reads its "
-                + "definition in the main tree and folds into it; the agents a run makes, named 'a' and a number that grows to the workflow's "
-                + "maxInstances, fit worktrees.maxNameLength; and a commit step gives a value for every variable commit.template requires and none "
+                + "definition in the main tree and folds into it; a workflow with a test step whose shards nothing says how to split ('help "
+                + "shards') has a shard-form step, which keeps a way once it is built - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named 'a' and a number that grows to the "
+                + "maxInstances that govern the steps making one - the workflow's own, and that of a use that declares one for its steps, together - "
+                + "and one past it, for a run whose own name is one of those passes over it, fit worktrees.maxNameLength; and a commit step gives a value for every variable commit.template requires and none "
                 + "for one it does not declare - or, where none is declared, a message and no variables.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
             "It holds a definition to the configuration too: a `run` step whose runner, or a runner its run checks name, writes the tree "
-                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; the agents a run makes, `a` and a number up to "
-                + "the workflow's `maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their "
+                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; a workflow with a `test` step whose shards "
+                + "nothing says how to split has a `shard-form` step, which keeps a way once it is built - the problem names the legs, and the step "
+                + "to add, as the shipped workflow has it; the agents a run makes, `a` and a number up to "
+                + "the `maxInstances` that govern the steps making one - the workflow's own, and that of a use that declares one for its steps, "
+                + "together - fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their "
                 + "worktrees in every case; and a commit step gives a value for every variable "
                 + "`commit.template` requires and none for one it does not declare - with no template, a `message` and no `variables`.",
             readme,
@@ -1153,8 +1238,11 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "A definition is held to the `config.json` it is checked under as well: a `run` step whose runner - or a runner its run checks "
                 + "name - says `writesTree` names with `in` the create-agent step whose worktree it works in, since the run reads its definition "
-                + "in the main tree and folds into it; the agents a run makes, named `a` and a number that grows to the workflow's "
-                + "`maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their worktrees in every "
+                + "in the main tree and folds into it; a workflow with a `test` step whose shards nothing says how to split has a `shard-form` "
+                + "step, which keeps a way once it is built (`FlowShards.Problems`) - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named `a` and a number that grows to the "
+                + "`maxInstances` that govern the steps making one - the workflow's own, and that of a use that declares one for its steps, "
+                + "together (`FlowInstanceCaps.MostAgents`) - fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their worktrees in every "
                 + "case; and a commit step gives a value for every variable `commit.template` requires "
                 + "and none for one it does not declare - or, with no template, a `message` and no `variables`.",
             architecture,
@@ -1176,22 +1264,30 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "What only a prompt reads stands where its agent is asked it: {recommendations} in a reason step's prompt and the advisor's - the bar the repository wrote, the orchestrator's recommendations file or its folder's own recommendations.md, read live each time it is given so a change holds from the next question on, and a sentence saying none was written where the folder has no one - and {text.<name>} beside it, a workflow's texts (texts:): each name a markdown file of its own directory, read live as the bar is, the used workflow's own first where the reading step is one of its and the run's where none between them declares the name - {question.<name>} in the advisor's alone, {status.<name>} in the reporter's two - {status.question} in its askPrompt alone - "
                 + "{update.<name>} in the prompts of the step that plans an update and of the steps of its scope, and {piece.<name>} in a step of "
-                + "the work-item group; the advisor's and the reporter's prompts read no step by name, and a pull request's body, which the "
-                + "engine fills and no agent reads, reads what a template key reads and no skill.",
+                + "the work-item group; the advisor's and the reporter's prompts read no step by name - the advisor's is given the question, "
+                + "the inputs, the bar, the texts and the run's own (run.<name>) alone, and the reporter's two the status alone, so a param, "
+                + "a run fact or any other name in them is refused - and a pull request's body, which the "
+                + "engine fills and no agent reads, reads what a template key reads and no skill, whose text a prompt is given only where "
+                + "its name is all the braces hold, never on a side of an operator.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
             "What only a prompt reads stands where its agent is asked it: `{recommendations}` in a reason step's prompt and the advisor's - the bar the repository wrote, read live each time it is given - `{text.<name>}` beside it, a workflow's texts, and `{question.*}` in the advisor's alone, `{status.*}` in the reporter's two - `{status.question}` in its `askPrompt` alone - "
                 + "`{update.*}` in the prompts of the step that plans an update and of the steps of its scope, and `{piece.*}` in a step of the "
-                + "work-item group; the advisor's and the reporter's prompts read no step by name, and a pull request's `body`, which the engine "
+                + "work-item group; the advisor's and the reporter's prompts read no step by name - the advisor's is given the question, "
+                + "the inputs, the bar, the texts and the run's own (`run.<name>`) alone, and the reporter's two the status alone, so a param, "
+                + "a run fact or any other name in them is refused - and a pull request's `body`, which the engine "
                 + "fills and no agent reads, reads what a template key reads and no skill.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
             "What only a prompt reads stands where its agent is asked it: `{recommendations}` in a reason step's prompt and the advisor's - the bar the repository wrote, read live each time it is given - `{question.*}` in the advisor's alone, `{status.*}` in the reporter's two - `{status.question}` in its `askPrompt` alone - "
                 + "`{update.*}` in the prompts of the step that plans an update and of the steps of its scope, and `{piece.*}` in a step of the "
-                + "work-item group; the advisor's and the reporter's prompts are read too, and read no step by name, and a pull request's "
-                + "`body`, which the engine fills and no agent reads, reads what a template key reads and no skill.",
+                + "work-item group; the advisor's and the reporter's prompts are read too, and read no step by name - the advisor's is given "
+                + "the question, the inputs, the bar, the texts and the run's own alone, and the reporter's two the status alone, one table the "
+                + "check and each fill ask (`FlowPromptRoots`), so a param, a run fact or any other name in them is refused - and a pull request's "
+                + "`body`, which the engine fills and no agent reads, reads what a template key reads and no skill. A skill is no value: a "
+                + "prompt that names one on a side of an operator is refused, for its text is given only where its name is all the braces hold.",
             architecture,
             StringComparison.Ordinal);
     }
@@ -1321,24 +1417,122 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
-    /// A file the file system would not look at - the definition, or one it names - is said so, with why, and never as
-    /// a file that is not there: the person is not sent to write one that may be there.
+    /// A file the file system would not look at - the definition, or one it names - ends the check in the code of a file
+    /// failure the harness met (16), saying why, and never as a file that is not there, nor among the definition's
+    /// problems (12): the person is not sent to write one that may be there, nor to mend a definition that holds.
     /// </summary>
     [Fact]
-    public async Task AFileThatCouldNotBeLookedAt_IsSaidSo_NeverAsNotThere()
+    public async Task AFileThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure_NeverAsNotThere()
     {
         using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
         var cancellationToken = TestContext.Current.CancellationToken;
 
         await WriteAsync(repository, "small", Work, cancellationToken, "agents/worker.md", "prompts/work.md", "schemas/work.json");
 
-        var prompt = await Service(repository, new Unlooked(repository.Harness.FileSystem, "work.md")).CheckAsync(repository.Path, "small", cancellationToken);
-        var definition = await Service(repository, new Unlooked(repository.Harness.FileSystem, "small.yml")).CheckAsync(repository.Path, "small", cancellationToken);
+        var prompt = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, new Unlooked(repository.Harness.FileSystem, "work.md")).CheckAsync(repository.Path, "small", cancellationToken));
+        var definition = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, new Unlooked(repository.Harness.FileSystem, "small.yml")).CheckAsync(repository.Path, "small", cancellationToken));
+
+        // The prompt is first read for its placeholders, as a file the workflow names.
+        Assert.Equal(
+            (HarnessExit.FileFailed, "'prompts/work.md', a file the workflow 'small' names, could not be looked at: the disk would not say"),
+            (prompt.ExitCode, prompt.Message));
+        Assert.Equal((HarnessExit.FileFailed, $"{Shown("small")} could not be looked at: the disk would not say"), (definition.ExitCode, definition.Message));
+    }
+
+    /// <summary>
+    /// A definition the disk would not give - another program holds it, or it is not this user's to read - ends the check in
+    /// the code of a file failure the harness met (16), naming it, never listed as the definition's problem (12), which would
+    /// send the person to mend a file that holds.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADefinitionTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NeverAsItsProblem(bool denied)
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Work, cancellationToken, "agents/worker.md", "prompts/work.md", "schemas/work.json");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var held = new Held(repository.Harness.FileSystem, repository.Harness.FileSystem.ResolveLinks(layout.WorkflowFile("small")), denied);
+        var failure = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, held).CheckAsync(repository.Path, "small", cancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, $"{Shown("small")} could not be read: {Held.Why}."), (failure.ExitCode, failure.Message));
+    }
+
+    /// <summary>
+    /// A file a definition names that the disk would not give as the check reads it - another program holds the prompt -
+    /// ends the check in the code of a file failure the harness met (16), naming it: never passed over unread, for a run
+    /// to meet later, nor listed as the definition's problem.
+    /// </summary>
+    [Fact]
+    public async Task ANamedFileTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NeverPassedOver()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Work, cancellationToken, "agents/worker.md", "prompts/work.md", "schemas/work.json");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var prompt = repository.Harness.FileSystem.ResolveLinks(Path.Combine(layout.WorkflowDirectory("small"), "prompts", "work.md"));
+        var failure = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(repository, new Held(repository.Harness.FileSystem, prompt)).CheckAsync(repository.Path, "small", cancellationToken));
 
         Assert.Equal(
-            [$"{Shown("small")}: 'prompts/work.md', step 'draft''s prompt, could not be looked at: the disk would not say"],
-            prompt.Lines);
-        Assert.Equal([$"{Shown("small")} could not be looked at: the disk would not say"], definition.Lines);
+            (HarnessExit.FileFailed, $"'prompts/work.md', a file the workflow 'small' names, could not be read: {Held.Why}."),
+            (failure.ExitCode, failure.Message));
+    }
+
+    /// <summary>
+    /// A file a definition names whose links lead round to themselves is the definition's problem: listed among its
+    /// problems (the check ends 12), naming where it was resolved inside and the walk's own words - never raised as a file
+    /// failure the harness met, which a walk that leads nowhere is not.
+    /// </summary>
+    [Fact]
+    public async Task ANamedFileWhoseLinksLeadRound_IsTheDefinitionsProblem()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Work, cancellationToken, "agents/worker.md", "prompts/work.md", "schemas/work.json");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var directory = Path.TrimEndingDirectorySeparator(repository.Harness.FileSystem.ResolveLinks(Path.GetFullPath(layout.WorkflowDirectory("small"))));
+        var prompt = Path.GetFullPath(Path.Combine(directory, "prompts/work.md"));
+        var report = await Service(repository, new LeadsRound(repository.Harness.FileSystem, "work.md")).CheckAsync(repository.Path, "small", cancellationToken);
+
+        Assert.Equal(
+            [$"{Shown("small")}: 'prompts/work.md', step 'draft''s prompt, could not be resolved inside '{directory}': {new LinkCycleException(prompt, prompt).Message}"],
+            report.Lines);
+        Assert.Equal(HarnessExit.ConfigInvalid, WorkflowValidationReports.Render(report, json: false).ExitCode);
+    }
+
+    /// <summary>
+    /// A definition, or a file it names, whose walk the file system fails for no fault of the path - the walk's own read
+    /// failed - ends the check in the code of a file failure the harness met (16), naming where it was resolved inside, and
+    /// the line ends with the file system's words and exactly one stop: as they came, it ended with a stop where the
+    /// system's words had one, as Windows' do, and with none on Linux.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatCannotBeResolved_EndsInTheCodeOfAFileFailure_WithTheFileSystemsWordsAndOneStop()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["small"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Work, cancellationToken, "agents/worker.md", "prompts/work.md", "schemas/work.json");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var directory = Path.TrimEndingDirectorySeparator(repository.Harness.FileSystem.ResolveLinks(Path.GetFullPath(layout.WorkflowDirectory("small"))));
+        var prompt = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, new Unresolvable(repository.Harness.FileSystem, "work.md")).CheckAsync(repository.Path, "small", cancellationToken));
+        var definition = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, new Unresolvable(repository.Harness.FileSystem, "small.yml")).CheckAsync(repository.Path, "small", cancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'prompts/work.md', a file the workflow 'small' names, could not be resolved inside '{directory}': {Unresolvable.Why}."),
+            (prompt.ExitCode, prompt.Message));
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"{Shown("small")} could not be resolved inside '{layout.WorkflowsDirectory}': {Unresolvable.Why}."),
+            (definition.ExitCode, definition.Message));
     }
 
     /// <summary>
@@ -1379,6 +1573,93 @@ public sealed class WorkflowValidationServiceTests
                     + "Declared: linux, linux-x64.",
             ],
             report.Lines);
+    }
+
+    /// <summary>
+    /// A workflow that runs tests in shards which nothing says how to split is refused before anything runs, naming the
+    /// step to add, where none of its steps would build a way. One with such a step is not.
+    /// </summary>
+    [Fact]
+    public async Task AWorkflowWhoseTestsNothingSaysHowToSplit_IsRefused_WhereNoStepBuildsAWay()
+    {
+        const string Testing = """
+            name: small
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker
+              - name: tests
+                type: test
+                shards: 4
+            """;
+
+        using var repository = await RepositoryAsync(
+            new HarnessConfig
+            {
+                Workflows = ["small"],
+                BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                Legs =
+                {
+                    ["linux-x64"] = new LegConfig
+                    {
+                        Os = "linux",
+                        Processor = "x86_64",
+                        Config = "debug",
+                        Test = new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" } },
+                    },
+                },
+            });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Testing, cancellationToken, "agents/worker.md");
+        var without = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        await WriteAsync(
+            repository,
+            "small",
+            $$"""
+            {{Testing}}
+              - name: keep
+                type: shard-form
+                in: made
+                dependsOn: [made]
+                leg: "'linux-x64'"
+                shards: '4'
+                form: 'null'
+            """,
+            cancellationToken,
+            "agents/worker.md");
+        var with = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        Assert.False(without.Passed);
+        Assert.StartsWith(
+            $"{Shown("small")}: it runs the tests of 'linux-x64' in 4 shard(s), nothing says how those of 'ownrunner' are split, and no step of it builds a way: ",
+            Assert.Single(without.Lines),
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                $"ok {Shown("small")} (3 steps, 0 reasoning)",
+                "'tests' asks for 4 shards, and maxParallelProcesses lets it run no more than 1 of them at once",
+                .. AdvisorsOwn,
+            ],
+            with.Lines);
+    }
+
+    /// <summary>
+    /// The workflow this tool ships beside the implementation one, as init writes it where it is declared, passes its check.
+    /// </summary>
+    [Fact]
+    public async Task TheShardTestsWorkflow_InitializedIntoARepository_PassesItsCheck()
+    {
+        var name = WorkflowTemplates.ShippedWorkflows[1];
+
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = [name] });
+        WorkflowTemplates.EnsureShipped(Path.Combine(repository.Path, ".harness-config", "workflows"), repository.Harness.FileSystem, repository.Harness.Platform.PathComparison, name);
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed, string.Join(Environment.NewLine, report.Lines));
+        Assert.Equal($"ok {Shown(name)} (89 steps, 3 recovering, 32 reasoning)", report.Lines[0]);
     }
 
     /// <summary>
@@ -1506,13 +1787,13 @@ public sealed class WorkflowValidationServiceTests
     private static readonly string[] AdvisorsOwn =
     [
         AdvisorsLevels,
-        "prices of 'anthropic' (USD, read 2026-11-27): claude-sonnet-5-5 priced",
+        "prices of 'anthropic' (USD, read 2026-12-21): claude-sonnet-5-6 priced",
         "prices of 'zai' (USD, read 2026-11-27): glm-5.4 priced",
         AdvisorsKey,
     ];
 
     /// <summary>The test's advisor's levels: the default tier's models, each at its own default effort.</summary>
-    private const string AdvisorsLevels = "advisor (balanced): claude-sonnet-5-5 at its own default, glm-5.4 at its own default";
+    private const string AdvisorsLevels = "advisor (balanced): claude-sonnet-5-6 at its own default, glm-5.4 at its own default";
 
     /// <summary>The key the test's advisor's later model reads, which no slot of these tests holds.</summary>
     private static string AdvisorsKey =>
@@ -1539,6 +1820,29 @@ public sealed class WorkflowValidationServiceTests
             => Path.GetFileName(path) == name ? throw new UnauthorizedAccessException("the disk would not say.") : base.KindOf(path);
     }
 
+    /// <summary>The real file system, but that the links along the file named <c>name</c> lead round to themselves.</summary>
+    private sealed class LeadsRound(IFileSystem inner, string name) : PassThroughFileSystem(inner)
+    {
+        public override string ResolveLinks(string path)
+            => Path.GetFileName(path) == name ? throw new LinkCycleException(path, path) : base.ResolveLinks(path);
+
+        public override string ResolveLinks(string path, Action<string, string> followed)
+            => Path.GetFileName(path) == name ? throw new LinkCycleException(path, path) : base.ResolveLinks(path, followed);
+    }
+
+    /// <summary>The real file system, but that the walk of the file named <c>name</c> fails, as one whose link the disk would not give does.</summary>
+    private sealed class Unresolvable(IFileSystem inner, string name) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Why it cannot be resolved, in words that end with no stop, as Linux's do.</summary>
+        public const string Why = "too many levels of symbolic links";
+
+        public override string ResolveLinks(string path)
+            => Path.GetFileName(path) == name ? throw new IOException(Why) : base.ResolveLinks(path);
+
+        public override string ResolveLinks(string path, Action<string, string> followed)
+            => Path.GetFileName(path) == name ? throw new IOException(Why) : base.ResolveLinks(path, followed);
+    }
+
     /// <summary>
     /// A workflow that uses another is checked as the whole resolved tree: a required input of the used one that the
     /// use names none for is the caller's problem, said under its own name.
@@ -1562,6 +1866,51 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             $"{Shown("flow")}: step 'items' names no 'item' in with, and the workflow 'flow/pipeline' it uses requires the input",
             report.Workflows[0].Lines);
+    }
+
+    /// <summary>
+    /// The directory of a workflow a step uses that the disk would not walk once its definition was read - a link on its way
+    /// it would not give - ends the check in the code of a file failure the harness met (16), naming the workflow, never
+    /// passed over to read each file it names as spelt.
+    /// </summary>
+    [Fact]
+    public async Task AUsedWorkflowsDirectoryTheDiskWouldNotWalk_EndsInTheCodeOfAFileFailure_NamingIt()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["flow"] });
+        var directory = Path.Combine(repository.Path, ".harness-config", "workflows", "flow");
+        var pipeline = Path.Combine(directory, "pipeline");
+
+        Directory.CreateDirectory(Path.Combine(pipeline, "prompts"));
+        Directory.CreateDirectory(Path.Combine(pipeline, "agents"));
+        Directory.CreateDirectory(Path.Combine(pipeline, "schemas"));
+        TestAdvice.WriteWorkflowFile(Path.Combine(directory, "flow.yml"), "name: flow\nsteps:\n  - name: items\n    use: ./pipeline/pipeline.yml\n");
+        File.WriteAllText(Path.Combine(pipeline, "pipeline.yml"), "name: pipeline\nsteps:\n  - name: implement\n    type: reason\n    agent: worker\n    prompt: prompts/implement.md\n    outputs: schemas/implement.json\n");
+        File.WriteAllText(Path.Combine(pipeline, "prompts", "implement.md"), "Do the work.\n");
+        File.WriteAllText(Path.Combine(pipeline, "agents", "worker.md"), "---\nname: worker\ndescription: does the work\n---\nYou do the work.\n");
+        File.WriteAllText(Path.Combine(pipeline, "schemas", "implement.json"), """{ "type": "object", "additionalProperties": false, "properties": { "done": { "type": "boolean" } }, "required": ["done"] }""");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, TestContext.Current.CancellationToken)).Layout;
+        var walks = new WalkFailsAfterTheFirst(repository.Harness.FileSystem, layout.WorkflowDirectory("flow/pipeline"));
+        var failure = await Assert.ThrowsAsync<HarnessException>(() => Service(repository, walks).CheckAsync(repository.Path, "flow", TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"The directory of the workflow 'flow/pipeline' could not be resolved: {WalkFailsAfterTheFirst.Why}"),
+            (failure.ExitCode, failure.Message));
+    }
+
+    /// <summary>A file system whose walk of one directory's links fails, as a disk that would not give them does, after the first.</summary>
+    private sealed class WalkFailsAfterTheFirst(IFileSystem inner, string failing) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What the walk fails with.</summary>
+        public const string Why = "The disk would not give a link on the way.";
+
+        private int _walked;
+
+        public override string ResolveLinks(string path)
+            => Same(path) && ++_walked > 1 ? throw new IOException(Why) : base.ResolveLinks(path);
+
+        private bool Same(string path)
+            => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(failing)), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1596,6 +1945,55 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
+    /// The directory of a used workflow whose walk meets a place it cannot see past as the files its steps name are checked
+    /// there - though it was told as the use was read - is raised, naming the place: never checked as it is spelt.
+    /// </summary>
+    [Fact]
+    public async Task AUsedWorkflowsDirectoryUntoldPastAPlaceAsItsFilesAreChecked_IsRaised_NeverCheckedAsSpelt()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["flow"] });
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(repository.Path, ".harness-config", "workflows", "flow");
+        var pipeline = Path.Combine(directory, "pipeline");
+
+        Directory.CreateDirectory(Path.Combine(pipeline, "prompts"));
+        Directory.CreateDirectory(Path.Combine(pipeline, "agents"));
+        Directory.CreateDirectory(Path.Combine(pipeline, "schemas"));
+        TestAdvice.WriteWorkflowFile(Path.Combine(directory, "flow.yml"), "name: flow\nsteps:\n  - name: items\n    use: ./pipeline/pipeline.yml\n    with:\n      item: '\"the work\"'\n");
+        File.WriteAllText(Path.Combine(pipeline, "pipeline.yml"), "name: pipeline\ninputs:\n  - name: item\n    kind: value\nsteps:\n  - name: implement\n    type: reason\n    agent: worker\n    prompt: prompts/implement.md\n    outputs: schemas/implement.json\n");
+        File.WriteAllText(Path.Combine(pipeline, "prompts", "implement.md"), "Do {input.item}.\n");
+        File.WriteAllText(Path.Combine(pipeline, "agents", "worker.md"), "---\nname: worker\ndescription: does the work\n---\nYou do the work.\n");
+        File.WriteAllText(Path.Combine(pipeline, "schemas", "implement.json"), """{ "type": "object", "additionalProperties": false, "properties": { "done": { "type": "boolean" } }, "required": ["done"] }""");
+
+        var layout = (await repository.Harness.ContextLoader.LoadAsync(repository.Path, cancellationToken)).Layout;
+        var untold = new UntoldWhenAskedAgain(repository.Harness.FileSystem, layout.WorkflowDirectory("flow/pipeline"));
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => Service(repository, untold).CheckAsync(repository.Path, "flow", cancellationToken));
+
+        Assert.Same(untold.Raised, raised);
+    }
+
+    /// <summary>A disk on which where one directory leads is told once, and past a place the walk cannot see past after.</summary>
+    private sealed class UntoldWhenAskedAgain(IFileSystem inner, string directory) : PassThroughFileSystem(inner)
+    {
+        private int _asked;
+
+        /// <summary>What it raised, once it was asked again.</summary>
+        public UntoldPathException? Raised { get; private set; }
+
+        public override string ResolveLinks(string path)
+        {
+            if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(directory), StringComparison.OrdinalIgnoreCase) || ++_asked == 1)
+            {
+                return base.ResolveLinks(path);
+            }
+
+            Raised = new UntoldPathException(path, Path.GetFullPath(directory), UntoldPast.Why);
+            throw Raised;
+        }
+    }
+
+    /// <summary>
     /// A used workflow governing itself says the keys it applies apart from the ones it carries that nothing applies
     /// yet - its budget and reporter - and the ones a run alone has: never "governed by its own budget".
     /// </summary>
@@ -1618,6 +2016,44 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.StartsWith("'items' uses ./pipeline/pipeline.yml -> flow/pipeline (0 inputs, fingerprint ", resolution, StringComparison.Ordinal);
         Assert.EndsWith("); useParentLimits: false, governed by its own limits; applies none of the budget, pushCheckpoints it declares", resolution, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A test step that asks for more shards than the parallel processes it counts against is said under the line that says
+    /// its workflow holds: one, where nothing says how many; the run's own; and for a step in a use that governs itself,
+    /// that use's. A step that asks for no more than those, or for none, is not said.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepThatAsksForMoreShardsThanItsProcesses_IsSaid_AndItsWorkflowHolds()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["alone", "flow"] });
+        var workflows = Path.Combine(repository.Path, ".harness-config", "workflows");
+        var pipeline = Path.Combine(workflows, "flow", "pipeline");
+
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "alone", "alone.yml"),
+            "name: alone\nsteps:\n  - name: split\n    type: test\n    shards: 2\n  - name: whole\n    type: test\n  - name: one\n    type: test\n    shards: 1\n");
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "flow", "flow.yml"),
+            "name: flow\nmaxParallelProcesses: 4\nsteps:\n  - name: many\n    type: test\n    shards: 5\n  - name: fits\n    type: test\n    shards: 4\n"
+                + "  - name: items\n    use: ./pipeline/pipeline.yml\n    useParentLimits: false\n");
+        Directory.CreateDirectory(pipeline);
+        File.WriteAllText(
+            Path.Combine(pipeline, "pipeline.yml"),
+            "name: pipeline\nmaxParallelProcesses: 2\nsteps:\n  - name: inside\n    type: test\n    shards: 3\n");
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed);
+        Assert.Equal(
+            [
+                ["'split' asks for 2 shards, and maxParallelProcesses lets it run no more than 1 of them at once"],
+                [
+                    "'many' asks for 5 shards, and maxParallelProcesses lets it run no more than 4 of them at once",
+                    "'items.inside' asks for 3 shards, and maxParallelProcesses lets it run no more than 2 of them at once",
+                ],
+            ],
+            report.Workflows.Select(workflow => workflow.Lines.Where(line => line.Contains(" shards, and ", StringComparison.Ordinal))));
     }
 
     /// <summary>
@@ -1762,11 +2198,12 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
-    /// A used workflow's file the file system would not look at is said so, with why, and never as a file that is not
-    /// there: the person is not sent to write one that may be there.
+    /// A used workflow's file the file system would not look at ends the check in the code of a file failure the harness
+    /// met (16), saying why - never as a file that is not there, nor as the use's problem (12): the person is not sent to
+    /// write one that may be there, nor to mend a definition that holds.
     /// </summary>
     [Fact]
-    public async Task AUsedWorkflowThatCouldNotBeLookedAt_IsSaidSo_NeverAsNotThere()
+    public async Task AUsedWorkflowThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure_NeverAsNotThere()
     {
         using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["flow"] });
         var directory = Path.Combine(repository.Path, ".harness-config", "workflows", "flow");
@@ -1775,23 +2212,47 @@ public sealed class WorkflowValidationServiceTests
         TestAdvice.WriteWorkflowFile(Path.Combine(directory, "flow.yml"), "name: flow\nsteps:\n  - name: items\n    use: ./pipeline/pipeline.yml\n");
         File.WriteAllText(Path.Combine(directory, "pipeline", "pipeline.yml"), "name: pipeline\nsteps:\n  - name: look\n    type: orient\n");
 
-        var report = await Service(repository, new Unlooked(repository.Harness.FileSystem, "pipeline.yml")).CheckAsync(repository.Path, "flow", TestContext.Current.CancellationToken);
+        var failure = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(repository, new Unlooked(repository.Harness.FileSystem, "pipeline.yml")).CheckAsync(repository.Path, "flow", TestContext.Current.CancellationToken));
 
         Assert.Equal(
-            [$"{Shown("flow")}: step 'items' uses './pipeline/pipeline.yml', which could not be read: .harness-config/workflows/flow/pipeline/pipeline.yml could not be looked at: the disk would not say"],
-            report.Lines);
+            (HarnessExit.FileFailed, ".harness-config/workflows/flow/pipeline/pipeline.yml could not be looked at: the disk would not say"),
+            (failure.ExitCode, failure.Message));
+    }
+
+    /// <summary>
+    /// A used workflow's file the disk would not give - another program holds it - ends the check in the code of a file
+    /// failure the harness met (16), naming it: the resolution of the use lists only what the use names being wrong.
+    /// </summary>
+    [Fact]
+    public async Task AUsedWorkflowTheDiskWouldNotGive_EndsInTheCodeOfAFileFailure_NeverAsTheUsesProblem()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["flow"] });
+        var directory = Path.Combine(repository.Path, ".harness-config", "workflows", "flow");
+        var used = Path.Combine(directory, "pipeline", "pipeline.yml");
+
+        Directory.CreateDirectory(Path.Combine(directory, "pipeline"));
+        TestAdvice.WriteWorkflowFile(Path.Combine(directory, "flow.yml"), "name: flow\nsteps:\n  - name: items\n    use: ./pipeline/pipeline.yml\n");
+        File.WriteAllText(used, "name: pipeline\nsteps:\n  - name: look\n    type: orient\n");
+
+        var failure = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(repository, new Held(repository.Harness.FileSystem, repository.Harness.FileSystem.ResolveLinks(used))).CheckAsync(repository.Path, "flow", TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $".harness-config/workflows/flow/pipeline/pipeline.yml could not be read: {Held.Why}."),
+            (failure.ExitCode, failure.Message));
     }
 
     /// <summary>Whether a line under the one that says a definition holds is a use's resolution: <c>'&lt;step&gt;' uses </c>.</summary>
     private static bool IsResolution(string line)
         => line.StartsWith('\'') && line.IndexOf("' uses ", StringComparison.Ordinal) is var end && end > 1 && !line[1..end].Contains(' ', StringComparison.Ordinal);
 
-    private static WorkflowValidationService Service(Repository repository, IFileSystem? fileSystem = null)
+    private static WorkflowValidationService Service(Repository repository, IFileSystem? fileSystem = null, bool privateKeys = true)
         => new(
             repository.Harness.ContextLoader,
             fileSystem ?? repository.Harness.FileSystem,
             repository.Harness.Platform,
-            new DssHarness.Core.Secrets.AgentKeyStore(fileSystem ?? repository.Harness.FileSystem, repository.Harness.FilePermissions, repository.Harness.Platform),
+            new DssHarness.Core.Secrets.AgentKeyStore(fileSystem ?? repository.Harness.FileSystem, new AgentKeyStoreTests.FixedPermissions(privateKeys, writableByOthers: false), repository.Harness.Platform),
             DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild);
 
     /// <summary>

@@ -4,7 +4,25 @@ using DssHarness.Core.Hosts;
 namespace DssHarness.Core.Agents.Runtime;
 
 /// <summary>
-/// The engine's tool server (part 03; part 08, "Claude Code: the graph as an MCP server the engine serves"): the runtime's
+/// The tools a server of tools serves, and what runs a call of one: a launch's runtime (<see cref="AgentToolRuntime"/>), or
+/// the graph of a person's own checkout (<see cref="Codebase.CodebaseGraphServer"/>).
+/// </summary>
+public interface IServedTools
+{
+    /// <summary>The tools served, in the order a client is told them.</summary>
+    IReadOnlyList<AgentToolDefinition> Tools { get; }
+
+    /// <summary>This tool's version, as the server names itself.</summary>
+    string ToolVersion { get; }
+
+    /// <summary>Runs one call of a tool among <see cref="Tools"/> and answers it.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="cancellationToken">Stops the call: its client's cancellation, or the server's end.</param>
+    Task<AgentToolCallResult> ServeAsync(AgentToolCallRequest call, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The engine's tool server: the runtime's
 /// tools a Claude Code launch takes from the engine, served as one MCP server of type <c>sdk</c>, whose every message
 /// Claude Code sends its host as an <c>mcp_message</c> control request. It speaks the part of MCP a server of tools needs -
 /// JSON-RPC 2.0 over <c>System.Text.Json</c>, no MCP library: <c>initialize</c>, the notifications, <c>tools/list</c>,
@@ -15,8 +33,8 @@ namespace DssHarness.Core.Agents.Runtime;
 /// hands the server only a call the engine allowed (<see cref="Read"/> says which a message is). Each call's rules are its
 /// tool's, decided as it runs and recorded - each address of the web asked of the policy, as on the API clients.
 /// </remarks>
-/// <param name="runtime">The runtime whose tools are served: those Claude Code takes from the engine alone.</param>
-public sealed class AgentToolServer(AgentToolRuntime runtime)
+/// <param name="tools">The tools served: the runtime's, those Claude Code takes from the engine alone, or a checkout's graph (<see cref="AgentToolStdio"/> carries its messages).</param>
+public sealed class AgentToolServer(IServedTools tools)
 {
     /// <summary>The server's name, as <c>--mcp-config</c> names it and as Claude Code begins its tools' names (<c>mcp__dssharness__web_search</c>).</summary>
     public const string Name = ToolPackage.Command;
@@ -30,6 +48,9 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
     /// </summary>
     public static IReadOnlyList<string> ProtocolVersions { get; } = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
+    /// <summary>JSON-RPC's code of a text that is no JSON.</summary>
+    public const int ParseError = -32700;
+
     /// <summary>JSON-RPC's code of a message that is no request.</summary>
     public const int InvalidRequest = -32600;
 
@@ -42,7 +63,7 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
     /// <summary>MCP's code of a request its client cancelled.</summary>
     public const int RequestCancelled = -32800;
 
-    private readonly AgentToolRuntime _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+    private readonly IServedTools _served = tools ?? throw new ArgumentNullException(nameof(tools));
 
     /// <summary>
     /// What a message is to the server: one answered at once - a request of anything but a call, a notification, a message
@@ -79,12 +100,12 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
                     ? spoken
                     : ProtocolVersions[^1],
                 ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
-                ["serverInfo"] = new JsonObject { ["name"] = Name, ["version"] = _runtime.ToolVersion },
+                ["serverInfo"] = new JsonObject { ["name"] = Name, ["version"] = _served.ToolVersion },
             })),
             "ping" => new AgentToolServerMessage.Answered(Result(asked, new JsonObject())),
             "tools/list" => new AgentToolServerMessage.Answered(Result(asked, new JsonObject
             {
-                ["tools"] = new JsonArray([.. _runtime.Tools.Select(tool => (JsonNode)new JsonObject
+                ["tools"] = new JsonArray([.. _served.Tools.Select(tool => (JsonNode)new JsonObject
                 {
                     ["name"] = tool.Name,
                     ["description"] = tool.Description,
@@ -98,7 +119,8 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
 
     /// <summary>
     /// Runs a call the engine allowed, by the runtime, and answers it: the tool's text, and whether it is an error - a
-    /// refusal or a failure, whose text says why. A call its client cancelled is answered as cancelled.
+    /// refusal or a failure, whose text says why. A call its client cancelled is answered as cancelled, with what the stop
+    /// left of the call's making after it where it left something (<see cref="Results.StoppedLeavingException.Told(string, Exception)"/>).
     /// </summary>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">Cancels the call: its client's cancellation, or the launch's end.</param>
@@ -111,13 +133,13 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
 
         try
         {
-            result = await _runtime.ServeAsync(
+            result = await _served.ServeAsync(
                 new AgentToolCallRequest(call.CallId ?? throw new ArgumentException("a call the engine allowed names the call it was asked as", nameof(call)), call.Tool, call.Arguments.ToJsonString()),
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
         {
-            return (Error(call.Id, RequestCancelled, $"the call of '{call.Tool}' was cancelled"), null);
+            return (Error(call.Id, RequestCancelled, Results.StoppedLeavingException.Told($"the call of '{call.Tool}' was cancelled", stopped)), null);
         }
 
         return (Result(call.Id, Text(result.Text, isError: !result.Ok)), result);
@@ -133,6 +155,12 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
         return Result(call.Id, Text(why, isError: true));
     }
 
+    /// <summary>The answer to what names no request to answer - a text that is no JSON, a message that is none: an error of no request, its id null, as JSON-RPC says.</summary>
+    /// <param name="code">JSON-RPC's code of what is wrong.</param>
+    /// <param name="why">What is wrong.</param>
+    /// <param name="id">The request's id, where the message has one that names no other request.</param>
+    public static JsonObject Unread(int code, string why, JsonNode? id = null) => Error(id, code, why);
+
     /// <summary>A call's parameters read: its tool among those served, its arguments an object, and the call it was asked as.</summary>
     private AgentToolServerMessage CallOf(JsonNode id, JsonObject? parameters)
     {
@@ -141,9 +169,9 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
             return new AgentToolServerMessage.Answered(Error(id, InvalidParams, "the call names no tool"));
         }
 
-        if (!_runtime.Tools.Any(served => served.Name == tool))
+        if (!_served.Tools.Any(served => served.Name == tool))
         {
-            return new AgentToolServerMessage.Answered(Error(id, InvalidParams, $"the server '{Name}' has no tool '{tool}': it has {string.Join(", ", _runtime.Tools.Select(served => served.Name))}"));
+            return new AgentToolServerMessage.Answered(Error(id, InvalidParams, $"the server '{Name}' has no tool '{tool}': it has {string.Join(", ", _served.Tools.Select(served => served.Name))}"));
         }
 
         if (parameters["arguments"] is not (null or JsonObject))
@@ -170,8 +198,8 @@ public sealed class AgentToolServer(AgentToolRuntime runtime)
         => new() { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = result };
 
     /// <summary>A request's error.</summary>
-    private static JsonObject Error(JsonNode id, int code, string message)
-        => new() { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
+    private static JsonObject Error(JsonNode? id, int code, string message)
+        => new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
 
     /// <summary>What a notification, or a message no server answers, is acknowledged with: nothing of its own.</summary>
     private static JsonObject Acknowledged() => new() { ["jsonrpc"] = "2.0", ["result"] = new JsonObject() };

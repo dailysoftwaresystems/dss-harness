@@ -1,4 +1,5 @@
 using NSubstitute;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Commands;
@@ -8,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -49,16 +51,17 @@ public sealed class HarnessFactory
         // that the recorder behaves, not that the output does.
         Output = new ConsoleHarnessOutput(StandardOutput, StandardError, verbose, home);
 
-        FileSystem = new PhysicalFileSystem(FilePermissions);
+        FileSystem = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
         var runner = new ProcessRunner(Platform, FilePermissions, CliRunner.CliProgram);
         ProcessRunner = processes is null ? runner : processes(runner);
+        _heard = processes is not null;
         ProcessTable = ProcessTableFactory.Create(Platform, ProcessRunner);
-        GitClient = new GitClient(ProcessRunner, Output, localVariables: LocalVariables);
-        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem, Platform);
+        GitClient = new GitClient(ProcessRunner, Output, Windows, localVariables: LocalVariables);
+        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem);
         ConfigStore = new JsonConfigStore(FileSystem);
         GitIgnoreManager = new GitIgnoreManager(FileSystem);
         ProjectDetector = new ProjectDetector(FileSystem);
-        VerifyGitService = new VerifyGitService(GitClient);
+        VerifyGitService = new VerifyGitService(GitClient, RepositoryLocator, ConfigStore, FileSystem, Output);
 
         PathBudget = new PathBudget(Platform);
         ProcessContext = new FixedProcessContext();
@@ -73,7 +76,7 @@ public sealed class HarnessFactory
             new HostSecretsStore(FileSystem, FilePermissions, Platform),
             CommandOrigin.Typed);
         LocalTransport = Local(FileSystem);
-        RunLock = new RunLock(FileSystem, Output, Identity);
+        RunLock = new RunLock(FileSystem, Output, Identity, HostCopyRecord);
         Slots = new MachineDispatchQueue(FileSystem, Output, Identity, ScratchSlotsRecord());
         WorktreeService = new WorktreeService(ContextLoader, GitClient, FileSystem, PathBudget, Platform, Output, HostCopies, LocalTransport, RunLock, ProcessContext);
 
@@ -90,6 +93,13 @@ public sealed class HarnessFactory
             .ProvisionAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ToolProvisionReport([])));
 
+        OrchestrationStore = new OrchestrationStore(FileSystem, Output);
+        ShippedCopiesUpdate = new ShippedCopiesUpdate(
+            FileSystem,
+            Platform,
+            new WorkflowValidationService(ContextLoader, FileSystem, Platform, new AgentKeyStore(FileSystem, FilePermissions, Platform), DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
+            OrchestrationStore,
+            RunningTool);
         InitService = new InitService(
             FileSystem,
             RepositoryLocator,
@@ -101,15 +111,25 @@ public sealed class HarnessFactory
             ToolProvisionService,
             GitClient,
             new ManagedIgnoreCheck(GitClient, FileSystem, Platform, Output),
-            Platform);
+            Platform,
+            PathBudget,
+            ShippedCopiesUpdate);
 
-        OrchestrationStore = new OrchestrationStore(FileSystem, Output);
-        OrchestrationLog = new OrchestrationLog(FileSystem, TimeProvider.System, Output);
+        OrchestrationLog = new OrchestrationLog(FileSystem, TimeProvider.System, Output, OrchestrationStore);
         Transcripts = TranscriptsOver(FileSystem);
         ChildSessions = SessionsOver(FileSystem);
-        OrchestratorService = new OrchestratorService(ContextLoader, GitClient, FileSystem, Platform, Output, WorktreeService, OrchestrationStore, OrchestrationLog, ChildSessions, Identity, TimeProvider.System);
+        OrchestratorService = new OrchestratorService(ContextLoader, GitClient, FileSystem, Platform, Output, WorktreeService, HostCopies, OrchestrationStore, OrchestrationLog, ChildSessions, Identity, TimeProvider.System);
         AgentService = Agents(FileSystem, AnchorRegistryService);
     }
+
+    /// <summary>
+    /// Writes the record of <paramref name="run"/>, so it stands: what a command hands to a run, asks of it or logs of it is
+    /// written to one that stands alone (<see cref="OrchestrationStore.IntoStanding{T}"/>).
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="made">When it was made; the epoch where a test says nothing of it.</param>
+    public void RunStands(OrchestratorLayout run, DateTimeOffset? made = null)
+        => OrchestrationStore.WriteOrchestrator(run, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = run.Name, Model = "model-a", Parallel = 1, CreatedAt = made ?? DateTimeOffset.UnixEpoch });
 
     /// <summary>
     /// The agent service over <paramref name="fileSystem"/>, <paramref name="anchors"/> and <paramref name="gitClient"/>, for a
@@ -125,9 +145,13 @@ public sealed class HarnessFactory
     /// Removes the copies hosts keep of a worktree; the one that reaches no host where null, for a deletion whose
     /// questions never leave this machine.
     /// </param>
-    public AgentService Agents(IFileSystem fileSystem, IAnchorRegistryService anchors, IGitClient? gitClient = null, IHostCopyRemover? hostCopies = null)
+    /// <param name="runLock">
+    /// The lock the service, its worktrees and who holds are asked of; one over <paramref name="fileSystem"/> and this harness's
+    /// record of the holds on hosts' copies where null.
+    /// </param>
+    public AgentService Agents(IFileSystem fileSystem, IAnchorRegistryService anchors, IGitClient? gitClient = null, IHostCopyRemover? hostCopies = null, RunLock? runLock = null)
     {
-        var runLock = new RunLock(fileSystem, Output, Identity);
+        runLock ??= new RunLock(fileSystem, Output, Identity, HostCopyRecord);
         var copies = hostCopies ?? HostCopies;
 
         return new(
@@ -137,7 +161,7 @@ public sealed class HarnessFactory
             Platform,
             Output,
             FilePermissions,
-            new WorktreeService(ContextLoader, gitClient ?? GitClient, fileSystem, PathBudget, Platform, Output, copies, Local(fileSystem), runLock, ProcessContext),
+            Worktrees(fileSystem, gitClient, copies, runLock),
             copies,
             runLock,
             new TreeHolders(runLock, Slots, Identity),
@@ -146,12 +170,33 @@ public sealed class HarnessFactory
             SyncKit.Service(this, fileSystem: fileSystem, git: gitClient),
             TranscriptsOver(fileSystem),
             new OrchestrationStore(fileSystem, Output),
-            new OrchestrationLog(fileSystem, TimeProvider.System, Output),
+            new OrchestrationLog(fileSystem, TimeProvider.System, Output, new OrchestrationStore(fileSystem, Output)),
             SessionsOver(fileSystem),
             TimeProvider.System,
             ProcessContext,
-            new DssHarness.Core.Mutations.ArmListingReader(SyncKit.Service(this, fileSystem: fileSystem, git: gitClient), fileSystem, Platform));
+            new DssHarness.Core.Mutations.ArmListingReader(SyncKit.Service(this, fileSystem: fileSystem, git: gitClient), fileSystem, Platform),
+            Local(fileSystem),
+            new DssHarness.Core.Sync.HostCopyRecord(fileSystem, Platform.PathComparison),
+            Identity);
     }
+
+    /// <summary>The worktree service over <paramref name="fileSystem"/>, as <see cref="Agents"/> makes the one its agents' worktrees are made and removed by.</summary>
+    /// <param name="fileSystem">Reads, writes and removes the worktrees.</param>
+    /// <param name="gitClient">Asks git; the real one where null.</param>
+    /// <param name="hostCopies">Removes the copies hosts keep of a worktree; the one that reaches no host where null.</param>
+    /// <param name="runLock">The lock; one over <paramref name="fileSystem"/> where null.</param>
+    public WorktreeService Worktrees(IFileSystem fileSystem, IGitClient? gitClient = null, IHostCopyRemover? hostCopies = null, RunLock? runLock = null)
+        => new(
+            ContextLoader,
+            gitClient ?? GitClient,
+            fileSystem,
+            PathBudget,
+            Platform,
+            Output,
+            hostCopies ?? HostCopies,
+            Local(fileSystem),
+            runLock ?? new RunLock(fileSystem, Output, Identity, HostCopyRecord),
+            ProcessContext);
 
     /// <summary>
     /// The records of what orchestrators' steps leave running over <paramref name="fileSystem"/>, ending what a gone process
@@ -171,17 +216,31 @@ public sealed class HarnessFactory
     public MachineDispatchQueue Slots { get; }
 
     private static string ScratchSlotsRecord()
-        => Path.Combine(Path.GetTempPath(), "dh-test-" + Guid.NewGuid().ToString("N"), MachineDispatchQueue.FileNameFor("tests"));
+        => Path.Combine(TestHost.TemporaryRoot, "h-" + Guid.NewGuid().ToString("N"), MachineDispatchQueue.FileNameFor("tests"));
+
+    /// <summary>
+    /// This harness's record of the holds on hosts' copies and on their places, as production keeps one for the user
+    /// (<see cref="RunLock.HostCopiesPathFor"/>): kept under a scratch directory of its own, so every run lock a test builds
+    /// over this harness - its own and each a test makes beside it - reads and writes the one file, the very file production
+    /// does, and no test ever reads the machine's real record or another harness's.
+    /// </summary>
+    public Func<string> HostCopyRecord { get; } = HostCopyRecordIn(Path.Combine(TestHost.TemporaryRoot, "h-" + Guid.NewGuid().ToString("N"), RunLock.HostCopiesPrefix + ".json"));
+
+    /// <summary>The record at <paramref name="path"/>, as a run lock asks for it.</summary>
+    private static Func<string> HostCopyRecordIn(string path) => () => path;
 
     /// <summary>Claude Code's transcripts over <paramref name="fileSystem"/>, in <see cref="ClaudeConfigDirectory"/> where a test sets it.</summary>
     private ClaudeTranscripts TranscriptsOver(IFileSystem fileSystem)
         => new(fileSystem, Platform, name => name == ClaudeTranscripts.ConfigDirectoryVariable ? ClaudeConfigDirectory : Environment.GetEnvironmentVariable(name));
 
-    public StringWriter StandardOutput { get; } = new();
+    public StringWriter StandardOutput { get; } = SaidKeys.Writer("the standard output");
 
-    public StringWriter StandardError { get; } = new();
+    public StringWriter StandardError { get; } = SaidKeys.Writer("the standard error");
 
     public IHostPlatform Platform { get; }
+
+    /// <summary>What Windows says of where a place is: every drive letter a disk of this machine's, and nothing else told (<see cref="WindowsDouble.Disks"/>).</summary>
+    internal WindowsDouble Windows { get; } = WindowsDouble.Disks();
 
     public IFilePermissions FilePermissions { get; }
 
@@ -190,6 +249,9 @@ public sealed class HarnessFactory
     public IFileSystem FileSystem { get; }
 
     public IProcessRunner ProcessRunner { get; }
+
+    /// <summary>Whether a test hears every program this harness starts, so each is started.</summary>
+    private readonly bool _heard;
 
     /// <summary>How this machine publishes its process table, which contention sampling reads.</summary>
     public IProcessTable ProcessTable { get; }
@@ -227,9 +289,12 @@ public sealed class HarnessFactory
     /// <summary>This machine's own transport over the real disk, which knows the claims sweeps hold on their workers.</summary>
     public LocalSyncTransport LocalTransport { get; }
 
-    /// <summary>This machine's own transport over <paramref name="fileSystem"/>, which knows the claims sweeps hold on their workers.</summary>
-    public LocalSyncTransport Local(IFileSystem fileSystem)
-        => new(fileSystem, new ManifestBuilder(fileSystem, Platform), GitClient, Platform, MutationWorkers.CopyClaims(fileSystem, Output, Identity));
+    /// <summary>
+    /// This machine's own transport over <paramref name="fileSystem"/>, which knows the claims sweeps hold on their workers,
+    /// asking <paramref name="runLock"/>, or one of its own over that file system.
+    /// </summary>
+    public LocalSyncTransport Local(IFileSystem fileSystem, RunLock? runLock = null)
+        => new(fileSystem, new ManifestBuilder(fileSystem, Platform), GitClient, Platform, Windows, MutationWorkers.CopyClaims(fileSystem, Output, Identity), runLock ?? new RunLock(fileSystem, Output, Identity, HostCopyRecord));
 
     public IHarnessContextLoader ContextLoader { get; }
 
@@ -240,6 +305,9 @@ public sealed class HarnessFactory
     public PublishedVersionsDouble PublishedVersions { get; } = new();
 
     /// <summary>The build taken to be running.</summary>
+    /// <summary>What brings a repository's copies of the shipped workflows to this version's.</summary>
+    public ShippedCopiesUpdate ShippedCopiesUpdate { get; }
+
     public RunningToolDouble RunningTool { get; } = new();
 
     public IWorktreeService WorktreeService { get; }
@@ -289,30 +357,69 @@ public sealed class HarnessFactory
 
     /// <summary>The sync of a run's codebase graph over this build's implementations, as the tool registers it: one for the factory, as one for the process.</summary>
     public DssHarness.Core.Codebase.CodebaseGraphService CodebaseGraph
-        => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System);
+        => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(ProcessRunner, FileSystem, OrchestrationStore, TestHost.System));
+
+    /// <summary>The run's ledger of its folds, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.FoldLedger FoldLedger => new(OrchestrationStore, FileSystem, TimeProvider.System);
+
+    /// <summary>What a run's work items changed themselves, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
+        => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions, Output);
+
+    /// <summary>What a work item's own changes affect, asked as a test step asks it, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemAffected ItemAffected => new(ItemChanges, CodebaseGraph, FileSystem, OrchestrationStore);
+
+    /// <summary>What takes a work item's change of one file out of a tree, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.OwnTakeOut OwnTakeOut => new(GitClient, FileSystem, FilePermissions);
+
+    /// <summary>The copies a run's red tests are run again in without one item's changes, as the tool registers them.</summary>
+    public DssHarness.Core.Orchestration.Flow.RerunTree RerunTree
+        => new(WorktreeService, GitClient, FileSystem, FilePermissions, Platform, Output, OwnTakeOut);
+
+    /// <summary>Who broke a red test, proved, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.RedProof RedProof => new(ItemChanges, RerunTree, GitClient, OrchestrationStore, FileSystem);
 
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs
-        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, new DssHarness.Core.Orchestration.Flow.FoldLedger(OrchestrationStore, FileSystem, TimeProvider.System), ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
+        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, FoldLedger, ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
 
     private DssHarness.Core.Codebase.CodebaseGraphService? _codebaseGraph;
     private DssHarness.Core.Orchestration.Flow.FlowGraphSyncs? _graphSyncs;
 
-    /// <summary>Creates a git repository with one commit, so worktrees can be added.</summary>
-    public async Task InitializeGitRepositoryAsync(string path, CancellationToken cancellationToken)
-    {
-        await RunGitAsync(path, ["init", "--quiet", "."], cancellationToken);
-
-        // The identity commits are made under, and a fixture that holds still: git's own background maintenance, run
-        // after a commit (git 2.55's), would race the tests that read the repository's object directory while it
-        // rewrites its own book-keeping there. Written into the repository's config file at once rather than by a
-        // `git config` each: this runs for thousands of tests, and four programs started apiece are minutes of the
-        // slowest runner's suite.
-        File.AppendAllText(
+    /// <summary>
+    /// Gives the repository whose work tree is <paramref name="path"/>, its git directory <c>.git</c> beneath it, the
+    /// identity its commits are made under and a fixture that holds still - every repository a test commits in, never the
+    /// machine's own identity, which the test host leaves out of git's configuration and a machine may have none of. Still:
+    /// git's own background maintenance, run after a commit (git 2.55's), would race the tests that read the repository's
+    /// object directory while it rewrites its own book-keeping there. Written into the repository's config file at once
+    /// rather than by a <c>git config</c> each: this runs for thousands of tests, and four programs started apiece are
+    /// minutes of the slowest runner's suite.
+    /// </summary>
+    public static void HoldStill(string path)
+        => File.AppendAllText(
             Path.Combine(path, ".git", "config"),
             "[user]\n\temail = harness@test.invalid\n\tname = Harness Test\n" +
             "[gc]\n\tauto = 0\n" +
             "[maintenance]\n\tauto = false\n");
+
+    /// <summary>
+    /// Creates a git repository with one commit, so worktrees can be added: a copy of the one made once
+    /// (<see cref="RepositoryMadeOnce"/>), or, where the test hears each program started or the directory holds something,
+    /// one made there.
+    /// </summary>
+    public async Task InitializeGitRepositoryAsync(string path, CancellationToken cancellationToken)
+    {
+        if (_heard || !await RepositoryMadeOnce.CopyAsync(this, path, "committed", static (harness, made) => harness.MakeGitRepositoryAsync(made, CancellationToken.None), cancellationToken))
+        {
+            await MakeGitRepositoryAsync(path, cancellationToken);
+        }
+    }
+
+    /// <summary>Makes the repository <see cref="InitializeGitRepositoryAsync"/> gives, at <paramref name="path"/>.</summary>
+    internal async Task MakeGitRepositoryAsync(string path, CancellationToken cancellationToken)
+    {
+        await RunGitAsync(path, ["init", "--quiet", "."], cancellationToken);
+        HoldStill(path);
 
         File.WriteAllText(Path.Combine(path, "README.md"), "test repository");
 
@@ -335,10 +442,11 @@ public sealed class HarnessFactory
         CancellationToken cancellationToken,
         HarnessConfig? config = null)
     {
-        await InitializeGitRepositoryAsync(path, cancellationToken);
-
-        var outcome = await InitService.InitializeAsync(path, cancellationToken);
-        Assert.True(outcome.Succeeded, outcome.Message);
+        // Init writes which version of the tool ran it: one a test gave its own is no copy's.
+        if (_heard || RunningTool.Version != new RunningToolDouble().Version || !await RepositoryMadeOnce.CopyAsync(this, path, "initialised", static (harness, made) => harness.MakeHarnessAsync(made, CancellationToken.None), cancellationToken))
+        {
+            await MakeHarnessAsync(path, cancellationToken);
+        }
 
         if (config is not null)
         {
@@ -353,7 +461,7 @@ public sealed class HarnessFactory
 
             GitIgnoreManager.Update(
                 Path.Combine(path, ".gitignore"),
-                [.. InitService.BuildIgnoreRules(config.Worktrees).Select(rule => rule.Rule)]);
+                [.. InitService.BuildIgnoreRules(config.Worktrees, config.Legs.Values).Select(rule => rule.Rule)]);
 
             foreach (var slot in HarnessLayout.RootSlots(config.Worktrees.Root))
             {
@@ -362,6 +470,15 @@ public sealed class HarnessFactory
                 File.WriteAllText(Path.Combine(directory, HarnessLayout.GitKeepFileName), string.Empty);
             }
         }
+    }
+
+    /// <summary>Makes a repository with one commit at <paramref name="path"/> and runs init in it.</summary>
+    internal async Task MakeHarnessAsync(string path, CancellationToken cancellationToken)
+    {
+        await MakeGitRepositoryAsync(path, cancellationToken);
+
+        var outcome = await InitService.InitializeAsync(path, cancellationToken);
+        Assert.True(outcome.Succeeded, outcome.Message);
     }
 
     /// <summary>Commits everything in the working tree.</summary>

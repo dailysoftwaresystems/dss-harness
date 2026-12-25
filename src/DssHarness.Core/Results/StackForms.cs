@@ -256,19 +256,11 @@ internal sealed class ThrownLevels
     /// <summary>A frame of the level it is at.</summary>
     public void Frame(StackFrame frame) => _levels[At].Frames.Add(frame);
 
-    /// <summary>The whole error: the outermost level, each level the cause of the one above it.</summary>
+    /// <summary>The whole error: the outermost level, each level the cause of the one above it (<see cref="ExceptionRecord.Chained"/>).</summary>
     public ExceptionRecord Record()
-    {
-        ExceptionRecord? inner = null;
-
-        for (var level = _levels.Count - 1; level >= 0; level--)
-        {
-            var (type, message, frames) = _levels[level];
-            inner = new ExceptionRecord(type, ParsedText.Joined(message) ?? string.Empty, [.. frames], inner is null ? [] : [inner]);
-        }
-
-        return inner ?? throw new InvalidOperationException("A thrown error holds no level.");
-    }
+        => _levels.Count == 0
+            ? throw new InvalidOperationException("A thrown error holds no level.")
+            : ExceptionRecord.Chained([.. _levels.Select(level => (level.Type, ParsedText.Joined(level.Message) ?? string.Empty, (IReadOnlyList<StackFrame>)level.Frames.ToArray()))]);
 }
 
 /// <summary>
@@ -293,6 +285,14 @@ internal sealed class DotNetStackParser : IBuiltInParser
     private static readonly Regex OtherFrame = LinearRegex.Compile(@"^\s+at \S");
 
     public string Name => "dotnet-stack";
+
+    /// <summary>
+    /// Whether <paramref name="line"/> is where the runtime says an exception ended the process:
+    /// <c>Unhandled exception. Type: message</c>, a carriage return at its end or none, and nothing ahead of it - the one
+    /// reading of it, for a test's output and a host's DssHarness alike.
+    /// </summary>
+    /// <param name="line">A line a .NET process wrote on its standard error.</param>
+    internal static bool EndedTheProcess(string line) => Unhandled.IsMatch(line);
 
     public IResultReading Begin() => new Reading();
 
@@ -578,17 +578,11 @@ internal sealed class JvmStackParser : IBuiltInParser
                 return;
             }
 
-            ExceptionRecord? cause = null;
-
-            for (var level = _levels.Count - 1; level >= 0; level--)
-            {
-                var (type, message, frames) = _levels[level];
-                cause = new ExceptionRecord(type, ParsedText.Joined(message) ?? string.Empty, [.. frames], cause is null ? [] : [cause]);
-            }
+            var cause = ExceptionRecord.Chained([.. _levels.Select(level => (level.Type, ParsedText.Joined(level.Message) ?? string.Empty, (IReadOnlyList<StackFrame>)level.Frames.ToArray()))]);
 
             sink.Add(new TestFailure(
                 "jvm",
-                ParsedText.Headed(cause!.Type, cause.Message),
+                ParsedText.Headed(cause.Type, cause.Message),
                 Message: cause.Message.Length > 0 ? cause.Message : null,
                 Exception: cause,
                 Outcome: _crashed ? "crashed" : "errored",
@@ -635,7 +629,7 @@ internal sealed class PythonStackParser : IBuiltInParser
 
     private sealed class Reading : IResultReading
     {
-        private readonly List<ExceptionRecord> _chain = [];
+        private readonly List<(string Type, string Message, IReadOnlyList<StackFrame> Stack)> _chain = [];
         private List<StackFrame>? _frames;
         private bool _chained;
         private bool _blank;
@@ -665,7 +659,7 @@ internal sealed class PythonStackParser : IBuiltInParser
                 if (frames.Count > 0 && Thrown.Match(text) is { Success: true } thrown)
                 {
                     frames.Reverse();
-                    _chain.Add(new ExceptionRecord(thrown.Groups["type"].Value, thrown.Groups["message"].Value, [.. frames], []));
+                    _chain.Add((thrown.Groups["type"].Value, thrown.Groups["message"].Value, [.. frames]));
                     _frames = null;
                     _chained = false;
                     _to = line.Last;
@@ -756,16 +750,12 @@ internal sealed class PythonStackParser : IBuiltInParser
                 return;
             }
 
-            ExceptionRecord? cause = null;
-
-            foreach (var part in _chain)
-            {
-                cause = part with { CausedBy = cause is null ? [] : [cause] };
-            }
+            // Python prints the first error of a chain first and the one it ended in last: the last is level 0.
+            var cause = ExceptionRecord.Chained([.. Enumerable.Reverse(_chain)]);
 
             sink.Add(new TestFailure(
                 "python",
-                ParsedText.Headed(cause!.Type, cause.Message),
+                ParsedText.Headed(cause.Type, cause.Message),
                 Message: cause.Message.Length > 0 ? cause.Message : null,
                 Exception: cause,
                 Outcome: cause.Stack.Any(frame => frame.Symbol == ModuleLevel) ? "crashed" : "errored",
@@ -984,18 +974,12 @@ internal sealed class V8StackParser : IBuiltInParser
             if (_type is { } type)
             {
                 var message = ParsedText.Joined(_message) ?? string.Empty;
-                ExceptionRecord? cause = null;
-
-                for (var at = _causes.Count - 1; at >= 0; at--)
-                {
-                    cause = new ExceptionRecord(_causes[at].Type, _causes[at].Message, [.. _causes[at].Frames], cause is null ? [] : [cause]);
-                }
 
                 sink.Add(new TestFailure(
                     "node",
                     ParsedText.Headed(_code is null ? type : $"{type} [{_code}]", message),
                     Message: message.Length > 0 ? message : null,
-                    Exception: new ExceptionRecord(type, message, [.. _frames], cause is null ? [] : [cause]),
+                    Exception: ExceptionRecord.Chained([(type, message, [.. _frames]), .. _causes.Select(cause => (cause.Type, cause.Message, (IReadOnlyList<StackFrame>)cause.Frames.ToArray()))]),
                     Outcome: _uncaught ? "crashed" : "errored",
                     Log: (_from, _to)));
                 _closed = true;
@@ -1134,7 +1118,9 @@ internal sealed class DartStackParser : IBuiltInParser
 /// naming the package by its import path as its class: the place a test logged is printed relative to that package's
 /// directory, which only the tree's module that owns the import path places
 /// (<see cref="ResultDigest.WithInTree(DigestTree)"/>), and a failure no such line followed is said with no class. The
-/// bare <c>FAIL</c> and <c>exit status N</c> say only what was said before them.
+/// bare <c>FAIL</c> and <c>exit status N</c> say only what was said before them. Go starts no line of its own after what
+/// a test printed and left unended, so a result or a marker of the stream is read at the end of such a line too, where it
+/// names a test that is open; run quiet, where Go names none as it starts, a top-level test's failure is.
 /// </summary>
 internal sealed class GoPanicParser : IBuiltInParser
 {
@@ -1142,15 +1128,26 @@ internal sealed class GoPanicParser : IBuiltInParser
     internal const string Framework = "go";
 
     /// <summary>A test's result line, at the indent Go nests it at: <c>--- FAIL: TestName (0.00s)</c>, <c>--- PASS</c>, <c>--- SKIP</c>.</summary>
-    private static readonly Regex Result = LinearRegex.Compile(@"^(?<indent>\s*)--- (?<result>FAIL|PASS|SKIP): (?<name>\S+) \((?<seconds>\d+(?:\.\d+)?)s\)$");
+    private static readonly Regex Result = LinearRegex.Compile("^" + ResultForm);
+
+    private const string ResultForm = @"(?<indent>\s*)--- (?<result>FAIL|PASS|SKIP): (?<name>\S+) \((?<seconds>\d+(?:\.\d+)?)s\)$";
+
+    /// <summary>A result Go printed on the line the test's own output left unended.</summary>
+    private static readonly Regex ResultAfter = LinearRegex.Compile(@"^.*\S" + ResultForm);
+
+    /// <summary>A marker of the stream Go printed on the line a test's own output left unended.</summary>
+    private static readonly Regex StreamedAfter = LinearRegex.Compile(@"^.+(?<marker>=== (?<goes>RUN  |PAUSE|CONT |NAME ) (?<name>\S+))$");
+
+    /// <summary>A name <c>go test</c> gives a test it runs, none a subtest's.</summary>
+    private static readonly Regex TopLevel = LinearRegex.Compile(@"^(?:Test|Fuzz|Example|Benchmark)[^/]*$");
 
     private static readonly Regex Logged = LinearRegex.Compile(@"^\s+(?<file>[^\s:]+\.go):(?<line>\d+): (?<message>.*)$");
 
     /// <summary>The stream's markers, as <c>go test -v</c> names the test whose output follows: a run begun, continued or named again.</summary>
-    private static readonly Regex Streamed = LinearRegex.Compile(@"^=== (?:RUN|CONT|NAME)\s+(?<name>\S+)$");
+    private static readonly Regex Streamed = LinearRegex.Compile(@"^=== (?:(?<goes>RUN|CONT)|NAME)\s+(?<name>\S+)$");
 
     /// <summary>The stream's marker that pauses a parallel test: no output of its follows until it is named again.</summary>
-    private static readonly Regex Paused = LinearRegex.Compile(@"^=== PAUSE\s+\S+$");
+    private static readonly Regex Paused = LinearRegex.Compile(@"^=== PAUSE\s+(?<name>\S+)$");
 
     /// <summary>A package's head, as Go prints it ahead of what its build said: <c># pkg</c>, the test variant in brackets where one is named.</summary>
     private static readonly Regex Built = LinearRegex.Compile(@"^# (?<package>\S+)(?: \[[^\]]+\])?$");
@@ -1180,6 +1177,14 @@ internal sealed class GoPanicParser : IBuiltInParser
 
     public string Name => "go-panic";
 
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "go test",
+        "go test prints a test that passed only with -v",
+        "go test says no total",
+        Current: null,
+        Quiet: "go test names a test as it starts only with -v",
+        EachFailure: true);
+
     public IResultReading Begin() => new Reading();
 
     private sealed class Reading : IResultReading
@@ -1198,6 +1203,34 @@ internal sealed class GoPanicParser : IBuiltInParser
         private int _from;
         private int _to;
         private string? _running;
+
+        /// <summary>Whether the output names tests as they start, as <c>go test -v</c>'s does.</summary>
+        private bool _streams;
+
+        /// <summary>
+        /// Whether a test binary said that its tests passed, or failed, since the last package's result line, which one that
+        /// died among them does not; one that then exits as failed - its <c>TestMain</c> found a leak - ran them all.
+        /// </summary>
+        private bool _finished;
+
+        /// <summary>Whether the last line was a package's result.</summary>
+        private bool _afterPackage;
+
+        /// <summary>How many tests were told as failed since the last package's result line.</summary>
+        private int _failedHere;
+
+        /// <summary>Whether a package's result line was read, and whether one of a package that ran a test, or may have.</summary>
+        private bool _packages;
+        private bool _ranSome;
+
+        /// <summary>The top-level tests that run, none set aside: go starts no other beside one.</summary>
+        private readonly HashSet<string> _runNow = new(StringComparer.Ordinal);
+
+        /// <summary>The tests whose program died in them, by the package's result line: an end of one says that the line was printed by it.</summary>
+        private readonly HashSet<string> _died = new(StringComparer.Ordinal);
+
+        /// <summary>The last test that ended.</summary>
+        private string? _last;
 
         /// <summary>Of each test running, by its name, what is held of the lines it streamed: where they begin, and the first that names its place, as printed.</summary>
         private readonly Dictionary<string, (int From, string? Placed)> _streamed = new(StringComparer.Ordinal);
@@ -1222,8 +1255,27 @@ internal sealed class GoPanicParser : IBuiltInParser
                 return LineTaken.Left;
             }
 
-            var result = Result.Match(text);
-            var indent = text.Length - text.TrimStart().Length;
+            // The FAIL go test ends with, right under its last package's, is of no binary.
+            _finished = (_finished || text == "PASS" || (text == "FAIL" && !_afterPackage)) && !Panic.IsMatch(text) && !text.StartsWith("signal: ", StringComparison.Ordinal);
+            _afterPackage = false;
+
+            var alone = Result.Match(text);
+            var result = alone.Success ? alone : ResultAfterOutput(text, sink.Tally) ?? alone;
+
+            if (result.Success)
+            {
+                TellResult(
+                    sink,
+                    line,
+                    result.Groups["name"].Value,
+                    result.Groups["result"].Value switch { "FAIL" => TestOutcome.Failed, "PASS" => TestOutcome.Passed, _ => TestOutcome.Skipped });
+            }
+
+            // Go indents a result by four spaces for each test it is nested in; what more a line other output left unended
+            // has before it is that output's.
+            var indent = !result.Success ? text.Length - text.TrimStart().Length
+                : ReferenceEquals(result, alone) ? result.Groups["indent"].Length
+                : result.Groups["indent"].Length / 4 * 4;
 
             if (!Panic.IsMatch(text))
             {
@@ -1286,7 +1338,7 @@ internal sealed class GoPanicParser : IBuiltInParser
                 // and place, and its log range runs from the first line it logged, so every line it logged is one read away.
                 var failing = new Failing(
                     name,
-                    result.Groups["indent"].Length,
+                    indent,
                     double.TryParse(result.Groups["seconds"].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds) ? seconds : null,
                     streamed?.From ?? line.Number,
                     line.Last);
@@ -1316,15 +1368,31 @@ internal sealed class GoPanicParser : IBuiltInParser
                 return LineTaken.Held;
             }
 
-            if (Paused.IsMatch(text))
+            var marker = MarkerIn(text, sink.Tally);
+
+            if (Paused.Match(marker) is { Success: true } paused)
             {
                 _running = null;
+                _streams = true;
+
+                // Set aside until the tests that run alone have ended: it runs no longer, and is told again as it goes on.
+                sink.Tally.Waits(paused.Groups["name"].Value);
+                _runNow.Remove(paused.Groups["name"].Value);
                 return LineTaken.Took;
             }
 
-            if (Streamed.Match(text) is { Success: true } running)
+            if (Streamed.Match(marker) is { Success: true } running)
             {
                 _running = running.Groups["name"].Value;
+                _streams = true;
+
+                if (running.Groups["goes"].Success)
+                {
+                    TellStart(sink, line, _running, runs: running.Groups["goes"].Value == "RUN");
+                    sink.Tally.PrintsEach();
+                    sink.Tally.Began(_running, _running, line);
+                }
+
                 return LineTaken.Took;
             }
 
@@ -1378,6 +1446,9 @@ internal sealed class GoPanicParser : IBuiltInParser
 
                 Said(sink, name);
                 EndPackage();
+                TellPackage(sink, line, passed: package.Groups["result"].Value != "FAIL", ran: !package.Groups["reason"].Success);
+                (_packages, _afterPackage) = (true, true);
+                _ranSome |= !text.EndsWith("[no tests to run]", StringComparison.Ordinal) && !text.EndsWith("[no test files]", StringComparison.Ordinal);
 
                 // A package that did not build is said where its own block said nothing of why - never where another
                 // package's block or test said plenty.
@@ -1399,6 +1470,120 @@ internal sealed class GoPanicParser : IBuiltInParser
             return Summary.IsMatch(text) && sink.Said + _package.Count > 0 ? LineTaken.Took : LineTaken.Left;
         }
 
+        /// <summary>
+        /// Tells the end of the test <paramref name="name"/>. Where go names each test as it starts, one that is not open is
+        /// a line a test printed, and counts for nothing; one that ended already, or that died with its package, is told to
+        /// end by a run a test printed.
+        /// </summary>
+        private void TellResult(ResultSink sink, NumberedLine line, string name, TestOutcome outcome)
+        {
+            if (!sink.Tally.Holds(name))
+            {
+                if (_died.Contains(name) || (_streams && _last == name))
+                {
+                    sink.Mixes(Framework, line);
+                }
+
+                if (_streams)
+                {
+                    return;
+                }
+            }
+
+            sink.Tally.Ended(name, outcome);
+            _failedHere += outcome == TestOutcome.Failed ? 1 : 0;
+            _last = name;
+            _runNow.Remove(name);
+        }
+
+        /// <summary>
+        /// The stream names <paramref name="name"/> as it begins, where it <paramref name="runs"/>, or goes on. Go starts a
+        /// top-level test only once those before have ended or were set aside: one that begins as another runs is of a run
+        /// that other printed.
+        /// </summary>
+        private void TellStart(ResultSink sink, NumberedLine line, string name, bool runs)
+        {
+            _died.Remove(name);
+
+            if (name.Contains('/', StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (runs && _runNow.Count > 0)
+            {
+                sink.Mixes(Framework, line);
+            }
+
+            _runNow.Add(name);
+        }
+
+        /// <summary>
+        /// The package's binary ended. One that said its tests passed, or failed, ran them all; one that failed and said
+        /// neither died among them, in every test still open. A package that passed has no test that failed: a line that
+        /// said one did was printed by a test. Where a test is open past a binary that ran them all, its end
+        /// is on no line that was read as one, and what it came to is not known. One that was never built ran none.
+        /// </summary>
+        private void TellPackage(ResultSink sink, NumberedLine line, bool passed, bool ran)
+        {
+            var tally = sink.Tally;
+
+            if (tally.AnyOpen && (passed || !ran || _finished))
+            {
+                sink.Mixes(Framework, line);
+            }
+
+            if (!passed && !ran)
+            {
+                tally.NeverRan();
+                tally.AllEnded();
+            }
+            else if (!passed && !_finished)
+            {
+                _died.UnionWith(tally.Open);
+                tally.Died();
+            }
+            else
+            {
+                for (; passed && _failedHere > 0; _failedHere--)
+                {
+                    tally.TakesBack(TestOutcome.Failed);
+                }
+
+                tally.AllEnded();
+            }
+
+            // What the next package prints, or the next go test, says anew whether each test is named as it starts.
+            (_finished, _streams, _failedHere, _last) = (false, false, 0, null);
+            _runNow.Clear();
+        }
+
+        /// <summary>
+        /// The result Go printed after what a test left on its line, where it is an open test's - or, of an output that names
+        /// none as it starts, a top-level test's failure, and no line a test logged, which Go indents.
+        /// </summary>
+        private Match? ResultAfterOutput(string text, TestTally tally)
+            => text.EndsWith("s)", StringComparison.Ordinal) && ResultAfter.Match(text) is { Success: true } glued
+                && (tally.Holds(glued.Groups["name"].Value)
+                    || (!_streams && !char.IsWhiteSpace(text[0]) && glued.Groups["result"].Value == "FAIL" && TopLevel.IsMatch(glued.Groups["name"].Value))) ? glued : null;
+
+        /// <summary>
+        /// <paramref name="text"/>, or the marker of the stream Go printed at its end after what a test left on its line: one
+        /// that names a test that is open, or begins a subtest of one.
+        /// </summary>
+        private static string MarkerIn(string text, TestTally tally)
+        {
+            if (!text.Contains("=== ", StringComparison.Ordinal) || StreamedAfter.Match(text) is not { Success: true } glued)
+            {
+                return text;
+            }
+
+            var name = glued.Groups["name"].Value;
+            var slash = glued.Groups["goes"].Value == "RUN  " ? name.IndexOf('/', StringComparison.Ordinal) : -1;
+
+            return tally.Holds(slash > 0 ? name[..slash] : name) ? glued.Groups["marker"].Value : text;
+        }
+
         public LineTaken End(ResultSink sink)
         {
             var given = _kind is not null && !_dumped;
@@ -1415,6 +1600,13 @@ internal sealed class GoPanicParser : IBuiltInParser
             CloseTests();
             Said(sink, null);
             EndPackage();
+
+            if (_packages && !_ranSome)
+            {
+                // Each package said that it ran no test: none passed, and none was skipped.
+                sink.Tally.PrintsEach();
+            }
+
             _blocks.Clear();
             _building = null;
             return given ? LineTaken.Left : LineTaken.Took;
@@ -1666,13 +1858,39 @@ internal sealed class RustPanicParser : IBuiltInParser
 
     private static readonly Regex Outcome = LinearRegex.Compile(@"^test (?<name>\S+) \.\.\. FAILED$");
 
+    /// <summary>A test's end as <c>cargo test</c> prints it, a documentation test's among them, whose name holds spaces.</summary>
+    private static readonly Regex Ended = LinearRegex.Compile(@"^test .+ \.\.\. (?:(?:(?<passed>ok)|(?<failed>FAILED))" + Took + "|ignored(?:, .+)?)$");
+
+    /// <summary>What cargo says after a test's end where it is told to say how long each took, or to fail those that took too long.</summary>
+    private const string Took = @"(?: \(time limit exceeded\))?(?: <[^<>]+>)?";
+
+    /// <summary>A test's end cargo printed on the line another test's output left unended.</summary>
+    private static readonly Regex EndedAfter = LinearRegex.Compile(@"^.+test (?<name>\S+(?: - .+)?) \.\.\. (?:(?:(?<passed>ok)|(?<failed>FAILED))" + Took + "|ignored(?:, .+)?)$");
+
+    /// <summary>A test's start, as cargo prints it before it runs the test, where it runs one at a time: what the test printed first stands after it.</summary>
+    private static readonly Regex Began = LinearRegex.Compile(@"^test (?<name>\S+(?: - .+?)?) \.\.\. (?<rest>.*)$");
+
+    /// <summary>What a line on which a test ended ends with, whatever the test printed before it.</summary>
+    private static readonly Regex Came = LinearRegex.Compile(@"^.*(?:(?<passed>ok)|FAILED)" + Took + "$");
+
+    private static readonly Regex Running = LinearRegex.Compile(@"^(?<said>running (?<count>\d+) tests?)(?: \(shuffle seed: \d+\))?$");
+
+    private static readonly Regex Summed = LinearRegex.Compile(@"^test result: (?:ok|FAILED)\. (?<passed>\d+) passed; (?<failed>\d+) failed; (?<skipped>\d+) ignored; (?<measured>\d+) measured; .+$");
+
     private static readonly Regex Listed = LinearRegex.Compile(@"^    (?<name>\S+)$");
 
     private static readonly Regex Result = LinearRegex.Compile(@"^test result: FAILED\. .+$");
 
-    private static readonly Regex CargoFailed = LinearRegex.Compile(@"^error: (?<message>test failed, to rerun pass .+|\d+ targets? failed:)$");
+    /// <summary>What cargo says of a test program that failed, once it has ended, and of how many did.</summary>
+    private static readonly Regex CargoFailed = LinearRegex.Compile(@"^error: (?<message>(?<program>(?:test|bench|doctest) failed, to rerun pass .+)|\d+ targets? failed:)$");
 
     public string Name => "rust-panic";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "cargo test",
+        "cargo test has printed none so far, and prints none by name where it is told to be quiet",
+        "cargo test says how many tests each test program runs only as that program starts",
+        "cargo test prints a test only as it ends");
 
     public IResultReading Begin() => new Reading();
 
@@ -1688,9 +1906,22 @@ internal sealed class RustPanicParser : IBuiltInParser
         private readonly HashSet<string> _said = new(StringComparer.Ordinal);
         private bool _listing;
 
+        /// <summary>Whether a test program said how many tests it runs, and not yet that they ended.</summary>
+        private bool _testing;
+
+        /// <summary>How many tests the program that runs said it does, until it says what they came to, or cargo that it failed; and whether one ever said so.</summary>
+        private long? _runs;
+        private bool _ran;
+
+        /// <summary>The test that runs alone, where its output stands between its name and its end, with what the last line that ends as cargo ends a test said of it.</summary>
+        private (string Name, int From, TestOutcome? Came)? _alone;
+
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
+
+            // Whichever reading the line is: a panic's message runs on to its note, over cargo's own lines.
+            var ended = Tell(line, sink);
 
             if (_head is not null)
             {
@@ -1777,11 +2008,12 @@ internal sealed class RustPanicParser : IBuiltInParser
                 return LineTaken.Took;
             }
 
-            return LineTaken.Left;
+            return ended ? LineTaken.Took : LineTaken.Left;
         }
 
         public LineTaken End(ResultSink sink)
         {
+            Settle();
             ClosePanic(sink);
             SayUnsaid(sink);
             _listing = false;
@@ -1793,6 +2025,155 @@ internal sealed class RustPanicParser : IBuiltInParser
             _to = line.Last;
             return LineTaken.Took;
         }
+
+        /// <summary>Tells what a line of cargo's own says of its tests, whichever reading the line is; whether it is one's end after what a test printed.</summary>
+        private bool Tell(NumberedLine line, ResultSink sink)
+        {
+            var text = line.Text;
+            var tally = sink.Tally;
+
+            if (Ended.Match(text) is { Success: true } ended)
+            {
+                Settle();
+                tally.PrintsEach();
+                tally.Ended(text, OutcomeOf(ended));
+            }
+            else if (Running.Match(text) is { Success: true } running)
+            {
+                // Cargo runs its programs one after another: one that begins before the last summed is a run's a test printed.
+                if (_runs is not null)
+                {
+                    sink.Mixes("rust", line);
+                }
+
+                (_runs, _ran) = (ConsoleText.CountOf(running.Groups["count"]), true);
+
+                // A test the program before it ran, with no end said of it, ended with that program.
+                if (tally.AnyOpen)
+                {
+                    tally.Died();
+                }
+
+                Settle();
+                _testing = true;
+                tally.Announces(ConsoleText.CountOf(running.Groups["count"]), running.Groups["said"].Value);
+            }
+            else if (Summed.Match(text) is { Success: true } summed)
+            {
+                // A benchmark that was measured ran, and did not fail.
+                var (passed, failed, skipped) = (
+                    ConsoleText.CountOf(summed.Groups["passed"]) + ConsoleText.CountOf(summed.Groups["measured"]),
+                    ConsoleText.CountOf(summed.Groups["failed"]),
+                    ConsoleText.CountOf(summed.Groups["skipped"]));
+
+                // One told to stop at the first failure sums fewer than it said it runs.
+                if (_ran && _runs != passed + failed + skipped && !(failed > 0 && passed + failed + skipped < _runs))
+                {
+                    sink.Mixes("rust", line);
+                }
+
+                _runs = null;
+                Settle();
+                _testing = false;
+                tally.NoneRuns();
+                tally.Sums(TestOutcome.Passed, passed);
+                tally.Sums(TestOutcome.Failed, failed);
+                tally.Sums(TestOutcome.Skipped, skipped);
+                tally.SumsTotal(passed + failed + skipped);
+            }
+            else if (text.StartsWith("error: ", StringComparison.Ordinal) && CargoFailed.Match(text) is { Success: true } over && over.Groups["program"].Success)
+            {
+                // Its program is over, whether or not it said what its tests came to.
+                _runs = null;
+            }
+            else if (text is "failures:" or "successes:")
+            {
+                // Every test has ended: what follows is what each printed, shown again.
+                Settle();
+                _testing = false;
+            }
+            else if (_testing)
+            {
+                return TellOutput(line, tally);
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Tells a line that holds what a test printed, shown as it runs: a test's name with the first of it, where one runs
+        /// at a time - its end is then at the end of a later line, the last before the next test's name that ends as cargo
+        /// ends one, for the test may print such a line itself - or, where several do, another test's whole end after it.
+        /// </summary>
+        /// <returns>Whether the line says how a test ended.</returns>
+        private bool TellOutput(NumberedLine line, TestTally tally)
+        {
+            var text = line.Text;
+            var said = text;
+
+            if (Began.Match(text) is { Success: true } began)
+            {
+                said = began.Groups["rest"].Value;
+
+                if (said.StartsWith("bench:", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                Settle();
+                _alone = (began.Groups["name"].Value, line.Number, null);
+                tally.PrintsEach();
+                tally.Began(_alone.Value.Name, _alone.Value.Name, line);
+            }
+
+            if (_alone is not { } alone)
+            {
+                if (EndedAfter.Match(text) is not { Success: true } after)
+                {
+                    return false;
+                }
+
+                tally.PrintsEach();
+                tally.Ended(after.Groups["name"].Value, OutcomeOf(after));
+
+                if (after.Groups["failed"].Success)
+                {
+                    _failed.TryAdd(after.Groups["name"].Value, line.Number);
+                }
+
+                return true;
+            }
+
+            if (Came.Match(said) is not { Success: true } came)
+            {
+                return false;
+            }
+
+            if (alone.Came is { } before)
+            {
+                tally.TakesBack(before);
+            }
+
+            var outcome = came.Groups["passed"].Success ? TestOutcome.Passed : TestOutcome.Failed;
+
+            tally.Ended(alone.Name, outcome);
+            _alone = alone with { Came = outcome };
+            return true;
+        }
+
+        /// <summary>The test that ran alone is over: what the last line that ended as cargo ends a test said of it stands.</summary>
+        private void Settle()
+        {
+            if (_alone is { Came: TestOutcome.Failed } failed)
+            {
+                _failed.TryAdd(failed.Name, failed.From);
+            }
+
+            _alone = null;
+        }
+
+        private static TestOutcome OutcomeOf(Match ended)
+            => ended.Groups["passed"].Success ? TestOutcome.Passed : ended.Groups["failed"].Success ? TestOutcome.Failed : TestOutcome.Skipped;
 
         private void OpenPanic(NumberedLine line, Match head)
         {

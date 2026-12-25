@@ -1,0 +1,890 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+using DssHarness.Core.Output;
+using DssHarness.Core.Walks;
+
+namespace DssHarness.Core.Codebase;
+
+/// <summary>
+/// The tests that changes of a tree affect, as a view of the graph tells them: each test reached from a change, with the
+/// changes that reach it and the path that did; the changes that reach none, with what they did reach; and what could not
+/// be told of the changes or of the tree, each with why.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A test is chosen one way: from what changed to each member whose code holds a reference bound to it, and from those on,
+/// to the tests. It is a relation of its own beside a change's impact (<see cref="GraphRelations.Affected"/>), walked by
+/// the same one walk (<see cref="CodebaseContextPack.Walk"/>) to its end, with no cap - over places, not nodes
+/// (<see cref="CodebaseAffectedPlaces"/>), as what depends on a node depends on what of it is reached. Each place is gone
+/// through once, so it is linear in the places reached and their steps, whatever the changes and the cycles.
+/// </para>
+/// <para>
+/// It knows no language and no runner: what a file's implementation marks in its extract (<see cref="ExtractNode"/>)
+/// says which declarations are tests and what runs with what, and <see cref="ExtractTest"/> what a runner lists a test by.
+/// It picks nothing to run: which unit of a runner's own listing holds a test is that runner's to say.
+/// </para>
+/// <para>
+/// What could not be told chooses no test: a file no compiler could bind, or the graph could not read, is named with why
+/// (<see cref="Doubts"/>), and no test is chosen by it, nor by what a value may be or a name may be of. Only where what
+/// changed could not be told, of no one file, is every test left to run (<see cref="Unbounded"/>), which is no choice of
+/// this. A change from which no test is reached is <see cref="Untested"/>, with what it did reach
+/// (<see cref="ReachedBy"/>).
+/// </para>
+/// <para>
+/// A view says what reaches a thing as it is, and not what did before a change took it out, or took out what reached it: an
+/// export, an override, an import made for every file. So what each change changed was before it is told with the change
+/// (<see cref="Before"/>), and one it is not told of is said.
+/// </para>
+/// </remarks>
+public sealed class CodebaseAffected
+{
+    private readonly CodebaseGraphQueries _queries;
+    private readonly CodebaseAffectedPlaces _places;
+
+    /// <summary>
+    /// The walk from each change, past its gates (<see cref="CodebaseAffectedWalk.Gated"/>): each test past a gate only where
+    /// it reaches both of its halves (<see cref="CodebaseAffectedPlaces.HalfOf"/>).
+    /// </summary>
+    private readonly CodebaseAffectedWalk _walk;
+
+    /// <summary>The order of each change.</summary>
+    private readonly Dictionary<GraphAffecting, int> _orders = [];
+
+    /// <summary>The place of each test reached.</summary>
+    private readonly Dictionary<(string Id, string? RunBy), string> _runs;
+
+    /// <summary>The changes that reach each test, by its place.</summary>
+    private readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<GraphAffecting>>> _changesOf;
+
+    /// <summary><see cref="Known"/>, walked once, where it is asked of.</summary>
+    private readonly Lazy<IReadOnlyList<GraphAffectedTest>> _known;
+
+    /// <summary>The files what changed comes to (<see cref="Files"/>), and the places on the ways there (<see cref="Places"/>), told where they are asked.</summary>
+    private readonly Lazy<(IReadOnlyList<GraphAffectedFile> Files, IReadOnlyList<GraphAffectedPlace> Places)> _files;
+
+    /// <summary>The records given that were made by another build of the graph: kept as none, and said of each change they told (<see cref="Unheld"/>).</summary>
+    private readonly IReadOnlyList<GraphBefore> _theirs;
+
+    private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
+    {
+        _queries = queries;
+        Changes = changes;
+
+        // A record of another build is kept as none: its places may name what this build never made.
+        _theirs = [.. before.Where(one => !one.OfThisBuild())];
+        _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())]);
+        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(_places.Began)]);
+        _walk = began.Gated(IsListed);
+        _files = new(() => Unbounded!.Count > 0 ? ([], []) : FilesOf(began.Gated(place => IsListed(place) || EndOf(place) is not null)));
+
+        for (var order = 0; order < changes.Count; order++)
+        {
+            _orders.TryAdd(changes[order], order);
+        }
+
+        // What could not be told of each change, then of what changed besides, then the files whose references are not known.
+        Doubts = [.. changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change))).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced()).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
+        Unbounded = [.. Doubts.Where(doubt => doubt.Path.Length == 0)];
+
+        var reached = _walk.Reached.Where(IsListed).ToList();
+        var tests = reached.ToHashSet(StringComparer.Ordinal);
+
+        _runs = reached.ToDictionary(place => _places.RunOf(OfPlace(place)), place => place);
+        Tests = [.. reached.Select(TestAt)];
+
+        var reaching = _walk.Reaching(tests);
+        Untested = Unbounded.Count > 0 ? [] : [.. changes.Where((_, order) => !reaching.Contains(order))];
+        _changesOf = new(() => _walk.SourcesOf(tests, Changes));
+
+        // Every test the tree holds is below its root: one walk from there, each place once, so it is linear in the tests,
+        // the folders and the types that run them.
+        _known = new(() =>
+        [
+            .. new CodebaseAffectedWalk(_places, [[CodebaseAffectedPlaces.OfEveryTest()]]).Reached
+                .Where(place => IsListed(place) && !_runs.ContainsKey(_places.RunOf(OfPlace(place))))
+                .Select(TestAt),
+        ]);
+    }
+
+    /// <summary>What was asked of, in its order.</summary>
+    public IReadOnlyList<GraphAffecting> Changes { get; }
+
+    /// <summary>Each test a change reaches, once for each type that runs it, best first.</summary>
+    public IReadOnlyList<GraphAffectedTest> Tests { get; }
+
+    /// <summary>
+    /// What could not be told, each once with why, and none of it choosing a test: of the changes themselves first, then of
+    /// what changed besides, then each file of the view whose references are not known - one no compiler could bind, one
+    /// whose read does not read back.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedDoubt> Doubts { get; }
+
+    /// <summary>
+    /// Each other test the view holds - one no change reaches - once for each type that runs it: with <see cref="Tests"/>,
+    /// every test the graph knows, so a test a run reports is found in the file that declares it. A test made in a function
+    /// nothing linked calls is none of them: the file it runs in is not known.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedTest> Known => _known.Value;
+
+    /// <summary>
+    /// Each file the view read in which what changed comes to its end, once: one where a program begins that runs what
+    /// changed, or whose load does (<see cref="GraphAffectedFile.Begins"/>), else one that declares a function what changed
+    /// comes to and nothing of the view calls - which only code the view does not hold may, as the main a build generates
+    /// does. What runs such a file's program is no test the graph knows: a build says what program the file is a source of,
+    /// and a runner whether it runs that. None where every test is left to run (<see cref="Unbounded"/>). Told where it is
+    /// asked, by one more walk of the same places, so it is linear in what the changes reach, as the tests are.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedFile> Files => _files.Value.Files;
+
+    /// <summary>
+    /// Each place on a way from a change to an end of <see cref="Files"/>, with the files it stands in and each step to it: what
+    /// a build, which alone says of which files a program is made, is held to - a program runs what changed by a way through its
+    /// own files, never by one through another program's function of the same name. Linear in what the changes reach.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedPlace> Places => _files.Value.Places;
+
+    /// <summary>
+    /// Each file of the view in which a program begins (<see cref="ExtractNode.Entry"/>), in order: what tells a program that
+    /// begins in a file of the tree from one whose beginning the view does not hold. A step for each declaration.
+    /// </summary>
+    public IReadOnlyList<string> Programs => [.. _queries.Answering(GraphFileAnswers.Entries).Where(path => !_queries.IsKeptOut(path))];
+
+    /// <summary>
+    /// Those of <see cref="Doubts"/> of no one file: what changed could not be told at all, so where there is one, every test
+    /// is left to run.
+    /// </summary>
+    public IReadOnlyList<GraphAffectedDoubt> Unbounded { get; }
+
+    /// <summary>Each change that reaches no test, whatever else is said of it; none where every test is left to run (<see cref="Unbounded"/>).</summary>
+    public IReadOnlyList<GraphAffecting> Untested { get; }
+
+    /// <summary>The tests <paramref name="changes"/> affect, as <paramref name="queries"/>' view - the tree with every one of them made - says them.</summary>
+    /// <param name="queries">The view.</param>
+    /// <param name="changes">The changes; none is no change.</param>
+    /// <param name="before">
+    /// What they changed was before (<see cref="Before"/>): one for all of them, or one for each time some were made. Each
+    /// change is one of these, what it adds among them, or is said as not told. One made by another build of the graph
+    /// (<see cref="GraphBefore.OfThisBuild"/>) is kept as none: each change it told is `unheld`, saying which build told
+    /// it.
+    /// </param>
+    public static CodebaseAffected Of(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before)
+        => Of(queries, changes, before, []);
+
+    /// <summary>
+    /// The tests <paramref name="changes"/> affect, as <paramref name="queries"/>' view says them, with
+    /// <paramref name="untold"/>: what the view cannot see of what changed.
+    /// </summary>
+    /// <param name="queries">The view.</param>
+    /// <param name="changes">The changes; none is no change.</param>
+    /// <param name="before">What they changed was before (<see cref="Before"/>), as <see cref="Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore})"/> takes it.</param>
+    /// <param name="untold">
+    /// What changed that could not be told, so the view cannot see (<see cref="GraphAffectedDoubts.Untold"/>): of the file it
+    /// names, or of the tree where it names none (an empty path), which leaves every test to run (<see cref="Unbounded"/>).
+    /// </param>
+    public static CodebaseAffected Of(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
+    {
+        ArgumentNullException.ThrowIfNull(queries);
+        ArgumentNullException.ThrowIfNull(changes);
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(untold);
+
+        return new CodebaseAffected(queries, changes, before, untold);
+    }
+
+    /// <summary>
+    /// What <paramref name="changes"/>, made together, changed was before them, as far as it is so no more: each step from
+    /// it, and from a set of files it was in, that <paramref name="before"/> says and <paramref name="after"/> does not.
+    /// It is kept with the changes, since no later view can say it, and is small where they changed
+    /// little of that: what still holds is each later view's to say.
+    /// </summary>
+    /// <remarks>
+    /// Each declaration a change names is asked of with all it declares, and each file one names with all its declarations,
+    /// for a type's own lines and a file's decide what reaches those; each once, however many changes it is of.
+    /// </remarks>
+    /// <param name="before">The view of the tree without the changes.</param>
+    /// <param name="after">The view of the tree with them.</param>
+    /// <param name="changes">The changes: of what they changed, of what they took out, and of what they added.</param>
+    public static GraphBefore Before(CodebaseGraphQueries before, CodebaseGraphQueries after, IReadOnlyList<GraphAffecting> changes)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(changes);
+
+        var (then, now) = (new CodebaseAffectedPlaces(before, []), new CodebaseAffectedPlaces(after, []));
+        var steps = new Dictionary<string, IReadOnlyList<GraphStep>>(StringComparer.Ordinal);
+
+        // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all.
+        var places = Walk.Visit(
+            before.Affecting.ChangedBy(changes).SelectMany(then.Of),
+            place => place,
+            place => then.Steps(place).Select(step => step.To).Where(to => before.IsSet(OfPlace(to))),
+            comparer: StringComparer.Ordinal);
+
+        foreach (var place in places)
+        {
+            // Each place as the view with the changes names it: a function a second file defines now is its own file's there.
+            var at = now.Named(place, then);
+            var known = after.KindOfNode(CodebaseAffectedPlaces.IdOf(at)) is null ? [] : now.Steps(at).Select(step => step.To).ToHashSet(StringComparer.Ordinal);
+            var gone = then.Steps(place).Where(step => !IsRun(step.To)).Select(Now).Where(step => !known.Contains(step.To)).ToList();
+
+            if (gone.Count > 0)
+            {
+                steps[at] = steps.TryGetValue(at, out var others) ? [.. others.Concat(gone).Distinct()] : gone;
+            }
+        }
+
+        return new GraphBefore([.. changes.Distinct().Select(Was)], steps) { Revision = CodeGraphLinker.Revision, Extractors = GraphBefore.ThisBuild };
+
+        GraphStep Now(GraphStep step) => now.Named(step.To, then) is var named && named == step.To ? step : step with { To = named };
+
+        GraphWas Was(GraphAffecting change)
+        {
+            var begins = now.Began(change).Select(step => step.To).ToHashSet(StringComparer.Ordinal);
+
+            return new GraphWas(change, IsHeld(before, change), [.. then.Began(change).Select(Now).Where(step => !begins.Contains(step.To))]);
+        }
+    }
+
+    /// <summary>The changes that reach <paramref name="test"/>, one list for every test the same ones reach.</summary>
+    /// <param name="test">One of <see cref="Tests"/>.</param>
+    public IReadOnlyList<GraphAffecting> ChangesOf(GraphAffectedTest test) => _changesOf.Value.GetValueOrDefault(PlaceOf(test), []);
+
+    /// <summary>The best path to <paramref name="test"/>, from a change that reaches it: each node on it once, with how it stands to the one before.</summary>
+    /// <param name="test">One of <see cref="Tests"/>.</param>
+    public IReadOnlyList<GraphAffectedStep> PathOf(GraphAffectedTest test)
+    {
+        return WayTo(_walk, PlaceOf(test));
+    }
+
+    /// <summary>The best path <paramref name="walk"/> came to <paramref name="place"/> by, from the change it begins at.</summary>
+    private IReadOnlyList<GraphAffectedStep> WayTo(CodebaseAffectedWalk walk, string place)
+    {
+        var (order, steps) = walk.WayTo(place);
+        return Said(StepOf(Changes[order]), steps);
+    }
+
+    /// <summary>Everything <paramref name="change"/> reaches, the nearest first: each node once, but for the change itself, with how it stands to the one it was reached from.</summary>
+    /// <param name="change">One of <see cref="Changes"/>.</param>
+    public IReadOnlyList<GraphAffectedStep> ReachedBy(GraphAffecting change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        if (!_orders.TryGetValue(change, out var order))
+        {
+            throw new ArgumentOutOfRangeException(nameof(change), change, "Not a change that was asked of.");
+        }
+
+        // Two definitions of one name are one node and two steps, each named with its file.
+        var first = StepOf(change);
+        var seen = new HashSet<(string Id, string Name)> { (first.Id, first.Name) };
+        var reached = new List<GraphAffectedStep>();
+
+        // What each place is named by where it is a node's, and what the one it is reached from is where it is none's.
+        var named = new Dictionary<string, GraphAffectedStep>(StringComparer.Ordinal);
+
+        foreach (var (from, step) in _walk.From(order))
+        {
+            var before = named.GetValueOrDefault(from, first);
+            named[step.To] = Onward(before, from, step) ?? before;
+
+            if (seen.Add((named[step.To].Id, named[step.To].Name)))
+            {
+                reached.Add(named[step.To]);
+            }
+        }
+
+        return reached;
+    }
+
+    /// <summary>Whether <paramref name="queries"/>' view holds what <paramref name="change"/> names: its declaration, or its file where it names none.</summary>
+    private static bool IsHeld(CodebaseGraphQueries queries, GraphAffecting change)
+        => change.Id is { } id ? queries.KindOfNode(id) is not null : queries.Files.ContainsKey(change.Path);
+
+    private static bool IsRun(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Run;
+
+    /// <summary>
+    /// Whether <paramref name="place"/> is of a test a runner's unit may be told to hold: not one made in a function nothing
+    /// linked calls, whose file it runs in is not known (<see cref="CodebaseAffectedIndex.CalledIn"/>).
+    /// </summary>
+    private bool IsListed(string place) => IsRun(place) && !(_places.RunOf(OfPlace(place)) is (var test, null) && _queries.Affecting.CalledIn(test) is []);
+
+    private static string OfPlace(string place) => CodebaseAffectedPlaces.Parsed(place).Of;
+
+    private string PlaceOf(GraphAffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        return _runs.TryGetValue((test.Id, test.RunBy), out var place) ? place : throw new ArgumentOutOfRangeException(nameof(test), test, "Not a test the changes reach.");
+    }
+
+    // ---- The files a program may be made of ----
+
+    /// <summary>
+    /// The files whose program runs what is at <paramref name="place"/>, where what changed comes to its end there, and
+    /// whether it runs whatever calls it: a file as what loading it does (<see cref="CodebaseAffectedPlaces.Loaded"/>), a
+    /// member a program begins at, and one run with its whole program (<see cref="ExtractNode.WithProject"/>), which is said to
+    /// run as what holds it is loaded; else a function nothing calls. <see langword="null"/> for any other place: what is there runs where what names it does, and
+    /// a value nothing names is run by nothing.
+    /// </summary>
+    private (IEnumerable<string> Paths, bool Begins, bool Loads)? EndOf(string place)
+    {
+        var (@as, of) = CodebaseAffectedPlaces.Parsed(place);
+
+        if (@as == CodebaseAffectedPlaces.Loaded)
+        {
+            return CodeGraphIds.PathOf(of) is { } loaded ? ([loaded], true, false) : null;
+        }
+
+        if (@as is not (CodebaseAffectedPlaces.Declaration or CodebaseAffectedPlaces.Defined or CodebaseAffectedPlaces.Own))
+        {
+            return null;
+        }
+
+        // What only says that a function is somewhere runs nothing: its definition does - one of several files', its own file's.
+        var (id, file) = CodebaseAffectedPlaces.DefinitionAt(place);
+        var parts = (file is null ? _queries.PartsOf(id) : _queries.PartIn(id, file) is { } its ? [its] : []).Where(part => part.Node is { Kind: CodeNodeKinds.Member, Prototype: false }).ToList();
+        var begins = parts.Exists(part => part.Node.Entry || part.Node.WithProject);
+
+        return begins || (parts.Exists(part => part.Node.MinArity is not null) && _places.Steps(place).Count == 0)
+            ? (parts.Select(part => part.Path), begins, parts.Exists(part => part.Node.WithProject && !part.Node.Entry))
+            : null;
+    }
+
+    /// <summary>
+    /// The files <paramref name="walk"/> comes to an end in (<see cref="EndOf"/>), each once, best first: by the best way to where
+    /// its program begins, where it comes to one, else to a function nothing calls; with each place on a way to one
+    /// (<see cref="PlacesTo"/>).
+    /// </summary>
+    private (IReadOnlyList<GraphAffectedFile> Files, IReadOnlyList<GraphAffectedPlace> Places) FilesOf(CodebaseAffectedWalk walk)
+    {
+        var ends = new Dictionary<string, (string Place, bool Begins)>(StringComparer.Ordinal);
+        var endsIn = new Dictionary<string, List<(string Place, bool Begins, bool Loads)>>(StringComparer.Ordinal);
+        var order = new List<string>();
+
+        foreach (var place in walk.Reached)
+        {
+            Work.Step();
+
+            if (EndOf(place) is not var (paths, begins, loads))
+            {
+                continue;
+            }
+
+            foreach (var path in paths)
+            {
+                Work.Step();
+
+                if (_queries.Files.GetValueOrDefault(path)?.State != CodeFileStates.Parsed)
+                {
+                    continue;
+                }
+
+                if (!ends.TryGetValue(path, out var known))
+                {
+                    order.Add(path);
+                    endsIn[path] = [];
+                }
+
+                endsIn[path].Add((place, begins, loads));
+
+                if (known.Place is null || (begins && !known.Begins))
+                {
+                    ends[path] = (place, begins);
+                }
+            }
+        }
+
+        var changesOf = walk.SourcesOf(ends.Values.Select(end => end.Place).ToHashSet(StringComparer.Ordinal), Changes);
+
+        var (places, placeAt) = PlacesTo(walk, [.. endsIn.Values.SelectMany(own => own).Select(end => end.Place).Distinct(StringComparer.Ordinal)]);
+
+        return (
+            [
+                .. order.Select(path => new GraphAffectedFile(path, ends[path].Begins, changesOf[ends[path].Place], WayTo(walk, ends[path].Place))
+                {
+                    Ends = [.. endsIn[path].Select(end => new GraphAffectedEnd(placeAt[end.Place], end.Begins) { Loads = end.Loads })],
+                }),
+            ],
+            places);
+    }
+
+    /// <summary>
+    /// Each place <paramref name="walk"/> reaches from which one of <paramref name="ends"/> is reached, with each step to it from
+    /// another of them or from a change, and where each is in the list. A step for each step of the places reached.
+    /// </summary>
+    private (IReadOnlyList<GraphAffectedPlace> Places, IReadOnlyDictionary<string, int> At) PlacesTo(CodebaseAffectedWalk walk, IReadOnlyList<string> ends)
+    {
+        // What a step is said to come from is what the way that takes it names last: more than one way may take it.
+        var before = new GraphAffectedStep(string.Empty, GraphAffectedLink.Before, string.Empty);
+        var into = new Dictionary<string, List<(string From, GraphStep Step)>>(StringComparer.Ordinal);
+        var began = new Dictionary<string, List<(int Change, GraphStep Step)>>(StringComparer.Ordinal);
+
+        for (var change = 0; change < Changes.Count; change++)
+        {
+            foreach (var step in _places.Began(Changes[change]))
+            {
+                Work.Step();
+                Into(began, step.To).Add((change, step));
+            }
+        }
+
+        foreach (var place in walk.Reached)
+        {
+            Work.Step();
+
+            foreach (var step in walk.Steps(place))
+            {
+                Work.Step();
+                Into(into, step.To).Add((place, step));
+            }
+        }
+
+        // From the ends back: only what leads to one is kept.
+        var kept = Walk.Visit(ends, place => place, place => into.GetValueOrDefault(place, []).Select(step => step.From), comparer: StringComparer.Ordinal).ToList();
+        var at = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var place in kept)
+        {
+            at[place] = at.Count;
+        }
+
+        return ([.. kept.Select(place => new GraphAffectedPlace(FilesAt(place), [.. FromChanges(place), .. FromPlaces(place)]) { Defined = _places.DefinedAt(place) })], at);
+
+        IEnumerable<GraphAffectedLink> FromChanges(string place)
+            => began.GetValueOrDefault(place, []).Select(first => new GraphAffectedLink(null, first.Change, Said(StepOf(Changes[first.Change]), [first.Step])));
+
+        IEnumerable<GraphAffectedLink> FromPlaces(string place)
+            => into.GetValueOrDefault(place, []).Select(step => new GraphAffectedLink(at[step.From], null, Onward(before, step.From, step.Step) is { } next ? [next] : []));
+
+        static List<TItem> Into<TItem>(Dictionary<string, List<TItem>> of, string place)
+        {
+            if (!of.TryGetValue(place, out var held))
+            {
+                of[place] = held = [];
+            }
+
+            return held;
+        }
+    }
+
+    /// <summary>The files what is at <paramref name="place"/> stands in, each a definition's and none that only says it is somewhere: none for a place of no one file, which any program may meet.</summary>
+    private IReadOnlyList<string> FilesAt(string place)
+        => _places.NodeOf(place) is not { } id ? []
+            : CodebaseAffectedPlaces.DefinitionAt(place).Path is { } definition ? [definition]
+            : CodeGraphIds.PathOf(id) is { } path ? [path]
+            : [.. _queries.PartsOf(id).Where(part => !part.Node.Prototype).Select(part => part.Path).Distinct(StringComparer.Ordinal)];
+
+    // ---- The tests ----
+
+    /// <summary>The test at <paramref name="place"/>, with what says which unit of a runner's listing holds it.</summary>
+    private GraphAffectedTest TestAt(string place)
+    {
+        var (id, type) = _places.RunOf(OfPlace(place));
+        var (path, node) = _queries.PartsOf(id).First(part => part.Node.Listed is not null);
+        var around = new List<ExtractNode>();
+
+        for (var at = type; at is not null && _queries.KindOfNode(at) == CodeNodeKinds.Type; at = _queries.Affecting.Holder(around[^1]))
+        {
+            around.Add(_queries.PartsOf(at)[0].Node);
+        }
+
+        // One only generated code declares is in no file: its own project's file says it, and what a runner lists it by.
+        var made = type is null ? null : _queries.GeneratedType(type);
+        IReadOnlyList<string> files = made is { } own ? [own.Path]
+            : type is not null ? [.. _queries.PartsOf(type).Select(part => part.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]
+            : _queries.Affecting.CalledIn(id) is { Count: > 0 } calling ? calling
+            : [path];
+
+        return new GraphAffectedTest(id, node.Listed!, node.Qualified.Whole(), path, node.Start, node.End)
+        {
+            RunBy = type,
+            Types = made?.Type.Names ?? [.. around.Select(one => one.Name).Reverse()],
+            Scope = made is { } held ? held.Type.Scope : (around.Count > 0 ? around[^1] : node).Scope?.Whole(),
+            Files = files,
+            BuiltUntold = made is null && files.All(_queries.Affecting.IsBuiltUntold),
+        };
+    }
+
+    // ---- What could not be told ----
+
+    /// <summary>Why a file the view holds as read is named where it holds no extract of it that reads (<see cref="CodebaseGraphQueries.Unheld"/>): the one sentence of it, whether a change is of the file or not.</summary>
+    internal const string NotReadBack = "the graph holds it as read, and what was read does not read back, so no test is chosen by what only that says";
+
+    /// <summary>
+    /// Why a file the view holds as given to no implementation one it uses claims is named where it did not change
+    /// (<see cref="CodebaseGraphQueries.Untold"/>): what the graph could not read of it (<see cref="CouldNotRead"/>).
+    /// </summary>
+    /// <param name="entry">The file's entry.</param>
+    internal static string UnreadWhy(CodeGraphFileEntry entry) => $"{CouldNotRead(entry)}, so no test is chosen by what it names";
+
+    /// <summary>
+    /// What the graph could not read of a file in a state it declares nothing in: its why where its entry says one, else its
+    /// state - what a doubt of it says, and what is untold of the settings it may give (<see cref="CodeGraphSettings.Untold"/>).
+    /// </summary>
+    /// <param name="entry">The file's entry.</param>
+    internal static string CouldNotRead(CodeGraphFileEntry entry) => entry.Why is { } why ? $"the graph could not read it: {why}" : $"the graph holds it {entry.State}";
+
+    /// <summary>
+    /// Each file of the view whose references are not known, once: one it holds as read and holds no extract of that reads, where the answer
+    /// was to read it (<see cref="CodebaseGraphQueries.Unheld"/>) - never one the view's lookups say everything asked of -, one it holds as given to no implementation where one it uses claims it
+    /// (<see cref="CodebaseGraphQueries.Untold"/>), and one its resolver bound to nothing
+    /// (<see cref="CodeGraphResolverMarks.Unbound"/>), with why. What only such a file's extract says is said by none, so no test
+    /// is chosen by it.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> Unreferenced()
+    {
+        // Asked first, for it reads what it answers from: a view knows an extract that does not read once it was asked for.
+        var unbound = _queries.Affecting.Unbound;
+
+        return Work.Each(_queries.Unheld).Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.NotRead, path, NotReadBack))
+            .Concat(Work.Each(_queries.Untold).Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.NotRead, path, UnreadWhy(_queries.Files[path]))))
+            .Concat(Work.Each(unbound).Select(file => UnboundDoubt(file.Path, file.Mark)));
+    }
+
+    /// <summary>The doubt of the file at <paramref name="path"/> its resolver's mark <paramref name="mark"/> says it did not bind whole, in its resolver's words.</summary>
+    private static GraphAffectedDoubt UnboundDoubt(string path, ExtractDynamic mark)
+        => new(GraphAffectedDoubts.Unbound, path, $"it {CodeGraphResolverMarks.Said(mark.Kind)} - {mark.Why} - so what it names that is not bound chooses no test");
+
+    /// <summary>
+    /// The doubt of <paramref name="change"/> where nothing says what reached what it changed before it, or neither this
+    /// view nor the one before it holds that, as none does of a file the graph is told to leave out; and where only a
+    /// record of another build of the graph said it (<see cref="GraphBefore.OfThisBuild"/>), which says which.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> Unheld(GraphAffecting change)
+    {
+        var was = _places.Was(change).ToList();
+        var held = IsHeld(_queries, change);
+
+        if (was.Count > 0 && (held || was.Exists(one => one.Held)))
+        {
+            yield break;
+        }
+
+        var theirs = _theirs.Where(one => one.Changes.Any(seen => seen.Change == change)).ToList();
+        var why = theirs.Count == 0 ? "what reached it before is not known"
+            : $"what reached it before was told by a record of another build of the graph ({string.Join("; ", theirs.Select(Another))}) and is not known here";
+
+        yield return new GraphAffectedDoubt(
+            GraphAffectedDoubts.Unheld,
+            change.Path,
+            (held ? string.Empty : change.Id is null ? "the graph holds no such file, and " : "the graph holds no such declaration, and ") + why)
+        {
+            Id = change.Id,
+        };
+
+        static string Another(GraphBefore one)
+            => one.Revision == 0 && one.Extractors.Count == 0 ? "a record that names no build"
+                : $"linker's revision {one.Revision.ToString(CultureInfo.InvariantCulture)}, extractors {string.Join(", ", one.Extractors)}";
+    }
+
+    /// <summary>
+    /// The doubts <paramref name="change"/> is itself, as <paramref name="queries"/>' view says them of its file: where it
+    /// does not hold what is in it, where its resolver did not bind it whole, and where the change may be of what of it was not read - of what stands in its
+    /// declaration, or, where the view holds no such one, anywhere in the file, which may hold its code still.
+    /// </summary>
+    private static IEnumerable<GraphAffectedDoubt> MetBy(CodebaseGraphQueries queries, GraphAffecting change)
+    {
+        var (path, id) = (change.Path, change.Id);
+
+        if (!queries.Files.TryGetValue(path, out var entry))
+        {
+            yield break;
+        }
+
+        switch (entry.State)
+        {
+            case var linked when CodeFileStates.Declares(linked) && (queries.IsUnheld(path) || queries.ExtractOf(path) is null):
+                yield return Doubt(GraphAffectedDoubts.NotRead, NotReadBack);
+                yield break;
+
+            case var linked when CodeFileStates.Declares(linked):
+                break;
+
+            case CodeFileStates.Generated:
+                yield return Doubt(GraphAffectedDoubts.NotRead, "it is generated code, which the graph does not link");
+                yield break;
+
+            // What is in a binary file is nothing but what reads it.
+            case CodeFileStates.Binary:
+                yield break;
+
+            case CodeFileStates.Link or CodeFileStates.Submodule:
+                yield return Doubt(GraphAffectedDoubts.NotRead, $"it is a {entry.State}, which the graph does not follow");
+                yield break;
+
+            default:
+                yield return Doubt(GraphAffectedDoubts.NotRead, CouldNotRead(entry));
+                yield break;
+        }
+
+        var extract = queries.ExtractOf(path)!;
+
+        if (extract.Unread is { } language)
+        {
+            yield return Doubt(GraphAffectedDoubts.UnreadLanguage, $"it is {language}, which no implementation of the graph reads, nor its tests");
+        }
+        else if (entry.State == CodeFileStates.Listed && CodeGraphExtractors.OfThisBuild.ClaimantsOf(path) is { Count: > 0 } claimed)
+        {
+            yield return Doubt(GraphAffectedDoubts.UnreadLanguage, $"codebaseGraph.languages leaves out what would read it: {ReportText.Listed(claimed.Select(claim => claim.Extractor.Language), "or")}");
+        }
+
+        foreach (var mark in extract.Marks.Where(mark => CodeGraphResolverMarks.IsWholeFile(mark.Kind)).Take(1))
+        {
+            yield return UnboundDoubt(path, mark);
+        }
+
+        var unread = (id is null ? [] : queries.PartsOf(id))
+            .Where(part => part.Path == path)
+            .Select(part => (part.Node.Start, part.Node.End))
+            .DefaultIfEmpty((Start: 1, End: int.MaxValue))
+            .Select(span => queries.Affecting.Unread(path, span.Start, span.End))
+            .Where(marks => marks.Count > 0)
+            .ToList();
+
+        if (unread.Select(marks => marks[0]).MinBy(mark => mark.Line) is { } first)
+        {
+            var line = first.Line.ToString(CultureInfo.InvariantCulture);
+            var count = unread.Sum(marks => marks.Count);
+
+            yield return Doubt(GraphAffectedDoubts.UnreadCode, count == 1
+                ? $"line {line} is not read in full: {first.Why}"
+                : $"{ReportText.Counted(count, "place")} of it are not read in full, the first on line {line}: {first.Why}");
+        }
+
+        GraphAffectedDoubt Doubt(string kind, string why) => new(kind, path, why);
+    }
+
+    // ---- What is said ----
+
+    /// <summary><paramref name="first"/> and each node <paramref name="steps"/> lead to from it, one after another: a place of no node is passed over, and places of one node are one.</summary>
+    private List<GraphAffectedStep> Said(GraphAffectedStep first, IReadOnlyList<GraphStep> steps)
+    {
+        var said = new List<GraphAffectedStep> { first };
+
+        for (var at = 0; at < steps.Count; at++)
+        {
+            if (Onward(said[^1], at == 0 ? null : steps[at - 1].To, steps[at]) is { } next)
+            {
+                said.Add(next);
+            }
+        }
+
+        return said;
+    }
+
+    /// <summary>The node <paramref name="step"/> leads to, as it stands to the one before it; null where it leads to none, to that one, or to a type's initialization, which is no declaration (<see cref="CodeGraphGeneratedMember.IsInitialization"/>): what runs it runs what it does. One reached by a name several files define, from a file that defines none (<see cref="CodebaseAffectedPlaces.Either"/>), says so: which of them it is bound to is its program's to say.</summary>
+    /// <param name="before">The node before it.</param>
+    /// <param name="from">The place the step is from; null of the change's own.</param>
+    /// <param name="step">The step.</param>
+    private GraphAffectedStep? Onward(GraphAffectedStep before, string? from, GraphStep step)
+    {
+        if (_places.NodeOf(step.To) is not { } id || id == before.Id || CodeGraphGeneratedMember.IsInitialization(id))
+        {
+            return null;
+        }
+
+        var said = CodebaseAffectedPlaces.Said(step, before.Name);
+        return new GraphAffectedStep(id, _places.NameAt(step.To), from is not null && _places.DefinersOf(from) is > 1 and var files ? $"{said}, one of {files.ToString(CultureInfo.InvariantCulture)} files that define it" : said);
+    }
+
+    private GraphAffectedStep StepOf(GraphAffecting change)
+    {
+        var id = change.Id ?? CodeGraphIds.FileId(change.Path);
+        return new GraphAffectedStep(id, _places.NameOf(change), _queries.KindOfNode(id) is null ? "taken out" : "changed");
+    }
+}
+
+/// <summary>One change whose affected tests are asked (<see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/>).</summary>
+/// <param name="Path">The file it is in, relative to the tree with forward separators - where it was, for what it takes out.</param>
+public sealed record GraphAffecting(string Path)
+{
+    /// <summary>
+    /// The declaration it changes, adds or takes out, by id; <see langword="null"/> where it is the file's: one it adds or
+    /// takes out, or code of it outside every declaration.
+    /// </summary>
+    public string? Id { get; init; }
+
+    /// <summary>
+    /// What of its declaration changed (<see cref="CodebaseCodeChanges"/>): <see cref="Making"/>, <see cref="Own"/>, <see cref="Printed"/>,
+    /// <see cref="MakingAndPrinted"/>, or
+    /// <see langword="null"/> - a type's head, which what makes it, names it and is built on it meets; a member with a value it
+    /// is made with, which what makes its type meets too; and any part, where that is not told.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Part { get; init; }
+
+    /// <summary>Whether its code stands as it was and a reference of it binds to another declaration: the text of its file is not changed by it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Rebound { get; init; }
+
+    /// <summary>Only what runs as a value of a type is made: its primary constructor.</summary>
+    public const string Making = "making";
+
+    /// <summary>Only what a member's own code says and does, and nothing its type is made with.</summary>
+    public const string Own = "own";
+
+    /// <summary>Only the order a record's values are declared in, which what its compiler prints one by goes by.</summary>
+    public const string Printed = "printed";
+
+    /// <summary>What runs as a value is made, and the order its values are declared in: <see cref="Making"/> and <see cref="Printed"/>, and nothing else of the type.</summary>
+    public const string MakingAndPrinted = "making, printed";
+}
+
+/// <summary>
+/// What changes made together changed was before them, as far as it is so no more (<see cref="CodebaseAffected.Before"/>):
+/// kept with the changes, since no later view can say it. Each place is named as a walk names it
+/// (<see cref="CodebaseAffectedPlaces"/>), and kept once for all the changes. It names the build of the graph that made
+/// it (<see cref="Revision"/>, <see cref="Extractors"/>): one of another build is kept as none (<see cref="OfThisBuild"/>).
+/// </summary>
+/// <param name="Changes">What each change changed was, once each.</param>
+/// <param name="Steps">The steps a place had and has no more, by the place.</param>
+public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDictionary<string, IReadOnlyList<GraphStep>> Steps)
+{
+    /// <summary>The linker's revision (<see cref="CodeGraphLinker.Revision"/>) the record was made with; 0 where it names none.</summary>
+    public int Revision { get; init; }
+
+    /// <summary>Each extractor the record was made with, its language and its version; none where it names none.</summary>
+    public IReadOnlyList<string> Extractors { get; init; } = [];
+
+    /// <summary>The extractors of this build, each its language and its version, in order of the languages.</summary>
+    internal static IReadOnlyList<string> ThisBuild { get; } = [.. CodeGraphExtractors.OfThisBuild.All.Select(extractor => $"{extractor.Language} {extractor.Version.ToString(CultureInfo.InvariantCulture)}").Order(StringComparer.Ordinal)];
+
+    /// <summary>Whether the record was made by this build of the graph: its linker's revision and its extractors.</summary>
+    internal bool OfThisBuild() => Revision == CodeGraphLinker.Revision && Extractors.SequenceEqual(ThisBuild);
+}
+
+/// <summary>What one change changed was before it.</summary>
+/// <param name="Change">The change.</param>
+/// <param name="Held">Whether the view before it held what it names: not where it adds that.</param>
+/// <param name="Began">The steps the change began with and does no more.</param>
+public sealed record GraphWas(GraphAffecting Change, bool Held, IReadOnlyList<GraphStep> Began);
+
+/// <summary>
+/// One test a change reaches, as one type runs it, with all a runner needs to say which unit of its own listing
+/// holds it: what its implementation says a runner lists it by (<paramref name="Listed"/>), and where it is run.
+/// </summary>
+/// <param name="Id">The test's id.</param>
+/// <param name="Listed">What a runner lists it by.</param>
+/// <param name="Qualified">Its qualified name: where it is declared, whatever type runs it.</param>
+/// <param name="Path">The file that declares it, relative to the tree with forward separators.</param>
+/// <param name="Start">The first line of its declaration.</param>
+/// <param name="End">The last line of its declaration.</param>
+public sealed record GraphAffectedTest(string Id, ExtractTest Listed, string Qualified, string Path, int Start, int End)
+{
+    /// <summary>The type that runs it, by id - the one that declares it, or one given its members; <see langword="null"/> where no type declares it.</summary>
+    public string? RunBy { get; init; }
+
+    /// <summary>The name of the type that runs it, after those of the types around that one, outermost first; none where no type declares it.</summary>
+    public IReadOnlyList<string> Types { get; init; } = [];
+
+    /// <summary>The scope the outermost of <see cref="Types"/> is declared in - or the test, where no type declares it - by its qualified name; <see langword="null"/> where it is the repository's own.</summary>
+    public string? Scope { get; init; }
+
+    /// <summary>
+    /// The files that run it, relative to the tree with forward separators: those that declare the type that runs it - its project's, where
+    /// only generated code does; where
+    /// no type declares it, the files of the code that calls the function it is made in for its caller
+    /// (<see cref="CodebaseAffectedIndex.CalledIn"/>), else its own.
+    /// </summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>
+    /// Whether each of <see cref="Files"/> is built only where what is not seen takes it in - only projects kept whole hold
+    /// it, or every project above it that builds its language leaves it out by its own items
+    /// (<see cref="CodebaseAffectedIndex.IsBuiltUntold"/>): a runner's listing says whether it is built at all.
+    /// </summary>
+    public bool BuiltUntold { get; init; }
+}
+
+/// <summary>A file in which what changed comes to its end (<see cref="CodebaseAffected.Files"/>).</summary>
+/// <param name="Path">The file, relative to the tree with forward separators.</param>
+/// <param name="Begins">Whether a program made of it runs what changed as it begins or loads; not where it only declares a function nothing of the view calls.</param>
+/// <param name="Changes">The changes that come to it, one list for every file the same ones do.</param>
+/// <param name="Way">The best path to it, from a change.</param>
+public sealed record GraphAffectedFile(string Path, bool Begins, IReadOnlyList<GraphAffecting> Changes, IReadOnlyList<GraphAffectedStep> Way)
+{
+    /// <summary>Each place in the file where what changed comes to its end.</summary>
+    public IReadOnlyList<GraphAffectedEnd> Ends { get; init; } = [];
+}
+
+/// <summary>A place where what changed comes to its end (<see cref="GraphAffectedFile.Ends"/>).</summary>
+/// <param name="At">Where it is among <see cref="CodebaseAffected.Places"/>.</param>
+/// <param name="Begins">Whether a program begins there or runs it as it does; not where it is a function nothing of the view calls.</param>
+public sealed record GraphAffectedEnd(int At, bool Begins)
+{
+    /// <summary>Whether what is there runs as what holds it is loaded, whatever begins the program: a constructor's attribute, a value made at the start.</summary>
+    public bool Loads { get; init; }
+}
+
+/// <summary>A place on a way from a change to where it comes to its end (<see cref="CodebaseAffected.Places"/>).</summary>
+/// <param name="Files">The files what is there stands in; none for a place of no one file.</param>
+/// <param name="From">Each step to it.</param>
+public sealed record GraphAffectedPlace(IReadOnlyList<string> Files, IReadOnlyList<GraphAffectedLink> From)
+{
+    /// <summary>
+    /// Where several files each define what is named there, those files, a change coming to each or not: a program holds one of the
+    /// definitions, each of which steps to the place. None of any other place.
+    /// </summary>
+    public IReadOnlyList<string> Defined { get; init; } = [];
+}
+
+/// <summary>A step to a place (<see cref="GraphAffectedPlace"/>): from another place, or from a change.</summary>
+/// <param name="Place">Where the place it is from is among <see cref="CodebaseAffected.Places"/>; <see langword="null"/> for a step from a change.</param>
+/// <param name="Change">Where the change it is from is among <see cref="CodebaseAffected.Changes"/>; <see langword="null"/> for a step from a place.</param>
+/// <param name="Said">What a path says of it: the change itself first, where it is from one; then the node it leads to, where it is of one.</param>
+public sealed record GraphAffectedLink(int? Place, int? Change, IReadOnlyList<GraphAffectedStep> Said)
+{
+    /// <summary>What stands in what a step is said by for the name of the node the way that takes it names before it.</summary>
+    public const string Before = "\u0001";
+}
+
+/// <summary>The kinds of what could not be told (<see cref="GraphAffectedDoubt.Kind"/>), none of which chooses a test.</summary>
+public static class GraphAffectedDoubts
+{
+    /// <summary>Nothing says what reached the changed file or declaration before the change, or neither the view nor the one before it holds it.</summary>
+    public const string Unheld = "unheld";
+
+    /// <summary>
+    /// The graph does not hold what is in the changed file, or links nothing of it; or it holds a file of the view as read
+    /// and no extract of it that reads (<see cref="CodebaseGraphQueries.Unheld"/>), or as given to no implementation where
+    /// one it uses claims it (<see cref="CodebaseGraphQueries.Untold"/>).
+    /// </summary>
+    public const string NotRead = "notRead";
+
+    /// <summary>The changed file is code in a language nothing reads, its tests among it.</summary>
+    public const string UnreadLanguage = "unreadLanguage";
+
+    /// <summary>Some of the changed file or declaration was not read, and the change may be of that.</summary>
+    public const string UnreadCode = "unreadCode";
+
+    /// <summary>
+    /// What changed of the file - of the tree, where it names none - could not be told, so anything of it may have: never
+    /// one the graph finds, but one given it of what the view cannot see (<see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/>).
+    /// </summary>
+    public const string Untold = "untold";
+
+    /// <summary>A file no compiler could bind, or a changed one bound in part (<see cref="CodeGraphResolverMarks.IsWholeFile"/>): what its code names is not known, or not all of it.</summary>
+    public const string Unbound = "unbound";
+
+    /// <summary>Every kind.</summary>
+    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Untold, Unbound];
+}
+
+/// <summary>One thing that could not be told of what a change affects.</summary>
+/// <param name="Kind">What could not be told (<see cref="GraphAffectedDoubts"/>).</param>
+/// <param name="Path">
+/// The file it is of, relative to the tree with forward separators; empty where one given of what could not be told
+/// (<see cref="GraphAffectedDoubts.Untold"/>) is of no one file.
+/// </param>
+/// <param name="Why">Why, as a clause that follows the name of what it is of.</param>
+public sealed record GraphAffectedDoubt(string Kind, string Path, string Why)
+{
+    /// <summary>The declaration it is of, by id; <see langword="null"/> where it is of the file.</summary>
+    public string? Id { get; init; }
+}
+
+/// <summary>One node on a path from a change.</summary>
+/// <param name="Id">The node, by id; a change's own, whether or not the view holds it.</param>
+/// <param name="Name">How a path names it: a file's path, a declaration's qualified name.</param>
+/// <param name="Said">How it stands to the one before it, as a clause that follows its name - <c>calls Cart.Add</c>; of the first, whether it was changed or taken out.</param>
+public sealed record GraphAffectedStep(string Id, string Name, string Said);

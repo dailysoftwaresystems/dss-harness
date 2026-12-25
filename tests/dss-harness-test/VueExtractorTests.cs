@@ -172,7 +172,7 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             Nodes = [new("vue:src/Panel.vue", CodeNodeKinds.Type, (1, 21)), new("vue:src/Panel.vue.Props", CodeNodeKinds.Type, (4, 4)), new("vue:src/Panel.vue.save", CodeNodeKinds.Member, (7, 7))],
             Edges =
             [
-                new("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
+                new("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Doubted),
                 new("vue:src/Panel.vue", "vue:src/Panel.vue.save", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
                 new("vue:src/Panel.vue", "vue:src/Panel.vue.submit", CodeEdgeKinds.Calls, 15, CodeConfidences.Exact),
                 new("vue:src/Panel.vue", "vue:src/Panel.vue.count", CodeEdgeKinds.Uses, 15, CodeConfidences.Exact),
@@ -188,6 +188,15 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             Nodes = [new("vue:src/child-item.vue", CodeNodeKinds.Type, (1, 4))],
         },
     ];
+
+    /// <summary>
+    /// Vue's version holds JavaScript's, TypeScript's and CSS's, whose readings read its scripts, its template's code and its
+    /// style blocks and whose lists its extracts carry: a raise of any raises it, so a component an older reading of its
+    /// code or styles made is read again as one of an older version.
+    /// </summary>
+    [Fact]
+    public void VuesVersion_HoldsJavaScriptsTypeScriptsAndCsss_SoARaiseOfAnyRaisesIt()
+        => Assert.Equal(VueExtractor.OwnVersion + new JavaScriptExtractor().Version + new TypeScriptExtractor().Version + new CssExtractor().Version, new VueExtractor().Version);
 
     /// <summary>
     /// The component is a type named by its file, qualified by its path and exported default; its script - TypeScript
@@ -267,6 +276,29 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     }
 
     /// <summary>
+    /// A name a component's template imports - an <c>import()</c> in an event's handler - is first what a project's paths map it to,
+    /// as its script's names are, for a component is no page with an import map of its own: under a tsconfig that maps <c>@/*</c>
+    /// to <c>src/*</c>, the template's <c>import('@/dialog.js')</c> reaches <c>src/dialog.js</c>. Red where the template is read as a
+    /// page's own code, which no project maps.
+    /// </summary>
+    [Fact]
+    public void ANameAComponentsTemplateImports_IsWhatAProjectsPathsMapItTo()
+    {
+        var linked = CodeGraphLinker.Link(
+        [
+            new CodeGraphFile("tsconfig.json", "tsconfig", new TsconfigExtractor().Extract(new CodeFileInput("tsconfig.json", """{ "compilerOptions": { "paths": { "@/*": ["src/*"] } } }"""))),
+            new CodeGraphFile("src/Cart.vue", "vue", Read("src/Cart.vue", """
+                <template>
+                  <button @click="() => import('@/dialog.js')">open</button>
+                </template>
+                """)),
+            new CodeGraphFile("src/dialog.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("src/dialog.js", "export const open = 1;\n"))),
+        ], TreeRoots.Any);
+
+        Assert.Equal([("file:src/Cart.vue", "file:src/dialog.js")], linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To)).Distinct());
+    }
+
+    /// <summary>
     /// An import of a component binds to its default export, the component: a use of what it binds is an edge to the
     /// component's node, and a member through it is the component's member - the script's own declaration.
     /// </summary>
@@ -283,9 +315,9 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
                 export default { components: { Billing } };
                 </script>
                 """)),
-        ]);
+        ], TreeRoots.Any);
 
-        Assert.Contains(new CodeEdge("file:src/Cart.vue", "file:src/Billing.vue", CodeEdgeKinds.Imports, 9, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge("file:src/Cart.vue", "file:src/Billing.vue", CodeEdgeKinds.Imports, 9, CodeConfidences.Exact), linked);
         Assert.Equal(
             [
                 new CodeEdge("vue:src/Cart.vue.pay", "vue:src/Billing.vue", CodeEdgeKinds.Uses, 14, CodeConfidences.Exact),
@@ -333,14 +365,14 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member).Select(node => (node.Name, node.SubKind!, node.Start, node.End)));
         Assert.All(extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member), node => Assert.Equal(("vue:src/Pay.vue", "src/Pay.vue"), (node.Parent, node.Scope)));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Pay.vue", "vue", extract)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Pay.vue", "vue", extract)], TreeRoots.Any);
 
         Assert.Equal(
             [
+                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.label", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
+                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.msg", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.pay", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.total", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.msg", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.label", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Pay.vue.total", "vue:src/Pay.vue.cart", CodeEdgeKinds.Uses, 14, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.count", CodeEdgeKinds.Uses, 17, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.save", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
@@ -383,10 +415,10 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             [("title", 3), ("count", 4), ("label", 7), ("size", 7), ("first", 10), ("second", 10), ("third", 11)],
             extract.Nodes.Where(node => node.SubKind == "property" && node.Parent is null).Select(node => (node.Name, node.Start)));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Props.vue", "vue", extract)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Props.vue", "vue", extract)], TreeRoots.Any);
 
         Assert.Equal(
-            ["vue:src/Props.vue.title", "vue:src/Props.vue.count", "vue:src/Props.vue.label", "vue:src/Props.vue.size"],
+            ["vue:src/Props.vue.count", "vue:src/Props.vue.label", "vue:src/Props.vue.size", "vue:src/Props.vue.title"],
             linked.Edges.Where(edge => edge.From == "vue:src/Props.vue" && edge.Line == 14).Select(edge => edge.To));
     }
 
@@ -550,11 +582,11 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         [
             new CodeGraphFile("src/Panel.vue", "vue", Read("src/Panel.vue", Panel)),
             new CodeGraphFile("src/child-item.vue", "vue", child),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal("ChildItem", child.Nodes[0].Name);
         Assert.Equal(
-            [new CodeEdge("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique)],
+            [new CodeEdge("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Doubted)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Instantiates));
     }
 
@@ -585,7 +617,7 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             [("$radius", CodeSubKinds.StyleVariable, 6), (".card", CodeSubKinds.Rule, 7)],
             extract.Nodes.Where(node => CodeSubKinds.IsData(node.SubKind)).Select(node => (node.Name, node.SubKind!, node.Start)));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Card.vue", "vue", extract)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Card.vue", "vue", extract)], TreeRoots.Any);
 
         Assert.Equal(
             [
@@ -642,7 +674,7 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         [
             new CodeGraphFile("src/Tag.vue", "vue", extract),
             new CodeGraphFile("src/other.html", "html", new HtmlExtractor().Extract(new CodeFileInput("src/other.html", "<p class=\"tint red\"></p>\n"))),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [

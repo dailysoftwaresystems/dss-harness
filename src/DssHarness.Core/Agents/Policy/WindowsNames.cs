@@ -56,14 +56,27 @@ public static class WindowsNames
 
     /// <summary>
     /// Whether <paramref name="segment"/> is spelled as a Windows short name - up to six characters, a <c>~</c> and its
-    /// number, an extension of up to three - so it may stand for a long name the system gave it.
+    /// number, an extension of up to three - so it may stand for a long name the system gave it. A segment with no
+    /// <c>~</c> is answered at once, before the pattern is asked: the one check of it, for every caller.
     /// </summary>
     /// <param name="segment">One segment of a path.</param>
     public static bool IsShortName(string segment)
     {
         ArgumentNullException.ThrowIfNull(segment);
 
-        return ShortName.IsMatch(segment);
+        return segment.Contains('~', StringComparison.Ordinal) && ShortName.IsMatch(segment);
+    }
+
+    /// <summary>
+    /// Whether a name of <paramref name="place"/>, a place as Windows spells one, is spelled as a short name
+    /// (<see cref="IsShortName"/>), so the place may be another spelling of one by its long names.
+    /// </summary>
+    /// <param name="place">The place, as Windows spells it.</param>
+    public static bool HoldsAShortName(string place)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+
+        return place.Contains('~', StringComparison.Ordinal) && place.Split('\\', '/').Any(IsShortName);
     }
 
     /// <summary>
@@ -101,9 +114,9 @@ public static class WindowsNames
 
     /// <summary>
     /// <paramref name="path"/>, and the path with each of its segments spelled as a short name read as each of
-    /// <paramref name="names"/> it may shorten (<see cref="MayShorten"/>), in every combination, however many: the path as
-    /// a pattern (<see cref="WordPattern"/>), each such segment a choice of itself and its names, spelled one reading at a
-    /// time - the path itself first - and never held all at once.
+    /// <paramref name="names"/> it may shorten (<see cref="MayShorten"/>), in every combination, however many: one of each
+    /// part's names in turn (<see cref="Lengthenings"/>), spelled one reading at a time - the path itself first - and never
+    /// held all at once.
     /// </summary>
     /// <param name="path">A whole path, after the system has given each short name it knows as its long one.</param>
     /// <param name="names">The names a short name is read as where it may shorten one.</param>
@@ -111,20 +124,44 @@ public static class WindowsNames
     {
         var parts = Lengthenings(path, names);
 
-        return parts.Any(part => part.Count > 1)
-            ? new WordPattern([.. parts.Select(part => part.Count == 1
-                ? new WordPart.Text(part[0], string.Empty)
-                : (WordPart)new WordPart.Choice(new WordChoice([.. part.Select(name => WordPattern.Of(name, string.Empty))])))]).Spellings().Select(spelled => spelled.Word)
-            : [path];
+        return parts.Any(part => part.Count > 1) ? Spelled(parts) : [path];
+    }
+
+    /// <summary>
+    /// Every spelling of <paramref name="parts"/> - one of each part's names, in order - one at a time, turned as an
+    /// odometer of one index for each part, the last turning fastest: each part's first name first, so the path itself is
+    /// spelled first, and nothing held but the indexes of the spelling at hand.
+    /// </summary>
+    /// <param name="parts">The parts, each the names it may be read as, its own first.</param>
+    private static IEnumerable<string> Spelled(IReadOnlyList<IReadOnlyList<string>> parts)
+    {
+        var chosen = new int[parts.Count];
+
+        while (true)
+        {
+            yield return string.Concat(parts.Select((part, at) => part[chosen[at]]));
+
+            var turning = parts.Count - 1;
+
+            while (turning >= 0 && ++chosen[turning] == parts[turning].Count)
+            {
+                chosen[turning--] = 0;
+            }
+
+            if (turning < 0)
+            {
+                yield break;
+            }
+        }
     }
 
     /// <summary>
     /// <paramref name="path"/> as the parts its readings (<see cref="Lengthened"/>) are made of, in order: each run of
     /// separators a part of its own, spelled as it is; each segment a part of the names it may be read as - itself first,
     /// then, where it is spelled as a short name, each of <paramref name="names"/> it may shorten (<see cref="MayShorten"/>),
-    /// each once in any case. The pattern of the readings, held at the size of the path and its names: a reader that
+    /// each spelling once - each is a place a check that lets something through may tell from another. The pattern of the readings, held at the size of the path and its names: a reader that
     /// decides the readings one segment at a time, keeping one of each way they may stand, reads them all without
-    /// spelling them out (the agents' policy, <c>AgentPolicy.Readings</c>).
+    /// spelling them out (the agents' policy, <c>AgentPolicy.Lengthenings</c>).
     /// </summary>
     /// <param name="path">A whole path, after the system has given each short name it knows as its long one.</param>
     /// <param name="names">The names a short name is read as where it may shorten one.</param>
@@ -140,7 +177,7 @@ public static class WindowsNames
 
         return [.. Separators.Split(path)
             .Select((segment, at) => at % 2 == 0 && IsShortName(segment)
-                    && names.Where(name => MayShorten(segment, name)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() is { Count: > 0 } longer
+                    && names.Where(name => MayShorten(segment, name)).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } longer
                 ? (IReadOnlyList<string>)[segment, .. longer]
                 : [segment])
             .Where(part => part[0].Length > 0 || part.Count > 1)];

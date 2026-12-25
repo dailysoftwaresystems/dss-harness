@@ -2,6 +2,7 @@ using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Execution;
@@ -85,6 +86,14 @@ public abstract class PhaseOutput
         }
     }
 
+    /// <summary>
+    /// What the child wrote to stderr alone, its lines in order and masked as the log keeps them, for a reader that tells the
+    /// two streams apart: the log weaves them as their lines came, and two pipes read apart give that order no ground to be
+    /// trusted - a line one stream held back can come after one the other wrote later. <see langword="null"/> where they
+    /// were not kept apart (<see cref="PhaseRequest.ErrorsApart"/>).
+    /// </summary>
+    public PhaseOutput? Errors { get; private init; }
+
     /// <summary>The number, in the file a reader opens, of the first line <see cref="Lines"/> gives; 1 where no log holds it.</summary>
     /// <exception cref="PhaseOutputUnreadException">The log no longer holds what its phase left in it.</exception>
     protected virtual int FirstLineInLog() => 1;
@@ -104,14 +113,48 @@ public abstract class PhaseOutput
         return new Text(text);
     }
 
-    /// <summary>The lines of each of <paramref name="outputs"/>, one after another: what several phases printed, in the order they ran.</summary>
+    /// <summary>
+    /// <paramref name="text"/> as <see cref="Of(string)"/> reads it, what of it the child wrote to stderr kept apart as
+    /// <paramref name="errors"/> (<see cref="Errors"/>).
+    /// </summary>
+    /// <param name="text">What the child printed, both streams, its lines ended however they were.</param>
+    /// <param name="errors">What it wrote to stderr.</param>
+    public static PhaseOutput Of(string text, string errors)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(errors);
+
+        return new Text(text) { Errors = new Text(errors) };
+    }
+
+    /// <summary>
+    /// The lines of each of <paramref name="outputs"/>, one after another: what several phases printed, in the order they ran;
+    /// what they wrote to stderr kept apart where each kept it so.
+    /// </summary>
     /// <param name="outputs">The phases' outputs.</param>
     public static PhaseOutput Joined(IEnumerable<PhaseOutput> outputs)
     {
         ArgumentNullException.ThrowIfNull(outputs);
 
-        return new Concatenated([.. outputs]);
+        IReadOnlyList<PhaseOutput> parts = [.. outputs];
+
+        return new Concatenated(parts)
+        {
+            Errors = parts.All(part => part.Errors is not null) ? new Concatenated([.. parts.Select(part => part.Errors!)]) : null,
+        };
     }
+
+    /// <summary>
+    /// <paramref name="line"/>, read up to the line feed that ended it, without what else ends a line of a log on this machine
+    /// (<see cref="PhaseRunner.LogLineEnding"/>): a carriage return before the line feed is the ending only where the runner
+    /// writes one, and otherwise the line's own.
+    /// </summary>
+    /// <param name="line">The line.</param>
+    internal static string WithoutEnding(string line)
+        => CarriageReturnEnds && line.EndsWith('\r') ? line[..^1] : line;
+
+    /// <summary>Whether a phase's log ends each line with a carriage return before its line feed, on this machine.</summary>
+    private static bool CarriageReturnEnds => string.Equals(PhaseRunner.LogLineEnding, "\r\n", StringComparison.Ordinal);
 
     /// <summary>
     /// The lines between byte <paramref name="start"/> and byte <paramref name="end"/> of <paramref name="logFile"/>: where a
@@ -126,12 +169,13 @@ public abstract class PhaseOutput
     /// ran - or none where nothing says. The log is held to them before any line of the range is handed on, so a log
     /// written again since is never read as this phase's, by a reader that stops early no more than by one that reads on.
     /// </param>
-    internal static PhaseOutput InLog(IFileSystem fileSystem, string logFile, long start, long end, ReadOnlyMemory<byte> closes = default)
+    /// <param name="errors">What the child wrote to stderr, kept apart beside the log (<see cref="Errors"/>); none where it was not.</param>
+    internal static PhaseOutput InLog(IFileSystem fileSystem, string logFile, long start, long end, ReadOnlyMemory<byte> closes = default, PhaseOutput? errors = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(logFile);
 
-        return new LogRange(fileSystem, logFile, start, end, closes);
+        return new LogRange(fileSystem, logFile, start, end, closes) { Errors = errors };
     }
 
     /// <summary>Text held in memory, read as the process runner reads a child's stream.</summary>
@@ -168,7 +212,7 @@ public abstract class PhaseOutput
             var splitter = new LineSplitter(
                 lines.Enqueue,
                 ProcessRunner.LongestLineHandedOn,
-                carriageReturnEnds: string.Equals(PhaseRunner.LogLineEnding, "\r\n", StringComparison.Ordinal));
+                carriageReturnEnds: CarriageReturnEnds);
 
             using var log = Open();
 
@@ -241,10 +285,12 @@ public abstract class PhaseOutput
                 // still holds open can be read, as it can while a phase runs.
                 log = fileSystem.OpenRead(logFile);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
             }
+
+            var handed = false;
 
             try
             {
@@ -264,19 +310,22 @@ public abstract class PhaseOutput
                 }
 
                 log.Seek(start, SeekOrigin.Begin);
+                handed = true;
 
                 return log;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                log.Dispose();
-
-                if (ex is IOException or UnauthorizedAccessException)
+                throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
+            }
+            finally
+            {
+                // Let go wherever it is not handed on: a range it does not hold, a read that failed, a place the harness
+                // cannot look into raised as it came.
+                if (!handed)
                 {
-                    throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
+                    log.Dispose();
                 }
-
-                throw;
             }
         }
 
@@ -289,7 +338,7 @@ public abstract class PhaseOutput
             {
                 read = log.Read(bytes, 0, count);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 throw new PhaseOutputUnreadException(logFile, ex.Message, ex);
             }

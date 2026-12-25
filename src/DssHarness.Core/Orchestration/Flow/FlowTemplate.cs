@@ -7,9 +7,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// The one grammar every template of a run is read and filled by - a pause step's question, a step key that hands text
 /// on, a pull request's base, a prompt - the configuration's own (<see cref="Execution.LegPathNames.Fill"/>): a brace
 /// doubled stands for one, <c>{{</c> and <c>}}</c> alike; another expander's <c>${...}</c> is left as written; and
-/// any other text in braces is a placeholder, closed on its own line before the next one opens, whose name is an
-/// expression read by the roots the caller's reader reads - with how its value is written after a <c>|</c>, which the
-/// filler leaves to the writer - its value written as a template writes it.
+/// any other text in braces is a placeholder, closed on its own line before the next one opens, whose name is all its
+/// braces hold: an expression read by the roots the caller's reader reads, every operator of it part of the name -
+/// <c>||</c> as any other, a single <c>|</c> none, which the expression's grammar refuses - its value written as a template
+/// writes it.
 /// </summary>
 public static class FlowTemplate
 {
@@ -32,8 +33,8 @@ public static class FlowTemplate
     /// <param name="Kind">What it is.</param>
     public readonly record struct Piece(int At, string Text, PieceKind Kind)
     {
-        /// <summary>The name a placeholder reads: what its braces hold before a <c>|</c>, trimmed; empty where they hold none.</summary>
-        public string Name => Text.Split('|', 2)[0].Trim();
+        /// <summary>The name a placeholder reads: all its braces hold, trimmed, so nothing written in them is passed over unread; empty where they hold nothing.</summary>
+        public string Name => Text.Trim();
     }
 
     /// <summary>
@@ -181,6 +182,19 @@ public static class FlowTemplate
         => FillAroundSkills(template, read, out problem) is { } filled ? Joined(filled) : null;
 
     /// <summary>
+    /// Fills <paramref name="template"/> as <see cref="Fill(string, Func{FlowExpression.Path, FlowExpression.PathRead}, out string?)"/>
+    /// does, each placeholder asked of <paramref name="check"/> before anything of it is read: the fill of a reader of the
+    /// run's own and of texts (<see cref="FlowRefusedReads.Checked"/>).
+    /// </summary>
+    /// <param name="template">The template, as the definition spells it.</param>
+    /// <param name="read">Reads one path of a name, as the run's expressions read it.</param>
+    /// <param name="check">Gives a placeholder's expression back, or raises why it is refused for what it reads.</param>
+    /// <param name="problem">Why it could not be filled; null where it was.</param>
+    /// <returns>The text filled; null where it could not be.</returns>
+    internal static string? FillChecked(string template, Func<FlowExpression.Path, FlowExpression.PathRead> read, Func<FlowExpression, FlowExpression> check, out string? problem)
+        => FillAroundSkills(template, read, spell: null, values: null, check, out problem) is { } filled ? Joined(filled) : null;
+
+    /// <summary>
     /// Fills <paramref name="template"/> as <see cref="Fill"/> does, but each placeholder that names a skill
     /// (<see cref="AgentSkills.Names"/>) kept in its place as a piece of its own: a reason step's prompt, whose skills
     /// its runner hands over. What was filled is never read as a template again - a brace a value holds stays a brace,
@@ -228,9 +242,39 @@ public static class FlowTemplate
     /// <param name="problem">Why it could not be filled; null where it was.</param>
     /// <returns>The pieces <see cref="FillAroundSkills(string, Func{FlowExpression.Path, FlowExpression.PathRead}, Func{string, string?}, out string?)"/> returns; null where it could not be filled.</returns>
     public static IReadOnlyList<Piece>? FillAroundSkills(string template, Func<FlowExpression.Path, FlowExpression.PathRead> read, Func<string, string?>? spell, ICollection<string>? values, out string? problem)
+        => FillAroundSkills(template, read, spell, values, check: null, out problem);
+
+    /// <summary>
+    /// Fills <paramref name="template"/> as the overload beside it does, each placeholder asked of <paramref name="check"/>,
+    /// where one is given, before anything of it is read: the fill of a reader of the run's own and of texts - the engine's
+    /// and the advisor's - refuses a placeholder where a path it reads on any side is refused for what it is
+    /// (<see cref="FlowRefusedReads.Checked"/>), whichever side the run would take. A reader of neither - the reporter's,
+    /// the analyst's - gives none, and a placeholder of those roots reads nothing there.
+    /// </summary>
+    /// <param name="template">The template, as the definition spells it.</param>
+    /// <param name="read">Reads one path of a name, as the run's expressions read it.</param>
+    /// <param name="spell">What a placeholder that reads nothing is filled with, where what it names left no output; null where nothing is.</param>
+    /// <param name="values">Where each value filled in is added, in order; null where none is kept.</param>
+    /// <param name="check">Gives a placeholder's expression back, or raises why it is refused for what it reads; null where nothing is asked.</param>
+    /// <param name="problem">Why it could not be filled; null where it was.</param>
+    /// <returns>The pieces <see cref="FillAroundSkills(string, Func{FlowExpression.Path, FlowExpression.PathRead}, Func{string, string?}, out string?)"/> returns; null where it could not be filled.</returns>
+    internal static IReadOnlyList<Piece>? FillAroundSkills(string template, Func<FlowExpression.Path, FlowExpression.PathRead> read, Func<string, string?>? spell, ICollection<string>? values, Func<FlowExpression, FlowExpression>? check, out string? problem)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+
+        return FillAroundSkills(template, name => (check is null ? FlowExpression.Parse(name) : check(FlowExpression.Parse(name))).Evaluate(read), spell, values, out problem);
+    }
+
+    /// <summary>Fills <paramref name="template"/> as the overload beside it does, each placeholder's value the one <paramref name="valueOf"/> gives its name.</summary>
+    /// <param name="template">The template, as the definition spells it.</param>
+    /// <param name="valueOf">The value of one placeholder's name, as its braces hold it.</param>
+    /// <param name="spell">What a placeholder that reads nothing is filled with; null where nothing is.</param>
+    /// <param name="values">Where each value filled in is added, in order; null where none is kept.</param>
+    /// <param name="problem">Why it could not be filled; null where it was.</param>
+    internal static IReadOnlyList<Piece>? FillAroundSkills(string template, Func<string, FlowValue> valueOf, Func<string, string?>? spell, ICollection<string>? values, out string? problem)
     {
         ArgumentNullException.ThrowIfNull(template);
-        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(valueOf);
 
         var pieces = new List<Piece>();
         var filled = new StringBuilder(template.Length);
@@ -274,7 +318,7 @@ public static class FlowTemplate
 
             try
             {
-                var value = FlowExpression.Parse(name).Evaluate(read);
+                var value = valueOf(name);
 
                 // A step that left no output reads nothing through a member of it, and null whole - a skipped step's
                 // output is none: either way it is spelled where spell says what it names, and only a read of nothing it
@@ -312,6 +356,11 @@ public static class FlowTemplate
         return pieces;
     }
 
+    /// <summary>The names <paramref name="template"/>'s placeholders read, each time one is written, a skill's none of them.</summary>
+    /// <param name="template">The template, as the definition spells it.</param>
+    internal static IEnumerable<string> Named(string template)
+        => Pieces(template).Where(piece => piece.Kind == PieceKind.Placeholder && !AgentSkills.Names(piece.Name)).Select(piece => piece.Name).OfType<string>();
+
     /// <summary>
     /// Filled pieces (<see cref="FillAroundSkills(string, Func{FlowExpression.Path, FlowExpression.PathRead}, Func{string, string?}, out string?)"/>) as one text: each filled text as it is, and each skill's
     /// placeholder written back in its braces, where nothing hands its skill over.
@@ -342,7 +391,7 @@ public static class FlowTemplate
 
         problem = null;
 
-        if (WorkflowFiles.Steps(definition).Select(entry => entry.Step).FirstOrDefault(step => step.Type == "pull-request" && step.Base is not null) is not { Base: { } template })
+        if (FlowScope.Of(definition).OfType("pull-request").Select(placed => placed.Step).FirstOrDefault(step => step.Base is not null) is not { Base: { } template })
         {
             return null;
         }

@@ -260,7 +260,8 @@ public sealed class KeepGoingTests
             Request(temp, keepGoing: true),
             temp.Combine("build"),
             new BuildDirectoryRecord(null, null, null, null, MakeProgram: "/usr/bin/make", Generator: "Unix Makefiles"),
-            new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create()));
+            new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create()),
+            new Core.Platform.HostPlatform().Current);
 
         var units = new CMakeAdapter().FailedUnitsOf(failed);
 
@@ -318,7 +319,8 @@ public sealed class KeepGoingTests
 
     /// <summary>
     /// A unit's source is named relative to the leg's tree with forward slashes where it is in the tree - absolute as CMake
-    /// names it, or relative to the build directory - and as the build names it where it is outside the tree.
+    /// names it, or relative to the build directory, in any letter case where the tree's names are found in any - and as
+    /// the build names it where it is outside the tree, in one whose name begins as the tree's does too, or can be no path.
     /// </summary>
     [Fact]
     public void AUnitsSource_IsNamedRelativeToTheTree_WhereItIsInIt()
@@ -328,9 +330,32 @@ public sealed class KeepGoingTests
         var tree = temp.Path;
         var build = temp.Combine("build", "x");
 
-        Assert.Equal("src/a.c", FailedUnits.SourceIn(Path.Combine(tree, "src", "a.c").Replace('\\', '/'), build, tree));
-        Assert.Equal("build/x/gen/b.c", FailedUnits.SourceIn("gen/b.c", build, tree));
-        Assert.Equal(outside.Combine("c.c"), FailedUnits.SourceIn(outside.Combine("c.c"), build, tree));
+        string SourceIn(string source, StringComparison comparison = StringComparison.Ordinal) => FailedUnits.SourceIn(source, build, tree + Path.DirectorySeparatorChar, comparison);
+
+        Assert.Equal("src/a.c", SourceIn(Path.Combine(tree, "src", "a.c").Replace('\\', '/')));
+        Assert.Equal("build/x/gen/b.c", SourceIn("gen/b.c"));
+        Assert.All(new[] { outside.Combine("c.c"), tree + "s/c.c", "gen/\0.c" }, source => Assert.Equal(source, SourceIn(source)));
+
+        var otherCase = Path.Combine(tree.ToUpperInvariant(), "c.c");
+
+        Assert.Equal((otherCase, "c.c"), (SourceIn(otherCase), SourceIn(otherCase, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// A unit's source in a directory whose name holds a backslash is named by the names it has on Linux and macOS, where a
+    /// backslash is a character of a name: the one directory <c>a\b</c>, never <c>a</c> and <c>b</c> - its path written
+    /// with <c>/</c> by the one owner of this system's separators, never by turning every backslash (on Windows, where a
+    /// backslash parts names, the source is named as <see cref="AUnitsSource_IsNamedRelativeToTheTree_WhereItIsInIt"/> holds).
+    /// </summary>
+    [Fact]
+    public void AUnitsSourceInADirectoryNamedWithABackslash_IsNamedByTheOneNameItIs()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A backslash parts a path's names on Windows.");
+
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Path, @"a\b", "c.c");
+
+        Assert.Equal(@"a\b/c.c", FailedUnits.SourceIn(source, temp.Combine("build", "x"), temp.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal));
     }
 
     /// <summary>

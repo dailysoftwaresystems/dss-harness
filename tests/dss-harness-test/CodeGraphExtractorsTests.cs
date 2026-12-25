@@ -1,6 +1,7 @@
 using DssHarness.Core.Application;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +33,30 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("markdown", registry.Languages);
     }
 
+    /// <summary>
+    /// What builds each language's files is projects that implementations read: none where the graph reads none that
+    /// does, and, for a kind that is no language of code, whatever project it is in.
+    /// </summary>
+    [Fact]
+    public void WhatBuildsALanguagesFiles_IsAProjectAnImplementationReads()
+    {
+        var code = CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.BuiltBy is not null).ToList();
+
+        Assert.Equal(
+            [
+                "c by ", "cpp by ", "csharp by msbuild", "dart by pubspec", "javascript by npm tsconfig", "php by composer", "python by pyproject",
+                "razor by msbuild", "typescript by npm tsconfig", "vue by npm tsconfig",
+            ],
+            code.Select(extractor => $"{extractor.Language} by {string.Join(' ', extractor.BuiltBy!)}"));
+
+        Assert.All(code.SelectMany(extractor => extractor.BuiltBy!).Distinct(StringComparer.Ordinal), builder =>
+        {
+            var (name, text) = Assert.Single(AffectedFixture.All, fixture => fixture.Language == builder).Sample;
+
+            Assert.Contains(CodeGraphExtractors.OfThisBuild.Find(builder)!.Extract(new CodeFileInput(name, text)).Nodes, node => node.Kind == CodeNodeKinds.Project);
+        });
+    }
+
     /// <summary>Every implementation of the core has a test class of the contract's kit: a language is one class and its tests.</summary>
     [Fact]
     public void EveryImplementation_HasATestClassOfTheKit()
@@ -53,7 +78,7 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("are named 'toy'", refused.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A name no id and no file name can carry is refused, and so is the core's own name for a file.</summary>
+    /// <summary>A name no id and no file name can carry is refused, and so are the core's own names for a file, a set of files, a set of candidates and a declaration only generated code declares.</summary>
     /// <param name="language">The name.</param>
     [Theory]
     [InlineData("")]
@@ -62,6 +87,9 @@ public sealed class CodeGraphExtractorsTests
     [InlineData("c#")]
     [InlineData("to-y")]
     [InlineData("file")]
+    [InlineData("files")]
+    [InlineData("candidates")]
+    [InlineData("generated")]
     public void ANameNoIdCanCarry_IsRefused(string language)
     {
         var refused = Refused(Fake(language, ".toy"), Fallback());
@@ -106,6 +134,22 @@ public sealed class CodeGraphExtractorsTests
     {
         Assert.Contains("'toy' names 2 of its limits 'branches': each is named once", Refused(Fake("toy", ".toy") with { Help = new("nothing", [("branches", "one thing"), ("macros", "another"), ("branches", "a third")]) }, Fallback()).Message, StringComparison.Ordinal);
         Assert.Equal(["if-branches2", "if-branches2"], new CodeGraphExtractors([Fake("toy", ".toy") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fake("other", ".other") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fallback()]).All.SelectMany(extractor => extractor.Help.DoesNotSee).Select(limit => limit.Name));
+    }
+
+    /// <summary>
+    /// A kind of settings an implementation takes or gives that is no kind's name is refused, and so is one implementation that
+    /// both takes settings and gives them: the settings a tree's files are read with are known once every file giving them is
+    /// read, so a file that gives them is read by its path and text alone. One that takes and another that gives hold together.
+    /// </summary>
+    [Fact]
+    public void AKindThatIsNoName_AndAnImplementationThatTakesAndGives_AreRefused()
+    {
+        Assert.Contains("'toy' names the kind of settings 'Py test', which is no kind's name", Refused(Fake("toy", ".toy") with { Takes = ["Py test"] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' names the kind of settings '', which is no kind's name", Refused(Fake("toy", ".toy") with { Gives = [""] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' both takes settings and gives them", Refused(Fake("toy", ".toy") with { Takes = ["toy-naming"], Gives = ["other"] }, Fallback()).Message, StringComparison.Ordinal);
+
+        var registry = new CodeGraphExtractors([Fake("toy", ".toy") with { Takes = ["toy-naming"] }, Fake("config", ".cfg") with { Gives = ["toy-naming"] }, Fallback()]);
+        Assert.Equal(["toy-naming"], registry.Find("config")?.Gives);
     }
 
     /// <summary>A registry with no fallback, or two, is refused: one implementation lists every file no other reads.</summary>
@@ -273,6 +317,10 @@ public sealed class CodeGraphExtractorsTests
 
         public CodeGraphExtractorHelp Help { get; init; } = new("nothing", []);
 
+        public IReadOnlyList<string> Takes { get; init; } = [];
+
+        public IReadOnlyList<string> Gives { get; init; } = [];
+
         public FileExtract Extract(CodeFileInput input) => FileExtract.Empty;
     }
 
@@ -289,11 +337,11 @@ public sealed class CodeGraphExtractorsTests
         var defaults = string.Join(" and ", CodebaseGraphShape.DefaultKeyNaming.Select(naming => $"`{naming}`"));
         var policies = string.Join(", ", CodebaseGraphShape.NamingValues.SkipLast(1).Select(naming => $"`{naming}`")) + $" or `{CodebaseGraphShape.NamingValues[^1]}`";
 
-        Assert.Contains($"(`codebaseGraph.keyNaming`: {policies}, {defaults} the default)", architecture, StringComparison.Ordinal);
-        Assert.Contains("every key a literal or a name names is joined, however many keys share it", architecture, StringComparison.Ordinal);
+        Assert.Contains($"(`codebaseGraph.keyNaming`: {policies}, {defaults} the default, which apply to bound documents only)", architecture, StringComparison.Ordinal);
+        Assert.Contains("joins a document's keys to the type its reader binds it to, and to nothing by a name alone", architecture, StringComparison.Ordinal);
         Assert.Contains("A file goes to the claimants of its exact name, else of an ending `codebaseGraph.claims` maps, else of its extension, else to the fallback", architecture, StringComparison.Ordinal);
         Assert.Contains("by its exact name, else by an ending codebaseGraph.claims maps, else by its extension, else by the fallback", help, StringComparison.Ordinal);
-        Assert.Contains("every key a literal or a name names is joined, however many keys share it", help, StringComparison.Ordinal);
+        Assert.Contains("codebaseGraph.keyNaming applies to bound documents only, and no member of any other type is joined to a key by its name", help, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -348,7 +396,7 @@ public sealed class CodeGraphExtractorsTests
     /// <summary>
     /// The architecture says what the linker's join and the queries' reading of a name take - the path as .NET's
     /// configuration spells it, a literal writing a path in brackets in either quote mark, a path typed with single quotes
-    /// or needless quotes, the keys an environment variable's spelling reaches and the loose form of a dotted path - and
+    /// or needless quotes, a data file's container named by its key path, the keys an environment variable's spelling reaches and the loose form of a dotted path - and
     /// what Places reads and EndsWithPlaces decides, as the code holds them, so a later wording change to any of them is
     /// held.
     /// </summary>
@@ -359,15 +407,10 @@ public sealed class CodeGraphExtractorsTests
 
         Assert.Contains(
             Prose.Words(
-                "The linker joins each key to the code that names it: a string literal equal to the key's last segment, its whole "
-                + "path, the path as .NET's configuration spells it (`Payments:TimeoutSeconds`, `Payments__TimeoutSeconds`, "
-                + "`Limits:1:Value`, `Logging:LogLevel:Microsoft.AspNetCore` naming `Logging.LogLevel[\"Microsoft.AspNetCore\"]`, read "
-                + $"by `{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Dotted)}`) or a path that runs through a YAML alias or merge to it - "
-                + "the longest part of the path its file holds deciding, a mapping's own key shadowing a merged one's, each place "
-                + "looked for once and a path that comes round to itself through its references ending there - and a literal writing a "
-                + "path in brackets, in either quote mark (lodash's `\"a['b.c']\"`), names the key of the path the writer writes "
-                + $"(`{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Canonical)}`), never the loose form of a key's path, its names' own "
-                + "dots as they are, which code splits as .NET's configuration does"),
+                "Where the document repeats what holds a key by a reference of its own - a mapping a YAML alias merges, an alias of a "
+                + "node - the key is read at each place that refers to it too, and gains the member that place comes to: the document "
+                + "is gone through from where the type is bound, each node once at each place of the type, so a mapping a thousand "
+                + "others merge is gone through once for each place of the type they are read at, never once for each of them."),
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -375,12 +418,15 @@ public sealed class CodeGraphExtractorsTests
                 $"one spelt as the one owner of a key path's spellings reads it (`{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Dotted)}`) - a "
                 + "path typed with single quotes, with both quote marks or with quotes a name needs not read first as the writer writes "
                 + $"it (`{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Canonical)}`), every rule after reading that form - or with some of "
-                + "its scopes, of a key path every key whose own name spells it as .NET's configuration reads a key's name - an "
+                + "its scopes, a data file's container - an object or a list - by its key path from the file's top too (`Logging:LogLevel`, "
+                + "`Servers:0`), of a key path every key whose own name spells it as .NET's configuration reads a key's name - an "
                 + $"environment variable's, a settings file's flat key (`{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Spellings)}`: "
                 + "`Payments__TimeoutSeconds` under a compose file's `environment`) - so a key path in any spelling finds the same keys, "
-                + "and, last of the rules, the loose form of a dotted path, its names' own dots written as they are, naming every key "
+                + "then the loose form of a dotted path, its names' own dots written as they are, naming every key "
                 + $"whose path so written is that text (`{nameof(CodeKeyPaths)}.{nameof(CodeKeyPaths.Unescaped)}`, one index built once a "
-                + "view, in the queries alone and never the linker, for code splits a dotted literal)"),
+                + "view, in the queries alone and never the linker, for code splits a dotted literal), and, last of the rules, a name as its "
+                + "language compares it - PHP's class, function or method (the letters A to Z alone of it) and MSBuild's property keys in any case - each part by the declaration that part names, by the one owner of which of a file's declarations a name "
+                + "names (`FileDeclarations.Alike`, over every node of such a language, made once a view)"),
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -397,12 +443,13 @@ public sealed class CodeGraphExtractorsTests
     /// <summary>
     /// Nothing of the tool outside the implementations' own folder names one of them or their namespace: the store, the
     /// sync, the linker, the step, help and the validator know no language by name, so a new one is one class and its tests.
-    /// A type nested in one is its own alone, which no code outside it can name.
+    /// A type nested in one is its own alone, which no code outside it can name. A name is named where it stands as a whole
+    /// word - in code or in a comment - never where it is a part of another's (<c>CompilerVersion</c> of <c>CompilerVersionProbe</c>).
     /// </summary>
     [Fact]
     public void NothingOutsideTheImplementationsFolder_NamesOneOfThem()
     {
-        var languages = typeof(ICodeGraphExtractor).Assembly.GetTypes()
+        var languages = ArchitectureTests.CoreTypes
             .Where(type => type.Namespace == typeof(MarkdownExtractor).Namespace && !type.IsNested && !type.Name.StartsWith('<'))
             .Select(type => type.Name)
             .Append(typeof(MarkdownExtractor).Namespace!)
@@ -412,10 +459,122 @@ public sealed class CodeGraphExtractorsTests
 
         var naming = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.StartsWith(own, StringComparison.OrdinalIgnoreCase) && !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .SelectMany(file => languages.Where(name => File.ReadAllText(file).Contains(name, StringComparison.Ordinal)).Select(name => $"{Path.GetRelativePath(root, file)} names {name}"))
+            .SelectMany(file => languages.Where(name => Names(File.ReadAllText(file), name)).Select(name => $"{Path.GetRelativePath(root, file)} names {name}"))
             .ToList();
 
         Assert.Contains("MarkdownExtractor", languages);
         Assert.Empty(naming);
+        Assert.True(Names("x MarkdownExtractor.Read(", "MarkdownExtractor"));
+        Assert.False(Names("MarkdownExtractorRules _Markdown", "Markdown"));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> names <paramref name="name"/> as a whole word: with no letter, digit or underscore beside
+    /// it on either side.
+    /// </summary>
+    private static bool Names(string text, string name)
+    {
+        for (var at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+        {
+            if ((at == 0 || !InAWord(text[at - 1])) && (at + name.Length == text.Length || !InAWord(text[at + name.Length])))
+            {
+                return true;
+            }
+        }
+
+        return false;
+
+        static bool InAWord(char letter) => char.IsLetterOrDigit(letter) || letter == '_';
+    }
+
+    /// <summary>An implementation is found by its language, and none for one no implementation is named.</summary>
+    [Fact]
+    public void AnImplementation_IsFoundByItsLanguage()
+    {
+        var registry = CodeGraphExtractors.OfThisBuild;
+
+        Assert.Equal(registry.Find("csharp"), registry.All.Single(extractor => extractor.Language == "csharp"));
+        Assert.Null(registry.Find("none"));
+    }
+
+    /// <summary>
+    /// What a reader outside the implementations reads pytest's configuration, its naming and a Python module's top through:
+    /// owners beside the implementations' folder, and the one implementation of a contract the registry holds - Python's - so
+    /// pytest's shards name none of them; and the architecture says so in the names the code gives them.
+    /// </summary>
+    [Fact]
+    public void PytestAndAPythonModulesTop_AreReadOutsideTheImplementations_ThroughOwnersBesideThemAndTheRegistry()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestConfiguration).Namespace);
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestNaming).Namespace);
+        Assert.IsType<PythonExtractor>(Assert.Single(CodeGraphExtractors.OfThisBuild.All.OfType<DssHarness.Core.Codebase.Pytest.IPythonModuleTops>()));
+        Assert.Contains(
+            Prose.Words(
+                "pytest's configuration and naming live beside it alike, in `Codebase\\Pytest\\`: the files pytest takes its options from "
+                + $"and what each sets (`{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}`) and what pytest collects tests by "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}`), each with one owner there, which the readings of Python and "
+                + "of a Python project's files and the runner's pytest shards read through; and what the top of a Python module binds is "
+                + "read outside the graph through the contract the reading of Python implements "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}`), found in the registry - never by naming the "
+                + "implementation."),
+            architecture,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// How Node, TypeScript and the bundlers try a path an import gives, and what a tool's lookup takes a target of a package's
+    /// <c>imports</c> as, are read outside the implementations through an owner beside their folder and the one implementation
+    /// of a contract the registry holds - the reading of a package's manifest's - so the link names none of them; and the
+    /// architecture says so in the names the code gives them.
+    /// </summary>
+    [Fact]
+    public void NodesPathTries_AreReadOutsideTheImplementations_ThroughAnOwnerBesideThemAndTheRegistry()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Equal("DssHarness.Core.Codebase.NodeLookup", typeof(DssHarness.Core.Codebase.NodeLookup.NodePaths).Namespace);
+        Assert.IsType<NpmExtractor>(Assert.Single(CodeGraphExtractors.OfThisBuild.All.OfType<DssHarness.Core.Codebase.NodeLookup.IOwnNameLookups>()));
+        Assert.Contains(
+            Prose.Words(
+                "How Node, TypeScript and the bundlers try a path an import of code gives lives beside it alike, in `Codebase\\NodeLookup\\`: "
+                + "the extensions each tries, the files a path is tried as, the endings a path known only where a name is looked up is "
+                + "tried by, a directory's manifest, and the address a name under a package asks what it exports by "
+                + $"(`{nameof(DssHarness.Core.Codebase.NodeLookup.NodePaths)}`), with one owner there, which the readings of JavaScript, "
+                + "of a package's manifest and of the configurations that extend one another, and the link's lookups of a project's "
+                + "mappings and of a package's own names, read through; and what a tool's lookup takes a target a package's `imports` "
+                + "give a name of its own as is read by the link through the contract the reading of a package's manifest implements "
+                + $"(`{nameof(DssHarness.Core.Codebase.NodeLookup.IOwnNameLookups)}`), found in the registry - never by naming the "
+                + "implementation."),
+            architecture,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a build's reads of a .NET tree read MSBuild's evaluation language through - its property functions, the probes an
+    /// evaluation makes, the copy of its property pass, what the toolset's own files read - is owned beside the implementations,
+    /// in a place the build names, and what keeps the graph's listing of item types of those probes stays with the reading of
+    /// C#; and the architecture says so in the names the code gives them.
+    /// </summary>
+    [Fact]
+    public void MSBuildsEvaluationLanguage_IsReadBesideTheImplementations_InAPlaceTheBuildNames()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Equal(
+            ["DssHarness.Core.Codebase.MSBuild"],
+            new[] { typeof(CSharpFunctions), typeof(CSharpProbes), typeof(CSharpPropertyPass), typeof(CSharpSdkReads) }.Select(type => type.Namespace).Distinct());
+        Assert.Equal(typeof(MarkdownExtractor).Namespace, typeof(CSharpListingProbes).Namespace);
+        Assert.Contains(
+            Prose.Words(
+                "MSBuild's evaluation language, read as text, lives beside it in `Codebase\\MSBuild\\`: its property functions "
+                + $"(`{nameof(CSharpFunctions)}`), the probes an evaluation makes of the disk and the registry (`{nameof(CSharpProbes)}`), "
+                + $"the copy of its property pass (`{nameof(CSharpPropertyPass)}`) and what the toolset's own files read and a restore "
+                + $"writes (`{nameof(CSharpSdkReads)}`), each with one owner there, which the graph's reading of C# and of MSBuild's files "
+                + "and a build's reads of a .NET tree (`Build\\`) read through, naming no implementation; what keeps the graph's listing "
+                + $"of a project's item types of those probes stays with the reading of C# (`{nameof(CSharpListingProbes)}`)."),
+            architecture,
+            StringComparison.Ordinal);
     }
 }

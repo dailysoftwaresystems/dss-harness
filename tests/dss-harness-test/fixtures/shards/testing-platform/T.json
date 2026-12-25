@@ -1,0 +1,340 @@
+
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "uid": "b572e19b384092cf9dac2d58b255eec3f4b836e8177f09b921b5631db7e60ba1",
+      "displayName": "Global.Here",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "typeName": "Global",
+        "methodName": "Here",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 19,
+        "lineEnd": 19
+      }
+    },
+    {
+      "uid": "8701c97405ed6b3523a5644c0ab2a9912f474aed203a62db5e0182554914364d",
+      "displayName": "Réservé.Ça",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "typeName": "Réservé",
+        "methodName": "Ça",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 20,
+        "lineEnd": 20
+      }
+    },
+    {
+      "uid": "7c1ebbc8624bf0cab15bbed3568ad1295be8bf55fc4e1e97e1be662102bb2808",
+      "displayName": "Beta.Alpha.Plain.One",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Beta.Alpha",
+        "typeName": "Plain",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 18,
+        "lineEnd": 18
+      }
+    },
+    {
+      "uid": "b2c2e56fd43b66e0098ac56d913d48e1076e7d45485e1f9deab4cc1979007a13",
+      "displayName": "Beta.Alpha.Plain.Three",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Beta.Alpha",
+        "typeName": "Plain",
+        "methodName": "Three",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 18,
+        "lineEnd": 18
+      }
+    },
+    {
+      "uid": "4b7e9cb78274d08cdfa5816d487473a4d701df0db8a2a7dde12c22bae6e722a2",
+      "displayName": "Alpha.Plain.One",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Plain",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 5,
+        "lineEnd": 5
+      }
+    },
+    {
+      "uid": "e4b09a17798b958f3b9269e3b469cf1ecf74d82db78f35e9ed91bf806f225d79",
+      "displayName": "Alpha.Plain.Two",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Plain",
+        "methodName": "Two",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 5,
+        "lineEnd": 5
+      }
+    },
+    {
+      "uid": "c29f536076337b626026de82ff3c75e3992eb5c04e3b22f53a6310d9f0b25ad3",
+      "displayName": "Alpha.Plainer.One",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Plainer",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 6,
+        "lineEnd": 6
+      }
+    },
+    {
+      "uid": "7778fc3eda6a2ebfc6667ee6a82c49b681690017f911ff76f5b93a65a952e6cf",
+      "displayName": "Alpha.Rows.Each(text: \"a|b & c\", number: 1)",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Rows",
+        "methodName": "Each",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.String",
+          "System.Int32"
+        ]
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 9,
+        "lineEnd": 9
+      }
+    },
+    {
+      "uid": "425f20ddf0e54bd3f5795d821a301259dddba77427161ba07fa0e6ece57cdc3b",
+      "displayName": "Alpha.Rows.Each(text: \"(x=1)!~\\\\\", number: 2)",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Rows",
+        "methodName": "Each",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.String",
+          "System.Int32"
+        ]
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 9,
+        "lineEnd": 9
+      }
+    },
+    {
+      "uid": "919430b29f128e2fec21a928a4435d47169b6ae009822875db11940415e1b9d6",
+      "displayName": "Alpha.Rows.Each(text: \"tab\\tquote\\\"end, comma\", number: 3)",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Rows",
+        "methodName": "Each",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.String",
+          "System.Int32"
+        ]
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 9,
+        "lineEnd": 9
+      }
+    },
+    {
+      "uid": "d7be22be1aad921762f632e6d436a8efd1af46b36d3a8e3bc748c6ca6caef044",
+      "displayName": "Alpha.Rows.Each(text: \"é 你好\", number: 4)",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Rows",
+        "methodName": "Each",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.String",
+          "System.Int32"
+        ]
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 9,
+        "lineEnd": 9
+      }
+    },
+    {
+      "uid": "64c0989a2bc89ff0e90c50f014cbd2d3cd24120f9199d76eebe77efe818bd441",
+      "displayName": "Alpha.Outer.Shallow",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Outer",
+        "methodName": "Shallow",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 12,
+        "lineEnd": 12
+      }
+    },
+    {
+      "uid": "3b8727d43aaf1de5a3611c7c1e341510d42f419082e82f452897b50c3700b44b",
+      "displayName": "Alpha.OfInt.Own",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "OfInt",
+        "methodName": "Own",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 14,
+        "lineEnd": 14
+      }
+    },
+    {
+      "uid": "32f3d666a5cce1d87ff74fe78cbf17ccddd963045624994959908c80aafd7b4c",
+      "displayName": "Alpha.OfInt.Inherited",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "OfInt",
+        "methodName": "Inherited",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 13,
+        "lineEnd": 13
+      }
+    },
+    {
+      "uid": "a9b115d6559b51ae79324c84837d09309e7f0ab3b7898b9bbf036ad8e25c10f2",
+      "displayName": "Alpha.OfText.Inherited",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "OfText",
+        "methodName": "Inherited",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 13,
+        "lineEnd": 13
+      }
+    },
+    {
+      "uid": "3494d148f929317e76cdd3c96b901ad5dcd0a2115bb1258bdbbc30ebadc0593c",
+      "displayName": "a name, with | pipes (and) more = signs",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Named",
+        "methodName": "Said",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 16,
+        "lineEnd": 16
+      }
+    },
+    {
+      "uid": "45ae74aceacb975892eda53562c46b450bf7c50bd7e9e2a69d8a41ec65938672",
+      "displayName": "Alpha.Named.Skipped",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Named",
+        "methodName": "Skipped",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 16,
+        "lineEnd": 16
+      }
+    },
+    {
+      "uid": "8a97ed45aaf5e92c5766f5c7e4be43f0288ce75189d105d07c62fdd0294053a8",
+      "displayName": "Alpha.Outer+Inner.Deep",
+      "type": {
+        "assemblyFullName": "T, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Outer+Inner",
+        "methodName": "Deep",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\T\\T.cs",
+        "lineStart": 12,
+        "lineEnd": 12
+      }
+    }
+  ]
+}

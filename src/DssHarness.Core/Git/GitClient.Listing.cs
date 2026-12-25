@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -15,8 +16,8 @@ public sealed partial class GitClient
     /// <summary>The option that keeps git from taking the index's lock to refresh it on its own, which a person's git or a fold may need.</summary>
     private const string NoOptionalLocks = "--no-optional-locks";
 
-    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default)
-        => ReadIndexAsync(directory, null, cancellationToken);
+    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default, NestedRepository? nested = null)
+        => ReadIndexAsync(directory, null, cancellationToken, nested);
 
     public async Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
@@ -53,11 +54,16 @@ public sealed partial class GitClient
     private static string[] Listing(string[] command, IReadOnlyList<string>? paths)
         => paths is null ? [NoOptionalLocks, .. command] : ["--literal-pathspecs", NoOptionalLocks, .. command, "--", .. paths];
 
-    private async Task<IReadOnlyList<GitIndexEntry>> ReadIndexAsync(string directory, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GitIndexEntry>> ReadIndexAsync(
+        string directory,
+        IReadOnlyList<string>? paths,
+        CancellationToken cancellationToken,
+        NestedRepository? nested = null)
     {
         // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
         // name that is not UTF-8 is told apart from another that decodes alike.
-        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken).ConfigureAwait(false);
+        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested)
+            .ConfigureAwait(false);
 
         Ensure(result, "read the index");
 
@@ -72,7 +78,7 @@ public sealed partial class GitClient
 
             if (fields.Length != 4 || fields[0].Length != 1 || !int.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out var stage))
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed an index entry in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed an index entry in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             entries.Add(new GitIndexEntry(fields[0][0], fields[1], fields[2], stage, GitName.FromBytes(record[(tab + 1)..])));
@@ -107,14 +113,14 @@ public sealed partial class GitClient
             if (fields == 0)
             {
                 // Ignored files are not asked for, and a rename is not made with --no-renames: nothing else is listed.
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             var parts = record.Split(' ', fields + 1);
 
             if (parts.Length != fields + 1)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             // The second column of an ordinary change says whether the working file differs from what the index holds;
@@ -135,7 +141,7 @@ public sealed partial class GitClient
         const string What = "hash the working tree's files";
         var ids = new List<string?>(paths.Count);
 
-        bool There(string path) => _fileSystem.FileExists(Path.Combine(directory, path));
+        bool There(string path) => _fileSystem.IsFileOrRaise(Path.Combine(directory, path));
 
         foreach (var batch in paths.Chunk(HashBatch))
         {
@@ -144,7 +150,7 @@ public sealed partial class GitClient
                 ids.AddRange(await HashAsync(directory, batch, how, What, cancellationToken).ConfigureAwait(false));
                 continue;
             }
-            catch (HarnessException) when (!batch.All(There))
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught) && !batch.All(There))
             {
                 // git stops at the first file it cannot open, and says nothing of the rest.
             }
@@ -163,7 +169,7 @@ public sealed partial class GitClient
                     found[there[at]] = blobs[at];
                 }
             }
-            catch (HarnessException) when (!there.All(There))
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught) && !there.All(There))
             {
                 foreach (var path in there)
                 {
@@ -171,7 +177,7 @@ public sealed partial class GitClient
                     {
                         found[path] = (await HashAsync(directory, [path], how, What, cancellationToken).ConfigureAwait(false))[0];
                     }
-                    catch (HarnessException) when (!There(path))
+                    catch (HarnessException unhashed) when (KnownCauses.Answerable(unhashed) && !There(path))
                     {
                         found[path] = null;
                     }

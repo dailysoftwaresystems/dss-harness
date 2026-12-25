@@ -4,7 +4,7 @@ using DssHarness.Core.Orchestration.Flow;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// <c>questions.json</c> and the run's two request files, <c>stop.json</c> and <c>inbox.json</c>: each reads strictly,
+/// <c>questions.jsonl</c> and the run's two request files, <c>stop.json</c> and <c>inbox.json</c>: each reads strictly,
 /// refuses what it does not recognise, and takes its own shape alone.
 /// </summary>
 public sealed class FlowRequestsTests
@@ -118,6 +118,78 @@ public sealed class FlowRequestsTests
         Assert.False(none.ContainsKey("refused"));
     }
 
+    /// <summary>
+    /// A change of the questions may follow what they hold where each question and each refusal is right by itself and each
+    /// inbox entry is what the run did with once: one it names twice, one refused before, and one another question's answer
+    /// took are refused; a question said again with the answer it took already is not.
+    /// </summary>
+    [Fact]
+    public void AChangeOfTheQuestions_IsRefusedWhereItMayNotFollowWhatTheyHold()
+    {
+        var at = DateTimeOffset.Parse("2026-10-20T11:31:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        FlowQuestionEntry Took(string id, params string[] inboxes)
+            => Entry(id, "answered") with { Answers = [.. inboxes.Select(inbox => new FlowAnswerRecord("more", at, By: new FlowAnswerBy("person", Inbox: inbox)))] };
+        FlowRefusedAnswer Refusal(string inbox, string why = "it is not open") => new(inbox, "q1", "more", at, why);
+        var held = FlowQuestionsFile.Begun("r1").With(new FlowQuestionsChange(at, [Took("q1", "e1"), Entry("q2")], [Refusal("e2")]));
+
+        Assert.Equal("it makes and changes nothing", new FlowQuestionsChange(at).Problem(held));
+        Assert.Equal("it makes and changes nothing", new FlowQuestionsChange(at, [], []).Problem(held));
+        Assert.Equal("its question 'q3': 'gone' is not a state a question stands in", new FlowQuestionsChange(at, [Entry("q3", "gone")]).Problem(held));
+        Assert.Equal("one id holds two questions", new FlowQuestionsChange(at, [Entry("q3"), Entry("q3")]).Problem(held));
+        Assert.Equal("its refused answer 'e3': it says not why it was refused", new FlowQuestionsChange(at, Refused: [Refusal("e3", " ")]).Problem(held));
+
+        foreach (var (change, twice) in new[]
+        {
+            (new FlowQuestionsChange(at, [Took("q2", "e3", "e3")]), "e3"),
+            (new FlowQuestionsChange(at, [Took("q2", "e3")], [Refusal("e3")]), "e3"),
+            (new FlowQuestionsChange(at, Refused: [Refusal("e3"), Refusal("e3")]), "e3"),
+            (new FlowQuestionsChange(at, [Took("q2", "e1")]), "e1"),
+            (new FlowQuestionsChange(at, [Took("q2", "e2")]), "e2"),
+            (new FlowQuestionsChange(at, Refused: [Refusal("e1")]), "e1"),
+            (new FlowQuestionsChange(at, Refused: [Refusal("e2")]), "e2"),
+        })
+        {
+            Assert.Equal($"inbox entry '{twice}' is recorded twice, and the run weighs an entry once", change.Problem(held));
+        }
+
+        Assert.Null(new FlowQuestionsChange(at, [Took("q1", "e1", "e3")], [Refusal("e4")]).Problem(held));
+        Assert.Null(new FlowQuestionsChange(at, Refused: [Refusal("e3")]).Problem(held));
+    }
+
+    /// <summary>
+    /// What the run did with an inbox entry is found by the entry: after the first such ask of a record, one more change of
+    /// it and one more ask cost as many steps at a thousand questions, each answered through the inbox, as at ten.
+    /// </summary>
+    [Fact]
+    public void WhatTheRunDidWithAnInboxEntry_IsFound_HoweverManyQuestionsItHolds()
+    {
+        var at = DateTimeOffset.Parse("2026-10-20T11:31:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        FlowQuestionEntry Took(int n)
+            => Entry(FlowQuestionIds.Of(n), "answered") with { Answers = [new FlowAnswerRecord("more", at, By: new FlowAnswerBy("person", Inbox: $"e{n}"))] };
+        var costs = new List<long>();
+
+        foreach (var held in new[] { 10, 1_000 })
+        {
+            var file = FlowQuestionsFile.Begun("r1").With(new FlowQuestionsChange(at, [.. Enumerable.Range(1, held).Select(Took)], [new FlowRefusedAnswer("no", "q1", "more", at, "it is not open")]));
+
+            Assert.Equal("q7", file.Weighed("e7").Took?.Id);
+            Assert.Equal(("no", (FlowQuestionEntry?)null), (file.Weighed("no").Refused?.Inbox, file.Weighed("no").Took));
+            Assert.Equal((null, null), file.Weighed("e0"));
+
+            costs.Add(DssHarness.Core.Work.Counted(() =>
+            {
+                var change = new FlowQuestionsChange(at, [Took(held + 1)]);
+
+                Assert.Null(change.Problem(file));
+                file = file.With(change);
+                Assert.Equal(FlowQuestionIds.Of(held + 1), file.Weighed($"e{held + 1}").Took?.Id);
+            }));
+        }
+
+        Assert.Single(costs.Distinct());
+        Assert.True(costs[0] > 0);
+    }
+
     /// <summary>The stop file asks for one thing at a time: a pause and a stop together is refused, and so is nothing.</summary>
     [Fact]
     public void TheStopFileAsksForOneThingAtATime()
@@ -163,7 +235,7 @@ public sealed class FlowRequestsTests
         var layout = DssHarness.Core.Orchestration.OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(temp.Path, temp.Path), "r1");
         var at = DateTimeOffset.Parse("2026-10-20T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
 
-        Directory.CreateDirectory(layout.Directory);
+        harness.RunStands(layout);
         store.AddToInbox(layout, new FlowInboxAnswer("first", "q1", "more", at));
         store.AddToInbox(layout, new FlowInboxAnswer("second", "q2", "more", at));
 
@@ -172,14 +244,5 @@ public sealed class FlowRequestsTests
         Assert.False(store.RemoveFromInbox(layout, "first"));
         Assert.True(store.RemoveFromInbox(layout, "second"));
         Assert.False(File.Exists(layout.InboxFile));
-    }
-
-    /// <summary>What each answer does is said in one sentence, and no answer is made up.</summary>
-    [Fact]
-    public void EachAnswerDoesIsSaidInOneSentence()
-    {
-        Assert.Equal("one more of what was bounded", FlowAnswerDoes.Of("more"));
-        Assert.Equal("the run ends as a hard stop ends it", FlowAnswerDoes.Of("abort"));
-        Assert.Equal("what this answer does for its question's kind", FlowAnswerDoes.Of("something-else"));
     }
 }

@@ -1,8 +1,10 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Secrets;
 
 namespace DssHarness.Tests;
 
@@ -129,7 +131,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "step 'plan' says onAddress and is not raised by a pre-existing issue; onAddress says where a step raised by one sends an issue it decides to fix",
-                "step 'triage-pre-existing-issue' is raised by a pre-existing issue and also depends on 'plan'; a raised step waits for the issue it is given and for nothing else",
+                "step 'triage-pre-existing-issue' is raised by a pre-existing issue and also depends on 'plan'; a raised step waits for what it is given and for nothing else",
                 "step 'triage-pre-existing-issue' is raised by a pre-existing issue, and 'after' depends on it; a raised step is never scheduled, so nothing waits for it",
                 "step 'triage-pre-existing-issue' is raised by a pre-existing issue and says when; every issue raised to it is triaged",
                 "step 'triage-pre-existing-issue' is raised by a pre-existing issue and says no onAddress; an issue it decides to fix goes to the recovery: say onAddress: recover",
@@ -180,6 +182,126 @@ public sealed class WorkflowValidatorTests
                         onAddress: recover
                 """));
     }
+
+    /// <summary>
+    /// The step that makes the plan a question is answered with is wired as a raised step is - at the top level, never
+    /// scheduled - and is the flow's one; it reads the question's words and the solution, and no issue. Red where a workflow
+    /// whose plan no answer could raise is read as whole.
+    /// </summary>
+    [Fact]
+    public void ThePlansStep_ThatIsWiredWrong_IsRefusedEachWay()
+    {
+        const string Plans = """
+            name: default
+            steps:
+              - name: orient
+                type: orient
+              - name: fix-plan
+                type: reason
+                agent: planner
+                prompt: prompts/plan.md
+                outputs: schemas/plan.json
+                raised: plan
+            """;
+
+        Assert.Equal([], Problems(Plans));
+        Assert.Equal(
+            [
+                "step 'fix-plan' is raised by a question answered with a plan and also depends on 'orient'; a raised step waits for what it is given and for nothing else",
+                "step 'fix-plan' is raised by a question answered with a plan and says when; every plan asked for is made",
+                "step 'again' says raised: plan, as 'fix-plan' does; a question answered with a plan has one, made by one step",
+                "step 'items.inner' says raised: plan and is not a step of the flow's top level; the step that makes a plan is one every question of the flow can raise",
+                "step 'items.inner' says raised: plan, as 'fix-plan' does; a question answered with a plan has one, made by one step",
+            ],
+            Problems(Plans + """
+
+                    dependsOn: [orient]
+                    when: "source.problem == ''"
+                  - name: again
+                    type: reason
+                    agent: planner
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                    raised: plan
+                  - name: items
+                    steps:
+                      - name: inner
+                        type: reason
+                        agent: planner
+                        prompt: prompts/plan.md
+                        outputs: schemas/plan.json
+                        raised: plan
+                """));
+
+        // It reads the question it answers, as its source (above), and no issue: a question of any kind may ask for a plan.
+        Assert.Equal(
+            [
+                "'fix-plan.when' reads 'issue.title', whose 'issue' is the pre-existing issue a step reported, and 'fix-plan' is neither raised by one nor a step of the recovery that fixes one",
+                "step 'fix-plan' is raised by a question answered with a plan and says when; every plan asked for is made",
+            ],
+            Problems(Plans + "\n    when: \"!empty(issue.title)\""));
+    }
+
+    /// <summary>
+    /// A step that makes plans names a schema that requires what a plan is made of, each as text; one that leaves a member out,
+    /// leaves it optional, or types it as something else is refused, naming what it does not require. Red where such a step
+    /// is started, paid for, and then fails for an answer its own schema let it give.
+    /// </summary>
+    /// <param name="properties">What the schema says of its members.</param>
+    /// <param name="required">The members it requires.</param>
+    /// <param name="missing">What the refusal names; null where there is none.</param>
+    [Theory]
+    [InlineData("\"title\": {\"type\": \"string\"}, \"plan\": {\"type\": \"string\"}", "\"title\", \"plan\"", null)]
+    [InlineData("\"title\": {\"type\": \"string\"}, \"plan\": {\"type\": \"string\"}", "\"title\"", "'plan'")]
+    [InlineData("\"plan\": {\"type\": \"string\"}", "\"plan\"", "'title'")]
+    [InlineData("\"title\": {\"type\": \"string\"}, \"plan\": {\"type\": \"number\"}", "\"title\", \"plan\"", "'plan'")]
+    [InlineData("\"days\": {\"type\": \"number\"}", "\"days\"", "'title' and 'plan'")]
+    public void APlansStep_WhoseSchemaDoesNotRequireAPlan_IsRefused(string properties, string required, string? missing)
+        => Assert.Equal(
+            missing is null
+                ? []
+                : [$"step 'fix-plan' says raised: plan, and its schema 'schemas/plan.json' does not require {missing} as text; the plan a person is given is made of them, and an answer without them fails the step"],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: fix-plan
+                    type: reason
+                    agent: planner
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                    raised: plan
+                """,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["agents/planner.md"] = "---\nname: planner\ndescription: plans\n---\nYou plan.\n",
+                    ["prompts/plan.md"] = "Plan it.\n",
+                    ["schemas/plan.json"] = $$"""{"type": "object", "additionalProperties": false, "properties": { {{properties}} }, "required": [{{required}}]}""",
+                }));
+
+    /// <summary>
+    /// A configured answer <c>plan</c> - on the triage or the workflow - needs the step that makes plans, since the question
+    /// never offers it without one. Red where such a workflow is read as whole and a run nobody watches pauses.
+    /// </summary>
+    /// <param name="onTheTriage">Whether the triage gives the answer, or the workflow.</param>
+    /// <param name="planned">Whether the workflow has the step.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AnAnswerThatAsksForAPlan_NeedsTheStepThatMakesOne(bool onTheTriage, bool planned)
+        => Assert.Equal(
+            planned
+                ? []
+                : [$"{(onTheTriage ? "step 'triage'" : "the workflow")} answers 'olderIssue' with plan, and no step of the flow's top level says raised: plan; that step makes the plan, and a question is never offered plan without it"],
+            Problems(
+                "name: default\n"
+                + (onTheTriage ? string.Empty : "answers:\n  olderIssue: plan\n")
+                + "recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\n"
+                + "steps:\n  - name: triage\n    type: reason\n    agent: analyst\n    prompt: prompts/triage.md\n    outputs: schemas/triage.json\n    raised: preExisting\n    onAddress: recover\n"
+                + (onTheTriage ? "    answers:\n      olderIssue: plan\n" : string.Empty)
+                + (planned ? "  - name: fix-plan\n    type: reason\n    agent: planner\n    prompt: prompts/plan.md\n    outputs: schemas/plan.json\n    raised: plan\n    onPreExisting: triage\n" : string.Empty)));
 
     /// <summary>
     /// What waits for a raised step is found as every dependency is (<c>FlowScope</c>): <c>dependsOn</c> names the
@@ -237,7 +359,7 @@ public sealed class WorkflowValidatorTests
             [
                 "step 'triage-pre-existing-issue' is raised by 'plan' and is always; an always step is started by the end of the session, never by a step",
                 "step 'triage-pre-existing-issue' is raised by a pre-existing issue and by another step's ending (on); a step is raised one way",
-                "step 'triage-pre-existing-issue' is raised by a pre-existing issue and is always; a step runs at the session's end or for an issue, never both",
+                "step 'triage-pre-existing-issue' is raised by a pre-existing issue and is always; a step runs at the session's end or for what raises it, never both",
                 "step 'redo' sends the run to 'triage-pre-existing-issue', which is raised by a pre-existing issue and never scheduled; nothing sends the run to it",
             ],
             Problems(
@@ -284,6 +406,17 @@ public sealed class WorkflowValidatorTests
                 "    raised: preExisting\n    when: \"!empty(issue.title) && !empty(source.step)\"\n",
                 StringComparison.Ordinal)));
     }
+
+    /// <summary>
+    /// An issue is typed by the five members the run gives of one: each is read, and any other, or a place in it as in a list,
+    /// is refused where the definition is checked. Red where a read of an issue may be anything.
+    /// </summary>
+    [Theory]
+    [InlineData("!empty(issue.title) && !empty(issue.description) && !empty(issue.where) && !empty(issue.evidence) && issue.blocks", null)]
+    [InlineData("!empty(issue.nope)", "reads 'issue.nope', and the pre-existing issue has no property 'nope'")]
+    [InlineData("!empty(issue[0].title)", "reads 'issue[0].title', and the pre-existing issue says 'issue' is an object, which is no list to index")]
+    public void AnIssue_IsReadByTheMembersTheRunGivesOfOne(string when, string? refusal)
+        => Assert.Equal(refusal is null ? [] : [$"'recover.diagnose.when' {refusal}"], Problems($"{PreExisting("")}\n      when: \"{when}\""));
 
     /// <summary>
     /// A workflow whose reasoning steps send their pre-existing issues to a raised triage that gives a fix to the
@@ -989,7 +1122,7 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask'.",
+                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask', 'buildOutputs', 'compilerId', 'olderIssue', 'disagreement'.",
                 "step 'asked' answers 'pause' and says person: the step is one only a person answers",
                 "step 'asked' offers no options; a question with nothing to answer leaves a person typing into a run that reads nothing",
                 "step 'offered' says the option 'halt' takes a text, and offers no such option",
@@ -1217,6 +1350,39 @@ public sealed class WorkflowValidatorTests
         """;
 
     /// <summary>
+    /// The member <c>amend.judged</c> names is one of the planning step's answer that holds a judgement whole, in a workflow
+    /// that takes an amendment and whose end waits for a person's decision; and no configuration decides for them.
+    /// </summary>
+    [Fact]
+    public void WhatJudgesADisagreement_IsAMemberOfThePlanningStepsAnswer()
+    {
+        const string Whole = """{"type":"object","additionalProperties":false,"properties":{"items":{"type":"array"},"scope":{"type":"array"},"disagreement":{"type":"object","additionalProperties":false,"properties":{"verdict":{"type":"string"},"why":{"type":"string"},"shown":{"type":"array","items":{"type":"string"}},"keepDays":{"type":"number"},"mineDays":{"type":"number"}}}}}""";
+        var judging = Amended.Replace("  then: check\n", "  before: item-check\n  judged: disagreement\n  then: check\n", StringComparison.Ordinal);
+
+        static IReadOnlyList<string> Judged(string flow, string schema)
+            => [.. WorkflowValidator.Validate(Parse(flow), hasCommitTemplate: false, files: (named, _) => named == "schemas/plan.json" ? schema : null)
+                .Where(problem => problem.Contains("disagreement", StringComparison.Ordinal))];
+
+        Assert.Equal("disagreement", Parse(judging).Amend!.Judged);
+        Assert.Empty(Judged(judging, Whole));
+        Assert.Equal(
+            ["amend.judged names 'disagreement', which the schema 'schemas/plan.json' of step 'planning.plan-update' does not hold: that step's answer says there whether a person's disagreement with a work item holds"],
+            Judged(judging, """{"type":"object","additionalProperties":false,"properties":{"items":{"type":"array"},"scope":{"type":"array"}}}"""));
+        Assert.Equal(
+            ["amend.judged names 'disagreement', and the schema 'schemas/plan.json' of step 'planning.plan-update' holds no shown, mineDays there: a judgement is verdict, why, shown, keepDays, mineDays"],
+            Judged(judging, Whole.Replace("\"shown\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},", string.Empty, StringComparison.Ordinal).Replace(",\"mineDays\":{\"type\":\"number\"}", string.Empty, StringComparison.Ordinal)));
+        Assert.Equal(
+            ["amend.judged names what judges a person's disagreement with a work item, and amend names no input: a disagreement is an amendment, which this workflow takes none of"],
+            Judged(judging.Replace("  input: request\n", string.Empty, StringComparison.Ordinal), Whole));
+        Assert.Equal(
+            ["amend.judged names what judges a person's disagreement with a work item, and amend names no before: the run goes on while a person decides one turned down, and the step its end begins with, which waits for them, is before's"],
+            Judged(judging.Replace("  before: item-check\n", string.Empty, StringComparison.Ordinal), Whole));
+        Assert.Equal(
+            ["the workflow answers 'disagreement': whether a work item stays as it is, against what a person said of it, is theirs to say, and no line of a workflow says it"],
+            Judged($"{judging}\nanswers:\n  disagreement: keep\n", Whole));
+    }
+
+    /// <summary>
     /// V44: a plan update is taken for an amended request, for a changed answer, or both - so the amend block names at
     /// least one of input and changedAnswerMinutes, neither having a default - and an amendment adds words to a text input.
     /// </summary>
@@ -1301,7 +1467,8 @@ public sealed class WorkflowValidatorTests
     /// <summary>
     /// V46: whenChangeScope and whenRemoveScope each name the step that builds a work item or an alternative beside it, of
     /// its type, that runs in its place - with its dependencies and under its name - so the alternative says no
-    /// dependsOn, when, on, resume or always of its own, and no other step names it.
+    /// dependsOn, when, on, resume or always of its own, and no other step names it: one that does is said once for each way
+    /// it names it, however often.
     /// </summary>
     [Fact]
     public void TheStepsThatCarryAnUpdate_AreAlternativesAtOnePlace_NamedByTheBuildersName()
@@ -1309,6 +1476,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "step 'items.redo' works in the agent 'items.item-agent' makes, and does not wait for it: name 'item-agent', or a step that depends on it, under dependsOn - a step that works in or on an agent starts once the agent is made",
+                "step 'items.verify' depends on 'undo' more than once",
                 "amend.whenChangeScope names 'planning.plan', which is not declared beside 'items.implement': the three are alternatives at one place of one forEach group",
                 "amend.whenRemoveScope names 'items.undo', a orient step, and 'items.implement' is a reason step: an alternative runs in that step's place, and is of its type",
                 "amend.whenRemoveScope names 'items.undo', which says dependsOn, when: it runs in the place of 'implement', with that step's dependencies, and begins the work of its instance - the one thing it may say of its own is a when that reads one input of the used workflow alone, which holds it off where a use fills that input",
@@ -1319,7 +1487,7 @@ public sealed class WorkflowValidatorTests
             Problems(Amended
                 .Replace(
                     "      - name: verify\n        type: orient\n        dependsOn: [implement]\n",
-                    "      - name: undo\n        type: orient\n        dependsOn: [item-agent]\n        when: 'item.ok'\n      - name: after-undo\n        type: orient\n        on:\n          step: undo\n          outcome: failure\n        then: undo\n      - name: verify\n        type: orient\n        dependsOn: [implement, undo]\n",
+                    "      - name: undo\n        type: orient\n        dependsOn: [item-agent]\n        when: 'item.ok'\n      - name: after-undo\n        type: orient\n        on:\n          step: undo\n          outcome: failure\n        then: undo\n      - name: verify\n        type: orient\n        dependsOn: [implement, undo, undo]\n",
                     StringComparison.Ordinal)
                 .Replace("whenChangeScope: items.redo", "whenChangeScope: planning.plan", StringComparison.Ordinal)
                 .Replace("whenRemoveScope: items.implement", "whenRemoveScope: items.undo", StringComparison.Ordinal)));
@@ -1492,6 +1660,45 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// The advisor's prompt and the reporter's two are held to the roots their fills give (<see cref="FlowPromptRoots"/>): a
+    /// param, a run fact, a visit, an input or a value of the run's own that none of them is given is refused where the
+    /// definition is checked, at its line, and what is given - a function and an any(...)'s own member beside it - is taken.
+    /// Red where such a root passes the check, to read nothing where the agent is asked.
+    /// </summary>
+    [Fact]
+    public void AnAgentsPrompt_ReadsOnlyTheRootsItsFillGives()
+    {
+        const string Advisor = "which the advisor's prompt may not read, given 'question', 'input', 'recommendations', 'text' and 'run' alone";
+        const string Reporter = "which the reporter's prompts may not read, given 'status' alone";
+
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/recommend.md"] = "{os}\n{worktree}\n{visit}\n{run.name} {!empty(input.request)} {any(union(run.affectedTests), it != null)}\n",
+            ["prompts/status.md"] = "{run.name}\n{empty(status.facts)}\n",
+            ["prompts/ask.md"] = "{input.request}\n{step}\n",
+        };
+
+        Assert.Equal(
+            [
+                $"advisor prompt 'prompts/recommend.md' line 1 reads 'os', {Advisor}",
+                $"advisor prompt 'prompts/recommend.md' line 2 reads 'worktree', {Advisor}",
+                $"advisor prompt 'prompts/recommend.md' line 3 reads 'visit', {Advisor}",
+                $"reporter statusPrompt 'prompts/status.md' line 1 reads 'run.name', {Reporter}",
+                $"reporter askPrompt 'prompts/ask.md' line 1 reads 'input.request', {Reporter}",
+                $"reporter askPrompt 'prompts/ask.md' line 2 reads 'step', {Reporter}",
+            ],
+            Problems(AmendedAndAsked, files));
+
+        // The fills ask the same table: a root outside it is given nothing, whatever a reader would say of it.
+        var fact = new FlowExpression.Path("os", []);
+        var asked = new FlowExpression.Path("status", []);
+
+        Assert.True(FlowPromptRoots.Advisor.Read(fact, _ => new(FlowValue.Of("linux"), 0)).Value.IsMissing);
+        Assert.True(FlowPromptRoots.Reporter.Read(fact, _ => new(FlowValue.Of("linux"), 0)).Value.IsMissing);
+        Assert.Equal("given", FlowPromptRoots.Reporter.Read(asked, _ => new(FlowValue.Of("given"), 0)).Value.AsTemplateText());
+    }
+
+    /// <summary>
     /// V44: the scope of a step that plans an update at the top level is the flow, every step of which reads the update
     /// in its prompts - but the recovery, whose steps are no step of it.
     /// </summary>
@@ -1544,7 +1751,7 @@ public sealed class WorkflowValidatorTests
 
     /// <summary>
     /// What only some prompts read is typed by what the engine gives under it: a question, the status, a plan update and
-    /// a piece each give the texts part 04 names and nothing else, and the bar is one text, as each run fact is - a run
+    /// a piece each give the texts of their own and nothing else, and the bar is one text, as each run fact is - a run
     /// fact being text a template reads and no value for an expression.
     /// </summary>
     [Fact]
@@ -1626,6 +1833,45 @@ public sealed class WorkflowValidatorTests
         Assert.Empty(Problems(Flow + "\n    checkpoint: true"));
         Assert.Empty(Problems(Flow.Replace("pushCheckpoints: true", "pushCheckpoints: false", StringComparison.Ordinal)));
     }
+
+    /// <summary>
+    /// V36 over two sources: each handler is held to those of its own source alone, and the pairs are listed as their
+    /// handlers are declared - the first handler's before the second's, though its pair is found after it - each pair once
+    /// whatever codes it shares, in the order the first names them. Red where a pair is listed as it is found
+    /// (WorkflowValidator.SharedEndings).
+    /// </summary>
+    [Fact]
+    public void TwoHandlersOneEndingRaises_AreHeldToTheirOwnSource_AndListedAsDeclared()
+        => Assert.Equal(
+            [
+                "steps 'first' and 'fourth' are both raised when 'build' fails with 3 or 2, and both name a then: the run can go to one step",
+                "steps 'second' and 'third' are both raised when 'check' succeeds, and both name a then: the run can go to one step",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: build
+                    type: build
+                  - name: check
+                    type: build
+                  - name: first
+                    type: orient
+                    on: { step: build, outcome: failure, codes: [3, 2, 1] }
+                    then: build
+                  - name: second
+                    type: orient
+                    on: { step: check, outcome: success }
+                    then: check
+                  - name: third
+                    type: orient
+                    on: { step: check, outcome: end }
+                    then: check
+                  - name: fourth
+                    type: orient
+                    on: { step: build, outcome: end, codes: [2, 3] }
+                    then: build
+                """));
 
     /// <summary>
     /// V36: two handlers of one source that one ending could raise never both name a then - the run can go to one step.
@@ -1999,7 +2245,7 @@ public sealed class WorkflowValidatorTests
                     outputs: schemas/think.json
                 """), hasCommitTemplate: false, files: AgentFiles(("thinker", "---\nname: thinker\ndescription: thinks\ntier: best\neffort:\n  all: xhigh\n---\nYou think.\n")), providers: providers));
 
-        // The step's own tier over the definition's model (part 03), and its own level over the definition's map.
+        // The step's own tier over the definition's model, and its own level over the definition's map.
         Assert.Empty(WorkflowValidator.Validate(Parse("""
             name: default
             steps:
@@ -2097,8 +2343,11 @@ public sealed class WorkflowValidatorTests
                 outputs: schemas/think.json
             """);
 
-        Assert.Empty(WorkflowValidator.MissingKeys(definition, AgentProviders.Resolve(config).Providers!, held: []));
+        Assert.Empty(WorkflowValidator.MissingKeys(definition, AgentProviders.Resolve(config).Providers!, NoKeys));
     }
+
+    /// <summary>A slot that declares no name.</summary>
+    private static AgentSlotPresent NoKeys { get; } = new([], [], new Dictionary<string, string>(), []);
 
     /// <summary>The named files of a workflow's directory, reading each agent definition the steps name.</summary>
     private static Func<string, string?, string?>? AgentFiles(params (string Agent, string Text)[] agents)
@@ -2160,6 +2409,817 @@ public sealed class WorkflowValidatorTests
                     filter: 'union(run.affectedTests, run.affectedTests)'
                     affected: 'fine'
                     noTests: 'the run kept no unit'
+                """), hasCommitTemplate: false, files: null, providers: null));
+    }
+
+    /// <summary>
+    /// A test step's filterFrom is one of its words: changes and both run in the tree of an agent a step of the flow writes,
+    /// and changes gives no filter; items gives no filter and no affected; a filter that reads run.affectedTests, names
+    /// alone, is refused beside a step that may choose by its item's changes; and a step that chooses by changes says
+    /// filterWhen, affected and noTests though it gives no filter.
+    /// </summary>
+    [Fact]
+    public void ATestStepsFilterFrom_IsOneOfItsWords_AndHeldToWhatEachNeeds()
+    {
+        Assert.Equal(
+            [
+                "step 'odd': filterFrom must be named, changes, both or items, found 'some'",
+                "step 'loose' says filterFrom: changes and gives no in: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'unwritten' says filterFrom: both and its in names 'reader', whose agent no step of the flow writes: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'filtered' says filterFrom: changes and gives a filter: changes runs what the item's changes affect and never its filter; say filterFrom: both to run the two together",
+                "step 'gate' says filterFrom: items and gives filter: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'gate' says filterFrom: items and gives affected: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'names' reads run.affectedTests in its filter, which holds no leg an item ran whole, and step 'loose' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole",
+            ],
+            Problems("""
+                name: default
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: reader
+                    type: create-agent
+                    agent: reviewer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: odd
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: some
+                  - name: loose
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: changes
+                  - name: unwritten
+                    type: test
+                    in: reader
+                    dependsOn: [reader]
+                    filterFrom: both
+                    filter: [Plan.1]
+                  - name: filtered
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filter: [Plan.1]
+                  - name: gate
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: items
+                    filter: [Plan.1]
+                    affected: 'kept'
+                  - name: names
+                    type: test
+                    dependsOn: [implement]
+                    filter: 'run.affectedTests'
+                  - name: chosen
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: both
+                    filter: [Plan.1]
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'none'
+                  - name: fine
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'its changes reach no test'
+                """));
+    }
+
+    /// <summary>
+    /// A test step that may choose by its work item's changes needs the run's codebase graph, which a workflow that graphs
+    /// none never has; one whose filterFrom is a template may fill to changes, and a filter that reads run.affectedTests
+    /// beside it is refused as beside a written one; and run.laterFilterFrom is one of the run's values, read where a later
+    /// round's work is given its filterFrom.
+    /// </summary>
+    [Fact]
+    public void ATestStepThatMayChooseByChanges_NeedsTheRunsGraph_AndATemplatedOneIsHeldAsAWrittenOne()
+    {
+        Assert.Equal(
+            ["step 'verify' says filterFrom: changes and the workflow graphs no codebase: what a work item's changes affect is found from the run's codebase graph; add a graphify-codebase step, as the shipped workflow has it"],
+            Problems("""
+                name: default
+                steps:
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker]
+                  - name: verify
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                """));
+
+        Assert.Equal(
+            ["step 'names' reads run.affectedTests in its filter, which holds no leg an item ran whole, and step 'templated' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole"],
+            Problems("""
+                name: default
+                inputs:
+                  - name: from
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: templated
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: '{input.from}'
+                  - name: later
+                    type: orient
+                    dependsOn: [templated]
+                    when: "run.laterFilterFrom ?? input.from == 'both'"
+                  - name: names
+                    type: test
+                    dependsOn: [later]
+                    filter: 'run.affectedTests'
+                """));
+    }
+
+    /// <summary>
+    /// A filter that reads run.affectedTests through what a use gives it reads it as surely as one that names it: an input
+    /// its use fills with it, and an input a use inside that one fills with that input, are each followed to what fills
+    /// them, so a gate of a used workflow given it is refused beside a step that may choose by changes, naming the input it
+    /// reads it through - and a filter of the same use written out as a list, which reads no input, is not.
+    /// </summary>
+    [Fact]
+    public void AFilterThatReadsTheAffectedTestsThroughWhatItsUseGivesIt_IsRefusedAsOneThatReadsThemItself()
+    {
+        var definition = Resolved(
+                """
+                name: default
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: verify
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                  - name: gate
+                    use: ./gate/gate.yml
+                    dependsOn: [verify]
+                    with:
+                      tests: run.affectedTests
+                """,
+                ("flow/gate/gate.yml", """
+                    name: gate
+                    inputs:
+                      - name: tests
+                        kind: value
+                    steps:
+                      - name: outer
+                        type: test
+                        filter: 'input.tests'
+                      - name: written
+                        type: test
+                        filter: [Plan.1]
+                      - name: inner
+                        use: ../inner/inner.yml
+                        with:
+                          kept: input.tests
+                    """),
+                ("flow/inner/inner.yml", """
+                    name: inner
+                    inputs:
+                      - name: kept
+                        kind: value
+                    steps:
+                      - name: last
+                        type: test
+                        filter: 'input.kept'
+                    """));
+
+        Assert.Equal(
+            [
+                "step 'gate.outer' reads run.affectedTests in its filter through the input 'tests' its use 'gate' fills with it, which holds no leg an item ran whole, and step 'verify' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole",
+                "step 'gate.inner.last' reads run.affectedTests in its filter through the input 'kept' its use 'gate.inner' fills with it, which holds no leg an item ran whole, and step 'verify' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole",
+            ],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+    }
+
+    /// <summary>
+    /// Whether each test step's filter reads run.affectedTests is read once for the check, and each value a use fills an
+    /// input with followed once for every step that reads the input: many steps of a used workflow reading one input,
+    /// filled with a template of many reads, beside a step that may choose by changes, are each refused, in work linear in
+    /// the definition - never the template read again for each step.
+    /// </summary>
+    [Fact]
+    public void EveryTestStepsReadingOfTheAffectedTestsThroughAUse_FollowsEachInputOnce_InWorkLinearInTheDefinition()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(index => $"s{index:D4}").ToList();
+                var part = new List<string> { "name: part", "inputs:", "  - name: told", "steps:" };
+
+                part.AddRange(names.SelectMany(name => new[] { $"  - name: {name}", "    type: test", "    filter: 'input.told'" }));
+
+                string[] flow =
+                [
+                    "name: flow",
+                    "params:",
+                    "  - name: depth",
+                    "    default: '2'",
+                    "steps:",
+                    "  - name: graph",
+                    "    type: graphify-codebase",
+                    "  - name: maker",
+                    "    type: create-agent",
+                    "    agent: implementer",
+                    "  - name: implement",
+                    "    type: reason",
+                    "    agent: implementer",
+                    "    prompt: prompts/implement.md",
+                    "    outputs: schemas/implement.json",
+                    "    access: write",
+                    "    in: maker",
+                    "    dependsOn: [maker, graph]",
+                    "  - name: verify",
+                    "    type: test",
+                    "    in: maker",
+                    "    dependsOn: [implement]",
+                    "    filterFrom: changes",
+                    "  - name: part",
+                    "    use: ./part/part.yml",
+                    "    dependsOn: [verify]",
+                    "    with:",
+                    $"      told: '{string.Concat(Enumerable.Repeat("{param.depth}", size))}{{run.affectedTests}}'",
+                ];
+                var definition = Resolved(string.Join('\n', flow), ("flow/part/part.yml", string.Join('\n', part)));
+
+                return () => Assert.Equal(
+                    names.Select(name => $"step 'part.{name}' reads run.affectedTests in its filter through the input 'told' its use 'part' fills with it"),
+                    WorkflowValidator.Validate(definition, hasCommitTemplate: false)
+                        .Where(problem => problem.Contains("its use 'part' fills with it", StringComparison.Ordinal))
+                        .Select(problem => problem[..problem.IndexOf(", which holds no leg", StringComparison.Ordinal)]));
+            },
+            10,
+            "every test step's reading of the affected tests through a use");
+    }
+
+    /// <summary>
+    /// What a use fills a value input with is typed once for the definition, however many steps under the use read the
+    /// input: many test steps of a used workflow whose filter is one value input, filled with an expression of many terms,
+    /// take work linear in the definition - never the expression typed again for each step that reads it.
+    /// </summary>
+    [Fact]
+    public void EveryStepReadingAValueInputOfAUse_TypesWhatFillsItOnce_InWorkLinearInTheDefinition()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(index => $"s{index:D4}").ToList();
+                var part = new List<string> { "name: part", "inputs:", "  - name: told", "    kind: value", "steps:" };
+
+                part.AddRange(names.SelectMany(name => new[] { $"  - name: {name}", "    type: test", "    filter: 'input.told'" }));
+
+                string[] flow =
+                [
+                    "name: flow",
+                    "steps:",
+                    "  - name: part",
+                    "    use: ./part/part.yml",
+                    "    with:",
+                    $"      told: '{string.Join(" ?? ", Enumerable.Repeat("run.affectedTests", size))}'",
+                ];
+                var definition = Resolved(string.Join('\n', flow), ("flow/part/part.yml", string.Join('\n', part)));
+
+                return () => Assert.Empty(WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+            },
+            10,
+            "every step's typing of a value input its use fills");
+    }
+
+    /// <summary>
+    /// run.affectedTests holds no leg an item ran whole, and while the run's record holds units a run a release from 0.6.21 to 0.7.2 began
+    /// kept of no known giver it says which tests they select is not known: a test step's filter that reads it runs every
+    /// leg whole then, but an expression that decides what else runs cannot - each of the six keys that decide it: a
+    /// forEach whose items feed a filter, a when, a filterWhen, a repeat's until and its blocking, a preAnswer's when - so
+    /// one that reads it, itself or through an input its use fills with it, is refused; a use's with that fills an input
+    /// with it, and a template's text - a question's - are not.
+    /// </summary>
+    [Fact]
+    public void AnExpressionThatDecidesWhatRunsAndReadsTheAffectedTests_IsRefused_ItselfOrThroughAUse()
+    {
+        var definition = Resolved(
+            """
+            name: default
+            inputs:
+              - name: request
+            steps:
+              - name: each
+                forEach: run.affectedTests
+                steps:
+                  - name: one
+                    type: test
+                    filter: 'item'
+              - name: gate
+                use: ./gate/gate.yml
+                with:
+                  tests: run.affectedTests
+              - name: picky
+                type: test
+                filter: [Plan.1]
+                filterWhen: '!empty(run.affectedTests)'
+              - name: again
+                repeat:
+                  until: 'inner.hasLegs || empty(run.affectedTests)'
+                  rounds: 2
+                  blocking: 'inner.hasLegs && !empty(run.affectedTests)'
+                steps:
+                  - name: inner
+                    type: orient
+              - name: ask
+                type: pause
+                question: 'run these? {run.affectedTests}'
+                options: [approve]
+                preAnswer:
+                  - when: "input.request == 'go' && !empty(run.affectedTests)"
+                    answer: approve
+            """,
+            ("flow/gate/gate.yml", """
+                name: gate
+                inputs:
+                  - name: tests
+                    kind: value
+                steps:
+                  - name: last
+                    type: test
+                    when: 'empty(input.tests)'
+                    filter: 'input.tests'
+                """));
+
+        Assert.Equal(
+            [
+                "'each.forEach' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'gate.last.when' reads run.affectedTests through the input 'tests' its use 'gate' fills with it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'picky.filterWhen' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'again.repeat.until' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'again.repeat.blocking' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'ask.preAnswer.when' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+            ],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A used workflow's declared output is what its from reads, once the use ends: an expression that decides what runs and
+    /// reads an output declared from run.affectedTests - by its name, as a block gathers it from a use among its members, or
+    /// the use's output whole - reads run.affectedTests, and is refused naming the output and the use that declares it, as
+    /// is one reading an output whose from reaches it through a nested use - by its name or its latest output - or through
+    /// an input its use fills with it; one that reads another output of the same use, or one of the engine's facts of it,
+    /// is not.
+    /// </summary>
+    [Fact]
+    public void AnExpressionThatDecidesWhatRunsAndReadsTheAffectedTestsThroughAUsesOutput_IsRefusedNamingTheOutput()
+    {
+        var definition = Resolved(
+            """
+            name: default
+            steps:
+              - name: part
+                use: ./part/part.yml
+              - name: after
+                type: orient
+                dependsOn: [part]
+                when: '!empty(part.told)'
+              - name: block
+                gather: [told]
+                steps:
+                  - name: inner
+                    use: ./part/part.yml
+              - name: gathered
+                type: orient
+                dependsOn: [block]
+                when: '!empty(block.told)'
+              - name: other
+                type: orient
+                dependsOn: [part]
+                when: "part.kept == 'done' && part.outcome == 'done'"
+              - name: whole
+                type: orient
+                dependsOn: [part]
+                when: '!empty(part)'
+              - name: outer
+                use: ./outer/outer.yml
+              - name: nested
+                type: orient
+                dependsOn: [outer]
+                when: '!empty(outer.got)'
+              - name: newest
+                type: orient
+                dependsOn: [outer]
+                when: '!empty(outer.last)'
+              - name: fed
+                use: ./fed/fed.yml
+                with:
+                  given: run.affectedTests
+              - name: via
+                type: orient
+                dependsOn: [fed]
+                when: '!empty(fed.got)'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                outputs:
+                  - name: told
+                    from: run.affectedTests
+                  - name: kept
+                    from: chore.outcome
+                steps:
+                  - name: chore
+                    type: orient
+                """),
+            ("flow/outer/outer.yml", """
+                name: outer
+                outputs:
+                  - name: got
+                    from: inner.told
+                  - name: last
+                    from: inner.latest.told
+                steps:
+                  - name: inner
+                    use: ../part/part.yml
+                """),
+            ("flow/fed/fed.yml", """
+                name: fed
+                inputs:
+                  - name: given
+                    kind: value
+                outputs:
+                  - name: got
+                    from: input.given
+                steps:
+                  - name: chore
+                    type: orient
+                """));
+
+        Assert.Equal(
+            [
+                "'after.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'gathered.when' reads run.affectedTests through the output 'told' the use 'block.inner' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'whole.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'nested.when' reads run.affectedTests through the output 'got' the use 'outer' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'newest.when' reads run.affectedTests through the output 'last' the use 'outer' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'via.when' reads run.affectedTests through the output 'got' the use 'fed' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+            ],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A use a loop gives what it held the iteration before, or run.affectedTests where none was, holds the record in what it is
+    /// given and in what it declares from that: an expression that decides what runs and reads either is refused, and what it
+    /// keeps in both is read back as the record's. Red where what is met again while it is read is taken to hold nothing for
+    /// good, so what was asked first decides which of the two is found (AskedOnce).
+    /// </summary>
+    [Fact]
+    public void AUseGivenWhatItHeldTheIterationBefore_HoldsTheAffectedTests_InWhatItIsGivenAndInWhatItDeclares()
+    {
+        var definition = Resolved(
+            """
+            name: default
+            steps:
+              - name: rounds
+                repeat:
+                  until: "part.outcome == 'done'"
+                steps:
+                  - name: part
+                    use: ./part/part.yml
+                    with:
+                      given: 'previous.part.told ?? run.affectedTests'
+                  - name: after
+                    type: orient
+                    dependsOn: [part]
+                    when: '!empty(part.told)'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                inputs:
+                  - name: given
+                    kind: value
+                outputs:
+                  - name: told
+                    from: input.given
+                steps:
+                  - name: chore
+                    type: orient
+                    when: '!empty(input.given)'
+                """));
+
+        Assert.Equal(
+            [
+                "'rounds.part.chore.when' reads run.affectedTests through the input 'given' its use 'rounds.part' fills with it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'rounds.after.when' reads run.affectedTests through the output 'told' the use 'rounds.part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+            ],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
+
+        var kept = WorkflowValidator.AffectedKept(definition, definition.PlaceOf("rounds.part"));
+
+        Assert.Same(WorkflowValidator.AffectedPlace.AffectedTests, kept.Inputs!.Member("given"));
+        Assert.Same(WorkflowValidator.AffectedPlace.AffectedTests, kept.Outputs!.Member("told"));
+    }
+
+    /// <summary>
+    /// A test step's filter that reads an output a use declares from run.affectedTests reads it as surely as one that names
+    /// it: beside a step that may choose by changes it is refused, naming the output and the use.
+    /// </summary>
+    [Fact]
+    public void AFilterThatReadsTheAffectedTestsThroughAUsesOutput_IsRefusedBesideAStepThatMayChooseByChanges()
+    {
+        var definition = Resolved(
+            """
+            name: default
+            steps:
+              - name: graph
+                type: graphify-codebase
+              - name: maker
+                type: create-agent
+                agent: implementer
+              - name: implement
+                type: reason
+                agent: implementer
+                prompt: prompts/implement.md
+                outputs: schemas/implement.json
+                access: write
+                in: maker
+                dependsOn: [maker, graph]
+              - name: verify
+                type: test
+                in: maker
+                dependsOn: [implement]
+                filterFrom: changes
+              - name: part
+                use: ./part/part.yml
+                dependsOn: [verify]
+              - name: last
+                type: test
+                dependsOn: [part]
+                filter: 'part.told'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                outputs:
+                  - name: told
+                    from: run.affectedTests
+                steps:
+                  - name: chore
+                    type: orient
+                """));
+
+        Assert.Equal(
+            ["step 'last' reads run.affectedTests in its filter through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole, and step 'verify' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole"],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// What a used workflow's declared output yields is typed once for the definition, however many steps after the use read
+    /// it: many steps whose when is one output of a use, declared from an expression of many terms, take work linear in the
+    /// definition - never the output's from typed, or followed for what it reads, again for each step that reads it.
+    /// </summary>
+    [Fact]
+    public void EveryStepReadingAUsesDeclaredOutput_TypesItsFromOnce_InWorkLinearInTheDefinition()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var chores = Enumerable.Range(0, size).Select(index => $"c{index:D4}").ToList();
+                var part = new List<string> { "name: part", "outputs:", "  - name: told", $"    from: '{string.Join(" ?? ", chores.Select(chore => $"{chore}.hasLegs"))}'", "steps:" };
+
+                part.AddRange(chores.SelectMany(chore => new[] { $"  - name: {chore}", "    type: orient" }));
+
+                var flow = new List<string> { "name: flow", "steps:", "  - name: part", "    use: ./part/part.yml" };
+
+                flow.AddRange(Enumerable.Range(0, size).SelectMany(index => new[] { $"  - name: s{index:D4}", "    type: orient", "    dependsOn: [part]", "    when: 'part.told'" }));
+
+                var definition = Resolved(string.Join('\n', flow), ("flow/part/part.yml", string.Join('\n', part)));
+
+                return () => Assert.Empty(WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+            },
+            10,
+            "every step's typing of a use's declared output");
+    }
+
+    /// <summary>
+    /// What a block gathers is read once for the definition, however many steps read it: many steps whose when reads the list
+    /// a block of many members gathers take work linear in the definition - never its members read again for each step.
+    /// </summary>
+    [Fact]
+    public void EveryStepReadingWhatABlockGathers_ReadsItsMembersOnce_InWorkLinearInTheDefinition()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var flow = new List<string> { "name: flow", "steps:", "  - name: block", "    gather: [stops]", "    steps:" };
+
+                flow.AddRange(Enumerable.Range(0, size).SelectMany(index => new[] { $"      - name: m{index:D4}", "        type: orient" }));
+                flow.AddRange(Enumerable.Range(0, size).SelectMany(index => new[] { $"  - name: s{index:D4}", "    type: orient", "    dependsOn: [block]", "    when: '!empty(block.stops)'" }));
+
+                var definition = Parse(string.Join('\n', flow));
+
+                return () => Assert.Empty(WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+            },
+            10,
+            "every step's reading of what a block gathers");
+    }
+
+    /// <summary>
+    /// A block gathers each member's output as the run gathers it, and the check reads it as one reading of a step's read
+    /// says: a use among its members gives the output it declares of the name, typed by what its from yields - so a read of
+    /// an item the list cannot hold is refused, as a read of the use's own output would be, and one it holds is not.
+    /// </summary>
+    [Fact]
+    public void ABlockGatheringAUsesDeclaredOutput_IsTypedByItsFrom_AReadOfWhatItCannotHoldRefused()
+    {
+        var definition = Resolved(
+            """
+            name: default
+            steps:
+              - name: block
+                gather: [found]
+                steps:
+                  - name: inner
+                    use: ./part/part.yml
+              - name: bad
+                type: orient
+                dependsOn: [block]
+                when: "block.found[0].x == 'y'"
+              - name: good
+                type: orient
+                dependsOn: [block]
+                when: "block.found[0] == 'y'"
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                outputs:
+                  - name: found
+                    from: chore.dirtyPaths
+                steps:
+                  - name: chore
+                    type: orient
+                """));
+
+        Assert.Equal(
+            ["'bad.when' reads 'block.found[0].x', and what group 'block' gathers says 'block.found[0]' is a text, which has no property 'x'"],
+            WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains(".when' reads 'block.found", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// What a block gathers of a name is what each member that holds a list of it holds, as any one of them - a step by the
+    /// property its schema names, a block inside it by what that one gathers - and a member whose schema names no such
+    /// property gives nothing; a step whose output nothing says leaves every list the block gathers anything, so no read of
+    /// one is refused.
+    /// </summary>
+    [Fact]
+    public void WhatABlockGathers_IsWhatEachMemberHoldsOfTheName_AStepNothingSaysLeavingItAnything()
+    {
+        static string Reason(string indent, string name) => $"{indent}- name: {name}\n{indent}  type: reason\n{indent}  agent: planner\n{indent}  prompt: prompts/plan.md\n{indent}  outputs: schemas/{name}.json\n";
+        static string Read(string name, string list) => $"  - name: {name}\n    type: orient\n    dependsOn: [closed, open]\n    when: \"{list}[0].x == 'y'\"\n";
+        static string Schema(string property, string kind) => $$$$$"""{"type":"object","additionalProperties":false,"properties":{"{{{{{property}}}}}":{"type":"array","items":{"type":"{{{{{kind}}}}}"}}}}""";
+
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/plan.md"] = "Plan the work.\n",
+            ["schemas/texts.json"] = Schema("found", "string"),
+            ["schemas/numbers.json"] = Schema("found", "integer"),
+            ["schemas/others.json"] = Schema("other", "boolean"),
+            ["schemas/more.json"] = Schema("found", "string"),
+            ["schemas/unsaid.json"] = "{",
+        };
+        var flow = string.Concat(
+            "name: flow\nsteps:\n  - name: closed\n    gather: [found, other, none]\n    steps:\n",
+            Reason("      ", "texts"),
+            Reason("      ", "others"),
+            "      - name: nested\n        gather: [found]\n        steps:\n",
+            Reason("          ", "numbers"),
+            "  - name: open\n    gather: [found]\n    steps:\n",
+            Reason("      ", "more"),
+            Reason("      ", "unsaid"),
+            Read("a", "closed.found"),
+            Read("b", "closed.other"),
+            Read("c", "closed.none"),
+            Read("d", "open.found"));
+
+        Assert.Equal(
+            [
+                "'a.when' reads 'closed.found[0].x', and what group 'closed' gathers says 'closed.found[0]' is a text or a whole number, which has no property 'x'",
+                "'b.when' reads 'closed.other[0].x', and what group 'closed' gathers says 'closed.other[0]' is a boolean, which has no property 'x'",
+            ],
+            Problems(flow, files).Where(problem => problem.Contains(".when' reads '", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A use's output read whole is followed for run.affectedTests once for the definition, however many steps read it:
+    /// many steps whose when reads a use of many declared outputs whole take work linear in the definition - never each
+    /// output it declares followed again for each step.
+    /// </summary>
+    [Fact]
+    public void EveryStepReadingAUsesOutputWhole_FollowsItsOutputsOnce_InWorkLinearInTheDefinition()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var part = new List<string> { "name: part", "outputs:" };
+
+                part.AddRange(Enumerable.Range(0, size).SelectMany(index => new[] { $"  - name: o{index:D4}", "    from: chore.hasLegs" }));
+                part.AddRange(["steps:", "  - name: chore", "    type: orient"]);
+
+                var flow = new List<string> { "name: flow", "steps:", "  - name: part", "    use: ./part/part.yml" };
+
+                flow.AddRange(Enumerable.Range(0, size).SelectMany(index => new[] { $"  - name: s{index:D4}", "    type: orient", "    dependsOn: [part]", "    when: '!empty(part)'" }));
+
+                var definition = Resolved(string.Join('\n', flow), ("flow/part/part.yml", string.Join('\n', part)));
+
+                return () => Assert.Empty(WorkflowValidator.Validate(definition, hasCommitTemplate: false));
+            },
+            10,
+            "every step's following of a use's output read whole");
+    }
+
+    /// <summary>
+    /// A test step's shards are held to the counts its command takes; and isolatedShards is refused whatever it says, for
+    /// nothing reads it yet - beside no shards, saying it goes only with them.
+    /// </summary>
+    [Fact]
+    public void ATestStepsShards_AreHeldToTheirCounts_AndIsolatedShardsIsRefusedWhateverItSays()
+    {
+        Assert.Equal(
+            [
+                "step 'none': shards must be an integer from 1 to 64, found 0",
+                "step 'many': shards must be an integer from 1 to 64, found 65",
+                "step 'apart': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'together': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'alone' says isolatedShards and gives no shards: it says how a step's shards share their leg's set-ups",
+            ],
+            WorkflowValidator.Validate(Parse("""
+                name: default
+                steps:
+                  - name: none
+                    type: test
+                    shards: 0
+                  - name: many
+                    type: test
+                    shards: 65
+                  - name: apart
+                    type: test
+                    shards: 2
+                    isolatedShards: true
+                  - name: together
+                    type: test
+                    shards: 2
+                    isolatedShards: false
+                  - name: alone
+                    type: test
+                    isolatedShards: false
+                  - name: one
+                    type: test
+                    shards: 1
+                  - name: most
+                    type: test
+                    shards: 64
                 """), hasCommitTemplate: false, files: null, providers: null));
     }
 
@@ -2303,6 +3363,411 @@ public sealed class WorkflowValidatorTests
                 "step 'items.rework.redo' works in the agent 'items.item-agent' makes, and does not wait for it: name 'item-agent', or a step that depends on it, under dependsOn - a step that works in or on an agent starts once the agent is made",
             ],
             Problems(grouped.Replace("      - name: build\n        dependsOn: [item-agent]\n", "      - name: build\n", StringComparison.Ordinal)));
+
+        // A builder's path that names no step is refused by name, and once only: the alternative's steps wait for what the
+        // groups around where it would be wait for - the builder group's agent - as 0.7.2 read it.
+        Assert.Equal(
+            ["amend.whenAddScope names 'items.build.nothing', which is no step of the flow"],
+            Problems(grouped.Replace("whenAddScope: items.build\n", "whenAddScope: items.build.nothing\n", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A definition refused for a step named as the recovery beside it, or for two groups of one name, lists every problem
+    /// 0.7.2 listed for it, each once, and no other: a path through the recovery reads the recovery, so its steps read one
+    /// another; a step inside the later group sees by path what one inside the earlier would, so the names it hides there
+    /// are said, and a path that names no step holds no names - a read inside a group there finds none of the group's own
+    /// steps; a step at the path of the earlier's step is under the
+    /// earlier group's answers and decided for by that step's policy, and one at a path that names nothing by none. Red
+    /// where the step of the recovery's name takes the recovery's path (FlowScope.Tree.Paths), a name is seen by the place
+    /// a step is declared in rather than its path, or at a path that names nothing (FlowScope.Tree.Names), a read
+    /// inside a group whose path names nothing finds the group's own steps (FlowScope.Tree.Member), a step
+    /// under the earlier group's path but not its subtree goes unanswered (WorkflowValidator.Answered), or a step at a
+    /// path that names nothing is decided for by its own policy (FlowScope.Placed.Named).
+    /// </summary>
+    [Fact]
+    public void ARefusedDefinitionsCorners_ListWhat072Listed_EachOnce()
+    {
+        Assert.Equal(
+            ["step 'recover' is named 'recover', a word a definition reads for its own; a read could not tell the step from the word"],
+            Problems("""
+                name: flow
+                steps:
+                  - name: build
+                    type: orient
+                    onFailure: recover
+                  - name: recover
+                    type: orient
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: diagnose
+                      type: orient
+                    - name: confirm
+                      type: orient
+                      when: "diagnose.outcome == 'done'"
+                """));
+
+        const string Hides = "which it can see from where it is: names are looked up from the inside out, so the inner one would be read in its place";
+
+        Assert.Equal(
+            [
+                "two steps of 'the flow's root' are named 'g'; what depends on it, or reads it, could only ever mean one of them",
+                $"step 'g.h.a' has the name of step 'g.a', {Hides}",
+                $"step 'g.h.look' has the name of step 'look', {Hides}",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: look
+                    type: orient
+                  - name: g
+                    steps:
+                      - name: a
+                        type: orient
+                  - name: g
+                    steps:
+                      - name: h
+                        steps:
+                          - name: a
+                            type: orient
+                          - name: look
+                            type: orient
+                          - name: z
+                            type: orient
+                          - name: x
+                            steps:
+                              - name: z
+                                type: orient
+                """));
+
+        // A group under the later one that the earlier holds none of is at a path that names no step, which holds no names:
+        // a read inside it finds none of its own steps, and looks out from there.
+        Assert.Equal(
+            [
+                "two steps of 'the flow's root' are named 'g'; what depends on it, or reads it, could only ever mean one of them",
+                "'g.h.y.when' reads 'z.outcome', which no step before 'g.h.y', no input and no param provides",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: g
+                    steps:
+                      - name: a
+                        type: orient
+                  - name: g
+                    steps:
+                      - name: h
+                        steps:
+                          - name: z
+                            type: orient
+                          - name: y
+                            type: orient
+                            when: "z.outcome == 'done'"
+                """));
+
+        // A step under the later group is at the path of the earlier's step of its name, whose policy decides for it, and
+        // is under the earlier group's path: the earlier's skip answers it, and it is no skippable step.
+        Assert.Equal(
+            [
+                "two steps of 'the flow's root' are named 'g'; what depends on it, or reads it, could only ever mean one of them",
+                "group 'g' answers 'recoveryBound' with skip, and 'g.a' is no skippable step; skip ends a step skipped only where it says skippable",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: g
+                    answers:
+                      recoveryBound: skip
+                    steps:
+                      - name: a
+                        type: orient
+                        onFailure: recover
+                        skippable: true
+                  - name: g
+                    steps:
+                      - name: a
+                        type: orient
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: diagnose
+                      type: orient
+                """));
+
+        // A step under the later group that the earlier holds none of is at a path that names nothing: no policy of its
+        // own decides for it, so it raises nothing the earlier group's answer could be read by.
+        Assert.Equal(
+            [
+                "two steps of 'the flow's root' are named 'g'; what depends on it, or reads it, could only ever mean one of them",
+                "group 'g' answers 'recoveryBound', which no step in it raises; the answer would be read by nothing",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: build
+                    type: orient
+                    onFailure: recover
+                  - name: g
+                    answers:
+                      recoveryBound: skip
+                    steps:
+                      - name: a
+                        type: orient
+                  - name: g
+                    steps:
+                      - name: b
+                        type: orient
+                        onFailure: recover
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: diagnose
+                      type: orient
+                """));
+    }
+
+    /// <summary>
+    /// A definition refused for two steps of one name lists, of the later one and of what stands under it, every problem
+    /// 0.7.2 listed, and no other. A redirect from inside the later group to the name the two share leaves the later and
+    /// goes to the earlier, so where the earlier waits for that name it is refused as one to a step that waits for the
+    /// group the handler is in; a step of the later group runs again where a handler sends the run back to the group's name,
+    /// and once where none does; a later group that decides after a step the earlier holds none of is held to the order of
+    /// its own steps; a later use gives its steps the inputs of its own workflow, and their failures to the recovery that
+    /// workflow declares; a plan update's steps are found in the later group where the earlier holds none of them; a later
+    /// reason step that names no agent is refused for it, whatever the earlier names; and a step inside a group named as the
+    /// recovery beside it reads what the recovery puts right. Red where a redirect to a later group's own name is taken for
+    /// one to the group around it (WorkflowValidator.NameBeside), a step's groups are asked by place alone whether the run is
+    /// sent back to them (RunsAgain) or whether they are a recovery (ReadsFound.NearestRecovery), the use around a step is
+    /// taken for the first declared at its path (UseAround), or what a later group alone holds is looked for among the
+    /// earlier's members (FlowScope.Tree.FirstAt, FirstUnder).
+    /// </summary>
+    [Fact]
+    public void ADefinitionRefusedForTwoStepsOfOneName_ListsWhat072Listed_OfWhatStandsUnderTheLater()
+    {
+        const string Twice = "what depends on it, or reads it, could only ever mean one of them";
+
+        Assert.Equal(
+            [
+                $"two steps of 'the flow's root' are named 'g'; {Twice}",
+                "group 'g' depends on itself; a step waits for what runs before it, and this one would wait for itself",
+                "step 'g.back' sends the run to 'g', which depends on 'g', the group the handler is in: it waits for that group, and would start no sooner",
+                "step 'g.over' sends the run to 'x', which depends on 'g', the group the handler is in: it waits for that group, and would start no sooner",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: g
+                    dependsOn: [g]
+                    steps:
+                      - name: check
+                        type: orient
+                      - name: think
+                        type: reason
+                        agent: planner
+                        prompt: prompts/plan.md
+                        resumePrompt: prompts/again.md
+                        outputs: schemas/plan.json
+                        resume: think
+                  - name: g
+                    steps:
+                      - name: check
+                        type: orient
+                      - name: think
+                        type: reason
+                        agent: planner
+                        prompt: prompts/plan.md
+                        resumePrompt: prompts/again.md
+                        outputs: schemas/plan.json
+                        resume: think
+                      - name: back
+                        type: orient
+                        on:
+                          step: check
+                          outcome: failure
+                        then: g
+                      - name: over
+                        type: orient
+                        on:
+                          step: check
+                          outcome: success
+                        then: x
+                  - name: x
+                    type: orient
+                    dependsOn: [g]
+                """));
+
+        // Sent back to by nothing, the step of the one group and of the other each run once.
+        const string Once = "step 'g.think' resumes itself and runs once; a step goes on with its own work only where it runs again - inside a repeat, where a handler's then sends the run back to it, or as a step of the recovery";
+
+        Assert.Equal(
+            [$"two steps of 'the flow's root' are named 'g'; {Twice}", Once, Once],
+            Problems("""
+                name: flow
+                steps:
+                  - name: g
+                    steps:
+                      - name: think
+                        type: reason
+                        agent: planner
+                        prompt: prompts/plan.md
+                        resumePrompt: prompts/again.md
+                        outputs: schemas/plan.json
+                        resume: think
+                  - name: g
+                    steps:
+                      - name: think
+                        type: reason
+                        agent: planner
+                        prompt: prompts/plan.md
+                        resumePrompt: prompts/again.md
+                        outputs: schemas/plan.json
+                        resume: think
+                """));
+
+        Assert.Equal(
+            [
+                $"two steps of 'the flow's root' are named 'loop'; {Twice}",
+                "group 'loop' decides after 'b', and its step 'c' neither waits for it nor is waited for by it: the loop may end where 'b' ends while 'c' still runs beside it - make 'b' wait for it, or make it wait for 'b'",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: loop
+                    steps:
+                      - name: a
+                        type: orient
+                  - name: loop
+                    repeat:
+                      until: "previous.a.outcome == 'done'"
+                      maxIterations: 2
+                      decideAfter: b
+                    steps:
+                      - name: b
+                        type: orient
+                      - name: c
+                        type: orient
+                """));
+
+        Assert.Equal(
+            [$"two steps of 'the flow's root' are named 'part'; {Twice}"],
+            WorkflowValidator.Validate(
+                Resolved(
+                    """
+                    name: flow
+                    steps:
+                      - name: part
+                        steps:
+                          - name: note
+                            type: orient
+                      - name: part
+                        use: ./part/part.yml
+                        with:
+                          title: t
+                    """,
+                    ("flow/part/part.yml",
+                        """
+                        name: part
+                        inputs:
+                          - name: title
+                            kind: text
+                        steps:
+                          - name: build
+                            type: orient
+                            when: "input.title == 't'"
+                            onFailure: recover
+                        recover:
+                          onSuccess: failed-step
+                          onFailure: pause
+                          steps:
+                            - name: heal
+                              type: orient
+                        """)),
+                hasCommitTemplate: false));
+
+        Assert.Equal(
+            [$"two steps of 'the flow's root' are named 'items'; {Twice}"],
+            Problems("""
+                name: flow
+                inputs:
+                  - name: request
+                steps:
+                  - name: plan
+                    type: reason
+                    agent: planner
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                  - name: check
+                    type: validate-plan
+                    dependsOn: [plan]
+                    items: 'plan.latest.items'
+                  - name: plan-update
+                    type: reason
+                    resume: plan
+                    prompt: prompts/plan-update.md
+                    outputs: schemas/plan.json
+                  - name: items
+                    steps:
+                      - name: note
+                        type: orient
+                  - name: items
+                    dependsOn: [check]
+                    forEach: 'check.items'
+                    steps:
+                      - name: build
+                        type: orient
+                        when: "piece.kind != 'removed'"
+                amend:
+                  input: request
+                  step: plan-update
+                  then: check
+                  scope: 'plan.latest.scope'
+                  whenAddScope: items.build
+                  whenChangeScope: items.build
+                  whenRemoveScope: items.build
+                """));
+
+        Assert.Equal(
+            [
+                $"two steps of 'the flow's root' are named 'think'; {Twice}",
+                "step 'think' names no agent and resumes no step; a reason step runs an agent of its own, or goes on with the agent of the step it resumes",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: think
+                    type: reason
+                    agent: planner
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                  - name: think
+                    type: reason
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                """));
+
+        Assert.Equal(
+            ["step 'recover' is named 'recover', a word a definition reads for its own; a read could not tell the step from the word"],
+            Problems("""
+                name: flow
+                steps:
+                  - name: build
+                    type: orient
+                    onFailure: recover
+                  - name: recover
+                    steps:
+                      - name: look
+                        type: orient
+                        when: "source.outcome == 'failed'"
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: diagnose
+                      type: orient
+                """));
     }
 
     /// <summary>
@@ -2342,13 +3807,13 @@ public sealed class WorkflowValidatorTests
             """);
 
         Assert.Equal(
-            new Dictionary<string, string> { ["make"] = "claude-fable-5-1", ["idle"] = "glm-5.3" },
-            WorkflowValidator.AgentModels(definition, TwoModels()!));
+            [("make", "claude-fable-5-1"), ("idle", "glm-5.3")],
+            WorkflowValidator.AgentModels(definition, TwoModels()!).OrderBy(model => model.Key.Index).Select(model => (model.Key.Path, model.Value)));
 
         // A reason step that resumes itself begins work of its own again, and makes an agent like one that resumes
         // nothing; one that goes on with another's work makes none.
         Assert.Equal(
-            new Dictionary<string, string> { ["plan"] = "claude-fable-5-1", ["loop.think"] = "claude-fable-5-1" },
+            [("plan", "claude-fable-5-1"), ("loop.think", "claude-fable-5-1")],
             WorkflowValidator.AgentModels(Parse("""
                 name: flow
                 steps:
@@ -2375,10 +3840,10 @@ public sealed class WorkflowValidatorTests
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                     dependsOn: [plan]
-                """), TwoModels()!));
+                """), TwoModels()!).OrderBy(model => model.Key.Index).Select(model => (model.Key.Path, model.Value)));
 
         Assert.Equal(
-            ["workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
+            ["workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
             WorkflowValidator.Validate(Parse("""
                 name: flow
                 advisor:
@@ -2403,7 +3868,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "workflow 'flow' step 'think' names neither a tier nor a model, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
-                "workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
+                "workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
             ],
             WorkflowValidator.Validate(Parse("""
                 name: flow
@@ -2414,13 +3879,49 @@ public sealed class WorkflowValidatorTests
                 steps:
                   - name: think
                     type: reason
-                    agent: agents/worker.md
+                    agent: agents/thinker.md
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                   - name: idle
                     type: create-agent
                     agent: agents/worker.md
                 """), hasCommitTemplate: false, files: null, providers: Providers(agentTier: "deep")));
+    }
+
+    /// <summary>
+    /// An agent no reason step works in is made for the default tier's model, whoever runs its definition. Where that gives
+    /// none, it is made for the model of the first reason step of its own workflow that names the definition, and nothing
+    /// is wrong with the workflow; one that names another, or of another workflow, says none for it.
+    /// </summary>
+    [Fact]
+    public void AnAgentNothingWorksIn_WithNoDefaultTier_IsMadeForTheModelItsDefinitionRunsOn()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: other
+                type: reason
+                agent: agents/other.md
+                tier: balanced
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: find
+                type: reason
+                agent: agents/worker.md
+                tier: best
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: idle
+                type: create-agent
+                agent: agents/worker.md
+            """);
+        var called = definition with { Steps = [.. definition.Steps.Select(step => step.Name == "find" ? step with { WorkflowOf = "flow/called" } : step)] };
+
+        string? Of(WorkflowDefinition read, AgentProviders providers) => WorkflowValidator.AgentModels(read, providers).GetValueOrDefault(read.PlaceOf("idle"));
+
+        Assert.Equal("glm-5.3", Of(definition, TwoModels()!));
+        Assert.Equal("claude-fable-5-1", Of(definition, TwoModels(agentTier: null)!));
+        Assert.Null(Of(called, TwoModels(agentTier: null)!));
     }
 
     /// <summary>
@@ -2556,11 +4057,11 @@ public sealed class WorkflowValidatorTests
     /// best, GLM's alone on balanced - the configuration's default, so a step that inherits a tier is told from one it
     /// would otherwise run on.
     /// </summary>
-    private static AgentProviders? TwoModels()
+    internal static AgentProviders? TwoModels(string? agentTier = "balanced")
     {
         var config = new HarnessConfig
         {
-            Defaults = new HarnessDefaults { AgentTier = "balanced" },
+            Defaults = new HarnessDefaults { AgentTier = agentTier },
             Providers =
             [
                 new()
@@ -2657,7 +4158,7 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "step 'ask' answers 'pause' with again 2 times; times count an answer after which the same question can come again - more, retry or compact - and a pause step's answer ends the matter",
+                "step 'ask' answers 'pause' with again 2 times; times count an answer after which the same question can come again - more, retry, compact or yes - and a pause step's answer ends the matter",
                 "step 'ask' answers 'pause' then continue; then is what is answered once the counted answers are spent, and a pause step's answer is never counted",
             ],
             Problems(Paused));
@@ -2868,7 +4369,7 @@ public sealed class WorkflowValidatorTests
                 "recover.maxVisits must be from 1 to 99, found 0",
                 "the workflow declares recover, and no step gives it a failure or an issue to fix; a step says onFailure: recover, itself or through a group around it, for its failures to reach it, or onAddress: recover for the pre-existing issues it decides to fix",
                 "'reads-recovery.when' reads 'recover.diagnose.ok': the recovery's steps are read by their own names inside it, and nothing outside it reads them",
-                "'reads-source.when' reads 'source.code', whose 'source' names the step whose ending raised a handler, and 'reads-source' is neither a handler, nor in one, nor a step of the recovery, nor one raised by a pre-existing issue",
+                "'reads-source.when' reads 'source.code', whose 'source' names the step whose ending raised a handler, and 'reads-source' is neither a handler, nor in one, nor a step of the recovery, nor one raised",
                 "step 'recover.fixes.verify' is a step of the recovery and gives its failure to the recovery, and so calls itself; a step never does - one that is to run again after it failed says retries",
                 "amend.step names 'recover.diagnose', a step of the recovery; a plan update is planned and placed by the flow's own steps",
                 "amend.whenAddScope names 'recover.diagnose', a step of the recovery; a plan update is planned and placed by the flow's own steps",
@@ -2988,6 +4489,7 @@ public sealed class WorkflowValidatorTests
             """
             name: default
             answers:
+              buildOutputs: choose
               foldLostRows: allow
               loopBound: bogus
               turnLimit:
@@ -3050,6 +4552,7 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
+                "the workflow answers 'buildOutputs': what config.json is to declare is a person's to say, and no line of a workflow says it",
                 "the workflow answers 'foldLostRows': a lost or an over cell at a fold is a person's to accept, and no line of a configuration accepts it",
                 "the workflow answers 'loopBound' with 'bogus', which it does not offer. Its answers: 'more', 'accept', 'abort'.",
                 "the workflow: the times of the answer to 'turnLimit' must be from 1 to 20, found 50",
@@ -3059,7 +4562,7 @@ public sealed class WorkflowValidatorTests
                 "step 'loop.think' answers 'runBudget': the run's budget is the workflow's, and only the workflow's own answers answer for it",
                 "step 'loop.think' answers 'pause': a pause step's question is answered on that step alone",
                 "step 'loop.think' answers 'contextLimit' with skip, and 'loop.think' is no skippable step; skip ends a step skipped only where it says skippable",
-                "step 'checks' answers 'checksPending' with accept 2 times; times count an answer after which the same question can come again - more, retry or compact - and accept ends the matter",
+                "step 'checks' answers 'checksPending' with accept 2 times; times count an answer after which the same question can come again - more, retry, compact or yes - and accept ends the matter",
                 "step 'checks' answers the kind 'noChecks' with nothing; an answer is spelled as the question's options spell it",
                 "step 'mender' answers 'visitBound' with more and no times: say how many times, from 1 to 20",
                 "step 'mender' answers 'visitBound' then accept with no times; then is what is answered once the counted answers are spent",
@@ -3199,7 +4702,7 @@ public sealed class WorkflowValidatorTests
                       outcome: failure
                     then: build
                     answers:
-                      openAgents: stay
+                      openAgents: 'no'
             recover:
               onSuccess: failed-step
               onFailure: pause
@@ -3262,6 +4765,68 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// An anchor check's paths written out are compared as a citation names its file, so one with a '.' segment or a doubled
+    /// separator - which the file system reads past and a comparison of paths never does - is refused naming the spelling to
+    /// write: read as written, it held the check to a file no citation names, and the check passed. Red where the written
+    /// paths were read with no spelling asked.
+    /// </summary>
+    [Fact]
+    public void AnAnchorChecksPathWrittenWithADotOrADoubledSeparator_IsRefused_NamingTheSpellingToWrite()
+    {
+        var problems = Problems(
+            """
+            name: default
+            steps:
+              - name: dotted
+                type: anchor-citations
+                paths: [src/b/a.cs, src/./b/c.cs]
+              - name: doubled
+                type: anchor-citations
+                paths: [src//b/c.cs]
+              - name: kept
+                type: anchor-citations
+                paths: [src/b/c.cs, ./src/b/d.cs]
+            """);
+
+        Assert.Equal(
+            [
+                "step 'dotted' names 'src/./b/c.cs' in paths, which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'",
+                "step 'doubled' names 'src//b/c.cs' in paths, which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// An anchor check's path written out that is no path from the tree's root - rooted on any system, holding a '..'
+    /// segment, or naming nothing - is refused by the same rule, naming the spelling to write where there is one: read as
+    /// written, a citation's path is never so spelt, so it held the check to a file no citation names, and the check passed.
+    /// Red where the rule asked the '.' segments and doubled separators alone.
+    /// </summary>
+    /// <param name="path">The path, as the definition writes it.</param>
+    /// <param name="why">Why it is refused.</param>
+    [Theory]
+    [InlineData("/repo/src/b.cs", "is rooted, where a citation names its file by its path from the tree's root; write that path")]
+    [InlineData(@"C:\repo\src\b.cs", "is rooted, where a citation names its file by its path from the tree's root; write that path")]
+    [InlineData("src/../src/b/c.cs", "holds a '..' segment, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'")]
+    [InlineData("src/x/../b/c.cs", "holds a '..' segment, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'")]
+    [InlineData("../b/c.cs", "climbs out of the tree, where no citation names a file; name a file inside it")]
+    [InlineData("./", "names no file of the tree; name the file whose citations the check is held to")]
+    [InlineData(".", "names no file of the tree; name the file whose citations the check is held to")]
+    public void AnAnchorChecksPathWrittenRootedClimbingOrNamingNothing_IsRefused_NamingTheSpellingToWriteWhereThereIsOne(string path, string why)
+    {
+        var problems = Problems(
+            $"""
+            name: default
+            steps:
+              - name: written
+                type: anchor-citations
+                paths: [src/b/a.cs, '{path}']
+            """);
+
+        Assert.Equal([$"step 'written' names '{path}' in paths, which {why}"], problems);
+    }
+
+    /// <summary>
     /// A <c>class-closure</c> step reads its classes and its record where it starts, as expressions the engine resolves,
     /// and the thresholds of its homes' touches are whole numbers from one up - a home touched by no other hand needs no
     /// audit, and a hotspot of one touch is every home.
@@ -3297,6 +4862,46 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [.. expected.Order(StringComparer.Ordinal)],
             [.. problems.Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>
+    /// A shard-form step works in an agent it waits for, and takes its leg, its count and its form as expressions: each has
+    /// to read what a step before it, an input or a param gives.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_WaitsForItsAgent_AndTakesItsKeysAsExpressions()
+    {
+        string[] expected =
+        [
+            "step 'keep' works in the agent 'made' makes, and does not wait for it: name 'made', or a step that depends on it, under dependsOn - a step that works in or on an agent starts once the agent is made",
+            "'keep.leg' reads 'absent.leg', which no step before 'keep', no input and no param provides",
+            "'keep.shards' reads 'absent.shards', which no step before 'keep', no input and no param provides",
+            "'keep.form' reads 'absent.form', which no step before 'keep', no input and no param provides",
+        ];
+
+        Assert.Equal(
+            expected.Order(StringComparer.Ordinal),
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: made
+                    type: create-agent
+                    agent: implementer
+                  - name: keep
+                    type: shard-form
+                    in: made
+                    leg: 'absent.leg'
+                    shards: 'absent.shards'
+                    form: 'absent.form'
+                  - name: known
+                    type: shard-form
+                    in: made
+                    dependsOn: [made]
+                    leg: "'linux'"
+                    shards: '4'
+                    form: 'null'
+                """).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3864,6 +5469,152 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// The recovery's source is the of of a refresh or a rebase of the recovery's own alone - the agent of each step the
+    /// visit sends the run back to - which waits for no create-agent step: a fold names it nowhere, for it works on the
+    /// one agent a create-agent step made, and a refresh outside the recovery has no visit to read it from.
+    /// </summary>
+    [Fact]
+    public void TheRecoverysSource_IsTheOfOfARefreshOrARebaseOfTheRecoveryAlone()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                - name: move
+                  type: rebase
+                  of: source
+                - name: carry
+                  type: fold
+                  of: source
+            steps:
+              - name: early
+                type: refresh
+                of: source
+                all: true
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'early' names 'source' as its of, and is no step of the recovery: 'source' is the agent of each step a visit of the recovery sends the run back to",
+                "step 'recover.carry' names 'source' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a fold works on one agent a create-agent step made",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// A refresh or a rebase of the recovery's source is raised by each step a visit sends back, at that moment, never
+    /// scheduled: it waits for nothing, nothing waits for it, and it takes no when - every step sent back takes in.
+    /// </summary>
+    [Fact]
+    public void ATakeInOfTheRecoverysSource_IsRaised_SoItWaitsForNothing_AndNothingWaitsForIt()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                  dependsOn: [mend]
+                  when: "!empty(source.title)"
+                - name: after
+                  type: orient
+                  dependsOn: [take-in]
+            steps:
+              - name: look
+                type: orient
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'recover.take-in' names 'source' as its of and also depends on 'mend'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else",
+                "step 'recover.take-in' names 'source' as its of, and 'recover.after' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it",
+                "step 'recover.take-in' names 'source' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// The group a redirect leaves is the one around the handler declared beside where it sends the run, however deep the
+    /// handler stands and whichever handler asked first: the same name read from a group around it found already - among
+    /// that group's own members, or further out - names the same group for every step under it.
+    /// </summary>
+    [Fact]
+    public void AHandlerAnyDepth_SendingTheRunToAStepThatWaitsForItsGroup_IsRefused()
+    {
+        var problems = Problems(
+            """
+            name: default
+            steps:
+              - name: stage
+                steps:
+                  - name: make
+                    type: orient
+                  - name: first
+                    type: orient
+                    on:
+                      step: make
+                      outcome: failure
+                    then: build
+                  - name: inner
+                    steps:
+                      - name: deep
+                        type: orient
+                      - name: other
+                        type: orient
+                      - name: second
+                        type: orient
+                        on:
+                          step: deep
+                          outcome: failure
+                        then: build
+                      - name: third
+                        type: orient
+                        on:
+                          step: other
+                          outcome: failure
+                        then: waiter
+                  - name: check
+                    type: orient
+                  - name: fourth
+                    type: orient
+                    on:
+                      step: check
+                      outcome: failure
+                    then: waiter
+                  - name: build
+                    type: orient
+                    dependsOn: [inner]
+              - name: waiter
+                type: orient
+                dependsOn: [stage]
+            """);
+
+        Assert.Equal(
+            [
+                "step 'stage.inner.second' sends the run to 'build', which depends on 'inner', the group the handler is in: it waits for that group, and would start no sooner",
+                "step 'stage.inner.third' sends the run to 'waiter', which depends on 'stage', the group the handler is in: it waits for that group, and would start no sooner",
+                "step 'stage.fourth' sends the run to 'waiter', which depends on 'stage', the group the handler is in: it waits for that group, and would start no sooner",
+            ],
+            problems);
+    }
+
+    /// <summary>
     /// An always step runs at the session's end: no handler is raised by its ending, and no redirect goes to it. A
     /// handler is raised by its own sibling's ending, sends the run nowhere from inside an always group - which runs once
     /// and is never gone back over - and never to a step that waits for the group the handler is in, which would start no
@@ -4076,7 +5827,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "the inputs 'plan' and 'pLan' differ by case alone, and a run keeps a file input's copy in a directory named for the input, which a file system that folds case - Windows', macOS's - holds once for both; name them apart",
-                "the inputs 'spec' and 'sPec' and 'spEC' differ by case alone, and a run keeps a file input's copy in a directory named for the input, which a file system that folds case - Windows', macOS's - holds once for both; name them apart",
+                "the inputs 'spec', 'sPec' and 'spEC' differ by case alone, and a run keeps a file input's copy in a directory named for the input, which a file system that folds case - Windows', macOS's - holds once for all; name them apart",
             ],
             problems);
     }
@@ -4131,6 +5882,60 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A budget in dollars past the largest number a cost is counted in is refused at its key, as the workflow is checked:
+    /// it would hold an agent to a share no cost can be counted against, and its bound would be cast past a decimal's range
+    /// as the agent starts. One within it is taken. Red where only an amount at or below zero is refused
+    /// (WorkflowValidator's budget rules, AgentPrices.PastCountingProblem).
+    /// </summary>
+    [Fact]
+    public void ABudgetInDollars_PastTheLargestNumberACostIsCountedIn_IsRefusedAtItsKey()
+    {
+        Assert.Equal(
+            ["budget.usd is past the largest number a cost is counted in (about 7.9e28), found 1E+30; give a budget a cost can be counted against"],
+            Problems(
+                """
+                name: default
+                budget:
+                  usd: 1e30
+                steps:
+                  - name: orient
+                    type: orient
+                """));
+
+        Assert.Empty(Problems(
+            """
+            name: default
+            budget:
+              usd: 7.9e28
+            steps:
+              - name: orient
+                type: orient
+            """));
+    }
+
+    /// <summary>
+    /// A budget in dollars below zero, however far, is refused once, as one at or below zero is - never also as past the
+    /// largest number a cost is counted in, which is a bound above zero: -1e30 lies past a decimal's range below it, and is
+    /// no amount too large. Red where the range is weighed of an amount at or below zero
+    /// (AgentPrices.PastCountingProblem).
+    /// </summary>
+    [Fact]
+    public void ABudgetInDollarsFarBelowZero_IsRefusedAsBelowZeroAlone()
+    {
+        Assert.Equal(
+            ["budget.usd must be above zero, found -1E+30"],
+            Problems(
+                """
+                name: default
+                budget:
+                  usd: -1e30
+                steps:
+                  - name: orient
+                    type: orient
+                """));
+    }
+
+    /// <summary>
     /// A read of the run's own names says which one it reads - an input, a param, a member of the previous iteration
     /// that its loop holds - 'it' is read only inside an any(...) test, a skill only in a prompt, and a template hands on
     /// something. What a placeholder says after '|' is how its value is written, and is never read as a name.
@@ -4164,7 +5969,7 @@ public sealed class WorkflowValidatorTests
               - name: commit
                 type: commit
                 dependsOn: [said]
-                message: '{plann.title | upper} {loop.inner.branch|lower}'
+                message: '{plann.title} {loop.inner.branch}'
             """);
 
         Assert.Equal(
@@ -4193,6 +5998,39 @@ public sealed class WorkflowValidatorTests
                     when: '((orient.ok'
                 """));
     }
+
+    /// <summary>
+    /// A loop in a cycle of the groups beside it, refused for that, is still held to the order of its own steps, as 0.7.2
+    /// held it: that the loop waits for a step that waits for the loop orders none of them. Red where whether two of its
+    /// steps wait for one another is read through the groups around them (WorkflowValidator.WaitsFor).
+    /// </summary>
+    [Fact]
+    public void ALoopInACycleOfGroups_IsStillHeldToTheOrderOfItsOwnSteps()
+        => Assert.Equal(
+            [
+                "the workflow has a dependency cycle: loop -> beside -> loop",
+                "group 'loop' decides after 'decide', and its step 'other' neither waits for it nor is waited for by it: the loop may end where 'decide' ends while 'other' still runs beside it - make 'decide' wait for it, or make it wait for 'decide'",
+            ],
+            Problems("""
+                name: flow
+                steps:
+                  - name: loop
+                    on:
+                      step: beside
+                      outcome: failure
+                    repeat:
+                      until: "decide.outcome == 'done'"
+                      maxIterations: 3
+                      decideAfter: decide
+                    steps:
+                      - name: decide
+                        type: orient
+                      - name: other
+                        type: orient
+                  - name: beside
+                    type: orient
+                    dependsOn: [loop]
+                """));
 
     /// <summary>
     /// V15: the first cycle the walk closes is said whole - each node a step's path - and a handler waits for its
@@ -4322,7 +6160,7 @@ public sealed class WorkflowValidatorTests
                 "'gate.when' reads 'inner.ok', which no step before 'gate', no input and no param provides",
                 "'gate.when' reads 'gate.inner.ok', which no step before 'gate', no input and no param provides",
                 "'gate.inner.when' reads 'gate.outcome', and 'gate' is not upstream of it: 'gate' holds 'gate.inner', and has not ended while it runs",
-                "'rounds.when' reads 'previous.audit.ok', whose 'previous' names the iteration of a repeat group before this one, and no group holding 'rounds' runs one",
+                "'rounds.when' reads 'previous.audit.ok', and the group 'rounds' reads it before it opens an iteration of its own, so it is the iteration before this one of a repeat group around it, and none runs one; read it in a step of the group",
                 "'rounds.repeat.until' reads 'correctness.ok', which no step before 'rounds', no input and no param provides",
                 "'rounds.repeat.until' reads 'previous.correctness.ok', and 'correctness' is a step of the group 'rounds' repeats, nested deeper than a bare name reaches from here: read 'previous.review.correctness'",
                 "'after.when' reads 'items.verify.ok', and 'items' runs a forEach: read from outside it, a member is one of many, and nothing says which",
@@ -4790,12 +6628,16 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
-    /// V16-V19's types, for a built-in step: a path is typed by the output part 04 lists for its type, and one no
+    /// The types of what a path reads of a built-in step: a path is typed by the output its type lists, and one no
     /// output holds is refused - a member it does not name, a member of a text, an index into one, and a read of a type
     /// that has no output at all. The engine's facts of a step, an input and the run's own names are typed as what they
     /// are: an input is a text, the run holds the values an expression reads and the texts a template does, and a work
     /// item is an item of what its group's forEach yields - a plan check's items being what its own items key yields.
-    /// A block's gathered list is a list of what its members' lists hold; a group that gathers nothing has no output.
+    /// A block's gathered list is a list of what its members' lists hold; a group that gathers nothing has no output. The
+    /// run's own are read by name alone: run with none after it is refused, in an expression and in a template alike, saying
+    /// what they are - the fill reads no value of the run whole, so a check that let it pass would leave it to fail the run;
+    /// so is a placeholder's run with an index after it, read as the fill reads it, its index kept, in the words of the one
+    /// owner of the rule (FlowRefusedReads). Red where the check reads a placeholder's names without its indexes.
     /// </summary>
     [Fact]
     public void APathNoOutputHolds_IsRefused_AsIsANameTheRunHasNot()
@@ -4808,12 +6650,15 @@ public sealed class WorkflowValidatorTests
                 "'d.when' reads 'make.ready', and step 'make', a create-agent step, has no output to read",
                 "'e.when' reads 'check.code.x', and the engine's fact 'code' of step 'check' says 'check.code' is a whole number, which has no property 'x'",
                 "'f.when' reads 'input.request.x', and input 'request' says 'input.request' is a text, which has no property 'x'",
-                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.closure, run.claims, run.hotspots, run.reopened, run.counts too",
+                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
                 "'h.when' reads 'run.ran', which is text for a template, not a value for an expression: the engine writes it from its step records for a person to read",
                 "'items.inner.when' reads 'item.path', and the work item of group 'items' says 'item' is a text, which has no property 'path'",
                 "'i.when' reads 'checks.found', and group 'checks' holds no step 'found' and gathers none of that name",
                 "'i.when' reads 'it.x', and each item of 'checks.findings' says 'it' is a text, which has no property 'x'",
                 "'j.when' reads 'items.x', and group 'items' holds no step 'x' and gathers nothing",
+                "'k.when' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'l.message' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'m.message' reads 'run[0].name', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
             ],
             Problems(
                 """
@@ -4872,12 +6717,191 @@ public sealed class WorkflowValidatorTests
                   - name: j
                     type: orient
                     when: 'items.x'
+                  - name: k
+                    type: orient
+                    when: 'run'
+                  - name: l
+                    type: commit
+                    dependsOn: [orient]
+                    message: 'all of {run}'
+                  - name: m
+                    type: commit
+                    dependsOn: [orient]
+                    message: 'one of {run[0].name}'
                 """));
     }
 
     /// <summary>
-    /// A reason step's output is typed by the schema file it names, where the files are given (part 04, "Checked
-    /// against files"): a property no schema holds is refused, at the root and inside a list's items, and so is a member
+    /// The item a group's own forEach reads is the work item of the group around it, typed as any read of that item is: the
+    /// run reads the list before the group opens an item of its own. So a property the item around has not, and a text
+    /// where a list is read, are refused in an inner forEach; and the forEach of a used workflow's step, whose world holds no
+    /// item of the calling group's, is refused for reading one (V61). Red where an item read in a forEach may be anything, is
+    /// taken for the group's own, or is looked for past the use (WorkflowValidator.ItemGroup).
+    /// </summary>
+    [Fact]
+    public void TheItemAGroupsOwnForEachReads_IsThatOfTheGroupAroundIt()
+    {
+        Assert.Equal(
+            [
+                "'items.owned.forEach' reads 'item.paths', and the work item of group 'items' says 'item' is a text, which has no property 'paths'",
+                "'items.each.forEach' yields a text, where a list is read: the group runs its steps once for each of its items",
+            ],
+            Problems(
+                """
+                name: flow
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: check
+                    type: validate-plan
+                    items: 'orient.dirtyPaths'
+                  - name: items
+                    forEach: 'check.items'
+                    steps:
+                      - name: owned
+                        forEach: 'item.paths'
+                        steps:
+                          - name: one
+                            type: orient
+                      - name: each
+                        forEach: 'item'
+                        steps:
+                          - name: two
+                            type: orient
+                """));
+
+        Assert.Equal(
+            ["'items.part.owned.forEach' reads 'item.paths', and a workflow used as a step reads only its own steps and its own names: the work item of the forEach 'items' is of the workflow that called it. Give the fact to the called workflow as one of its inputs"],
+            WorkflowValidator.Validate(
+                Resolved(
+                    """
+                    name: flow
+                    steps:
+                      - name: orient
+                        type: orient
+                      - name: check
+                        type: validate-plan
+                        items: 'orient.dirtyPaths'
+                      - name: items
+                        forEach: 'check.items'
+                        steps:
+                          - name: part
+                            use: ./part/part.yml
+                    """,
+                    ("flow/part/part.yml", "name: part\nsteps:\n  - name: owned\n    forEach: 'item.paths'\n    steps:\n      - name: one\n        type: orient\n")),
+                hasCommitTemplate: false));
+    }
+
+    /// <summary>
+    /// A group's when is read where the group is declared, before it opens an item of its own, as its forEach is: so the item it
+    /// reads is the work item of the group around it. A property only the item around holds is read, and one only the group's
+    /// own items hold is refused. Red where a group's when is typed against its own items, the forEach alone read of the group
+    /// around (WorkflowValidator.ItemGroup).
+    /// </summary>
+    [Fact]
+    public void TheItemAForEachGroupsWhenReads_IsThatOfTheGroupAroundIt()
+    {
+        Assert.Empty(Problems(
+            """
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: suite
+                forEach: 'orient.tests'
+                steps:
+                  - name: owned
+                    forEach: 'item.exclude'
+                    when: '!empty(item.exclude)'
+                    steps:
+                      - name: one
+                        type: orient
+            """));
+
+        Assert.Equal(
+            ["'items.owned.when' reads 'item.name', and the work item of group 'items' says 'item' is a text, which has no property 'name'"],
+            Problems(
+                """
+                name: flow
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: check
+                    type: validate-plan
+                    items: 'orient.dirtyPaths'
+                  - name: items
+                    forEach: 'check.items'
+                    steps:
+                      - name: owned
+                        forEach: 'orient.tests'
+                        when: "item.name == 'x'"
+                        steps:
+                          - name: one
+                            type: orient
+                """));
+    }
+
+    /// <summary>
+    /// A group at the top whose forEach or when reads the work item reads nothing there: the run reads both before the group opens
+    /// an item of its own, and no group around it runs one, so the check refuses it, saying the read is before the group opens
+    /// an item, so of a group around it, which none runs, and that a step of the group reads it. Red where a group's own keys
+    /// are read as of its own item, so the read always passes, or where the refusal is any step's, naming no group's opening.
+    /// </summary>
+    /// <param name="key">The key that reads the item.</param>
+    [Theory]
+    [InlineData("forEach")]
+    [InlineData("when")]
+    public void AGroupsOwnKeyReadingTheItem_IsRefused_WhereNoGroupAroundItRunsOne(string key)
+        => Assert.Equal(
+            [$"'each.{key}' reads 'item', and the group 'each' reads it before it opens an item of its own, so it is the work item of a forEach group around it, and none runs one; read it in a step of the group"],
+            Problems(
+                $$"""
+                name: flow
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: each
+                    forEach: '{{(key == "forEach" ? "item" : "orient.dirtyPaths")}}'
+                    when: '{{(key == "when" ? "!empty(item)" : "orient.hasLegs")}}'
+                    steps:
+                      - name: one
+                        type: orient
+                """));
+
+    /// <summary>
+    /// A group at the top whose own when reads the binding of its own loop - a repeat's iteration, or the iteration before
+    /// it, a forEach's index - reads nothing there: the run reads the when before the group opens an iteration or an item of
+    /// its own, and no group around it runs one, so the check refuses it, saying why and where to read it instead, as it
+    /// does the item. Red where a group's own when binds its own loop, so the read passes, or where the refusal is any
+    /// step's, naming no opening of the group.
+    /// </summary>
+    /// <param name="when">The group's when.</param>
+    /// <param name="loop">The loop the group runs.</param>
+    /// <param name="refusal">What the refusal says after the read.</param>
+    [Theory]
+    [InlineData("iteration == 1", "repeat", "and the group 'looped' reads it before it opens an iteration of its own, so it is the iteration of a repeat group around it, and none runs one; read it in a step of the group")]
+    [InlineData("previous.one.outcome == 'done'", "repeat", "and the group 'looped' reads it before it opens an iteration of its own, so it is the iteration before this one of a repeat group around it, and none runs one; read it in a step of the group")]
+    [InlineData("index == 0", "forEach", "and the group 'looped' reads it before it opens an item of its own, so it is the index of the work item of a forEach group around it, and none runs one; read it in a step of the group")]
+    public void AGroupsOwnWhenReadingItsOwnLoop_IsRefused_WhereNoGroupAroundItRunsOne(string when, string loop, string refusal)
+        => Assert.Equal(
+            [$"'looped.when' reads '{when.Split(' ')[0]}', {refusal}"],
+            Problems(
+                $$"""
+                name: flow
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: looped
+                    when: "{{when}}"
+                    {{(loop == "repeat" ? "repeat:\n      until: \"one.outcome == 'done'\"\n      maxIterations: 2" : "forEach: 'orient.dirtyPaths'")}}
+                    steps:
+                      - name: one
+                        type: orient
+                """));
+
+    /// <summary>
+    /// A reason step's output is typed by the schema file it names, where the files are given:
+    /// a property no schema holds is refused, at the root and inside a list's items, and so is a member
     /// of a text, its newest output (latest) typed as the step is; a work item a forEach hands its steps is an item of the
     /// list the plan check checked. A schema the subset does not read types nothing, and without the files a reason
     /// step's output may be anything.
@@ -4936,7 +6960,57 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
-    /// What each key reads, its expression yields (part 04): a when, an until, a blocking and a pre-answer's when a
+    /// A refusal of a step nested in groups says the step's whole path, as 0.7.2 said it, wherever its words are made only
+    /// when it is said: its search's name given twice, a placeholder of its prompt said at the prompt's line - one that reads
+    /// what the schema of another nested step does not hold among them - and a key's read of what that schema does not
+    /// hold. Red where a nested step's words are made from its own name, or a prompt's refusal is not said at its line
+    /// because the key's words it begins with were made otherwise (WorkflowValidator.Prompts, Placeholders, OwnOutput).
+    /// </summary>
+    [Fact]
+    public void ANestedStepsRefusals_OfItsPromptSchemaAndSearch_SayItsWholePath()
+    {
+        const string definition = """
+            name: flow
+            steps:
+              - name: outer
+                steps:
+                  - name: inner
+                    steps:
+                      - name: plan
+                        type: reason
+                        agent: planner
+                        search: [x, x]
+                        prompt: prompts/plan.md
+                        outputs: schemas/plan.json
+                      - name: later
+                        type: reason
+                        agent: planner
+                        prompt: prompts/later.md
+                        outputs: schemas/plan.json
+                      - name: after
+                        type: orient
+                        when: 'plan.itemz == null'
+            """;
+
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/plan.md"] = "Plan the work: {question.kind}\n",
+            ["prompts/later.md"] = "Go on from {plan.itemz}\n",
+            ["schemas/plan.json"] = """{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string"}}}""",
+        };
+
+        Assert.Equal(
+            [
+                "the search of step 'outer.inner.plan' names 'x' more than once",
+                "step 'outer.inner.plan' prompt 'prompts/plan.md' line 1 reads 'question.kind': only the advisor's prompt reads a question",
+                "step 'outer.inner.later' prompt 'prompts/later.md' line 1 reads 'plan.itemz', and the schema 'schemas/plan.json' of step 'outer.inner.plan' has no property 'itemz'",
+                "'outer.inner.after.when' reads 'plan.itemz', and the schema 'schemas/plan.json' of step 'outer.inner.plan' has no property 'itemz'",
+            ],
+            Problems(definition, files));
+    }
+
+    /// <summary>
+    /// What each key reads, its expression yields: a when, an until, a blocking and a pre-answer's when a
     /// boolean; a forEach, a pause's questions and every key that takes a list a list; a quote the words it looks for, a
     /// text. A leftover takes anything. A value that can be none of what is read is refused, named by its kind.
     /// </summary>
@@ -5072,6 +7146,37 @@ public sealed class WorkflowValidatorTests
                   - name: state
                     from: 'run.paused'
                 """));
+    }
+
+    /// <summary>
+    /// A pull request's base is read path by path, as its fill parses each placeholder: a <c>??</c> whose every path is an
+    /// input or run.name passes, and one that reads anything else on either side is refused for that path. Red where a
+    /// placeholder of the base is read whole as one dotted name, under the root its text begins with.
+    /// </summary>
+    [Fact]
+    public void APullRequestsBase_IsReadPathByPath_OnEitherSideOfAnOperator()
+    {
+        IReadOnlyList<string> Based(string based)
+            => Problems(
+                $$"""
+                name: flow
+                inputs:
+                  - name: target
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: first
+                    type: pull-request
+                    dependsOn: [orient]
+                    title: 'one'
+                    body: prompts/body.md
+                    base: '{{based}}'
+                """);
+
+        Assert.Empty(Based("{input.target ?? run.name}"));
+        Assert.Equal(
+            ["step 'first' opens its pull request against {orient.branch}: a pull request's base reads nothing but the run's inputs and run.name, so that orient, the first step, fills orient.baseBranch with it before any other step has run"],
+            Based("{input.target ?? orient.branch}"));
     }
 
     /// <summary>
@@ -5505,6 +7610,78 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A reason step files issues where it writes and begins the work: one that only reads, and one that goes on with
+    /// another's work, are refused saying so. Red where the check lets either stand (WorkflowValidator).
+    /// </summary>
+    [Fact]
+    public void AStepThatFilesIssues_Writes_AndBeginsTheWork()
+    {
+        static IReadOnlyList<string> Checked(string access, string again) => WorkflowValidator.Validate(Parse($$"""
+            name: default
+            steps:
+              - name: agent
+                type: create-agent
+                agent: thinker
+              - name: build-it
+                type: reason
+                agent: thinker
+                in: agent
+                access: {{access}}
+                dependsOn: [agent]
+                filesIssues: true
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: again
+                type: reason
+                resume: build-it
+                dependsOn: [build-it]
+                {{again}}
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+            """), hasCommitTemplate: false);
+
+        Assert.DoesNotContain(Checked("write", "graph: off"), problem => problem.Contains("filesIssues", StringComparison.Ordinal));
+        Assert.Contains(
+            "step 'build-it' says filesIssues and only reads; an issue is filed with the work it is folded with: say access: write, and the agent it works in",
+            Checked("read", "graph: off"));
+        Assert.Contains(
+            "step 'again' resumes 'build-it' and says filesIssues; a step that goes on with another's work files issues where that step does, and says nothing of its own",
+            Checked("write", "filesIssues: true"));
+    }
+
+    /// <summary>
+    /// A step that takes the run's issues stands at the flow's top level, in a workflow that has issues triaged: one in a group,
+    /// or with nothing to take, is refused saying so. Red where a step an issue's fix goes through could wait for itself.
+    /// </summary>
+    [Fact]
+    public void AStepThatTakesIssues_IsOfTheTopLevel_InAFlowThatTriagesThem()
+    {
+        const string Triage = """
+
+              - name: triage
+                type: reason
+                agent: thinker
+                raised: preExisting
+                onAddress: recover
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+            """;
+
+        static IReadOnlyList<string> Checked(string steps) => WorkflowValidator.Validate(Parse($"name: default\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\nsteps:\n{steps}"), hasCommitTemplate: false);
+
+        const string Taker = "  - name: notes\n    type: create-agent\n    agent: thinker\n    takesIssues: true";
+        const string Inside = "  - name: stage\n    steps:\n      - name: notes\n        type: create-agent\n        agent: thinker\n        takesIssues: true";
+
+        Assert.DoesNotContain(Checked(Taker + Triage), problem => problem.Contains("takesIssues", StringComparison.Ordinal));
+        Assert.Contains(
+            "step 'notes' says takesIssues, and no step is raised by pre-existing issues (raised: preExisting); there is no issue to wait for or to file",
+            Checked(Taker));
+        Assert.Contains(
+            "step 'stage.notes' says takesIssues and is not a step of the flow's top level; it waits for every issue of the run, and a step inside one would wait for itself",
+            Checked(Inside + Triage));
+    }
+
+    /// <summary>
     /// V55: a reason step's search names sources or tags of agentWebSearch, each once, none of them turned off; a step that
     /// goes on with another's work names none of its own; and where the caller gives no configuration, a name given twice
     /// alone is refused.
@@ -5802,6 +7979,7 @@ public sealed class WorkflowValidatorTests
             ["prompts/barred.md"] = "The run's bar:\n{text.barred}\n",
             ["prompts/dotted.md"] = "Dotted:\n{text.a.b}\n",
             ["prompts/bare.md"] = "Bare:\n{text}\n",
+            ["prompts/indexed.md"] = "Indexed:\n{text.closure[0]}\n",
         };
 
         string Definition(string prompt)
@@ -5831,6 +8009,11 @@ public sealed class WorkflowValidatorTests
             ["step 'think' prompt 'prompts/bare.md' line 2 reads 'text', and a text is read by its name alone: {text.<name>} with nothing under it"],
             WorkflowValidator.Validate(Parse(Definition("prompts/bare.md")), hasCommitTemplate: false, (path, owner) => files.GetValueOrDefault(path)));
 
+        // An index after a declared text's name is refused as the fill refuses it, read with its index kept.
+        Assert.Equal(
+            ["step 'think' prompt 'prompts/indexed.md' line 2 reads 'text.closure[0]', and a text is read by its name alone: {text.<name>} with nothing under it"],
+            WorkflowValidator.Validate(Parse(Definition("prompts/indexed.md")), hasCommitTemplate: false, (path, owner) => files.GetValueOrDefault(path)));
+
         // A step's own key reads no text: the run's names are its world, prose is a prompt's.
         Assert.Equal(
             ["'think.when' reads 'text.closure': a workflow's texts are prose for an agent, and only a reason step's prompt and the advisor's read them"],
@@ -5846,6 +8029,424 @@ public sealed class WorkflowValidatorTests
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                 """, files));
+    }
+
+    /// <summary>
+    /// A placeholder is checked as the fill parses it, by the expression grammar: one the grammar refuses - an index that is
+    /// no whole number, under any root, a text's and the run's among them - is refused where the definition is loaded, in the
+    /// grammar's own words, in a reason step's prompt, the advisor's, a template key and an expression's own braces alike,
+    /// never thrown out of the check nor let pass to fail the run where it is filled; and one that parses is checked path by
+    /// path, on either side of a ??, so each path meets its own root's rules - an undeclared text on the right is refused as
+    /// one - and a ?? placeholder whose every path holds is refused under no root. Red where the check reads a placeholder
+    /// whole as one dotted name.
+    /// </summary>
+    [Fact]
+    public void APlaceholder_IsCheckedAsTheFillParsesIt_RefusedInTheGrammarsWords_OrReadPathByPath()
+    {
+        const string Index = "is not written whole: the index at column 5 is not a whole number from 0, written in digits alone with no leading zero";
+
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/think.md"] = "Think.\n",
+            ["prompts/lettered.md"] = "Lettered:\n{text[x]}\n",
+            ["prompts/padded.md"] = "Padded:\n{text[01]}\n",
+            ["prompts/either.md"] = "Either:\n{item ?? text.nope}\n",
+            ["prompts/both.md"] = "Both:\n{item ?? text.closure}\n",
+            ["prompts/advise.md"] = "Advise.\n",
+            ["prompts/advise-lettered.md"] = "{question.problem}\n{text[x]}\n",
+            ["prompts/advise-either.md"] = "{question.problem ?? text.closure}\n",
+        };
+
+        IReadOnlyList<string> Checked(string prompt, string advise = "prompts/advise.md", string message = "'done'", string? when = null)
+            => WorkflowValidator.Validate(
+                Parse($$"""
+                    name: default
+                    texts:
+                      closure: texts/closure.md
+                    advisor:
+                      agent: advisor
+                      prompt: {{advise}}
+                      tier: best
+                    steps:
+                      - name: orient
+                        type: orient
+                      - name: check
+                        type: validate-plan
+                        items: 'orient.dirtyPaths'
+                      - name: items
+                        forEach: 'check.items'
+                        steps:
+                          - name: think
+                            type: reason
+                            agent: thinker
+                            prompt: {{prompt}}
+                            outputs: schemas/think.json
+                      - name: keep
+                        type: commit
+                        dependsOn: [orient]
+                        message: {{message}}
+                    """ + (when is null ? string.Empty : $"\n    when: \"{when}\"")),
+                hasCommitTemplate: false,
+                (path, owner) => files.GetValueOrDefault(path));
+
+        Assert.Empty(Checked("prompts/think.md"));
+
+        // An index the grammar refuses under a text's root, in a reason step's prompt and in the advisor's: refused in its
+        // words, where the check once indexed a name the read did not have.
+        Assert.Equal([$"step 'items.think' prompt 'prompts/lettered.md' line 2 reads 'text[x]', which {Index}"], Checked("prompts/lettered.md"));
+        Assert.Equal([$"step 'items.think' prompt 'prompts/padded.md' line 2 reads 'text[01]', which {Index}"], Checked("prompts/padded.md"));
+        Assert.Equal([$"advisor prompt 'prompts/advise-lettered.md' line 2 reads 'text[x]', which {Index}"], Checked("prompts/think.md", advise: "prompts/advise-lettered.md"));
+
+        // Under the run's root and any other, in a template key: refused at the check, never left for the fill to refuse.
+        Assert.Equal(
+            [
+                "'keep.message' reads 'run[x]', which is not written whole: the index at column 4 is not a whole number from 0, written in digits alone with no leading zero",
+                $"'keep.message' reads 'plan[x]', which {Index}",
+            ],
+            Checked("prompts/think.md", message: "'{run[x]} and {plan[x]}'"));
+
+        // A placeholder inside an expression is read by the run as the one path it names: one the grammar refuses is refused in
+        // its words, and one that parses as no single path is refused for that.
+        Assert.Equal(
+            ["'keep.when' reads 'run[x]', which names no path: the index at column 4 is not a whole number from 0, written in digits alone with no leading zero"],
+            Checked("prompts/think.md", when: "{run[x]} == 'a'"));
+        Assert.Equal(
+            ["'keep.when' reads 'run.name ?? run.failed', which names no path"],
+            Checked("prompts/think.md", when: "{run.name ?? run.failed} == 'a'"));
+
+        // A literal in a template's braces names no path and reads nothing: the fill writes it, and the check passes it.
+        Assert.Empty(Checked("prompts/think.md", message: "'{true}'"));
+
+        // Each side of a ?? meets its own root's rules: the undeclared text on the right is refused as a text...
+        Assert.Equal(
+            ["step 'items.think' prompt 'prompts/either.md' line 2 reads 'text.nope', and the workflow 'default' declares no text 'nope'"],
+            Checked("prompts/either.md"));
+
+        // ...and a ?? whose every path holds is refused under no root, in a step's prompt and in the advisor's.
+        Assert.Empty(Checked("prompts/both.md"));
+        Assert.Empty(Checked("prompts/think.md", advise: "prompts/advise-either.md"));
+    }
+
+    /// <summary>
+    /// The definition a placeholder row reads: a reason step whose schema holds a list of objects, a reason step after it
+    /// asked with the prompt given, and a commit after both whose message is the template given.
+    /// </summary>
+    /// <param name="prompt">The prompt file the second reason step is asked with.</param>
+    /// <param name="message">The commit's message.</param>
+    /// <param name="when">The commit's <c>when</c>; none where null.</param>
+    private static IReadOnlyList<string> PlaceholderChecked(string prompt, string message, string? when = null)
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/plan.md"] = "Plan.\n",
+            ["prompts/think.md"] = "Think.\n",
+            ["prompts/apart.md"] = "Apart:\n{any(plan.findings, it.ok)}\n{it.ok}\n",
+            ["prompts/joined.md"] = "Joined:\n{any(plan.findings, it.ok) ?? it.ok}\n",
+            ["prompts/listed.md"] = "Listed:\n{any(it.findings, it.ok)}\n",
+            ["prompts/joins.md"] = "Joins:\n{empty(input.target) || nowhere.x}\n{empty(input.target) || input.target}\n{input.target | text}\n",
+            ["prompts/operators.md"] = "Operators:\n{!input.target}\n{orient.dirtyPaths == 'a'}\n",
+            ["prompts/indexed.md"] = "Indexed:\n{plan.findings[0].file}\n{plan.findings[0].nope}\n",
+            ["schemas/plan.json"] = """
+                {"type":"object","additionalProperties":false,"properties":{
+                  "findings":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"file":{"type":"string"},"ok":{"type":"boolean"},"notes":{"type":"array","items":{"type":"string"}}}}}}}
+                """,
+        };
+
+        return WorkflowValidator.Validate(
+            Parse($$"""
+                name: default
+                inputs:
+                  - name: target
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: plan
+                    type: reason
+                    agent: thinker
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                  - name: think
+                    type: reason
+                    agent: thinker
+                    dependsOn: [orient, plan]
+                    prompt: {{prompt}}
+                    outputs: schemas/think.json
+                  - name: checks
+                    steps:
+                      - name: inner
+                        type: orient
+                  - name: keep
+                    type: commit
+                    dependsOn: [orient, plan, checks]
+                    message: '{{message}}'{{(when is null ? string.Empty : $"\n    when: \"{when}\"")}}
+                """),
+            hasCommitTemplate: false,
+            (path, owner) => files.GetValueOrDefault(path));
+    }
+
+    /// <summary>
+    /// An index written before the name it was to follow is refused where the definition is checked, in a template and in an
+    /// expression alike, as the run finds nothing there: an input and a param named by no name, a group's member past an index
+    /// of the group, a step after <c>previous</c> past one. Red where a read's names are taken with its indexes left out,
+    /// which finds the name past the index.
+    /// </summary>
+    [Fact]
+    public void AnIndexBeforeTheNameItFollows_IsRefused_InATemplateAndInAnExpression()
+    {
+        const string Group = "group 'checks' gathers nothing: its steps are read by their own names";
+
+        Assert.Equal(
+            [
+                "'keep.message' reads 'input[0].target', which names no input; read 'input.<name>'",
+                "'keep.message' reads 'input[0].target.x', which names no input; read 'input.<name>'",
+                "'keep.message' reads 'param[0].x', which names no param; read 'param.<name>'",
+                $"'keep.message' reads 'checks[0].inner.branch', and {Group}",
+            ],
+            PlaceholderChecked("prompts/think.md", "{input[0].target} {input[0].target.x} {param[0].x} {checks[0].inner.branch}"));
+
+        Assert.Equal(
+            ["'keep.when' reads 'input[0].target', which names no input; read 'input.<name>'"],
+            PlaceholderChecked("prompts/think.md", "done", when: "input[0].target == 'a'"));
+        Assert.Equal(
+            [$"'keep.when' reads 'checks[0].inner.branch', and {Group}"],
+            PlaceholderChecked("prompts/think.md", "done", when: "checks[0].inner.branch == 'a'"));
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{checks.inner.branch}", when: "checks.inner.branch == 'a'"));
+
+        Assert.Equal(
+            ["'loop.reads.when' reads 'previous[0].inner.branch', whose 'previous' names a step's work; say which one: read 'previous.<step>'"],
+            Problems("""
+                name: default
+                steps:
+                  - name: loop
+                    repeat:
+                      until: "inner.branch == 'a'"
+                      maxIterations: 2
+                    steps:
+                      - name: inner
+                        type: orient
+                      - name: reads
+                        type: orient
+                        when: "previous[0].inner.branch == 'a'"
+                """));
+    }
+
+    /// <summary>
+    /// An <c>any(...)</c>'s list is read before any member of it is, so an <c>it</c> in it names nothing and is refused where the
+    /// definition is checked - in a message, a prompt and a <c>when</c> alike - as the run refuses it; one in the list of an
+    /// <c>any(...)</c> within another's test names that test's member. Red where every read of the call is taken for one of
+    /// its test.
+    /// </summary>
+    [Fact]
+    public void ItInTheListOfAnAny_IsRefused_UnlessTheCallSitsInAnothersTest()
+    {
+        const string Outside = "reads 'it.findings', whose 'it' names the member an any(...) test reads, and this read is in none";
+
+        Assert.Equal([$"'keep.message' {Outside}"], PlaceholderChecked("prompts/think.md", "{any(it.findings, it.ok)}"));
+        Assert.Equal([$"step 'think' prompt 'prompts/listed.md' line 2 {Outside}"], PlaceholderChecked("prompts/listed.md", "done"));
+        Assert.Equal([$"'keep.when' {Outside}"], PlaceholderChecked("prompts/think.md", "done", when: "any(it.findings, it.ok)"));
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{any(plan.findings, any(it.notes, it == \"a\"))}", when: "any(plan.findings, any(it.notes, it == 'a'))"));
+    }
+
+    /// <summary>
+    /// A placeholder in an <c>any(...)</c>'s test is typed where it stands: its <c>it</c> is an item of the list, so a member the
+    /// items do not hold is refused where the definition is checked, as the bare name is, and one they hold is taken. Red where
+    /// a placeholder's path is typed apart from the call around it, which leaves the run to refuse it.
+    /// </summary>
+    [Fact]
+    public void APlaceholderInAnAnysTest_IsTypedAsAnItemOfTheList()
+    {
+        const string Nope = "'keep.when' reads 'it.nope', and each item of 'plan.findings' has no property 'nope'";
+
+        Assert.Equal([Nope], PlaceholderChecked("prompts/think.md", "done", when: "any(plan.findings, {it.nope} == 'a')"));
+        Assert.Equal([Nope], PlaceholderChecked("prompts/think.md", "done", when: "any(plan.findings, it.nope == 'a')"));
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "done", when: "any(plan.findings, {it.file} == 'a')"));
+    }
+
+    /// <summary>
+    /// A handler reads of its <c>source</c> what the run gives there, and nothing else: the output of the step whose ending
+    /// raised it and the engine's facts of that ending, whatever the output's schema closes - never a step inside the
+    /// source, nor its <c>latest</c> or its <c>assumptions</c>, which the run gives none of. A name the output holds as well
+    /// as the engine is the output's, typed as its schema or its gather says, save the facts that always stand. Read whole
+    /// it is an object, though the source yielded nothing. Red where a source is typed as a read of the step by its name, or
+    /// the engine's fact is taken whatever the output holds.
+    /// </summary>
+    [Theory]
+    [InlineData("plan", "source.step == 'plan' && !empty(source.title) && !empty(source.runDirectory) && source.outcome == 'failed'", null)]
+    [InlineData("plan", "!empty(source.findings) && empty(source.joined) && source.joinedTo.id != 'x' && empty(source.direction)", null)]
+    [InlineData("plan", "!empty(source.latest)", "reads 'source.latest', and the schema 'schemas/plan.json' of step 'plan' has no property 'latest'")]
+    [InlineData("plan", "!empty(source.assumptions)", "reads 'source.assumptions', and the schema 'schemas/plan.json' of step 'plan' has no property 'assumptions'")]
+    [InlineData("plan", "source.step.name == 'x'", "reads 'source.step.name', and the engine's fact 'step' of step 'plan' says 'source.step' is a text, which has no property 'name'")]
+    [InlineData("plan", "source.text.summary == 'x'", null)]
+    [InlineData("plan", "source.text.nope == 'x'", "reads 'source.text.nope', and the schema 'schemas/plan.json' of step 'plan' has no property 'nope' in 'source.text'")]
+    [InlineData("plan", "source.findings[0].nope == 'x'", "reads 'source.findings[0].nope', and the schema 'schemas/plan.json' of step 'plan' says 'source.findings[0]' is a text, which has no property 'nope'")]
+    [InlineData("review", "any(source.text, it.summary == 'x')", null)]
+    [InlineData("checks", "!empty(source)", null)]
+    [InlineData("checks", "source.text.summary == 'x'", "reads 'source.text.summary', and the engine's fact 'text' of step 'checks' says 'source.text' is a text, which has no property 'summary'")]
+    [InlineData("checks", "source.step == 'checks' && empty(source.red)", null)]
+    [InlineData("checks", "!empty(source.inner.branch)", "reads 'source.inner.branch', and 'source' holds what 'checks' itself yielded and how it ended, never a step inside it: have the group gather what 'inner' found")]
+    public void AHandlersSource_IsReadByWhatTheRunGivesThere(string source, string when, string? refusal)
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["prompts/plan.md"] = "Plan.\n",
+            ["schemas/plan.json"] = """{"type":"object","additionalProperties":false,"properties":{"findings":{"type":"array","items":{"type":"string"}},"text":{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string"}}}}}""",
+        };
+
+        Assert.Equal(
+            refusal is null ? [] : [$"'after.when' {refusal}"],
+            Problems(
+                $$"""
+                name: default
+                steps:
+                  - name: plan
+                    type: reason
+                    agent: thinker
+                    prompt: prompts/plan.md
+                    outputs: schemas/plan.json
+                  - name: checks
+                    steps:
+                      - name: inner
+                        type: orient
+                  - name: review
+                    gather: [text]
+                    steps:
+                      - name: look
+                        type: reason
+                        agent: thinker
+                        prompt: prompts/plan.md
+                        outputs: schemas/plan.json
+                  - name: after
+                    type: orient
+                    on:
+                      step: {{source}}
+                      outcome: failure
+                    when: "{{when}}"
+                """,
+                files));
+    }
+
+    /// <summary>
+    /// The run makes what <c>source</c> reads by the table the check types it by: a fact that always stands is the engine's
+    /// whatever the output holds, an issue's stands over the output's where there is an issue, and every other is the
+    /// output's where it holds one.
+    /// </summary>
+    [Fact]
+    public void ASourcesFacts_StandBesideItsOutput_AsTheTableSays()
+    {
+        static JsonNode? Fact(string name) => $"fact {name}";
+        static string Text(JsonObject facts, string name) => facts[name]!.GetValue<string>();
+
+        var output = new JsonObject { ["title"] = "own title", ["step"] = "own step", ["text"] = "own text", ["sha"] = "abc" };
+
+        var failed = FlowSourceFacts.Of(output, issue: false, Fact);
+        var issue = FlowSourceFacts.Of(output, issue: true, Fact);
+
+        Assert.Equal(("own title", "fact step", "own text", "abc", "fact red"), (Text(failed, "title"), Text(failed, "step"), Text(failed, "text"), Text(failed, "sha"), Text(failed, "red")));
+        Assert.Equal(("fact title", "fact step", "own text"), (Text(issue, "title"), Text(issue, "step"), Text(issue, "text")));
+        Assert.Equal(FlowSourceFacts.All.Select(fact => fact.Name), FlowSourceFacts.Of(null, issue: false, Fact).Select(member => member.Key));
+    }
+
+    /// <summary>
+    /// A placeholder in an expression is held to what holds the path it names, as a template's is: a member no schema holds is
+    /// refused exactly as the bare path is, and a run fact, which a template reads and an expression does not, is taken in
+    /// braces. Red where only a placeholder's <c>it</c> is typed, or its path is read as an expression's own.
+    /// </summary>
+    [Fact]
+    public void APlaceholderInAnExpression_IsHeldToWhatHoldsItsPath_AsATemplatesIs()
+    {
+        const string Nope = "'keep.when' reads 'plan.nope', and the schema 'schemas/plan.json' of step 'plan' has no property 'nope'";
+
+        Assert.Equal([Nope], PlaceholderChecked("prompts/think.md", "done", when: "{plan.nope} == 'a'"));
+        Assert.Equal([Nope], PlaceholderChecked("prompts/think.md", "done", when: "plan.nope == 'a'"));
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "done", when: "{os} == 'linux'"));
+    }
+
+    /// <summary>
+    /// A read of <c>it</c> outside every <c>any(...)</c> is refused, in the words of <c>it</c>'s rule, though the same path is
+    /// read inside one - in two placeholders of one prompt and on the two sides of one placeholder alike: each read is given
+    /// once by its name and whether it sits in an any(...) test (<see cref="WorkflowExpressions.Read.Given"/>), never passed
+    /// over for the other. Red where reads are given once by their name alone.
+    /// </summary>
+    [Fact]
+    public void AReadOfItOutsideEveryAny_IsRefused_ThoughTheSamePathIsReadInsideOne()
+    {
+        const string Outside = "reads 'it.ok', whose 'it' names the member an any(...) test reads, and this read is in none";
+
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{any(plan.findings, it.ok)}"));
+        Assert.Equal([$"step 'think' prompt 'prompts/apart.md' line 3 {Outside}"], PlaceholderChecked("prompts/apart.md", "done"));
+        Assert.Equal([$"step 'think' prompt 'prompts/joined.md' line 2 {Outside}"], PlaceholderChecked("prompts/joined.md", "done"));
+        Assert.Equal([$"'keep.message' {Outside}"], PlaceholderChecked("prompts/think.md", "{any(plan.findings, it.ok) ?? it.ok}"));
+    }
+
+    /// <summary>
+    /// A placeholder that parses to an expression is typed whole, as the fill reads it, by the one typing of an expression
+    /// (<see cref="FlowExpression.TypeOf"/>): an operator given what it does not take - ! over a text, == over a list - is
+    /// refused where the definition is checked, in a commit's message and in a prompt alike, never left for the fill to refuse
+    /// mid-run. Red where a placeholder is typed path by path alone.
+    /// </summary>
+    [Fact]
+    public void APlaceholdersOperators_AreHeldToWhatTheyTake_WhereTheDefinitionIsChecked()
+    {
+        const string Not = "reads '!input.target', whose expression applies ! to 'input.target', which is a text; ! takes a boolean, and nothing is read as true or as false but true and false";
+        const string Compared = "reads 'orient.dirtyPaths == \"a\"', whose expression compares 'orient.dirtyPaths', which is a list, with ==; == compares two scalars, or null, and a list or an object is never one";
+
+        Assert.Equal(
+            [$"'keep.message' {Not}", $"'keep.message' {Compared}"],
+            PlaceholderChecked("prompts/think.md", "{!input.target} and {orient.dirtyPaths == \"a\"}"));
+
+        Assert.Equal(
+            [
+                $"step 'think' prompt 'prompts/operators.md' line 2 {Not}",
+                $"step 'think' prompt 'prompts/operators.md' line 3 {Compared.Replace("\"a\"", "'a'", StringComparison.Ordinal)}",
+            ],
+            PlaceholderChecked("prompts/operators.md", "done"));
+
+        // What the operators take, they are given: nothing is refused.
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{!empty(input.target)} and {orient.branch == \"a\"}"));
+    }
+
+    /// <summary>
+    /// A placeholder's <c>||</c> joins as an expression's does, both its sides read and held to what the operator takes: a name
+    /// no step holds and a text on its right are refused where the definition is checked, and a single <c>|</c>, which is no
+    /// operator, in the grammar's words - in a commit's message and in a prompt alike. Red where what a placeholder's braces
+    /// hold is cut at its first <c>|</c> and the rest dropped unsaid.
+    /// </summary>
+    [Fact]
+    public void APlaceholdersJoin_IsReadOnBothSides_AndASinglePipeIsRefused()
+    {
+        static string Nowhere(string reader) => $"reads 'nowhere.x', which no step before '{reader}', no input and no param provides";
+        const string Joined = "reads 'empty(input.target) || input.target', whose expression joins 'input.target', which is a text, with ||; || joins booleans, and nothing is read as true or as false but true and false";
+        const string Piped = "reads 'input.target | text', which is not written whole: column 14: '|' is not part of an expression";
+
+        Assert.Equal(
+            [$"'keep.message' {Nowhere("keep")}", $"'keep.message' {Joined}", $"'keep.message' {Piped}"],
+            PlaceholderChecked("prompts/think.md", "{empty(input.target) || nowhere.x} {empty(input.target) || input.target} {input.target | text}"));
+
+        Assert.Equal(
+            [
+                $"step 'think' prompt 'prompts/joins.md' line 2 {Nowhere("think")}",
+                $"step 'think' prompt 'prompts/joins.md' line 3 {Joined}",
+                $"step 'think' prompt 'prompts/joins.md' line 4 {Piped}",
+            ],
+            PlaceholderChecked("prompts/joins.md", "done"));
+
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{empty(input.target) || orient.branch == \"a\"}"));
+    }
+
+    /// <summary>
+    /// A placeholder's path is walked by its indexes as items, as the fill walks it and an expression's path is typed: a
+    /// member of an item of a list a schema holds is read, and one the items do not hold is refused, in a commit's message
+    /// and in a prompt alike. Red where a placeholder's names are walked as keys with its indexes dropped, which refuses the
+    /// member as one of the list.
+    /// </summary>
+    [Fact]
+    public void APlaceholdersIndexes_AreWalkedAsItems_AsTheFillWalksThem()
+    {
+        const string Nope = "reads 'plan.findings[0].nope', and the schema 'schemas/plan.json' of step 'plan' has no property 'nope' in 'plan.findings[0]'";
+
+        Assert.Empty(PlaceholderChecked("prompts/think.md", "{plan.findings[0].file}"));
+        Assert.Equal([$"'keep.message' {Nope}"], PlaceholderChecked("prompts/think.md", "{plan.findings[0].file} {plan.findings[0].nope}"));
+        Assert.Equal([$"step 'think' prompt 'prompts/indexed.md' line 3 {Nope}"], PlaceholderChecked("prompts/indexed.md", "done"));
     }
 
     /// <summary>
@@ -6114,6 +8715,89 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A reason step of a used workflow whose use closes its gate never starts: validate-workflow says no level for it,
+    /// names it among no steps that would read a key, and prices no model for it - the same step under a use that opens
+    /// the gate is said, named and priced as any step is.
+    /// </summary>
+    [Fact]
+    public void AReasonStepItsUseHoldsOff_RunsOnNoModel_AndReadsNoKey()
+    {
+        var definition = Resolved(
+            """
+            name: flow
+            steps:
+              - name: shut
+                use: ./part/part.yml
+                with:
+                  open: 'false'
+              - name: wide
+                use: ./part/part.yml
+                with:
+                  open: 'true'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                inputs:
+                  - name: open
+                    kind: value
+                    required: true
+                steps:
+                  - name: think
+                    type: reason
+                    agent: thinker
+                    tier: balanced
+                    when: 'input.open'
+                    prompt: prompts/think.md
+                    outputs: schemas/think.json
+                """));
+        var providers = Providers()!;
+
+        Assert.Equal(
+            ["step 'wide.think' (balanced): glm-5.3 at its own default", "advisor (balanced): glm-5.3 at its own default"],
+            WorkflowValidator.ModelLevels(definition, providers));
+        Assert.Equal(["step 'wide.think'", "advisor"], Assert.Single(WorkflowValidator.MissingKeys(definition, providers, NoKeys)).ReadBy);
+        Assert.Equal(["glm-5.3"], WorkflowValidator.ModelsRunOn(definition, providers).Select(entry => entry.Model.Code));
+    }
+
+    /// <summary>
+    /// V46 in a workflow with no work-item group: a step of a used workflow whose use closes its gate never runs, so what
+    /// it would read of a piece is read by nothing there either; one whose use opens it is refused, for no piece is there.
+    /// </summary>
+    [Fact]
+    public void APieceReadOfAStepItsUseHoldsOff_IsReadByNothing_InAWorkflowWithNoWorkItemGroup()
+    {
+        const string Part = """
+            name: part
+            inputs:
+              - name: open
+                kind: value
+                required: true
+            steps:
+              - name: peek
+                type: pause
+                when: 'input.open'
+                question: 'the piece is {piece.kind}'
+                options: [continue]
+            """;
+
+        Assert.Equal(
+            ["'elsewhere.peek.question' reads 'piece.kind', whose 'piece' is the part of a plan update a work item carries, and the workflow has no work-item group: amend.whenAddScope names the step of a forEach group that builds one"],
+            UsedProblems(Caller("'true'"), ("flow/part/part.yml", Part)));
+
+        Assert.Empty(UsedProblems(Caller("'false'"), ("flow/part/part.yml", Part)));
+
+        static string Caller(string open)
+            => $"""
+                name: flow
+                steps:
+                  - name: elsewhere
+                    use: ./part/part.yml
+                    with:
+                      open: {open}
+                """;
+    }
+
+    /// <summary>
     /// V66: the settings a use that governs itself applies to its steps are held to every rule the run's own key of that
     /// name is - its limits, its maxInstances, its advisor's tier, its answers and its graph's languages - each said
     /// naming the used workflow and the step; and its advisor is one of the run's agents, whose keys the run needs beside
@@ -6180,7 +8864,7 @@ public sealed class WorkflowValidatorTests
                     type: orient
                 """));
 
-        Assert.Equal(["advisor", $"{Lead}: advisor"], Assert.Single(WorkflowValidator.MissingKeys(governed, Providers()!, held: [])).ReadBy);
+        Assert.Equal(["advisor", $"{Lead}: advisor"], Assert.Single(WorkflowValidator.MissingKeys(governed, Providers()!, NoKeys)).ReadBy);
     }
 
     /// <summary>
@@ -6314,6 +8998,34 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// What a use's text value reads is refused naming the use and its key: an operator given what it does not take, an index
+    /// the grammar does not read and a path nothing holds, each as <c>'part.with.title' reads ...</c>. Red where the refusals
+    /// of the placeholder itself name the key alone.
+    /// </summary>
+    [Fact]
+    public void WhatATextAUseFillsMisreads_IsSaidOfTheUse()
+    {
+        Assert.Equal(
+            [
+                "'part.with.title' reads '!input.target', whose expression applies ! to 'input.target', which is a text; ! takes a boolean, and nothing is read as true or as false but true and false",
+                "'part.with.title' reads 'input[x]', which is not written whole: the index at column 6 is not a whole number from 0, written in digits alone with no leading zero",
+                "'part.with.title' reads 'input.target.x', and input 'target' says 'input.target' is a text, which has no property 'x'",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                inputs:
+                  - name: target
+                steps:
+                  - name: part
+                    use: ./part/part.yml
+                    with:
+                      title: '{!input.target} {input[x]} {input.target.x}'
+                """,
+                ("flow/part/part.yml", "name: part\ninputs:\n  - name: title\n    kind: text\nsteps:\n  - name: chore\n    type: orient\n")));
+    }
+
+    /// <summary>
     /// V62: an onFailure, or a handler's then, read from a step-kind input the use neither fills nor gives a default is
     /// refused: the failure would go where a step that wrote nothing's goes, and the redirect would be made to nothing,
     /// both in silence.
@@ -6352,6 +9064,79 @@ public sealed class WorkflowValidatorTests
                         then: '{input.next}'
                     """)));
     }
+
+    /// <summary>
+    /// The step a use fills a handler's then with is one the run is sent back to, as one written there is: a reason step
+    /// beside the use that the fill names goes on with its own work, and runs once where the fill names another. Red where
+    /// what the run is sent back to is read from the then as written (SentBackTo).
+    /// </summary>
+    [Fact]
+    public void AStepAUseSendsTheRunBackTo_GoesOnWithItsOwnWork()
+    {
+        Assert.Empty(SentBackTo("think"));
+
+        Assert.Equal(
+            ["step 'think' resumes itself and runs once; a step goes on with its own work only where it runs again - inside a repeat, where a handler's then sends the run back to it, or as a step of the recovery"],
+            SentBackTo("other"));
+
+        static IReadOnlyList<string> SentBackTo(string filled)
+            => UsedProblems(
+                $"""
+                name: flow
+                steps:
+                  - name: think
+                    type: reason
+                    agent: thinker
+                    resume: think
+                    prompt: prompts/think.md
+                    outputs: schemas/think.json
+                  - name: other
+                    type: orient
+                  - name: part
+                    dependsOn: [think, other]
+                    use: ./part/part.yml
+                    with:
+                      back: {filled}
+                """,
+                ("flow/part/part.yml", SendsBack));
+    }
+
+    /// <summary>
+    /// V46: a handler of a used workflow whose then the use fills with a step that runs in the place of the one that builds
+    /// a work item is refused as one that writes it is: that step is named by the builder's name alone. Filled with the
+    /// builder, it is taken. Red where what names a step is read from the then as written (Referrers).
+    /// </summary>
+    [Fact]
+    public void AStepInTheBuildersPlace_AUseSendsTheRunTo_IsRefused_AsOneWrittenThereIs()
+    {
+        Assert.Empty(SentTo("implement"));
+        Assert.Equal(["step 'items.checks.mend' sends the run to 'redo': 'redo' runs in the place of 'implement', and is named by that step's name"], SentTo("redo"));
+
+        static IReadOnlyList<string> SentTo(string filled)
+            => UsedProblems(
+                Amended.Replace(
+                    "      - name: verify\n        type: orient\n        dependsOn: [implement]\n",
+                    $"      - name: verify\n        type: orient\n        dependsOn: [implement]\n      - name: checks\n        dependsOn: [verify]\n        use: ./checks/checks.yml\n        with:\n          back: {filled}\n",
+                    StringComparison.Ordinal),
+                ("flow/checks/checks.yml", SendsBack));
+    }
+
+    /// <summary>A workflow to use whose handler sends the run back, where its step fails, to the step its input back is filled with.</summary>
+    private const string SendsBack = """
+        name: sends-back
+        inputs:
+          - name: back
+            kind: step
+        steps:
+          - name: look
+            type: orient
+          - name: mend
+            type: orient
+            on:
+              step: look
+              outcome: failure
+            then: '{input.back}'
+        """;
 
     /// <summary>
     /// A failure given to the recovery reaches the one the run finds for it: the recovery of the nearest workflow used
@@ -6478,6 +9263,349 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// V61 holds for a work item's index and a loop's iteration as it does for the item: a step of a used workflow reads its
+    /// own loops', never those of the workflow that called it - read past the use, the run would read nothing - and a step
+    /// of the run's recovery, declared at the flow's top, reads none at all, though its visit stands in the scope of the
+    /// step whose failure it was given, nor does a step at the top level, which no loop holds; a step inside the loops
+    /// reads both.
+    /// </summary>
+    [Fact]
+    public void AUsedWorkflowsStepAndTheRecoverysStep_ReadNoIndexOrIterationPastTheirWorld()
+    {
+        const string Part = "name: part\nsteps:\n  - name: chore\n    type: orient\n    when: \"index == 0 && iteration == 1\"\n";
+        const string Loops =
+            """
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: rounds
+                dependsOn: [orient]
+                repeat:
+                  until: "tally.outcome == 'done'"
+                  maxIterations: 2
+                steps:
+                  - name: tally
+                    type: orient
+                    when: "iteration == 1"
+                  - name: part
+                    use: ./part/part.yml
+                    dependsOn: [tally]
+                    forEach: 'orient.tests'
+            """;
+
+        Assert.Equal(
+            [
+                "'rounds.part.chore.when' reads 'index', and a workflow used as a step reads only its own steps and its own names: the index of the work item of the forEach 'rounds.part' is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+                "'rounds.part.chore.when' reads 'iteration', and a workflow used as a step reads only its own steps and its own names: the iteration of the repeat 'rounds' is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+            ],
+            UsedProblems(Loops, ("flow/part/part.yml", Part)));
+        Assert.Equal(
+            [
+                "'alone.when' reads 'index', whose 'index' names the index of the work item of a forEach group, and no group holding 'alone' runs one",
+                "'alone.when' reads 'iteration', whose 'iteration' names the iteration of a repeat group, and no group holding 'alone' runs one",
+                "'recover.heal.when' reads 'index', whose 'index' names the index of the work item of a forEach group, and no group holding 'recover.heal' runs one",
+                "'recover.heal.when' reads 'iteration', whose 'iteration' names the iteration of a repeat group, and no group holding 'recover.heal' runs one",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: rounds
+                    dependsOn: [orient]
+                    repeat:
+                      until: "tally.outcome == 'done'"
+                      maxIterations: 2
+                    steps:
+                      - name: tally
+                        type: orient
+                      - name: each
+                        forEach: 'orient.tests'
+                        dependsOn: [tally]
+                        steps:
+                          - name: look
+                            type: orient
+                            when: "index == 0 && iteration == 1"
+                            onFailure: recover
+                  - name: alone
+                    type: orient
+                    dependsOn: [rounds]
+                    when: "index == 0 && iteration == 1"
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: heal
+                      type: orient
+                      when: "index == 0 && iteration == 1"
+                """));
+    }
+
+    /// <summary>
+    /// A repeat that uses a workflow reads its until in the calling workflow's world, as the run reads it: a group's own
+    /// keys are the caller's, so the until reads the work item of the forEach around the use and the caller's inputs - an
+    /// input only the used workflow declares is refused there, for the run reads the caller's input of the name.
+    /// </summary>
+    [Fact]
+    public void ARepeatThatUsesAWorkflow_ReadsItsUntilInTheCallersWorld()
+    {
+        const string Part = "name: part\ninputs:\n  - name: title\n    kind: text\n  - name: scope\n    kind: text\nsteps:\n  - name: tally\n    type: orient\n";
+
+        Assert.Empty(UsedProblems(Caller("tally.outcome == 'done' || item == 'x' || input.title == 'x'"), ("flow/part/part.yml", Part)));
+        Assert.Equal(
+            ["'each.loop.repeat.until' reads 'input.scope', and the workflow declares no input 'scope'"],
+            UsedProblems(Caller("tally.outcome == 'done' || input.scope == 'x'"), ("flow/part/part.yml", Part)));
+
+        static string Caller(string until)
+            => $$"""
+                name: flow
+                inputs:
+                  - name: title
+                    kind: text
+                steps:
+                  - name: orient
+                    type: orient
+                  - name: each
+                    forEach: 'orient.dirtyPaths'
+                    dependsOn: [orient]
+                    steps:
+                      - name: loop
+                        use: ./part/part.yml
+                        repeat:
+                          until: "{{until}}"
+                          maxIterations: 2
+                        with:
+                          title: filled
+                          scope: filled
+                """;
+    }
+
+    /// <summary>
+    /// A use's with is read in each item, iteration or block of the use as it opens, as the run reads it (FlowScope.OwnKey):
+    /// a repeat that uses a workflow reads its own iteration, and the iteration before it, in its with and in the default of an
+    /// input it leaves to one, the step 'previous' names found from the use's own place - a step of the used workflow, which
+    /// the run reads in the iteration before - and a step the repeat holds none of is refused as such. A use that runs no
+    /// repeat, at the top, reads no iteration in either, a text it fills said by the use's path and the key as every key's
+    /// read is. Red where a use's with binds the loop around it, or finds the step 'previous' names from where the use is
+    /// declared, so the read is refused telling the author to write what they wrote.
+    /// </summary>
+    [Fact]
+    public void ARepeatThatUsesAWorkflow_ReadsItsOwnIterationsInItsWith()
+    {
+        const string Part = "name: part\ninputs:\n  - name: last\n    kind: value\n  - name: round\n    kind: value\n    default: 'iteration'\n  - name: note\n    kind: text\nsteps:\n  - name: tally\n    type: orient\n";
+
+        Assert.Empty(UsedProblems(Repeating("previous.tally.outcome ?? 'none'"), ("flow/part/part.yml", Part)));
+        Assert.Equal(
+            ["'loop.with.last' reads 'previous.other.outcome', and 'other' is no step of the group 'loop' repeats"],
+            UsedProblems(Repeating("previous.other.outcome ?? 'none'"), ("flow/part/part.yml", Part)));
+        Assert.Equal(
+            [
+                "'plain.with.last' reads 'iteration', whose 'iteration' names the iteration of a repeat group, and no group holding 'plain' runs one",
+                "'plain.inputs.round.default' reads 'iteration', whose 'iteration' names the iteration of a repeat group, and no group holding 'plain' runs one",
+                "'plain.with.note' reads 'iteration', whose 'iteration' names the iteration of a repeat group, and no group holding 'plain' runs one",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: plain
+                    use: ./part/part.yml
+                    with:
+                      last: 'iteration'
+                      note: 'round {iteration}'
+                """,
+                ("flow/part/part.yml", Part)));
+
+        static string Repeating(string last)
+            => $$"""
+                name: flow
+                steps:
+                  - name: other
+                    type: orient
+                  - name: loop
+                    use: ./part/part.yml
+                    dependsOn: [other]
+                    repeat:
+                      until: "tally.outcome == 'done'"
+                      maxIterations: 2
+                    with:
+                      last: "{{last}}"
+                """;
+    }
+
+    /// <summary>
+    /// A text a use's with fills that holds a placeholder the grammar refuses is said by the use's path and the key, so of
+    /// two uses each is told apart. Red where either is said by the key alone.
+    /// </summary>
+    [Fact]
+    public void AUsesTextWithNotWrittenWhole_IsSaidByTheUsesPath()
+    {
+        Assert.Null(WorkflowExpressions.PlaceholderReads("a..b", out var grammar));
+        Assert.Equal(
+            [
+                $"'first.with.note' reads 'a..b', which is not written whole: {grammar}",
+                $"'second.with.note' reads 'a..b', which is not written whole: {grammar}",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: first
+                    use: ./part/part.yml
+                    with:
+                      note: 'x {a..b}'
+                  - name: second
+                    use: ./part/part.yml
+                    with:
+                      note: 'x {a..b}'
+                """,
+                ("flow/part/part.yml", "name: part\ninputs:\n  - name: note\n    kind: text\nsteps:\n  - name: tally\n    type: orient\n")));
+    }
+
+    /// <summary>
+    /// The from of an output a used workflow declares is read inside that workflow's world, as the run reads it
+    /// (FlowScope.OwnKey.OnceTheUseEnds): an input or a param it declares is its own whether the caller declares one of the
+    /// name or not, what the caller alone declares is none of its, and the caller's steps and the use's own repeat, the
+    /// caller's loop, are past the use. Red where the from is read in the calling workflow's world, as the use's own keys are.
+    /// </summary>
+    [Fact]
+    public void ADeclaredOutputsFrom_IsReadInTheUsedWorkflowsWorld()
+        => Assert.Equal(
+            [
+                "'loop.outputs.outside.from' reads 'input.outer', and the workflow 'flow/part' declares no input 'outer'",
+                "'loop.outputs.beyond.from' reads 'param.outer', and the workflow 'flow/part' declares no param 'outer'",
+                "'loop.outputs.round.from' reads 'iteration', and a workflow used as a step reads only its own steps and its own names: the iteration of the repeat 'loop' is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+                "'loop.outputs.before.from' reads 'listing.outcome', and a workflow used as a step reads only its own steps and its own names: 'listing' is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                inputs:
+                  - name: title
+                    kind: text
+                  - name: outer
+                    kind: text
+                params:
+                  - name: outer
+                    default: theirs
+                steps:
+                  - name: listing
+                    type: orient
+                  - name: loop
+                    use: ./part/part.yml
+                    dependsOn: [listing]
+                    repeat:
+                      until: "tally.outcome == 'done'"
+                      maxIterations: 2
+                    with:
+                      title: filled
+                """,
+                ("flow/part/part.yml", """
+                    name: part
+                    inputs:
+                      - name: title
+                        kind: text
+                    params:
+                      - name: mine
+                        default: ours
+                    outputs:
+                      - name: titled
+                        from: 'input.title'
+                      - name: toned
+                        from: 'param.mine'
+                      - name: outside
+                        from: 'input.outer'
+                      - name: beyond
+                        from: 'param.outer'
+                      - name: round
+                        from: 'iteration'
+                      - name: before
+                        from: 'listing.outcome'
+                    steps:
+                      - name: tally
+                        type: orient
+                    """)));
+
+    /// <summary>
+    /// The from of an output a workflow used in the recovery declares reads neither the failure the recovery puts right nor the
+    /// issue it fixes: both are the calling workflow's, as they are to its steps. Red where the from is read as a key of the
+    /// use itself, a step of that recovery.
+    /// </summary>
+    [Fact]
+    public void ADeclaredOutputsFrom_InTheRecovery_ReadsNotWhatTheRecoveryPutsRight()
+        => Assert.Equal(
+            [
+                "'recover.remedy.outputs.failed.from' reads 'source.step', and a workflow used as a step reads only its own steps and its own names: the failure the recovery around it puts right is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+                "'recover.remedy.outputs.found.from' reads 'issue.title', and a workflow used as a step reads only its own steps and its own names: the pre-existing issue the recovery around it fixes is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: build
+                    type: orient
+                    onFailure: recover
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: remedy
+                      use: ./fix/fix.yml
+                """,
+                ("flow/fix/fix.yml", "name: fix\noutputs:\n  - name: failed\n    from: 'source.step'\n  - name: found\n    from: 'issue.title'\nsteps:\n  - name: mend\n    type: orient\n")));
+
+    /// <summary>
+    /// The from of an output a handler that is itself a use declares reads not the ending that raised it: that is the calling
+    /// workflow's, as it is to the used workflow's steps. Red where the from is read as a key of the use itself, a handler.
+    /// </summary>
+    [Fact]
+    public void ADeclaredOutputsFrom_OfAUsedHandler_ReadsNotWhatRaisedIt()
+        => Assert.Equal(
+            ["'mending.outputs.failed.from' reads 'source.step', and a workflow used as a step reads only its own steps and its own names: the step whose ending raised 'mending' is of the workflow that called it. Give the fact to the called workflow as one of its inputs"],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: build
+                    type: orient
+                  - name: mending
+                    on: { step: build, outcome: failure }
+                    maxVisits: 1
+                    use: ./fix/fix.yml
+                """,
+                ("flow/fix/fix.yml", "name: fix\noutputs:\n  - name: failed\n    from: 'source.step'\nsteps:\n  - name: mend\n    type: orient\n")));
+
+    /// <summary>
+    /// A step name a use's with reads is found from the use's own place, as the run finds it in the scope the use opens:
+    /// a name both the calling workflow and the used one declare is refused for the name (Shadowing), for the run would
+    /// read the used workflow's step where the caller's was meant, and the with's read finds that step, which has not run
+    /// when the with is read. Red where a used workflow's step may take a name its caller's steps hold, or where the with
+    /// finds its names from where the use is declared, reading the caller's step the run never reads.
+    /// </summary>
+    [Fact]
+    public void AStepNameBothTheCallerAndTheUsedWorkflowDeclare_IsRefused_WhereAUsesWithReadsIt()
+        => Assert.Equal(
+            [
+                "step 'loop.verify' has the name of step 'verify', which it can see from where it is: names are looked up from the inside out, so the inner one would be read in its place",
+                "'loop.with.last' reads 'verify.outcome', which no step before 'loop', no input and no param provides",
+            ],
+            UsedProblems(
+                """
+                name: flow
+                steps:
+                  - name: verify
+                    type: orient
+                  - name: loop
+                    use: ./part/part.yml
+                    dependsOn: [verify]
+                    with:
+                      last: 'verify.outcome'
+                """,
+                ("flow/part/part.yml", "name: part\ninputs:\n  - name: last\n    kind: value\nsteps:\n  - name: verify\n    type: orient\n")));
+
+    /// <summary>
     /// V61 holds for the failure a recovery puts right, and the issue it fixes: a used workflow the run's recovery holds
     /// reads neither as source or issue - they are the recovery's, handed in through an input - while the recovery's own
     /// steps, and a used workflow's own recovery's, read them.
@@ -6520,6 +9648,53 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// V61 for the advisor a use that governs itself declares: inside the recovery, its prompt reads neither the failure the
+    /// recovery puts right nor the issue it fixes - each is the calling workflow's - and is refused as a step of the use is,
+    /// for the advisor stands where its use does. Red where the advisor, read by no step's name, is taken for one in no
+    /// recovery (WorkflowValidator.InRecovery), which says it stands in no handler and no recovery at all.
+    /// </summary>
+    [Fact]
+    public void AGoverningUsesAdvisorInsideTheRecovery_ReadsNotWhatTheRecoveryPutsRight()
+    {
+        var definition = Resolved(
+            """
+            name: flow
+            steps:
+              - name: build
+                type: orient
+                onFailure: recover
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: remedy
+                  use: ./fix/fix.yml
+                  useParentLimits: false
+            """,
+            ("flow/fix/fix.yml", """
+                name: fix
+                advisor:
+                  agent: advisor
+                  prompt: prompts/advise.md
+                steps:
+                  - name: mend
+                    type: orient
+                """));
+        const string Lead = "the workflow 'flow/fix' governing step 'recover.remedy' (useParentLimits: false): advisor prompt 'prompts/advise.md'";
+        const string Beyond = "and a workflow used as a step reads only its own steps and its own names";
+
+        Assert.Equal(
+            [
+                $"{Lead} line 1 reads 'source.step', {Beyond}: the failure the recovery around it puts right is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+                $"{Lead} line 2 reads 'issue.title', {Beyond}: the pre-existing issue the recovery around it fixes is of the workflow that called it. Give the fact to the called workflow as one of its inputs",
+            ],
+            WorkflowValidator.Validate(
+                definition,
+                hasCommitTemplate: false,
+                (path, _) => path == "prompts/advise.md" ? "Advise on {source.step}\nand on {issue.title}\n" : TestAdvice.Files.GetValueOrDefault(path)));
+    }
+
+    /// <summary>
     /// A pull request's base inside a used workflow reads none of its inputs: the base is filled from the run's own
     /// inputs before any use is opened, and an input there is the use's.
     /// </summary>
@@ -6542,7 +9717,7 @@ public sealed class WorkflowValidatorTests
     /// A caller's definition resolved over the workflows it uses, by their paths under the workflows directory - the caller
     /// given the test's advisor where it names none, as a run's definition names one; the resolution refuses nothing.
     /// </summary>
-    private static WorkflowDefinition Resolved(string caller, params (string Path, string Text)[] used)
+    internal static WorkflowDefinition Resolved(string caller, params (string Path, string Text)[] used)
     {
         var files = used.ToDictionary(file => file.Path, file => file.Text.ReplaceLineEndings("\n"), StringComparer.Ordinal);
         var (definition, problems) = WorkflowResolver.Resolve(TestAdvice.Named(WorkflowFileParser.Parse("workflows/flow/flow.yml", caller)), "flow", path => files.GetValueOrDefault(path));
@@ -6551,7 +9726,6 @@ public sealed class WorkflowValidatorTests
         return definition;
     }
 
-    /// <summary>Every problem of a caller resolved over the workflows it uses, under a configuration that declares no commit template.</summary>
     /// <summary>
     /// A used workflow's recovery is part of the run's step graph as the run's own recovery is: a cycle among its steps
     /// is refused, named by their paths under the use, never passed over for sitting in a recovery a use brings.
@@ -6587,6 +9761,7 @@ public sealed class WorkflowValidatorTests
                     """)));
     }
 
+    /// <summary>Every problem of a caller resolved over the workflows it uses, under a configuration that declares no commit template.</summary>
     private static IReadOnlyList<string> UsedProblems(string caller, params (string Path, string Text)[] used)
         => [.. WorkflowValidator.Validate(Resolved(caller, used), hasCommitTemplate: false)];
 }

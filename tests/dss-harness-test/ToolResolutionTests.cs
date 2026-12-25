@@ -647,6 +647,34 @@ public sealed class ToolResolutionTests
     }
 
     /// <summary>
+    /// A floor search over a PATH that lists an entry that is no whole path, whose every copy found says a version below
+    /// the floor, is not below it: a copy there may meet it, so no copy is called too old - whether one meets it is not
+    /// established, the entry named. Red where the copies' search leaves the PATH's passed entries out
+    /// (LocalProgramResolver.Copies, ProcessRunner.CopiesOnPath).
+    /// </summary>
+    [Fact]
+    public async Task AFloorSearchPastAPathEntryThatIsNoWholePath_IsNotBelowTheFloor_NamingTheEntry()
+    {
+        using var temp = new TempDirectory();
+        var whole = Directory.CreateDirectory(temp.Combine("whole")).FullName;
+        var older = Executable(whole, "cmake");
+
+        var copies = Resolver(string.Join(Path.PathSeparator, whole, "bin")).Copies("cmake", []);
+        var search = await Floor("cmake", "3.28.0").SearchAsync(
+            copies,
+            (_, _) => Task.FromResult(HostResults.Ok("cmake version 3.20.0\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal([older], copies.Copies);
+        Assert.Equal<(bool, FloorCopy?)>((false, null), (search.Below, search.Chosen));
+        Assert.EndsWith(
+            "; the PATH's entry 'bin' is no whole path, which a command reads from the directory it starts in, not known here: make it a whole "
+                + "path or remove it from the PATH",
+            search.Unestablished(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A program started by name whose copy in a raised directory is the one a survey chose is the one started, though
     /// the PATH the child is given names another copy first: raised ahead of a PATH the request sets, too.
     /// </summary>
@@ -879,7 +907,7 @@ public sealed class ToolResolutionTests
     {
         var config = Configured(generator: "Ninja", cc: "gcc", cxx: "g++");
 
-        config.SetUp["db"] = new SetUpConfig { Up = "docker compose up -d", Down = "podman down" };
+        config.SetUp["db"] = new SetUpConfig { Up = SetUpLine.Of("docker", "compose", "up", "-d"), Down = SetUpLine.Of("podman", "down") };
 
         Assert.Equal(
             ["cmake", "ninja", "gcc", "g++", "ctest", "docker", "podman"],
@@ -919,18 +947,18 @@ public sealed class ToolResolutionTests
             """
             steps:
               - name: lint
-                run: python3 lint.py
+                run: [[python3, lint.py]]
               - name: bench
                 manual: true
                 needs: [lint]
                 successPattern: '^benched'
-                run: perf stat {product}
+                run: [[perf, stat, '{product}']]
               - name: winbench
                 manual: true
                 needs: [lint]
                 runOn: [windows]
                 successPattern: '^benched'
-                run: wpr -start {product}
+                run: [[wpr, -start, '{product}']]
             """);
 
         var light = new RunnerConfig { Action = "bench" };
@@ -941,6 +969,35 @@ public sealed class ToolResolutionTests
         Assert.Equal(["python3"], LegPrograms.For(config, leg, Run(), NoSettings));
         Assert.Equal(["cmake", "ninja", "gcc", "python3", "perf"], LegPrograms.For(config, leg, Run("bench"), NoSettings));
         Assert.Equal(["python3"], LegPrograms.For(config, leg, Run("winbench"), NoSettings));
+
+        // Tests given what the leg's build is start in its environment, so where that sets PATH their runner is found on
+        // it, as the build's is; tests that are not do not, nor do those of a leg that nothing builds, as it names no
+        // toolchain.
+        foreach (var (type, args, path, required) in new[]
+        {
+            ("dotnet", new[] { "{buildProject}", "--no-build", "{buildArgs}" }, "PATH", Array.Empty<string>()),
+            ("dotnet", ["{buildProject}", "--no-build", "{buildArgs}"], "Flavor", ["dotnet"]),
+            ("dotnet", ["{buildProject}"], "PATH", ["dotnet"]),
+            ("cmake", ["{buildProject}", "--no-build", "{buildArgs}"], "PATH", ["dotnet"]),
+        })
+        {
+            var net = new HarnessConfig
+            {
+                Projects =
+                {
+                    new ProjectConfig
+                    {
+                        Name = "net",
+                        Type = type,
+                        Env = { [path] = "/opt/dotnet" },
+                        Test = new TestConfig { All = new TestInvocation { Runner = "dotnet", Args = ["test", .. args], SuccessPattern = "Passed!" } },
+                    },
+                },
+                Legs = { ["net"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "release", Project = "net" } },
+            };
+
+            Assert.Equal(required, LegPrograms.For(net, net.Legs["net"], new LegWorkload(Build: false, Test: true, []), NoSettings));
+        }
     }
 
     /// <summary>
@@ -1030,7 +1087,7 @@ public sealed class ToolResolutionTests
                 {
                     Runner = "ctest",
                     SuccessPattern = "tests passed",
-                    Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/cmake/bin" },
+                    Env = new EnvironmentVariables { ["PATH"] = "/opt/cmake/bin" },
                 },
             },
         };
@@ -1047,7 +1104,7 @@ public sealed class ToolResolutionTests
                 {
                     Name = "cross",
                     Command = ["arm-none-eabi-size", "out.elf"],
-                    Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/arm/bin" },
+                    Env = new EnvironmentVariables { ["PATH"] = "/opt/arm/bin" },
                 },
             ],
         };
@@ -1057,7 +1114,7 @@ public sealed class ToolResolutionTests
 
         var whole = new RunnerConfig
         {
-            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/arm/bin" },
+            Env = new EnvironmentVariables { ["PATH"] = "/opt/arm/bin" },
             Phases = phases.Phases,
         };
 
@@ -1073,14 +1130,14 @@ public sealed class ToolResolutionTests
                 new DssHarness.Core.Runners.ActionStep
                 {
                     Name = "plain",
-                    Commands = [new DssHarness.Core.Runners.ActionCommand("tclsh probe.tcl", 4, ["tclsh", "probe.tcl"])],
-                    Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                    Commands = [new DssHarness.Core.Runners.ActionCommand(4, ["tclsh", "probe.tcl"])],
+                    Env = new EnvironmentVariables(),
                 },
                 new DssHarness.Core.Runners.ActionStep
                 {
                     Name = "cross",
-                    Commands = [new DssHarness.Core.Runners.ActionCommand("arm-none-eabi-size out.elf", 8, ["arm-none-eabi-size", "out.elf"])],
-                    Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/arm/bin" },
+                    Commands = [new DssHarness.Core.Runners.ActionCommand(8, ["arm-none-eabi-size", "out.elf"])],
+                    Env = new EnvironmentVariables { ["PATH"] = "/opt/arm/bin" },
                 },
             ]);
 
@@ -1121,19 +1178,19 @@ public sealed class ToolResolutionTests
                 new DssHarness.Core.Runners.ActionStep
                 {
                     Name = "everywhere",
-                    Commands = [new DssHarness.Core.Runners.ActionCommand("tclsh probe.tcl", 4, ["tclsh", "probe.tcl"])],
+                    Commands = [new DssHarness.Core.Runners.ActionCommand(4, ["tclsh", "probe.tcl"])],
                 },
                 new DssHarness.Core.Runners.ActionStep
                 {
                     Name = "msvc",
-                    Commands = [new DssHarness.Core.Runners.ActionCommand("cl /nologo", 6, ["cl", "/nologo"])],
+                    Commands = [new DssHarness.Core.Runners.ActionCommand(6, ["cl", "/nologo"])],
                     RunOn = ["windows"],
                 },
                 new DssHarness.Core.Runners.ActionStep
                 {
                     Name = "cross",
-                    Commands = [new DssHarness.Core.Runners.ActionCommand("arm-none-eabi-size out.elf", 8, ["arm-none-eabi-size", "out.elf"])],
-                    Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/arm/bin" },
+                    Commands = [new DssHarness.Core.Runners.ActionCommand(8, ["arm-none-eabi-size", "out.elf"])],
+                    Env = new EnvironmentVariables { ["PATH"] = "/opt/arm/bin" },
                     RunOn = ["linux", "macos"],
                 },
             ]);
@@ -1300,6 +1357,22 @@ public sealed class ToolResolutionTests
 
         Assert.Contains("dh-awake", LegPrograms.Wanted(config, LegWorkload.BuildAndTest));
         Assert.DoesNotContain("dh-awake", LegPrograms.For(config, config.Legs["lin"], LegWorkload.BuildAndTest, config.Hosts.Ssh["pi"]));
+    }
+
+    /// <summary>
+    /// The program a set-up the work brings up starts is asked of the survey, as its leg's placement requires it: a host is
+    /// asked about every program a leg starts, its set-ups' among them, so none of them is found never asked
+    /// (LegPrograms.Wanted, LegPrograms.For). Red where the work's set-ups are left out of what the survey is asked.
+    /// </summary>
+    [Fact]
+    public void ASetUpsProgram_IsAskedAbout_AsItsLegRequiresIt()
+    {
+        var config = Configured(generator: "Ninja");
+        config.SetUp["db"] = new SetUpConfig { Up = SetUpLine.Of("dh-db", "up"), Down = SetUpLine.Of("dh-db", "down") };
+        var workload = new LegWorkload(Build: false, Test: false, []) { SetUps = ["db"], SetUp = true };
+
+        Assert.Contains("dh-db", LegPrograms.For(config, config.Legs["lin"], workload, config.Hosts.Local));
+        Assert.Contains("dh-db", LegPrograms.Wanted(config, workload));
     }
 
     /// <summary>
@@ -1572,6 +1645,12 @@ public sealed class ToolResolutionTests
         Assert.Equal(unavailable.Message, ofASweep.Message);
         Assert.Equal(unavailable.Details, ofASweep.Details);
         Assert.Equal(HarnessExit.InternalError, DssHarness.Core.Runs.LegRunPlan.NothingRuns([missing, defect], HarnessExit.Incomplete).ExitCode);
+
+        // No leg was turned away where none is declared: said as the survey of the legs says it, with the same code as before.
+        var none = DssHarness.Core.Runs.LegRunPlan.NothingRuns([]);
+
+        Assert.Equal((LegsExit.Unavailable, "no legs are declared; add them under \"legs\""), (none.ExitCode, none.Message));
+        Assert.Empty(none.Details!);
     }
 
     /// <summary>Every program there, found on the PATH or off it, and the leg runs.</summary>

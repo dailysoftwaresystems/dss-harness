@@ -128,6 +128,15 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
     ];
 
     /// <summary>
+    /// HTML's version holds JavaScript's and CSS's, whose readings read its scripts, handlers and style elements and whose
+    /// lists its extracts carry: a raise of either raises it, so a page an older reading of its scripts or styles made is
+    /// read again as one of an older version.
+    /// </summary>
+    [Fact]
+    public void HtmlsVersion_HoldsJavaScriptsAndCsss_SoARaiseOfEitherRaisesIt()
+        => Assert.Equal(HtmlExtractor.OwnVersion + new JavaScriptExtractor().Version + new CssExtractor().Version, new HtmlExtractor().Version);
+
+    /// <summary>
     /// Each landmark and each element with an id is a section from its start tag to its end tag, the body one over all;
     /// each class a use of the rule <c>.name</c> and each id a use of <c>#id</c>; a custom element is an instantiates of a
     /// component of its name; an <c>on*=</c> handler the body of the function HTML makes of it - <c>open()</c> a call,
@@ -155,6 +164,18 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         Assert.Equal(17, script.Start);
         Assert.Contains(new LiteralRow("done", 18, "html:open"), LiteralRow.Of(extract));
         Assert.Equal([("site.css", 5), ("rel.html", 15)], extract.Imports.Select(import => (import.Target, import.Line)));
+    }
+
+    /// <summary>A section is named by its id, whole and on one line whatever the page writes, or by its tag where its id is blank.</summary>
+    [Fact]
+    public void ASectionsName_IsItsId_WholeAndOnOneLine()
+    {
+        var text = $"<body><div id=\"a\n  b\">x</div><p id=\"  \">y</p><div id=\"c{(char)0xD800}\">z</div></body>\n";
+        var input = new CodeFileInput("page.html", text);
+        var extract = new HtmlExtractor().Extract(input);
+
+        Assert.Equal(["body", "a b", "p", $"c{(char)0xFFFD}"], extract.Nodes.Select(node => node.Name));
+        Assert.Null(extract.WithDigests(input.Text).Problem("html", input.Lines.Count));
     }
 
     /// <summary>An href that names no file of the tree - another site's, an absolute path - is no import of it.</summary>
@@ -286,7 +307,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             new CodeGraphFile("pages/a.html", "html", extract),
             new CodeGraphFile("css/site.css", "css", FileExtract.Empty),
             new CodeGraphFile("js/app.js", "javascript", FileExtract.Empty),
-        ]);
+        ], TreeRoots.Any);
 
         Assert.Equal(
             [new CodeEdge("file:pages/a.html", "file:css/site.css", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), new CodeEdge("file:pages/a.html", "file:js/app.js", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact)],
@@ -376,6 +397,23 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
     }
 
     /// <summary>
+    /// What a page's tag closes by implication is found without walking what is open around it: a paragraph, an item, a row or
+    /// a cell left open outside a thousand elements is looked for once a tag, in the same work.
+    /// </summary>
+    [Theory]
+    [InlineData("<p><button>", "<div></div>")]
+    [InlineData("<li><ul>", "<dd></dd><li></li>")]
+    [InlineData("<dl><dt><ul>", "<dd></dd>")]
+    [InlineData("<table><tr><td><table>", "<td></td><tr></tr>")]
+    public void WhatATagCloses_IsFoundWithoutWalkingWhatIsOpen(string outside, string tags)
+    {
+        const int Times = 2_000;
+        var markup = MarkupText.Read(outside + string.Concat(Enumerable.Repeat("<span>", Times)) + string.Concat(Enumerable.Repeat(tags, Times)), closesAsHtml: true);
+
+        Assert.InRange(markup.Visited, Times, 4L * markup.Elements.Count);
+    }
+
+    /// <summary>
     /// Markup nested deeper than any stack holds is read whole and no stack is spent on its depth: twenty thousand
     /// elements one inside the next, read on a thread with a small stack, give the innermost section its lines.
     /// </summary>
@@ -385,9 +423,8 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         const int Depth = 20_000;
         var text = $"<main>\n{string.Concat(Enumerable.Repeat("<div>", Depth))}\n<p id=\"deep\">x</p>\n</main>\n";
         FileExtract? extract = null;
-        var reading = new Thread(() => extract = Read("deep.html", text), maxStackSize: 256 * 1024);
+        var reading = TestThread.Start(() => extract = Read("deep.html", text), 256 * 1024);
 
-        reading.Start();
         Assert.True(reading.Join(TimeSpan.FromMinutes(2)), "the deep page was not read in two minutes");
 
         Assert.Equal([("body", 1, 4), ("main", 1, 4), ("deep", 3, 3)], extract!.Nodes.Select(node => (node.Name, node.Start, node.End)));
@@ -464,21 +501,22 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             ],
             extract.References.Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Qualifier?.Kind)));
 
-        // Linked with the component that names this file its template: the tag reaches the class by its selector, each name the
-        // template reads by itself is the component's member, exact, and a name it does not declare reaches nothing.
+        // Linked with the component that names this file its template: the tag may be the class its selector names - a doubt, as
+        // no module the template is compiled in is read - each name the template reads by itself is the component's member, exact,
+        // and a name it does not declare reaches nothing.
         var linked = CodeGraphLinker.Link(
         [
             new CodeGraphFile("src/cart.component.ts", "typescript", new TypeScriptExtractor().Extract(new CodeFileInput("src/cart.component.ts", Component))),
             new CodeGraphFile("src/cart.component.html", "html", extract),
-        ]);
+        ], TreeRoots.Any);
         var component = "typescript:src/cart.component.ts.CartComponent";
 
-        Assert.Contains(new CodeEdge(body, component, CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("file:src/cart.component.ts", "file:src/cart.component.html", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact), linked.Edges);
+        EdgeAssert.Held(new CodeEdge(body, component, CodeEdgeKinds.Instantiates, 3, CodeConfidences.Doubted), linked);
+        EdgeAssert.Held(new CodeEdge("file:src/cart.component.ts", "file:src/cart.component.html", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact), linked);
         Assert.Equal(
-            [($"{component}.title", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact), ($"{component}.save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), ($"{component}.items", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact),
-             ($"{component}.onAdded", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), ($"{component}.items", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
-             ($"{component}.trackItem", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact)],
+            [($"{component}.items", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact), ($"{component}.items", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
+             ($"{component}.onAdded", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), ($"{component}.save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact),
+             ($"{component}.title", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact), ($"{component}.trackItem", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact)],
             [.. linked.Edges.Where(edge => edge.From == body && edge.To.StartsWith(component, StringComparison.Ordinal) && edge.To != component).Select(edge => (edge.To, edge.Kind, edge.Line, edge.Confidence))]);
         Assert.DoesNotContain(linked.Edges, edge => edge.From == body && new[] { $"{component}.busy", $"{component}.shown", $"{component}.message", $"{component}.lines" }.Contains(edge.To));
     }
@@ -574,10 +612,10 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             @Pipe({ name: 'money' })
             export class MoneyPipe {}
             """));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/money.pipe.ts", "typescript", pipe), new CodeGraphFile("src/total.component.html", "html", extract)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/money.pipe.ts", "typescript", pipe), new CodeGraphFile("src/total.component.html", "html", extract)], TreeRoots.Any);
 
         Assert.Equal(["|money"], Assert.Single(pipe.Nodes, node => node.Name == "MoneyPipe").Selectors);
-        Assert.Contains(new CodeEdge(body, "typescript:src/money.pipe.ts.MoneyPipe", CodeEdgeKinds.Instantiates, 1, CodeConfidences.Unique), linked.Edges);
+        EdgeAssert.Held(new CodeEdge(body, "typescript:src/money.pipe.ts.MoneyPipe", CodeEdgeKinds.Instantiates, 1, CodeConfidences.Doubted), linked);
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Results;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -436,8 +437,10 @@ public sealed class AgentArmRegistryTests
         Assert.Equal(
             [$"{Texts}/gamma.before", $"{Texts}/gamma.diag"],
             reads.Read.Where(path => path != Registry).GroupBy(path => path).Where(opened => opened.Count() > 1).Select(opened => opened.Key).Order(StringComparer.Ordinal));
-        // Each written path once, the two cited texts again, and the mark of the agent's repository once.
+        // Each written path once, the two cited texts again, and the mark of the agent's repository once - its own
+        // configuration file, read through its git directory held.
         Assert.Equal(203, reads.Read.Count(path => path != Registry));
+        Assert.Single(reads.Read, path => path == ".git/config");
     }
 
     /// <summary>
@@ -783,7 +786,11 @@ public sealed class AgentArmRegistryTests
         Assert.DoesNotContain(moved.Details ?? [], line => line.StartsWith($"  '{Registry}': ", StringComparison.Ordinal) && line.Contains("no three-way merge is offered", StringComparison.Ordinal));
     }
 
-    /// <summary>The real file system, noting each time a file under <paramref name="root"/> is opened to be read, by its path relative to it.</summary>
+    /// <summary>
+    /// The real file system, noting each time a file under <paramref name="root"/> is opened to be read, by its path relative
+    /// to it: by its path, or by its name in a directory held, as the tool reads a git directory's files - each open noted
+    /// once, where the file itself is opened, whatever the directory was held for.
+    /// </summary>
     private sealed class ReadsUnder(IFileSystem inner, string root) : PassThroughFileSystem(inner)
     {
         private readonly ConcurrentQueue<string> _read = new();
@@ -792,14 +799,37 @@ public sealed class AgentArmRegistryTests
 
         public override Stream OpenRead(string path)
         {
+            Opening(path);
+            return base.OpenRead(path);
+        }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => HeldDirectory.Hold(new Opens(this), anchor, directory, make, asked);
+
+        private void Opening(string path)
+        {
             var relative = Path.GetRelativePath(root, path);
 
             if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
             {
                 _read.Enqueue(relative.Replace(Path.DirectorySeparatorChar, '/'));
             }
+        }
 
-            return base.OpenRead(path);
+        /// <summary>This system's way of acting on held directories, noting each file opened to be read through one.</summary>
+        private sealed class Opens(ReadsUnder reads) : PassThroughNative
+        {
+            public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
+            {
+                reads.Opening(path);
+                return base.OpenFile(parent, name, path);
+            }
+
+            public override SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path)
+            {
+                reads.Opening(path);
+                return base.OpenFile(parent, name, path);
+            }
         }
     }
 }

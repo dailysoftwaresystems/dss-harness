@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
 namespace DssHarness.Core.Mutations;
@@ -35,9 +36,14 @@ public interface IRegistryFiles
 
     /// <summary>
     /// The files directly in <paramref name="textDirectory"/> that a copy of the tree holds, as the cover check reads
-    /// them - or why it could not be listed - or <see langword="null"/> where no text directory is configured.
+    /// them, or <see langword="null"/> where no text directory is configured.
     /// </summary>
     /// <param name="textDirectory">The configured text directory, relative to the root, or <see langword="null"/>.</param>
+    /// <exception cref="HarnessException">
+    /// The directory is there and the disk would not list it - another program's hold, a right this account lacks: a file
+    /// failure the harness met (<see cref="HarnessExit.FileFailed"/>, through <see cref="KnownCauses.UnplacedInOtherWords"/>),
+    /// as a cited text the disk would not give is, never a problem of the registry's.
+    /// </exception>
     TextDirectoryListing? List(string? textDirectory);
 }
 
@@ -79,11 +85,21 @@ public sealed class TreeRegistryFiles : IRegistryFiles
         return new TreeRegistryFiles(fileSystem, tree.Layout.RepositoryRoot, await sync.ExclusionsAsync(tree, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>Where <paramref name="relative"/>, as configuration and rows spell it, is in <paramref name="root"/>.</summary>
+    /// <summary>Where <paramref name="relative"/>, as a row cites it - its names parted by <c>/</c> - is in <paramref name="root"/>.</summary>
     internal static string In(string root, string relative) => Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
 
+    /// <summary>
+    /// Where <paramref name="configured"/> - <c>mutations.registry</c> or <c>mutations.textDirectory</c> as <c>config.json</c>
+    /// writes it - is in <paramref name="root"/>: read with either slash parting its names (<see cref="PathPatterns.Normalize"/>),
+    /// as its check at load reads it, so a registry written <c>plans\arms.md</c> is the file <c>plans/arms.md</c> on every
+    /// system, the one the load held to the tree and git is asked about.
+    /// </summary>
+    /// <param name="root">The tree, whole.</param>
+    /// <param name="configured">The path, as the configuration writes it.</param>
+    internal static string Configured(string root, string configured) => In(root, PathPatterns.Normalize(configured));
+
     /// <inheritdoc/>
-    public bool Exists(string path) => _fileSystem.FileExists(In(_root, path));
+    public bool Exists(string path) => _fileSystem.IsFileOrUnlooked(In(_root, path));
 
     /// <inheritdoc/>
     /// <remarks>Read whole, as a sweep reads the texts its registry cites - each is a few lines - and stopped by the token.</remarks>
@@ -104,12 +120,16 @@ public sealed class TreeRegistryFiles : IRegistryFiles
             return null;
         }
 
-        var directory = In(_root, textDirectory);
-        var named = textDirectory.TrimEnd('/');
+        var directory = Configured(_root, textDirectory);
+        var named = PathPatterns.Normalize(textDirectory);
 
-        if (!_fileSystem.DirectoryExists(directory))
+        // A directory that could not be looked at is never taken for none: raised, as one that could not be listed is - a
+        // path that leads nowhere, the registry's to put right (12).
+        if (!_fileSystem.IsDirectory(directory, out var unlooked))
         {
-            return new TextDirectoryListing(named, null);
+            return unlooked is null
+                ? new TextDirectoryListing(named, null)
+                : throw KnownCauses.Unwalked(unlooked, HarnessExit.ConfigInvalid, why => $"the text directory '{named}' could not be looked at, so whether every text in it is cited cannot be read: {why}");
         }
 
         try
@@ -121,9 +141,9 @@ public sealed class TreeRegistryFiles : IRegistryFiles
 
             return new TextDirectoryListing(named, [.. carried[true]]) { Withheld = carried[false].Count() };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return new TextDirectoryListing(named, null) { Unlisted = ex.Message };
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"the text directory '{named}' could not be listed, so whether every text in it is cited cannot be read: {why}");
         }
     }
 }
@@ -203,7 +223,7 @@ public sealed class OverlaidRegistryFiles : IRegistryFiles
             {
                 return await begun.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (KnownCauses.Stop(ex) && !cancellationToken.IsCancellationRequested)
             {
                 // Stopped by the caller that began it, not by this one, which still wants it: that read is forgotten -
                 // only if it is still the one kept - and this caller begins its own.
@@ -219,13 +239,13 @@ public sealed class OverlaidRegistryFiles : IRegistryFiles
     /// <remarks>
     /// The tree's listing, without each file the command removes or writes over and with each it writes directly into
     /// the directory. A directory the tree does not hold is one once a file is written into it; one that could not be
-    /// listed stays so, since what else it holds cannot be told.
+    /// listed raises as the tree's own listing does, since what else it holds cannot be told.
     /// </remarks>
     public TextDirectoryListing? List(string? textDirectory)
     {
         var under = _under.List(textDirectory);
 
-        if (under is null || under.Unlisted is not null)
+        if (under is null)
         {
             return under;
         }

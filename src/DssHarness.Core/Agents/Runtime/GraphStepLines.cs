@@ -38,8 +38,9 @@ public abstract record GraphStepLine
 /// <param name="Tokens">The pack's estimated tokens.</param>
 /// <param name="LeftOut">How many of the pack's lines did not fit its cap: 0 since the pack is paged and page 1 says where the whole is; kept so older graph.jsonl lines read.</param>
 /// <param name="Why">
-/// Why the launch was given no pack, where it was given none: the sentence for a graph the run never built, a step that
-/// asked for none, a conversation gone on with, a compaction's record; null where it was given one, or the changes in its place.
+/// Why the launch was given no pack, where it was given none: the sentence for a graph the run never built, or for one
+/// whose records do not read, a step that asked for none, a conversation gone on with, a compaction's record; null where
+/// it was given one, or the changes in its place.
 /// </param>
 /// <param name="ChangesTokens">The estimated tokens of the changes of the codebase a conversation gone on with was told in the place of a map and a pack; 0 where it was told none.</param>
 public sealed record GraphPromptLine(int MapTokens, int Seeds, int Nodes, int Tokens, int LeftOut, string? Why = null, int ChangesTokens = 0) : GraphStepLine

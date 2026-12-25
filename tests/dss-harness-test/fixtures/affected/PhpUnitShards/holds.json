@@ -1,0 +1,20 @@
+{
+  "units": [
+    {
+      "unit": "App\\Tests\\CartTest",
+      "file": "tests/CartTest.php"
+    },
+    {
+      "unit": "OrderTest",
+      "file": "tests/OrderTest.php"
+    },
+    {
+      "unit": "StoreTest",
+      "file": "tests/StoreTest.php"
+    },
+    {
+      "unit": "StoreTestMoreTest",
+      "file": "tests/StoreTestMoreTest.php"
+    }
+  ]
+}

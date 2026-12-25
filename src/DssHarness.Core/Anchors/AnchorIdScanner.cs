@@ -141,6 +141,13 @@ public sealed class AnchorIdScanner
     /// <see cref="AnchorCitation.Cut"/>.
     /// </param>
     public IReadOnlyList<AnchorCitation> Scan(string path, string text, IReadOnlySet<string>? rows = null)
+        => Scan(path, text, rows is null ? null : new Func<string, bool>(rows.Contains));
+
+    /// <summary>As <see cref="Scan(string, string, IReadOnlySet{string}?)"/>, whether an id has a row asked of <paramref name="hasRow"/>.</summary>
+    /// <param name="path">The file's path, as findings name it.</param>
+    /// <param name="text">The file's text.</param>
+    /// <param name="hasRow">Whether an id has a row; null where no row says whether a line carries an id on.</param>
+    public IReadOnlyList<AnchorCitation> Scan(string path, string text, Func<string, bool>? hasRow)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(text);
@@ -152,7 +159,7 @@ public sealed class AnchorIdScanner
         {
             var next = index + 1 < lines.Length ? lines[index + 1] : string.Empty;
 
-            foreach (var (id, written, cut) in Citations(lines[index], next, rows))
+            foreach (var (id, written, cut) in Citations(lines[index], next, hasRow))
             {
                 citations.Add(new AnchorCitation(id, path, index + 1) { Cut = cut, Written = written });
             }
@@ -166,7 +173,7 @@ public sealed class AnchorIdScanner
     /// own, as though nothing followed it.
     /// </summary>
     /// <param name="line">One line of text.</param>
-    public IEnumerable<string> ScanLine(string line) => Citations(line, string.Empty, rows: null).Select(citation => citation.Id);
+    public IEnumerable<string> ScanLine(string line) => Citations(line, string.Empty, hasRow: null).Select(citation => citation.Id);
 
     /// <summary>
     /// Whether the id ending at <paramref name="end"/> runs into a hyphen with nothing but spaces after
@@ -181,17 +188,17 @@ public sealed class AnchorIdScanner
     /// <paramref name="next"/> opens with what carries it on into a row's id: an id a wrapped line cut
     /// just before a hyphen, or inside a segment, which reads here as the shorter id it happens to spell.
     /// </summary>
-    private static bool IsCutAtLineEnd(string line, int end, string id, string next, IReadOnlySet<string>? rows)
-        => string.IsNullOrWhiteSpace(line[end..]) && JoinsARow(id, next, rows);
+    private static bool IsCutAtLineEnd(string line, int end, string id, string next, Func<string, bool>? hasRow)
+        => string.IsNullOrWhiteSpace(line[end..]) && JoinsARow(id, next, hasRow);
 
     /// <summary>
     /// Whether <paramref name="id"/>, joined to what <paramref name="next"/> opens with - a hyphen and
-    /// segments, or segments straight on - spells the id of one of <paramref name="rows"/>.
+    /// segments, or segments straight on - spells an id <paramref name="hasRow"/> has a row for.
     /// </summary>
-    private static bool JoinsARow(string id, string next, IReadOnlySet<string>? rows)
-        => rows is not null
-            && ((HyphenOpening.Match(next) is { Success: true } hyphen && rows.Contains(id + "-" + hyphen.Groups["run"].Value))
-                || (StraightOpening.Match(next) is { Success: true } straight && rows.Contains(id + straight.Groups["run"].Value)));
+    private static bool JoinsARow(string id, string next, Func<string, bool>? hasRow)
+        => hasRow is not null
+            && ((HyphenOpening.Match(next) is { Success: true } hyphen && hasRow(id + "-" + hyphen.Groups["run"].Value))
+                || (StraightOpening.Match(next) is { Success: true } straight && hasRow(id + straight.Groups["run"].Value)));
 
     /// <summary>
     /// Whether the id from <paramref name="start"/> to <paramref name="end"/> names a family or a pattern of ids rather than a
@@ -215,7 +222,7 @@ public sealed class AnchorIdScanner
     /// Every citation on one line, in the order it appears - its id, how the line holds it, and whether
     /// it is cut at the end of the line - where <paramref name="next"/> is the line after it.
     /// </summary>
-    private IEnumerable<(string Id, string Written, bool Cut)> Citations(string line, string next, IReadOnlySet<string>? rows)
+    private IEnumerable<(string Id, string Written, bool Cut)> Citations(string line, string next, Func<string, bool>? hasRow)
     {
         ArgumentNullException.ThrowIfNull(line);
 
@@ -239,7 +246,7 @@ public sealed class AnchorIdScanner
                 {
                     yield return IsCutAtHyphen(line, end)
                         ? (match.Value, match.Value + "-", true)
-                        : (match.Value, match.Value, IsCutAtLineEnd(line, end, match.Value, next, rows));
+                        : (match.Value, match.Value, IsCutAtLineEnd(line, end, match.Value, next, hasRow));
                 }
 
                 from = end;
@@ -279,7 +286,7 @@ public sealed class AnchorIdScanner
                         yield return (id, id + "-", true);
                     }
                 }
-                else if (JoinsARow(id, next, rows))
+                else if (JoinsARow(id, next, hasRow))
                 {
                     yield return (id, id, true);
                 }

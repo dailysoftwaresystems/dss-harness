@@ -57,8 +57,8 @@ public sealed record ContendingProcess(SampledProcess Process, ProcessSeen Seen,
 /// <param name="Unreadable">Samples whose process table could not be read, with the reason.</param>
 /// <param name="Limits">What sampling cannot see, stated so a clean report is not read as more than it is.</param>
 /// <param name="OthersUnlisted">
-/// Why the repository's other trees on the machine could not be listed, where they could not: a shared tool no listed
-/// build directory accounts for may be working in one of theirs (<see cref="ContentionRequest.OthersUnlisted"/>).
+/// Why not every other tree of the repository on the machine could be listed, where not every one could: a shared tool no
+/// listed build directory accounts for may be working in one unlisted (<see cref="ContentionRequest.OthersUnlisted"/>).
 /// </param>
 public sealed record ContentionReport(
     IReadOnlyList<ProcessSample> Samples,

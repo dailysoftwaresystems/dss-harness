@@ -8,6 +8,7 @@ using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Codebase;
 
@@ -38,7 +39,7 @@ public static class WorkingSetUses
 /// <param name="Path">The file it was touched in, or declared in, at the step's end; null where the view no longer holds it.</param>
 /// <param name="Start">Its first line there; null where the view no longer holds it.</param>
 /// <param name="End">Its last line there, inclusive; null where the view no longer holds it.</param>
-/// <param name="Hash">Its hash there - the first eight characters of its digest; null for a node with none, and where the view no longer holds it.</param>
+/// <param name="Hash">Its hash there - the first <see cref="CodeGraphIds.HashLength"/> characters of its digest (<see cref="CodeGraphIds.HashOf"/>); null for a node with none, and where the view no longer holds it.</param>
 /// <param name="Gone">Whether the view no longer holds it at the step's end: kept by its id alone.</param>
 public sealed record WorkingSetNode(
     string Id,
@@ -185,26 +186,124 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
     /// was touched; a node gone is no seed.
     /// </summary>
     /// <param name="sets">The working sets the step is given: of the step it goes on with, of each it depends on directly, of its own earlier visits.</param>
-    public static IReadOnlyList<ContextPackWorked> Seeds(IEnumerable<CodebaseWorkingSet> sets)
+    public static IReadOnlyList<ContextPackWorked> Seeds(IEnumerable<CodebaseWorkingSet> sets) => Seeds(sets, []);
+
+    /// <summary>
+    /// The seeds <paramref name="sets"/> give, then those <paramref name="after"/> - seeds the sets that come after them
+    /// gave already (<see cref="Seeds(IEnumerable{CodebaseWorkingSet})"/>) - joined by the same rule: what the sets and the
+    /// ones <paramref name="after"/> was made of give together, in their order, whichever were read before. So the seeds of a
+    /// step's earlier visits are made once as its work goes on, each visit's set put before them as it ends, never read
+    /// again for each visit after.
+    /// </summary>
+    /// <param name="sets">The working sets, in their order.</param>
+    /// <param name="after">The seeds of the sets that come after them, in their order.</param>
+    public static IReadOnlyList<ContextPackWorked> Seeds(IEnumerable<CodebaseWorkingSet> sets, IEnumerable<ContextPackWorked> after)
     {
         ArgumentNullException.ThrowIfNull(sets);
+        ArgumentNullException.ThrowIfNull(after);
 
         var seeds = new List<ContextPackWorked>();
         var at = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        foreach (var node in sets.SelectMany(set => set.Nodes).Where(node => !node.Gone))
+        // A set's node is one touch of it, counted at least once; a seed made already holds its count of every touch.
+        var touches = sets.SelectMany(set => set.Nodes).Where(node => !node.Gone).Select(node => new ContextPackWorked(node.Id, node.Edited) { Uses = Math.Max(1, node.Times) });
+
+        foreach (var touch in Work.Each(touches.Concat(after)))
         {
-            if (!at.TryGetValue(node.Id, out var index))
+            if (!at.TryGetValue(touch.Id, out var index))
             {
-                at[node.Id] = seeds.Count;
-                seeds.Add(new ContextPackWorked(node.Id, node.Edited) { Uses = Math.Max(1, node.Times) });
+                at[touch.Id] = seeds.Count;
+                seeds.Add(touch);
                 continue;
             }
 
-            seeds[index] = seeds[index] with { Edited = seeds[index].Edited || node.Edited, Uses = seeds[index].Uses + Math.Max(1, node.Times) };
+            seeds[index] = seeds[index] with { Edited = seeds[index].Edited || touch.Edited, Uses = seeds[index].Uses + touch.Uses };
         }
 
         return seeds;
+    }
+
+    /// <summary>The hash of each of <paramref name="lines"/> alone (<see cref="CodeGraphIds.LineHashOf"/>), in their order: each line hashed once, a step each.</summary>
+    /// <param name="lines">The file's lines, without their endings.</param>
+    internal static IReadOnlyList<string> LineHashesOf(IReadOnlyList<string> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        var hashes = new string[lines.Count];
+
+        for (var line = 1; line <= lines.Count; line++)
+        {
+            Work.Step();
+            hashes[line - 1] = CodeGraphIds.LineHashOf(lines, line);
+        }
+
+        return hashes;
+    }
+
+    /// <summary>
+    /// Where the lines an edit wrote (<paramref name="wrote"/>) stand once in <paramref name="lines"/>, whose lines' hashes are
+    /// <paramref name="hashes"/> (<see cref="LineHashesOf"/>): their lines' hashes found in the file's by one match of
+    /// Knuth, Morris and Pratt - the file's hashes and the written ones each met a bounded number of times, so the work is
+    /// linear in the file and in the lines, never their product - that stops at a second place, and the one place found
+    /// then told by the hash of the lines together. Null where they stand nowhere, or in more than one place, or their hash
+    /// tells them nowhere they stand, or an earlier build named them by no line's hash.
+    /// </summary>
+    /// <param name="lines">The file's lines, without their endings.</param>
+    /// <param name="hashes">The hash of each of the file's lines, in their order.</param>
+    /// <param name="wrote">The lines an edit wrote.</param>
+    internal static (int First, int Last)? WrittenAt(IReadOnlyList<string> lines, IReadOnlyList<string> hashes, GraphWrittenLines wrote)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(hashes);
+        ArgumentNullException.ThrowIfNull(wrote);
+
+        if (wrote is not { Hash: { } hash, LineHashes: { } written, Count: > 0 and var count } || written.Length != (long)count * CodeGraphIds.HashLength)
+        {
+            return null;
+        }
+
+        var length = CodeGraphIds.HashLength;
+        ReadOnlySpan<char> Of(int at) => written.AsSpan(at * length, length);
+
+        // How far each start of the written hashes is also an end of them: the match's table, made in steps linear in them.
+        var back = new int[count];
+
+        for (int at = 1, matched = 0; at < count; at++)
+        {
+            while (matched > 0 && !Of(at).SequenceEqual(Of(matched)))
+            {
+                Work.Step();
+                matched = back[matched - 1];
+            }
+
+            Work.Step();
+            matched += Of(at).SequenceEqual(Of(matched)) ? 1 : 0;
+            back[at] = matched;
+        }
+
+        List<int> starts = [];
+
+        for (int at = 0, matched = 0; at < hashes.Count && starts.Count < 2; at++)
+        {
+            while (matched > 0 && !Of(matched).SequenceEqual(hashes[at]))
+            {
+                Work.Step();
+                matched = back[matched - 1];
+            }
+
+            Work.Step();
+            matched += Of(matched).SequenceEqual(hashes[at]) ? 1 : 0;
+
+            if (matched == count)
+            {
+                starts.Add(at - count + 2);
+                matched = back[matched - 1];
+            }
+        }
+
+        return starts is [var start] && CodeGraphIds.HashOf(CodeGraphIds.Digest(lines, start, start + count - 1)) == hash
+            ? (start, start + count - 1)
+            : null;
     }
 
     /// <summary>The making of one working set: each touch of a node counted, in the order first touched.</summary>
@@ -212,6 +311,7 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
     {
         private readonly Dictionary<string, Touch> _touched = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyList<string>?> _lines = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<string>> _lineHashes = new(StringComparer.Ordinal);
         private int _unplaced;
 
         public CodebaseWorkingSet Make(IReadOnlyList<AgentEvent> stream, IReadOnlyList<GraphStepLine> graph)
@@ -348,25 +448,34 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
             return every || places.Count == 1 ? places : [];
         }
 
-        /// <summary>Where the lines an edit wrote stand once in the file as the step left it, by their hash; null where they stand nowhere once, or no hash names them.</summary>
+        /// <summary>
+        /// Where the lines an edit wrote stand once in the file as the step left it (<see cref="WrittenAt"/>), each of the
+        /// file's lines hashed once however many edits wrote in it; null where they stand nowhere once, or nothing names them.
+        /// </summary>
         private (int First, int Last)? Hashed(string path, GraphWrittenLines wrote)
         {
-            if (wrote.Hash is not { } hash || LinesOf(path) is not { } lines)
+            if (LinesOf(path) is not { } lines)
             {
                 return null;
             }
 
-            List<int> starts = [.. Enumerable.Range(1, Math.Max(0, lines.Count - wrote.Count + 1))
-                .Where(start => CodeGraphIds.Digest(lines, start, start + wrote.Count - 1).StartsWith(hash, StringComparison.Ordinal))
-                .Take(2)];
+            if (!_lineHashes.TryGetValue(path, out var hashes))
+            {
+                _lineHashes[path] = hashes = LineHashesOf(lines);
+            }
 
-            return starts is [var start] ? (start, start + wrote.Count - 1) : null;
+            return WrittenAt(lines, hashes, wrote);
         }
 
         /// <summary>Lines joined by line feeds, each without its trailing spaces and tabs.</summary>
         private static string Trimmed(IEnumerable<string> lines) => string.Join('\n', lines.Select(line => line.TrimEnd(' ', '\t')));
 
-        /// <summary>Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets, touched once as <paramref name="use"/>: their ids.</summary>
+        /// <summary>
+        /// Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets,
+        /// touched once as <paramref name="use"/>: their ids. What is inside what is the one rule a change is told by
+        /// (<see cref="CodeHeldLines"/>), made once for the file, so a declaration costs those inside its holder once and
+        /// never the file's each - a declaration a counted step.
+        /// </summary>
         private List<string> Met(string path, IReadOnlyList<(int First, int Last)> places, string use)
         {
             if (places.Count == 0)
@@ -374,19 +483,23 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
                 return [];
             }
 
-            List<GraphCard> declared = [.. (view.OutlineFile(path) ?? []).Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal))];
+            // Each card's declaration in this file, by the one rule of what is inside what.
+            List<(string Id, ExtractNode Node)> declared = [.. (view.OutlineFile(path) ?? [])
+                .Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal))
+                .Select(card => (card.Id, Node: view.PartsOf(card.Id).FirstOrDefault(part => part.Path == path)?.Node))
+                .Where(one => one.Node is not null)
+                .Select(one => (one.Id, one.Node!))];
+            var own = new CodeHeldLines([.. declared.Select(one => one.Node)]);
             var met = new List<string>();
 
-            foreach (var card in declared)
+            foreach (var (id, node) in declared)
             {
-                List<(int Start, int End)> inner = [.. declared
-                    .Where(other => other.Start >= card.Start && other.End <= card.End && (other.Start, other.End) != (card.Start, card.End))
-                    .Select(other => (other.Start, other.End))];
+                Work.Step();
 
-                if (places.Any(place => CodeOwnLines.Meet(place.First, place.Last, card.Start, card.End, inner)))
+                if (places.Any(place => own.Of(node).Meet(place.First, place.Last, node.Start, node.End)))
                 {
-                    Touched([card.Id], use, path);
-                    met.Add(card.Id);
+                    Touched([id], use, path);
+                    met.Add(id);
                 }
             }
 
@@ -460,7 +573,7 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
                     using var decoded = CodeFileText.Decode(fileSystem.ReadAllBytes(Path.Combine(view.Tree, path.Replace('/', Path.DirectorySeparatorChar))));
                     lines = decoded.IsRead ? [.. decoded.Text.Lines] : null;
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     lines = null;
                 }
@@ -473,7 +586,12 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
 
         private static string? Text(JsonObject input, string name) => input[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-        private static int? Number(JsonObject input, string name) => input[name] is JsonValue value && value.TryGetValue<int>(out var number) && number >= 1 ? number : null;
+        /// <summary>
+        /// A line a call names, 1 or more, read as the tool that ran it read it - <c>7</c>, <c>7.0</c> and <c>7e0</c> alike -
+        /// through the one exact reader of a whole number's value (<see cref="Schemas.JsonSchemaSubset.Integer"/>); null where
+        /// the call names none, or none an int holds, which no file's line reaches.
+        /// </summary>
+        private static int? Number(JsonObject input, string name) => Schemas.JsonSchemaSubset.Integer(input[name]) is >= 1 and int number ? number : null;
 
         private static bool Flag(JsonObject input, string name) => input[name] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 

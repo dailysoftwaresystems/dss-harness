@@ -431,6 +431,7 @@ internal static class CheckAnchorBalanceCommand
 
     private static readonly Option<string> BaseOption = new("--base")
     {
+        HelpName = DssHarness.Core.Git.GitRefName.CommitHelpName,
         Description = "The commit to compare with; where it has moved on, the change is measured from where HEAD left it.",
         DefaultValueFactory = _ => AnchorBalanceService.DefaultBase,
     };

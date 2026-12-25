@@ -7,29 +7,11 @@ using YamlDotNet.RepresentationModel;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// Calls that recurse as deep as their input nests, given the stack they need: our own recursion hopping to a new
-/// thread where its stack runs low, a library's given one thread sized to its depth, what either throws thrown on as it
-/// was thrown, and a depth no thread can hold said, never run into.
+/// A library's call that recurses as deep as its input nests, given the stack it needs: one thread sized to its depth, what it
+/// throws thrown on as it was thrown, and a depth no thread can hold said, never run into.
 /// </summary>
 public sealed class DeepCallsTests
 {
-    /// <summary>
-    /// A recursion a million levels deep, each level calling through <see cref="DeepCalls.Run{T}(Func{T})"/>, runs to its
-    /// bottom and back from a stack of a megabyte, which it passes a few thousand levels in: where the stack runs low the
-    /// call goes on on a thread of its own, and a deeper call again.
-    /// </summary>
-    [Fact]
-    public async Task ARecursionAMillionDeep_RunsThroughDeepCalls()
-    {
-        Assert.Equal(new ChildRunAnswer(0, "1000000", ""), await ChildRun.MethodAsync(typeof(DeepCallsTests), nameof(RecursionAMillionDeep), TestContext.Current.CancellationToken));
-    }
-
-    /// <summary>The child of <see cref="ARecursionAMillionDeep_RunsThroughDeepCalls"/>: how many levels the recursion counted.</summary>
-    internal static string RecursionAMillionDeep() => SmallStack.Run(() => Levels(1_000_000).ToString(CultureInfo.InvariantCulture));
-
-    /// <summary>A recursion <paramref name="left"/> levels deep that counts its levels, each through <see cref="DeepCalls"/>.</summary>
-    private static int Levels(int left) => left == 0 ? 0 : DeepCalls.Run(() => Levels(left - 1)) + 1;
-
     /// <summary>
     /// YamlDotNet's representation model, which recurses once a level and calls through nothing of ours, reads a list a
     /// hundred thousand levels deep from a stack of a megabyte when its call is given a thread sized to that depth.
@@ -49,7 +31,7 @@ public sealed class DeepCallsTests
             YamlReading.FrameBytes,
             () =>
             {
-                var read = new YamlStream();
+                var read = new YamlStream { MaxDepth = 0 };
                 read.Load(new StringReader(text));
                 return read;
             });

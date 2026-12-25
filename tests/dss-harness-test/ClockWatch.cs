@@ -37,7 +37,7 @@ internal sealed class ClockWatch : IDisposable
     private readonly Lock _gate = new();
     private readonly ManualResetEventSlim _stop = new();
     private readonly Func<DateTimeOffset> _now;
-    private readonly Thread _reader;
+    private readonly TestThread _reader;
     private DateTimeOffset _wall;
     private long _monotonic;
     private TimeSpan _stepped;
@@ -56,19 +56,17 @@ internal sealed class ClockWatch : IDisposable
         _now = now;
         _wall = now();
         _monotonic = Stopwatch.GetTimestamp();
-        _reader = new Thread(() =>
-        {
-            while (!_stop.Wait(Every))
+        _reader = TestThread.Start(
+            () =>
             {
-                Read();
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "clock watch",
-            Priority = ThreadPriority.AboveNormal,
-        };
-        _reader.Start();
+                while (!_stop.Wait(Every))
+                {
+                    Read();
+                }
+            },
+            name: "clock watch",
+            background: true,
+            priority: ThreadPriority.AboveNormal);
     }
 
     /// <summary>How far the steps seen so far add up to, each forward or back.</summary>
@@ -107,8 +105,15 @@ internal sealed class ClockWatch : IDisposable
         }
 
         _stop.Set();
-        _reader.Join();
-        _stop.Dispose();
+
+        try
+        {
+            _reader.Join();
+        }
+        finally
+        {
+            _stop.Dispose();
+        }
     }
 
     private void Read()

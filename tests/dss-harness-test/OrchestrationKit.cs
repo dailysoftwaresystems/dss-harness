@@ -17,6 +17,12 @@ internal sealed class OrchestrationKit
     public const string Orchestrator = "o1";
 
     /// <summary>
+    /// The instances of a run whose ids are their spellings, as an earlier release named them: what a row hands a writer
+    /// of the run's records that holds them to the run's instances, where the row names its instances by spelling.
+    /// </summary>
+    public static Core.Orchestration.Flow.FlowInstanceTree Spelt { get; } = new(keyed: false);
+
+    /// <summary>
     /// The worktrees root init writes, an evidence root, and a path budget loose enough for a temporary directory's long
     /// name.
     /// </summary>

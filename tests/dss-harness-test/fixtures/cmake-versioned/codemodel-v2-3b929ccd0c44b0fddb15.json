@@ -1,0 +1,123 @@
+{
+ "configurations": [
+  {
+   "abstractTargets": [],
+   "directories": [
+    {
+     "build": ".",
+     "jsonFile": "directory-.-Release-fd6451d79dc282e2f566.json",
+     "minimumCMakeVersion": {
+      "string": "3.20"
+     },
+     "projectIndex": 0,
+     "source": ".",
+     "targetIndexes": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ]
+    }
+   ],
+   "name": "Release",
+   "projects": [
+    {
+     "directoryIndexes": [
+      0
+     ],
+     "name": "versioned",
+     "targetIndexes": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ]
+    }
+   ],
+   "targets": [
+    {
+     "directoryIndex": 0,
+     "id": "base::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-base-Release-7dd2333aa1f0dbddd627.json",
+     "name": "base",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "calc::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-calc-Release-701b29e643293eecd596.json",
+     "name": "calc",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "core::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-core-Release-338c1df1ec608ef519e1.json",
+     "name": "core",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "late::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-late-Release-1eb7c59cc7e1c61f23f7.json",
+     "name": "late",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "outer::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-outer-Release-c66be03ccd939430d2b5.json",
+     "name": "outer",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "plain::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-plain-Release-63146260257d191e8330.json",
+     "name": "plain",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "plug::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-plug-Release-4c0a4b7fc17d1c103e7c.json",
+     "name": "plug",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "t::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-t-Release-ff86b30af8239f23d18c.json",
+     "name": "t",
+     "projectIndex": 0
+    },
+    {
+     "directoryIndex": 0,
+     "id": "u::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-u-Release-82d40d5b581f70261363.json",
+     "name": "u",
+     "projectIndex": 0
+    }
+   ]
+  }
+ ],
+ "kind": "codemodel",
+ "paths": {
+  "build": "{build}",
+  "source": "{source}"
+ },
+ "version": {
+  "major": 2,
+  "minor": 10
+ }
+}

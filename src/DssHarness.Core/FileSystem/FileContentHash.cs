@@ -56,7 +56,122 @@ public static class FileContentHash
 
     /// <summary>The same hash, of bytes already in hand.</summary>
     /// <param name="contents">The bytes.</param>
-    public static string Of(ReadOnlySpan<byte> contents) => Convert.ToHexStringLower(SHA256.HashData(contents));
+    public static string Of(ReadOnlySpan<byte> contents) => Spelt(SHA256.HashData(contents));
+
+    /// <summary>
+    /// A hash of <see cref="ByteLength"/> bytes - one this takes, or one made of such hashes, as a sum of them is - spelt as
+    /// every hash this gives is: lowercase hexadecimal, <see cref="Length"/> characters. The one place a digest is spelt
+    /// from its bytes.
+    /// </summary>
+    /// <param name="hash">The hash's bytes.</param>
+    /// <exception cref="ArgumentException"><paramref name="hash"/> is not <see cref="ByteLength"/> bytes.</exception>
+    public static string Spelt(ReadOnlySpan<byte> hash)
+        => hash.Length == ByteLength
+            ? Convert.ToHexStringLower(hash)
+            : throw new ArgumentException($"A hash is {ByteLength.ToString(System.Globalization.CultureInfo.InvariantCulture)} bytes, not {hash.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}.", nameof(hash));
+
+    /// <summary>
+    /// The same hash of bytes already in hand, as its <see cref="ByteLength"/> bytes, never spelt: for what compares or sums
+    /// digests as bytes (a file's identity, a sum of entries), the one place the hash is taken.
+    /// </summary>
+    /// <param name="contents">The bytes.</param>
+    public static byte[] BytesOf(ReadOnlySpan<byte> contents) => SHA256.HashData(contents);
+
+    /// <summary>
+    /// The same hash of what <paramref name="stream"/> holds from where it stands to its end, as its <see cref="ByteLength"/>
+    /// bytes, never spelt: read a block at a time, never held whole.
+    /// </summary>
+    /// <param name="stream">The bytes. It is read to its end and left there, open: its caller owns it.</param>
+    public static byte[] BytesOfStream(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return SHA256.HashData(stream);
+    }
+
+    /// <summary>The same hash, of <paramref name="text"/>'s UTF-8 bytes: the one digest of a text every key and record names.</summary>
+    /// <param name="text">The text.</param>
+    public static string OfText(string text) => Of(System.Text.Encoding.UTF8.GetBytes(text));
+
+    /// <summary>How many bytes a hash this gives is, before it is spelt: SHA-256's 32.</summary>
+    public const int ByteLength = SHA256.HashSizeInBytes;
+
+    /// <summary>How long a hash this gives is spelt: SHA-256's 32 bytes, two hexadecimal digits each - 64 characters.</summary>
+    public const int Length = ByteLength * 2;
+
+    /// <summary>
+    /// How long a hash this gives is spelt cut to its first half (<see cref="HalfOf"/>): its first 16 bytes, 128 bits - a
+    /// name of what was hashed as sure as the whole one, for a name that is kept short.
+    /// </summary>
+    public const int HalfLength = Length / 2;
+
+    /// <summary>The characters a hash this gives is spelt in: lower-case hexadecimal digits.</summary>
+    private const string Digits = "0123456789abcdef";
+
+    /// <summary>The same characters in capitals, as <see cref="InCapitals"/> spells a hash.</summary>
+    private static readonly string CapitalDigits = Digits.ToUpperInvariant();
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is spelt as a hash this gives: SHA-256's 32 bytes in lowercase hex, <see cref="Length"/>
+    /// characters - the one place a digest's shape is known, for a reader of a name, a record's field or a value made of one
+    /// to ask.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static bool Spells(ReadOnlySpan<char> text) => text.Length == Length && SpellsPrefix(text);
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is spelt as the first so many characters of a hash this gives: one to
+    /// <see cref="Length"/> of the characters <see cref="Spells"/> takes - what a name made of a digest's first digits is
+    /// told by (a step's key, <see cref="Orchestration.Flow.FlowInstanceId.IsKey"/>; a variant's copy key,
+    /// <see cref="Build.VariantKey.IsCopyKey"/>; a temporary's digits, <see cref="TemporaryBeside.Is"/>; the hash an edit's
+    /// written lines are kept by, <see cref="Agents.Runtime.GraphWrittenLines.Problem"/>), its reader asking
+    /// for its own length beside, never spelling the digits again.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static bool SpellsPrefix(ReadOnlySpan<char> text) => text.Length is > 0 and <= Length && !text.ContainsAnyExcept(Digits);
+
+    /// <summary>
+    /// A hash this gives, <paramref name="digest"/>, spelt in capitals: the one way a name that is a digest in capitals is
+    /// made (a lock's, <see cref="HeldDirectory.KeyOf"/>), which <see cref="SpellsInCapitals"/> tells again.
+    /// </summary>
+    /// <param name="digest">The hash, as this gives it.</param>
+    /// <exception cref="ArgumentException"><paramref name="digest"/> is not spelt as a hash this gives.</exception>
+    public static string InCapitals(string digest)
+        => Spells(digest) ? digest.ToUpperInvariant() : throw new ArgumentException($"'{digest}' is not spelt as a digest.", nameof(digest));
+
+    /// <summary>
+    /// The first half of <paramref name="digest"/>, a hash this gives: its first <see cref="HalfLength"/> characters - the one
+    /// place a digest is cut to half, for each name made so (a resolver's mark of a failure, a C# project's record and the
+    /// share of its listing, a toolset's probe, a machine-wide lock).
+    /// </summary>
+    /// <param name="digest">The hash, as this gives it.</param>
+    /// <exception cref="ArgumentException"><paramref name="digest"/> is not spelt as a hash this gives.</exception>
+    public static string HalfOf(string digest)
+        => Spells(digest) ? digest[..HalfLength] : throw new ArgumentException($"'{digest}' is not spelt as a digest.", nameof(digest));
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is a hash this gives spelt in capitals, as <see cref="InCapitals"/> spells one: the
+    /// same <see cref="Length"/> characters, each a capital of one <see cref="Spells"/> takes - the one place the shape of a
+    /// name made so is known (a lock's, which a sweep tells among other files).
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static bool SpellsInCapitals(ReadOnlySpan<char> text) => text.Length == Length && !text.ContainsAnyExcept(CapitalDigits);
+
+    /// <summary>
+    /// A hash this gives within a text, as a pattern reads it: a class of the characters <see cref="Spells"/> takes, as many
+    /// times as it takes them - the same shape, from the same two constants, for a reader that finds digests among other
+    /// words (<see cref="Build.ReportDigest.Pattern"/>) to build on, never to spell again.
+    /// </summary>
+    public static string Pattern { get; } = $"[{Digits}]{{{Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}";
+
+    /// <summary>
+    /// The first characters of a hash this gives within a text, as a pattern reads it: a class of the characters
+    /// <see cref="SpellsPrefix"/> takes, one to <see cref="Length"/> times - for a reader that finds a digest's prefix among
+    /// other words (a graph's handles in a prompt, <see cref="Codebase.CodebaseContextPack"/>; a node line's hash,
+    /// <see cref="Codebase.GraphLines.Placed"/>) to build on, never to spell
+    /// again, its own shortest asked beside.
+    /// </summary>
+    public static string PrefixPattern { get; } = $"[{Digits}]{{1,{Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}";
 
     /// <summary>
     /// The same hash, of what <paramref name="stream"/> holds from where it stands to its end: read a block at a time and
@@ -69,7 +184,20 @@ public static class FileContentHash
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        return Spelt(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// The same hash as <see cref="OfStreamAsync"/>, read without waiting, for a caller that does not wait: of what
+    /// <paramref name="stream"/> holds from where it stands to its end, a block at a time, never held whole.
+    /// </summary>
+    /// <param name="stream">The bytes. It is read to its end and left there, open: its caller owns it.</param>
+    /// <returns>Lowercase hex SHA-256, as <see cref="Of(ReadOnlySpan{byte})"/> gives of the same bytes.</returns>
+    public static string OfStream(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return Spelt(SHA256.HashData(stream));
     }
 
     /// <summary>
@@ -158,7 +286,16 @@ public sealed class RunningHash : IDisposable
     public void Append(ReadOnlySpan<byte> bytes) => _hash.AppendData(bytes);
 
     /// <summary>What every piece taken hashes to together, lowercase hex; the hash then starts again, holding none.</summary>
-    public string Content() => Convert.ToHexStringLower(_hash.GetHashAndReset());
+    public string Content() => FileContentHash.Spelt(_hash.GetHashAndReset());
+
+    /// <summary>What every piece taken so far hashes to together, lowercase hex; the hash goes on, holding them still.</summary>
+    public string Current() => FileContentHash.Spelt(_hash.GetCurrentHash());
+
+    /// <summary>
+    /// What every piece taken hashes to together, as its <see cref="FileContentHash.ByteLength"/> bytes, never spelt; the hash
+    /// then starts again, holding none.
+    /// </summary>
+    public byte[] Bytes() => _hash.GetHashAndReset();
 
     /// <inheritdoc/>
     public void Dispose() => _hash.Dispose();

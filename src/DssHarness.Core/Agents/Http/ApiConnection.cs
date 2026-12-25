@@ -5,12 +5,14 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
+using DssHarness.Core.Web;
 
 namespace DssHarness.Core.Agents.Http;
 
 /// <summary>
-/// The one way the two API clients reach their APIs (part 03, "How the two API clients talk to their APIs"): a request
+/// The one way the two API clients reach their APIs: a request
 /// posted as JSON and its answer read as it streams - each server-sent event as it comes - or the status and body of a
 /// request the API refused, or why it never reached the API, or that its stream was cut. Nothing here knows one API from
 /// the other: what an event, a status or a body means is the provider's.
@@ -18,8 +20,10 @@ namespace DssHarness.Core.Agents.Http;
 /// <remarks>
 /// A request is given no time of its own, and its connection none either: an answer may stream for many minutes, a slow
 /// link may take long to connect, and the loop bounds both - by the step's stall bound, its time and its pause - by the
-/// token it gives; the operating system's own connect retries are what fail a connection that never comes. A
-/// connection goes through the machine's proxy where it names one.
+/// token it gives; the operating system's own connect retries are what fail a connection that never comes, and one whose
+/// other end has gone fails by what is asked of the connection itself (<see cref="ConnectionLiveness"/>), so no request
+/// waits for ever on it. A connection goes through the machine's proxy where it names one, and speaks HTTP/2 where an API
+/// asked over https does, whose pings reach that API through the proxy.
 /// </remarks>
 public sealed class ApiConnection : IDisposable
 {
@@ -62,17 +66,24 @@ public sealed class ApiConnection : IDisposable
     /// The handler a connection sends through on the machine's own network: no time of its own to connect in - the
     /// operating system's own retries of a connection, and the loop's token, are what end one that never comes - no
     /// redirect followed - a request carries its key in a header of its own, which a redirect would send to wherever it
-    /// points - and no cookie kept between requests.
+    /// points - and no cookie kept between requests; and each connection asked whether its other end is there.
     /// </summary>
-    internal static SocketsHttpHandler Connecting()
-        => new()
+    /// <param name="liveness">How it is asked: <see cref="ConnectionLiveness.Standard"/> where none is given; a test's own.</param>
+    internal static SocketsHttpHandler Connecting(ConnectionLiveness? liveness = null)
+    {
+        var asked = liveness ?? ConnectionLiveness.Standard;
+
+        return asked.Pinging(new()
         {
             ConnectTimeout = Timeout.InfiniteTimeSpan,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             AutomaticDecompression = DecompressionMethods.None,
             AllowAutoRedirect = false,
             UseCookies = false,
-        };
+            EnableMultipleHttp2Connections = true,
+            ConnectCallback = (context, cancellationToken) => asked.ConnectAsync(context.DnsEndPoint, cancellationToken),
+        });
+    }
 
     /// <summary>
     /// Posts <paramref name="post"/> and yields what it answers: each event of the stream, in order, then nothing; or one
@@ -86,7 +97,12 @@ public sealed class ApiConnection : IDisposable
     {
         ArgumentNullException.ThrowIfNull(post);
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, post.Address) { Content = new ByteArrayContent(post.Body) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, post.Address)
+        {
+            Content = new ByteArrayContent(post.Body),
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+        };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(EventStream));
 
@@ -106,9 +122,10 @@ public sealed class ApiConnection : IDisposable
         {
             unreached = ex.Message;
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!KnownCauses.Stop(ex))
         {
-            // The network's own end of the attempt, never the caller's token: the API was not reached.
+            // The system's abort of the attempt, no stop of anyone's - the client has no clock of its own: the API was not
+            // reached.
             unreached = ex.Message;
         }
 
@@ -137,7 +154,7 @@ public sealed class ApiConnection : IDisposable
             {
                 body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or HttpRequestException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HttpRequestException)
             {
                 cut = ex.Message;
             }
@@ -162,7 +179,7 @@ public sealed class ApiConnection : IDisposable
                         {
                             more = await events.MoveNextAsync().ConfigureAwait(false);
                         }
-                        catch (Exception ex) when (ex is IOException or HttpRequestException)
+                        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HttpRequestException)
                         {
                             cut = ex.Message;
                             more = false;
@@ -256,7 +273,7 @@ public sealed class ApiConnection : IDisposable
         {
             return (await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HttpRequestException)
         {
             return (null, ex.Message);
         }
@@ -269,7 +286,7 @@ public sealed class ApiConnection : IDisposable
         {
             return (await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HttpRequestException)
         {
             return (0, ex.Message);
         }

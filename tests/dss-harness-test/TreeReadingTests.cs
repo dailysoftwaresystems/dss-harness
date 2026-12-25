@@ -49,5 +49,6 @@ public sealed class TreeReadingTests
         Assert.False(read.StandsAs(new FileStanding(10, written, written.AddTicks(1))));
         Assert.False(read.StandsAs(null));
         Assert.False(new FileStanding(10, null, written).StandsAs(new FileStanding(10, null, written)));
+        Assert.False(read.StandsAs(read with { Link = true }));
     }
 }

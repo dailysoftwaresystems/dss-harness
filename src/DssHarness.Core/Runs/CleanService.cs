@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.Application;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
@@ -145,7 +146,7 @@ public sealed class CleanService(
     /// </summary>
     /// <param name="request">What the command was asked to do.</param>
     /// <param name="cancellationToken">Stops the command, here and on every host.</param>
-    /// <returns>What the clean reached; it keeps no run, so it names none.</returns>
+    /// <returns>What the clean reached; it keeps no run directory of records, so it names no run.</returns>
     public async Task<LegRunResult> ExecuteAsync(CleanRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -172,7 +173,7 @@ public sealed class CleanService(
         // What a copy of the tree needs of a host: no program starts there, so a host without the build's tools
         // still has its build directories removed.
         var report = await _legsService
-            .CheckAsync(request.Directory, request.LegNames, LegWorkload.Copy, request.Here, LocalTrees.InPlace, cancellationToken)
+            .CheckAsync(request.Directory, request.LegNames, LegWorkload.Copy, request.Here, LocalTrees.InPlace, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         var placed = LegRunPlan.From(context, report, _platform, out var skipped);
@@ -211,6 +212,7 @@ public sealed class CleanService(
                                 placed.Single(leg => string.Equals(leg.Name, plan.Name, StringComparison.Ordinal)),
                                 request,
                                 machines,
+                                ledger,
                                 token)
                             .ConfigureAwait(false),
                     },
@@ -218,11 +220,11 @@ public sealed class CleanService(
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
-            // The legs already dealt with are said first, then the refusal, as a run that builds says them: a
-            // directory already removed is gone whatever stopped the rest.
-            return Stopped(ex.ExitCode, ex.Message, ledger.Entries, factor, ledger.Build(factor).Render());
+            // As a run that builds ends where its legs raise an end: a directory already removed is gone whatever stopped
+            // the rest, and said first.
+            return LegRunResult.OfAnEnd(CommandName, run: null, runDirectory: null, ledger, factor, ex, _ => []);
         }
 
         var built = ledger.Build(factor);
@@ -244,12 +246,16 @@ public sealed class CleanService(
         };
     }
 
-    /// <summary>Removes, or measures, one leg's build directory where the leg runs.</summary>
+    /// <summary>
+    /// Removes, or measures, one leg's build directory where the leg runs: on an ssh host, through the host's own clean,
+    /// each try it makes of the host lost under it on the leg's line (<see cref="LegLedger.Outage"/>).
+    /// </summary>
     private async Task<LegEntry> CleanAsync(
         HarnessContext context,
         PlacedLeg leg,
         CleanRequest request,
         ConcurrentDictionary<string, string> machines,
+        LegLedger ledger,
         CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
@@ -269,22 +275,55 @@ public sealed class CleanService(
         {
             // The workers first, so the room the build directory's removal measures is the room once all are gone, and
             // the leg's copies with them: the tree's own build directory last, for what it alone holds.
-            var workers = await CleanWorkersAsync(context, leg, request.DryRun, cancellationToken).ConfigureAwait(false);
-            var copies = await CleanCopiesAsync(context, leg, request.DryRun, cancellationToken).ConfigureAwait(false);
-            var here = CleanHere(context.Layout, leg, building, request.DryRun);
+            KeptCleaned? workers = null;
+            KeptCleaned? copies = null;
+            LegEntry here;
 
-            var parts = new[] { here.Detail, workers?.Verdict.Detail, copies?.Verdict.Detail }.Where(part => part is { Length: > 0 }).ToList();
+            try
+            {
+                workers = await CleanWorkersAsync(context, leg, request.DryRun, cancellationToken).ConfigureAwait(false);
+                (workers as KeptRefused)?.Refusal.Throw();
+
+                // Looked at between each part, whatever the part before it or after it holds: a tree that keeps no leg copy has
+                // none to stop between, and a stop that came as a worker went never goes on to the build directory.
+                cancellationToken.ThrowIfCancellationRequested();
+                copies = await CleanCopiesAsync(context, leg, request.DryRun, cancellationToken).ConfigureAwait(false);
+                (copies as KeptRefused)?.Refusal.Throw();
+                cancellationToken.ThrowIfCancellationRequested();
+                here = CleanHere(context.Layout, leg, building, request.DryRun);
+            }
+            catch (Exception ex) when ((KnownCauses.RefusalBegun(ex) is not null || (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithNothingToSay(ex)))
+                && (workers is { Changed: true } || copies is { Changed: true }))
+            {
+                // A refusal of the run - a place that could not be told among them - met once something of the leg had gone:
+                // the leg's line says what went, recorded before the refusal ends the run, as a leg that reached verdicts
+                // worth keeping answers with both (LegEntry.EndsTheRun). This command's own stop met so leaves the same line,
+                // which carries no refusal: the run ends interrupted, as the stop has it.
+                var ended = leg.Entry(
+                    LegVerdict.Stopped,
+                    ReportText.Apart(new[] { workers?.Detail, copies?.Detail, RestNotCleaned }.Where(part => part is { Length: > 0 }))) with
+                {
+                    Space = WorkersAlone(leg.BuildDirectory).With(workers?.Holds, copies?.Holds),
+                    Duration = Stopwatch.GetElapsedTime(started),
+                };
+
+                return ended.WithRefusalMet(ex);
+            }
+
+            var parts = new[] { here.Detail, workers?.Detail, copies?.Detail }.Where(part => part is { Length: > 0 }).ToList();
+
+            // The line carries the code its verdict was reached in, by the one rule of a removal that leaves copies: a worker
+            // or a copy left because whether a run holds it cannot be told is 13 where what was asked does not read, 16 where
+            // the disk would not give it (file-failed), never the failed verdict's 20.
+            var end = Verdicts.OfARemoval([(here.Verdict, here.ExitCode ?? Verdicts.ExitCodeFor(here.Verdict)), .. Ranked(workers), .. Ranked(copies)], interrupted: false);
 
             return (workers is not null || copies is not null
                 ? here with
                 {
-                    Verdict = Verdicts.Worst([here.Verdict, workers?.Verdict.Verdict ?? LegVerdict.Passed, copies?.Verdict.Verdict ?? LegVerdict.Passed]),
-                    Detail = string.Join("; ", parts),
-                    Space = (here.Space ?? WorkersAlone(leg.BuildDirectory)) with
-                    {
-                        WorkerBytes = workers?.Bytes,
-                        CopyBytes = copies?.Bytes,
-                    },
+                    Verdict = end.Verdict,
+                    ExitCode = end.ExitCode,
+                    Detail = ReportText.Apart(parts),
+                    Space = (here.Space ?? WorkersAlone(leg.BuildDirectory)).With(workers?.Holds, copies?.Holds),
                 }
                 : here) with { Duration = Stopwatch.GetElapsedTime(started) };
         }
@@ -311,7 +350,12 @@ public sealed class CleanService(
         }
 
         return await _remoteLegs
-            .RunAsync(CommandName, leg, request.DryRun ? [DryRunOption] : [], cancellationToken: cancellationToken)
+            .RunAsync(
+                CommandName,
+                leg,
+                request.DryRun ? [DryRunOption] : [],
+                onOutage: outage => ledger.Outage(leg.Name, outage),
+                cancellationToken: cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -322,9 +366,14 @@ public sealed class CleanService(
     /// and beside each worktree gone since that workers were left beside; on a host, asked of it from its home, beside and
     /// in its copy of the main checkout and each worktree's copy beside it, and beside each removed since. No version kept
     /// one beside a leg's copy of a tree, so none is looked for there, and those kept in one go with its tree's; where the
-    /// trees cannot all be listed, those of the trees that are known go, and the leg fails, saying why. Every place of
-    /// every tree is listed before any worker goes, in one removal, so where one cannot be looked in - a tree's .legs, a
-    /// slot - none goes, and the leg fails naming it.
+    /// trees cannot all be listed, those of the trees that are known go, and the leg ends saying why - failed where git
+    /// could not list them, file-failed where the disk could not say. Every place of every tree is listed before any worker
+    /// goes, in one removal, so where one cannot be looked in - a tree's .legs, a slot - none goes, and the leg ends naming
+    /// it, in what the code it was raised in comes to by the one map of the code copies were left with
+    /// (<see cref="Verdicts.OfACopyLeft"/>): file-failed for a file it met. The line carries its verdict and its code
+    /// together from the removal, by the one rule of a removal that leaves copies (<see cref="WorkersRemoval.EndBeside"/>),
+    /// the trees that could not be listed weighed beside the workers left - so a worker left for a refusal (13) ends the
+    /// clean in 13, never in the failed verdict's 20.
     /// </summary>
     private async Task<LegEntry> FormerWorkersAsync(
         HarnessContext context,
@@ -341,7 +390,8 @@ public sealed class CleanService(
         }
 
         var removal = WorkersRemoval.None;
-        var unlisted = new List<string>();
+        var unlisted = new List<ReachedVerdict>();
+        KeptSpace holds;
         string looked;
 
         try
@@ -371,17 +421,17 @@ public sealed class CleanService(
 
                 if (found.Unlisted is { } why)
                 {
-                    unlisted.Add($"the worktrees beside the main checkout could not be listed, so none beside them was looked for: {why}");
+                    unlisted.Add(ReachedVerdict.Of(LegVerdict.Failed, $"not every tree beside the main checkout could be listed, so no worker beside one unlisted was looked for: {why}"));
                 }
 
                 try
                 {
                     gone = [.. FormerTreesGone(context)];
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
                 {
                     gone = [];
-                    unlisted.Add($"the worktrees deleted since could not be looked for, so none beside them was: {ex.Message.TrimEnd('.')}");
+                    unlisted.Add(reached with { Detail = $"the worktrees deleted since could not be looked for, so none beside them was: {ex.Message.TrimEnd('.')}" });
                 }
 
                 // Every tree that fits the line, and the rest where git keeps them all: the main checkout and each worktree.
@@ -390,34 +440,63 @@ public sealed class CleanService(
                     .RemoveFormerWorkersAsync([.. known.Concat(gone).DistinctBy(WorkersOf, _platform.PathComparer())], request.DryRun, cancellationToken)
                     .ConfigureAwait(false);
             }
+
+            holds = request.DryRun ? removal.There(listed: unlisted.Count == 0) : KeptSpace.Gone(removal.Bytes);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             // Raised before any worker went, here and on a host alike: the removal lists every place first, and a place
-            // that cannot be looked in stops it there, so it has nothing removed to say.
-            return leg.Entry(LegVerdict.Failed, ex.Message.TrimEnd('.')) with { Space = WorkersAlone(leg.BuildDirectory) };
+            // that cannot be looked in stops it there, so it has nothing removed to say - file-failed for a file it met
+            // or a list git did not give, failed for a program it ran, as the code says by the one map of the code copies were left with.
+            return leg.Entry(Verdicts.OfACopyLeft(ex.ExitCode), ex.Message.TrimEnd('.')) with { Space = WorkersAlone(leg.BuildDirectory) };
         }
 
+        // None is said to be there only where none was left either - one a sweep holds, or one not removed, is there - but
+        // somebody's, which is no worker, and the removal was not stopped, which leaves those it never reached unnamed; else
+        // none went, or none would.
         var said = new List<string>
         {
             removal.Removed.Count == 0
-                ? $"no worker an earlier version kept beside or in {looked} is there"
+                ? !removal.Interrupted && removal.Left.All(worker => worker.As == WorkerLeftAs.Somebodys)
+                    ? $"no worker an earlier version kept beside or in {looked} is there"
+                    : $"no worker an earlier version kept beside or in {looked} {(request.DryRun ? "would be" : "was")} removed"
                 : $"{(request.DryRun ? string.Empty : "removed ")}{ReportText.Counted(removal.Removed.Count, "worker")} an earlier version kept "
                     + $"beside or in its trees, {DiskSpace.Size(removal.Bytes)}: {string.Join(", ", removal.Removed.Select(worker => $"'{worker.Path}'"))}",
         };
 
-        said.AddRange(removal.Left.Select(worker => worker.Told()));
+        // One held, or left for another reason, may not be counted either, which its reason does not say.
+        said.AddRange(removal.Left.Select(worker => worker.Holds?.Unmeasured is { } uncounted && !worker.Why.Contains(uncounted.Why, StringComparison.Ordinal)
+            ? $"{worker.Told().TrimEnd('.')}, and {WorkerLeft.Uncounted(worker.Path, uncounted).Why}"
+            : worker.Told()));
 
         if (removal.Interrupted)
         {
             said.Add(LocalSyncTransport.StoppedPartWay);
         }
 
-        said.AddRange(unlisted);
+        said.AddRange(unlisted.Select(left => left.Detail));
 
-        return leg.Entry(Verdicts.Worst([removal.Verdict, unlisted.Count == 0 ? LegVerdict.Passed : LegVerdict.Failed]), string.Join("; ", said)) with
+        // A place the walk could not see past ended the removal once a worker had gone: the line says which went, and the
+        // place then refuses the run, as for any part of a leg's clean.
+        if (removal.Untold is { } place)
         {
-            Space = WorkersAlone(leg.BuildDirectory) with { WorkerBytes = removal.Bytes },
+            var ended = leg.Entry(LegVerdict.Stopped, ReportText.Apart([.. said, RestNotCleaned])) with
+            {
+                Space = WorkersAlone(leg.BuildDirectory).With(holds, copies: null),
+            };
+
+            // Met on a host, it is said as that host's: the path alone reads as one of this machine's.
+            return ended.WithRefusalMet(leg.Dispatched ? KnownCauses.InOtherWords(place.Raised(), why => $"{leg.Host.Host}: {why}") : place.Raised());
+        }
+
+        // The verdict and the code together from the removal, the trees that could not be listed weighed beside the workers
+        // left by the one rule of a removal that leaves copies: a former worker left for a refusal is 13, never 20.
+        var end = removal.EndBeside([.. unlisted.Select(left => (left.Verdict, Verdicts.ExitCodeFor(left.Verdict)))]);
+
+        return leg.Entry(end.Verdict, ReportText.Apart(said)) with
+        {
+            ExitCode = end.ExitCode,
+            Space = WorkersAlone(leg.BuildDirectory).With(holds, copies: null),
         };
     }
 
@@ -453,7 +532,7 @@ public sealed class CleanService(
                 hosts = [.. hosts.Where(reached.Contains)];
             }
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return Stopped(ex.ExitCode, $"{ex.Message.TrimEnd('.')}; no host was asked, and '{record}' is as it was", [], factor, []);
         }
@@ -480,10 +559,12 @@ public sealed class CleanService(
             }
 
             var started = Stopwatch.GetTimestamp();
-            var (verdict, detail, interrupted) = await GoneCopiesOnAsync(context, host, record, request.DryRun, cancellationToken).ConfigureAwait(false);
+            var (verdict, code, detail, interrupted) = await GoneCopiesOnAsync(context, host, record, request.DryRun, cancellationToken).ConfigureAwait(false);
 
+            // The line carries the code its host's removal ends in, which the clean's end ranks with every other host's
+            // (LedgerReport.ExitCodeGiven), never one read back from the verdict: a copy left failed for a refusal is 13.
             cancelled = interrupted;
-            ledger.Record(new LegEntry { Leg = host, Verdict = verdict, Detail = detail, Duration = Stopwatch.GetElapsedTime(started) });
+            ledger.Record(new LegEntry { Leg = host, Verdict = verdict, ExitCode = code, Detail = detail, Duration = Stopwatch.GetElapsedTime(started) });
         }
 
         var built = ledger.Build(factor);
@@ -507,9 +588,10 @@ public sealed class CleanService(
 
     /// <summary>
     /// What dealing with the copies of gone trees recorded on <paramref name="host"/> did, as its line says it: the verdict,
-    /// the detail naming the record, and whether an interruption stopped it.
+    /// the code the removal ends in (<see cref="HostCopyRemoval.ExitCode"/>, or the code of what refused it whole), the
+    /// detail naming the record, and whether an interruption stopped it.
     /// </summary>
-    private async Task<(LegVerdict Verdict, string Detail, bool Interrupted)> GoneCopiesOnAsync(
+    private async Task<(LegVerdict Verdict, int ExitCode, string Detail, bool Interrupted)> GoneCopiesOnAsync(
         HarnessContext context,
         string host,
         string record,
@@ -522,38 +604,38 @@ public sealed class CleanService(
         {
             removal = await _hostCopies.RemoveGoneAsync(context, host, dryRun, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
-            return (GoneCopiesVerdict(ex.ExitCode), $"{ex.Message.TrimEnd('.')}, so no copy on it was {(dryRun ? "measured" : "removed")}, and '{record}' still records them", false);
+            // What refused the whole removal carries only its code, weighed by the one map of the code copies were left
+            // with (Verdicts.OfACopyLeft): a stop - 130, or the stopped verdict's 21 - stopped, never poisoned; a record
+            // that does not read failed, which waiting never ends.
+            return (Verdicts.OfACopyLeft(ex.ExitCode), ex.ExitCode, $"{ex.Message.TrimEnd('.')}, so no copy on it was {(dryRun ? "measured" : "removed")}, and '{record}' still records them", false);
         }
 
         var said = $"{(dryRun ? "measured" : "dealt with")} {ReportText.Counted(removal.Lines.Count, "copy")} worktrees gone from this machine left there, "
-            + $"as '{record}' records them: {string.Join("; ", removal.Lines)}";
+            + $"as '{record}' records them: {ReportText.Apart(removal.Lines)}";
 
         if (removal.Interrupted)
         {
             said += "; stopped before every copy was asked about, and those not asked about stay recorded";
         }
 
-        return (removal.Interrupted ? LegVerdict.Stopped : GoneCopiesVerdict(removal.ExitCode), said, removal.Interrupted);
-    }
+        if (removal.ClaimLeft is { } claim)
+        {
+            said += $"; {claim.Message.TrimEnd('.')}";
+        }
 
-    /// <summary>
-    /// The verdict a host's line is given by the highest code its copies were left with: a copy a run or a sweep holds, or
-    /// that was refused, is kept for a later clean, refused-locked; a host that cannot be reached is unavailable, its copies
-    /// still recorded; a removal that failed there, failed.
-    /// </summary>
-    private static LegVerdict GoneCopiesVerdict(int exitCode) => exitCode switch
-    {
-        HarnessExit.Success => LegVerdict.Passed,
-        HarnessExit.Refused => LegVerdict.RefusedLocked,
-        var code => Verdicts.ForRefusal(code),
-    };
+        // The host's line is what became of its copies by the one rule of a removal that leaves copies (HostCopyRemoval.Verdict).
+        return (removal.Verdict, removal.ExitCode, said, removal.Interrupted);
+    }
 
     /// <summary>
     /// Where the workers an earlier version kept beside <paramref name="tree"/> are, with the links to the directory they
     /// are in followed: the one place two spellings of the tree name alike. The tree itself is not followed, since what
-    /// was kept beside a link is beside the link. Spelt as given where it cannot be followed.
+    /// was kept beside a link is beside the link. Spelt as given where those links lead round to themselves; but where
+    /// they lead past a place the walk could not see past - a link that could not be read or followed among them
+    /// (<see cref="UntoldPathException"/>) - raised before any worker goes, and the clean refused
+    /// naming the place: no worker is removed by a spelling that may lead anywhere.
     /// </summary>
     private string WorkersOf(string tree)
     {
@@ -579,7 +661,7 @@ public sealed class CleanService(
     {
         var root = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
 
-        return _fileSystem.DirectoryExists(root)
+        return _fileSystem.IsDirectoryOrUnlooked(root)
             ? [.. new[] { root }.Concat(_fileSystem.EnumerateDirectories(root)).SelectMany(directory => _localTransport.FormerWorkerTrees(directory, _ => true))]
             : [];
     }
@@ -593,13 +675,16 @@ public sealed class CleanService(
     /// </summary>
     private static BuildSpace WorkersAlone(string directory) => new(directory, 0, Removed: false, Disk: null);
 
+    /// <summary>What the line of a leg says last whose clean a refusal of the run, or this command's own stop, ended once something of it had gone.</summary>
+    private const string RestNotCleaned = "the rest of the leg's clean was not done, as what ended the command stopped it there";
+
     /// <summary>Removes, or measures, the build directory of a leg that runs on this machine.</summary>
     private LegEntry CleanHere(HarnessLayout layout, PlacedLeg leg, LockRequest building, bool dryRun)
     {
         var directory = leg.BuildDirectory;
 
-        // Where this clean moves the directory to remove it, and where what it could not finish is left.
-        var aside = _removal.AsideOf(directory);
+        // What the removal did, whole or part way: everything said of what went is read from it, and the disk asked nothing.
+        BuildDirectoryRemoved? removal = null;
 
         try
         {
@@ -615,9 +700,9 @@ public sealed class CleanService(
                 var holds = _fileSystem.DirectorySize(directory);
                 var asides = _removal.LeftAside(directory);
                 var left = asides.Sum(_fileSystem.DirectorySize);
-                var (room, unmeasured) = DiskSpace.Measure(_fileSystem, directory);
+                var room = DiskSpace.Measure(_fileSystem, directory);
 
-                var said = _fileSystem.DirectoryExists(directory) ? $"{DiskSpace.Size(holds)} in '{directory}'" : $"nothing at '{directory}'";
+                var said = _fileSystem.IsDirectoryOrUnlooked(directory) ? $"{DiskSpace.Size(holds)} in '{directory}'" : $"nothing at '{directory}'";
 
                 if (left > 0)
                 {
@@ -625,9 +710,9 @@ public sealed class CleanService(
                         + string.Join(", ", asides.Select(found => $"'{found}'"));
                 }
 
-                said += $"; {room?.Describe() ?? Unmeasured(unmeasured)}";
+                said += $"; {Said(room)}";
 
-                var space = new BuildSpace(directory, holds + left, Removed: false, room);
+                var space = new BuildSpace(directory, holds + left, Removed: false, room.Space);
 
                 // Asked, and nothing moved: a dry run ends as the clean would, so a leg a run is building is
                 // refused-locked here too, with what the directory holds still said and still in its space.
@@ -636,46 +721,336 @@ public sealed class CleanService(
                     : leg.Entry(LegVerdict.Passed, said) with { Space = space };
             }
 
-            var removal = _removal.Remove(layout, layout.RepositoryRoot, directory, building);
+            removal = _removal.Remove(layout, layout.RepositoryRoot, directory, building);
+            removal.Met?.Throw();
 
             if (removal.HeldBy is { } holder)
             {
                 return leg.Entry(
                     LegVerdict.RefusedLocked,
-                    removal.Bytes > 0 ? $"{holder} What earlier removals of it had left aside was removed: {DiskSpace.Size(removal.Bytes)}." : holder);
+                    removal.Bytes > 0 ? $"{holder} What earlier removals of it had left aside was removed: {DiskSpace.Size(removal.Bytes)}." : holder) with
+                {
+                    Space = SpaceOf(removal),
+                };
             }
 
-            var (after, why) = DiskSpace.Measure(_fileSystem, directory);
-            var done = removal.Removed ? $"removed {DiskSpace.Size(removal.Bytes)} from '{directory}'" : $"nothing to remove at '{directory}'";
+            var after = DiskSpace.Measure(_fileSystem, directory);
 
-            return leg.Entry(LegVerdict.Passed, $"{done}; {after?.Describe() ?? Unmeasured(why)}") with
+            return leg.Entry(LegVerdict.Passed, $"{Done(removal)}; {Said(after)}") with
             {
-                Space = new BuildSpace(directory, removal.Bytes, Removed: removal.Removed, after),
+                Space = new BuildSpace(directory, removal.Bytes, Removed: removal.DirectoryGone, after.Space),
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (removal is { Changed: true } && KnownCauses.RefusalBegun(ex) is not null)
         {
-            var remains = _fileSystem.DirectoryExists(aside)
-                ? $"; what is left of it is at '{aside}', which the next clean of this leg tries again to remove"
-                : string.Empty;
+            // A refusal of the run - a place that could not be told among them - met once something of the directory, or of
+            // what an earlier removal had left aside, had gone or been moved aside to go: said on the leg's line, recorded
+            // before the refusal ends the run (LegEntry.EndsTheRun). Met before anything of it went, it is raised as it came.
+            var ended = leg.Entry(LegVerdict.Stopped, ReportText.Apart([.. Went(removal), RestNotCleaned])) with
+            {
+                Space = SpaceOf(removal) ?? WorkersAlone(directory),
+            };
 
+            return ended.WithRefusalMet(ex);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
+        {
+            // The directory, or the room where it is, could not be measured or removed: the leg ends in what that failure
+            // comes to (Verdicts.ForFailure) - file-failed, never failed, which is a wrapped command's - saying so, with
+            // what went before it and where what is left lies. An untold place never comes here: FileFailure lets it
+            // through, raised naming the place.
             return leg.Entry(
-                LegVerdict.Failed,
-                $"'{directory}' could not be {(dryRun ? "measured" : "removed")}: {ex.Message.TrimEnd('.')}{remains}");
+                reached.Verdict,
+                ReportText.Apart([$"'{directory}' could not be {(dryRun ? "measured" : "removed")}: {ex.Message.TrimEnd('.')}", .. PartWay(removal)])) with
+            {
+                Space = SpaceOf(removal),
+            };
+        }
+
+        string Done(BuildDirectoryRemoved gone)
+            => gone.DirectoryGone
+                ? $"removed {DiskSpace.Size(gone.Bytes)} from '{directory}'"
+                : ReportText.Apart([$"nothing to remove at '{directory}'", .. PartWay(gone)]);
+
+        IEnumerable<string> PartWay(BuildDirectoryRemoved? gone) => gone?.PartWay(directory, "the next clean of this leg") ?? [];
+
+        // What went, whatever ended the leg's clean: all of it, where the removal met no end itself.
+        IEnumerable<string> Went(BuildDirectoryRemoved gone)
+            => gone switch
+            {
+                { Met: null, HeldBy: null } => [Done(gone)],
+                { Moved: true } => [$"'{directory}' could not be removed whole", .. PartWay(gone)],
+                _ => PartWay(gone),
+            };
+
+        // What it freed, where it freed anything: the directory is said removed only where it went itself, never for what an
+        // earlier removal had left aside, which goes from beside a directory a run is building in too.
+        BuildSpace? SpaceOf(BuildDirectoryRemoved? gone) => gone is { Removed: true } ? new(directory, gone.Bytes, Removed: gone.DirectoryGone, Disk: null) : null;
+    }
+
+    /// <summary>
+    /// What a clean did with one kind of the copies a leg's tree keeps where there were any - its mutation workers, or the
+    /// copies its legs work in: ended (<see cref="KeptEnded"/>), or met a refusal of the run part way
+    /// (<see cref="KeptRefused"/>), never both, and what went either way.
+    /// </summary>
+    /// <param name="Detail">What was done, and what was left and why, as the leg's line says it.</param>
+    /// <param name="Holds">What was removed of them - none where every one there was kept - or, in a dry run, what is there.</param>
+    private abstract record KeptCleaned(string Detail, KeptSpace Holds)
+    {
+        /// <summary>Whether anything of them went, or was moved aside to go: what a line of the leg must say whatever ends its clean.</summary>
+        public bool Changed { get; init; }
+    }
+
+    /// <summary>One kind of the copies dealt with to its end.</summary>
+    /// <param name="End">
+    /// What it ends in, its verdict and the code that was reached in one value, by the one rule of a removal that leaves
+    /// copies (<see cref="Ended"/>): passed, with no code, where every copy the clean removes went - a directory under a
+    /// copy's name that no sync made is somebody's, and keeps nothing; for a copy whether a run holds cannot be told, the
+    /// code of what kept it from being told, 13 where what was asked does not read. The code may be the verdict's own, which
+    /// the leg's line does not carry (<see cref="Verdicts.CodeCarried"/>).
+    /// </param>
+    /// <param name="Detail">What was done, and what was left and why, as the leg's line says it.</param>
+    /// <param name="Holds">What was removed of them, or, in a dry run, what is there.</param>
+    private sealed record KeptEnded(RemovalEnd End, string Detail, KeptSpace Holds) : KeptCleaned(Detail, Holds);
+
+    /// <summary>One kind of the copies whose removal a refusal of the run ended part way.</summary>
+    /// <param name="Refusal">
+    /// The refusal - a place that could not be told among them - as it was met, kept so that what had gone by then is said
+    /// (<see cref="KeptCleaned.Changed"/>) before it ends the run.
+    /// </param>
+    /// <param name="Detail">What had been done by then, as the leg's line says it.</param>
+    /// <param name="Bytes">What had been removed of them by then.</param>
+    private sealed record KeptRefused(ExceptionDispatchInfo Refusal, string Detail, long Bytes) : KeptCleaned(Detail, KeptSpace.Gone(Bytes));
+
+    /// <summary>
+    /// One kind of the copies where they could not be listed: none were removed, and what is there, which is what a dry run
+    /// gives, is not known - nor how many of them there are.
+    /// </summary>
+    private static KeptEnded Unlisted(KeptNames names, ReachedVerdict reached, Exception met, bool dryRun)
+        => new(Ended([], reached.Verdict, held: false), $"{names.Whose} could not be listed: {met.Message.TrimEnd('.')}", dryRun ? KeptSpace.Unlisted : KeptSpace.Gone(0));
+
+    /// <summary>What an earlier removal left aside, as a dry run weighs it, once: what it holds, or that it would be left, and why.</summary>
+    /// <param name="Bytes">What it holds, where that was counted.</param>
+    /// <param name="Left">Why it was not.</param>
+    private sealed record AsideWeighed(long? Bytes, WorkerLeft? Left);
+
+    /// <summary>Weighs <paramref name="aside"/>, by itself: one that cannot be is its own problem, and the rest are weighed still.</summary>
+    private AsideWeighed Weighed(string aside)
+    {
+        try
+        {
+            return new(_fileSystem.DirectorySize(aside), Left: null);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return new(Bytes: null, WorkerLeft.Aside(aside, measuring: true, ex));
         }
     }
 
-    /// <summary>What a clean did with the mutation workers a leg keeps in its tree.</summary>
-    /// <param name="Verdict">What was done, as the leg's line says it.</param>
-    /// <param name="Bytes">What was removed of them - 0 where every one there was kept - or, in a dry run, what is there.</param>
-    private sealed record WorkersCleaned(ReachedVerdict Verdict, long Bytes);
+    /// <summary>How a clean's line says <paramref name="left"/>, what an earlier removal left aside and this one could not weigh or take.</summary>
+    private static string AsideLeft(WorkerLeft left) => left.Told().TrimEnd('.');
+
+    /// <summary>
+    /// What a dry run says one kind of the copies came to, ended as the clean would end: what they hold with what an earlier
+    /// removal left aside, or how many of the two could not be counted, each of those named with why.
+    /// </summary>
+    /// <param name="held">Each a run or a sweep holds, as the line says it.</param>
+    /// <param name="untold">Each the clean would leave for its own problem, and how the line says it.</param>
+    /// <param name="found">Every one found, whoever made it.</param>
+    /// <param name="asides">What an earlier removal of them left aside.</param>
+    /// <param name="sizes">How the line says what those hold that are there, given what is counted of what was left aside.</param>
+    private KeptEnded Measured(
+        IReadOnlyList<string> held,
+        IReadOnlyList<(WorkerLeft Left, string Said)> untold,
+        IReadOnlyList<HostCopyFound> found,
+        IReadOnlyList<string> asides,
+        Func<IReadOnlyList<long>, string> sizes)
+    {
+        var weighed = asides.Select(Weighed).ToList();
+        var failed = weighed.Select(aside => aside.Left).OfType<WorkerLeft>().ToList();
+
+        return new KeptEnded(
+            Ended([.. untold.Select(one => one.Left), .. failed], failure: null, held.Count > 0),
+            ReportText.Apart(
+                held
+                    .Concat(untold.Select(one => one.Said))
+                    .Concat(failed.Select(AsideLeft))
+                    .Append(sizes([.. weighed.Select(aside => aside.Bytes).OfType<long>()]))
+                    .Where(part => part.Length > 0)),
+            KeptSpace.There([.. found.Select(copy => copy.Bytes), .. weighed.Select(aside => aside.Bytes)]));
+    }
+
+    /// <summary>How a dry run's line says what the copies it names in <paramref name="each"/> hold, and <paramref name="asides"/>, what was counted of what was left aside.</summary>
+    /// <param name="one">One of the copies, as they are counted.</param>
+    /// <param name="each">What each copy there holds, as the line says it.</param>
+    /// <param name="asides">What each left aside that could be counted holds.</param>
+    /// <returns>The words; none where no copy is there and nothing left aside was counted, which its own words say.</returns>
+    private static string Sizes(string one, IReadOnlyList<string> each, IReadOnlyList<long> asides)
+    {
+        IReadOnlyList<string> said = asides.Count == 0 ? each : [.. each, $"{DiskSpace.Size(asides.Sum())} a removal that did not finish left aside"];
+
+        return each.Count > 0 ? $"{ReportText.Counted(each.Count, one)}: {string.Join(", ", said)}"
+            : said.Count > 0 ? $"no {one}, and {said[0]}"
+            : string.Empty;
+    }
+
+    /// <summary>How a leg's line names one kind of the copies its tree keeps.</summary>
+    /// <param name="Whose">All of them, as a removal that could not finish names them.</param>
+    /// <param name="One">One of them, as they are counted.</param>
+    /// <param name="Earlier">Those an earlier removal of them left aside.</param>
+    private sealed record KeptNames(string Whose, string One, string Earlier)
+    {
+        /// <summary>The leg's mutation workers.</summary>
+        public static KeptNames Workers { get; } = new("its mutation workers", "mutation worker", "its mutation workers");
+
+        /// <summary>The copies of its tree its legs work in.</summary>
+        public static KeptNames Copies { get; } = new("the copies of its tree its legs work in", "leg copy", "the copies of its tree");
+    }
+
+    /// <summary>What the removal of one kind of the copies has come to, as it goes.</summary>
+    private sealed class KeptGoing
+    {
+        /// <summary>Each copy moved aside, its path and how the line says it, to be removed there once no lock is held.</summary>
+        public List<(string Path, string Shown)> Moved { get; } = [];
+
+        /// <summary>Each copy a run or a sweep holds, left, as the line says it.</summary>
+        public List<string> Held { get; } = [];
+
+        /// <summary>Each copy left for its own problem - whether a run holds it cannot be told, or it could not be counted - or moved aside and left there, and how the line says it.</summary>
+        public List<(WorkerLeft Left, string Said)> Untold { get; } = [];
+    }
+
+    /// <summary>
+    /// Removes one kind of the copies a leg's tree keeps, and says what it did whichever way it ended: what an earlier
+    /// removal left aside first, then each copy <paramref name="move"/> moves aside, under whatever lock holds it. The one
+    /// end of a removal of copies a clean makes: what is aside and cannot be removed is left, named with why, the others
+    /// still removed; any other file failure ends that kind in what it comes to, the rest of the leg still cleaned; and a
+    /// refusal of the run is answered beside what had gone.
+    /// </summary>
+    /// <param name="root">The tree they are kept in, which nothing of the removal is followed out of.</param>
+    /// <param name="names">How the line names them.</param>
+    /// <param name="asides">What an earlier removal of them left aside.</param>
+    /// <param name="somebodys">Each directory under one's name that no sync made, left, as the line says it.</param>
+    /// <param name="move">Moves each copy nothing holds aside, and says each it leaves.</param>
+    private KeptCleaned RemoveKept(string root, KeptNames names, IReadOnlyList<string> asides, IReadOnlyList<string> somebodys, Action<KeptGoing> move)
+    {
+        var going = new KeptGoing();
+        var removed = 0L;
+        var asidesGone = 0;
+        var gone = new List<string>();
+        var asidesLeft = 0;
+        ReachedVerdict? failure = null;
+        ExceptionDispatchInfo? refused = null;
+
+        // Whether what is aside went, each by itself.
+        bool Took(string aside)
+        {
+            try
+            {
+                removed += Remove(root, aside);
+                return true;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                var kept = WorkerLeft.Aside(aside, measuring: false, ex);
+
+                going.Untold.Add((kept, AsideLeft(kept)));
+                asidesLeft++;
+                return false;
+            }
+        }
+
+        try
+        {
+            // Removed first, and outside any lock: nothing works in a copy an earlier removal moved aside.
+            foreach (var aside in asides)
+            {
+                asidesGone += Took(aside) ? 1 : 0;
+            }
+
+            move(going);
+
+            foreach (var (path, shown) in going.Moved)
+            {
+                if (Took(RemovalAside.Of(path)))
+                {
+                    gone.Add(shown);
+                }
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
+        {
+            failure = reached with { Detail = ex.Message.TrimEnd('.') };
+        }
+        catch (Exception ex) when (KnownCauses.RefusalBegun(ex) is not null)
+        {
+            refused = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        // Said whichever way the removal ended: a failure naming none of what went, or a refusal of the run, would leave
+        // nobody knowing what the clean freed, nor which copies a run or a sweep kept.
+        var said = new List<string>();
+
+        if (failure is not null)
+        {
+            said.Add($"{names.Whose} could not all be removed: {failure.Detail}");
+        }
+
+        if (gone.Count > 0)
+        {
+            said.Add(
+                $"removed {ReportText.Counted(gone.Count, names.One)}, {DiskSpace.Size(removed)}"
+                + (asidesGone > 0 ? " with what an earlier removal of them left aside" : string.Empty)
+                + $": {string.Join(", ", gone)}");
+        }
+        else if (asidesGone > 0)
+        {
+            said.Add($"removed what an earlier removal of {names.Earlier} left aside: {DiskSpace.Size(removed)}");
+        }
+
+        if (failure is not null || refused is not null || asidesLeft > 0)
+        {
+            said.Add("what is left of any moved aside is removed by the next clean of this leg");
+        }
+
+        var detail = ReportText.Apart([.. said, .. going.Held, .. going.Untold.Select(one => one.Said), .. somebodys]);
+        KeptCleaned kept = refused is null
+            ? new KeptEnded(Ended(going.Untold.Select(one => one.Left), failure?.Verdict, going.Held.Count > 0), detail, KeptSpace.Gone(removed))
+            : new KeptRefused(refused, detail, removed);
+
+        return kept with { Changed = asidesGone > 0 || going.Moved.Count > 0 };
+    }
+
+    /// <summary>
+    /// What one part of a leg's clean - its workers or its copies - ends in, by the one rule of a removal that leaves copies
+    /// (<see cref="Verdicts.OfARemoval"/>): each copy left for its own problem by its verdict and code
+    /// (<see cref="WorkerLeft.Ranked"/>), what failed the removal of the rest, and the copies a run holds, each by its
+    /// verdict's own code.
+    /// </summary>
+    /// <param name="untold">Each copy left for its own problem, what is aside among them.</param>
+    /// <param name="failure">What failed the removal of the rest, where something did.</param>
+    /// <param name="held">Whether a run holds any of them.</param>
+    private static RemovalEnd Ended(IEnumerable<WorkerLeft> untold, LegVerdict? failure, bool held)
+        => Verdicts.OfARemoval(
+            [
+                .. untold.Select(left => left.Ranked()),
+                .. new[] { failure ?? LegVerdict.Passed, held ? LegVerdict.RefusedLocked : LegVerdict.Passed }.Select(verdict => (verdict, Verdicts.ExitCodeFor(verdict))),
+            ],
+            interrupted: false);
+
+    /// <summary>
+    /// A part of a leg's clean, by its verdict and the code it was reached in, as the leg's line ranks it with the others:
+    /// none where there was nothing of it to clean, nor where every copy of it went, which ends the leg in nothing.
+    /// </summary>
+    private static IEnumerable<(LegVerdict Verdict, int ExitCode)> Ranked(KeptCleaned? part)
+        => part is KeptEnded { End: { ExitCode: { } code } end } ? [(end.Verdict, code)] : [];
 
     /// <summary>
     /// Removes, or measures, the mutation workers a leg on this machine keeps in its tree - its own variant's, its
     /// self-test's, and those of any variant no leg of its host and tree builds any more - each variant's under the lock
     /// a sweep of it takes: what was done, or <see langword="null"/> where there is none of them.
     /// </summary>
-    private async Task<WorkersCleaned?> CleanWorkersAsync(HarnessContext context, PlacedLeg leg, bool dryRun, CancellationToken cancellationToken)
+    private async Task<KeptCleaned?> CleanWorkersAsync(HarnessContext context, PlacedLeg leg, bool dryRun, CancellationToken cancellationToken)
     {
         var own = leg.Variant.CopyKey;
         var others = OtherLegsKeys(context.Config, leg);
@@ -691,9 +1066,9 @@ public sealed class CleanService(
             asides = _localTransport.AsidesInSlot(leg.HostTreeRoot, HarnessLayout.MutationsDirectoryName, name => MutationWorkers.Named(name) is { } worker && Cleaned(worker.Family));
             workers = await _workers.ListInTreeAsync(leg.HostTreeRoot, Cleaned, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
         {
-            return new WorkersCleaned(ReachedVerdict.Of(LegVerdict.Failed, $"its mutation workers could not be listed: {ex.Message.TrimEnd('.')}"), 0);
+            return Unlisted(KeptNames.Workers, reached, ex, dryRun);
         }
 
         if (workers.Count == 0 && asides.Count == 0)
@@ -717,64 +1092,54 @@ public sealed class CleanService(
 
         if (dryRun)
         {
-            try
+            // Asked, and nothing moved: each variant a sweep of it holds the lock of, and each worker of any other a live
+            // sweep claims, is said as the clean would say it, and makes the leg refused-locked; each worker whether a
+            // sweep holds cannot be told is said as the clean would leave it, in the code of what kept it from being told -
+            // with each size still measured, so what a clean would leave is still told.
+            var held = new List<string>();
+            var told = new List<(WorkerLeft Left, string Said)>();
+
+            foreach (var swept in made.GroupBy(worker => worker.Family.Key, StringComparer.Ordinal))
             {
-                // Asked, and nothing moved: each worker a live sweep claims, and each variant a sweep of it holds the
-                // lock of, is said as the clean would say it, and makes the leg refused-locked - with each size still
-                // measured, so what a clean would leave is still told.
-                var held = new List<string>();
+                var family = WorkerFamily.Of(leg.HostTreeRoot, swept.Key);
+                var holder = _runLock.HeldBy(context.Layout, MutationWorkers.SweepLock(leg.Host.Host, family, RunId.New(), CommandName));
 
-                foreach (var swept in made.GroupBy(worker => worker.Family.Key, StringComparer.Ordinal))
+                if (holder is not null)
                 {
-                    var family = WorkerFamily.Of(leg.HostTreeRoot, swept.Key);
-                    var holder = _runLock.HeldBy(context.Layout, MutationWorkers.SweepLock(leg.Host.Host, family, RunId.New(), CommandName));
+                    held.Add(string.Equals(swept.Key, own, StringComparison.Ordinal)
+                        ? $"its mutation workers were left, as a sweep of the leg holds them: {holder}"
+                        : $"the mutation workers keyed '{swept.Key}', {NoLegs(swept.Key)}, were left, as a sweep holds them: {holder}");
 
-                    if (holder is not null)
-                    {
-                        held.Add(string.Equals(swept.Key, own, StringComparison.Ordinal)
-                            ? $"its mutation workers were left, as a sweep of the leg holds them: {holder}"
-                            : $"the mutation workers keyed '{swept.Key}', {NoLegs(swept.Key)}, were left, as a sweep holds them: {holder}");
-                    }
-
-                    foreach (var worker in swept.Where(worker => _workers.HeldBy(worker.Path) is not null))
-                    {
-                        held.Add($"worker {worker.Number}, '{worker.Path}', is claimed by a sweep still running: {_workers.HeldBy(worker.Path)}");
-                    }
+                    // The clean asks a worker's claim only while nothing holds its variant's lock: asked here all the
+                    // same, a claim that does not read would end the dry run in a code the clean never ends in.
+                    continue;
                 }
 
-                return new WorkersCleaned(
-                    ReachedVerdict.Of(
-                        Verdicts.Worst([LegVerdict.Passed, held.Count > 0 ? LegVerdict.RefusedLocked : LegVerdict.Passed]),
-                        string.Join("; ", held.Append(MeasuredWorkers(workers, asides, Shown)).Where(part => part.Length > 0))),
-                    workers.Sum(worker => worker.Bytes) + asides.Sum(_fileSystem.DirectorySize));
+                foreach (var worker in swept)
+                {
+                    if (_workers.Keeping(worker) is { } keeping)
+                    {
+                        if (keeping.As == WorkerLeftAs.Held)
+                        {
+                            held.Add(Claimed(worker, keeping));
+                        }
+                        else
+                        {
+                            told.Add((keeping, LeftUntold(worker, keeping)));
+                        }
+                    }
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return new WorkersCleaned(ReachedVerdict.Of(LegVerdict.Failed, $"its mutation workers could not be measured: {ex.Message.TrimEnd('.')}"), 0);
-            }
+
+            return Measured(held, told, [.. workers.Select(worker => worker.Found)], asides, left => MeasuredWorkers(workers, left, Shown));
         }
 
-        var removed = 0L;
-        var asidesGone = 0;
-        var gone = new List<WorkerCopy>();
-        var kept = new List<string>();
-        string? failure = null;
-
-        try
+        return RemoveKept(context.Layout.RepositoryRoot, KeptNames.Workers, asides, left, going =>
         {
-            // Removed first, and outside the lock: nothing sweeps in a worker an earlier removal moved aside.
-            foreach (var aside in asides)
-            {
-                removed += Remove(context.Layout.RepositoryRoot, aside);
-                asidesGone++;
-            }
-
             foreach (var worker in made)
             {
                 _workers.ReleaseAbandoned(worker.Path);
             }
-
-            var moved = new List<WorkerCopy>();
 
             // Each variant's workers, its self-test's with them, under the lock a sweep of that variant takes.
             foreach (var swept in made.GroupBy(worker => worker.Family.Key, StringComparer.Ordinal))
@@ -784,89 +1149,57 @@ public sealed class CleanService(
                 {
                     foreach (var worker in swept)
                     {
-                        if (_workers.HeldBy(worker.Path) is { } live)
+                        if (_workers.Keeping(worker) is { } keeping)
                         {
-                            kept.Add($"worker {worker.Number}, '{worker.Path}', is claimed by a sweep still running: {live}");
+                            // A sweep's, or its own problem: left, and the rest still removed.
+                            if (keeping.As == WorkerLeftAs.Held)
+                            {
+                                going.Held.Add(Claimed(worker, keeping));
+                            }
+                            else
+                            {
+                                going.Untold.Add((keeping, LeftUntold(worker, keeping)));
+                            }
                         }
-                        else if (_fileSystem.DirectoryExists(worker.Path))
+                        else if (_fileSystem.StandsAtNameOrUnlooked(worker.Path))
                         {
                             // Still there: another leg of this command, cleaning the same tree, may have taken one no leg builds.
                             UnfollowedFiles.Move(_fileSystem, context.Layout.RepositoryRoot, worker.Path, RemovalAside.Of(worker.Path), replace: false);
-                            moved.Add(worker);
+                            going.Moved.Add((worker.Path, Shown(worker)));
                         }
                     }
                 });
 
                 if (holder is not null)
                 {
-                    kept.Add(string.Equals(swept.Key, own, StringComparison.Ordinal)
+                    going.Held.Add(string.Equals(swept.Key, own, StringComparison.Ordinal)
                         ? $"its mutation workers were left, as a sweep of the leg holds them: {holder}"
                         : $"the mutation workers keyed '{swept.Key}', {NoLegs(swept.Key)}, were left, as a sweep holds them: {holder}");
                 }
             }
-
-            foreach (var worker in moved)
-            {
-                removed += Remove(context.Layout.RepositoryRoot, RemovalAside.Of(worker.Path));
-                gone.Add(worker);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failure = ex.Message.TrimEnd('.');
-        }
-
-        // Said whichever way the removal ended: a failure naming none of what went would leave nobody knowing what the
-        // clean freed, nor which workers a sweep kept.
-        var said = new List<string>();
-
-        if (failure is not null)
-        {
-            said.Add($"its mutation workers could not all be removed: {failure}");
-        }
-
-        if (gone.Count > 0)
-        {
-            said.Add(
-                $"removed {ReportText.Counted(gone.Count, "mutation worker")}, {DiskSpace.Size(removed)}"
-                + (asidesGone > 0 ? " with what an earlier removal of them left aside" : string.Empty)
-                + $": {string.Join(", ", gone.Select(Shown))}");
-        }
-        else if (asidesGone > 0)
-        {
-            said.Add($"removed what an earlier removal of its mutation workers left aside: {DiskSpace.Size(removed)}");
-        }
-
-        if (failure is not null)
-        {
-            said.Add("what is left of any moved aside is removed by the next clean of this leg");
-        }
-
-        said.AddRange(kept);
-        said.AddRange(left);
-
-        return new WorkersCleaned(
-            ReachedVerdict.Of(
-                Verdicts.Worst([failure is null ? LegVerdict.Passed : LegVerdict.Failed, kept.Count > 0 ? LegVerdict.RefusedLocked : LegVerdict.Passed]),
-                string.Join("; ", said)),
-            removed);
+        });
     }
 
-    /// <summary>What a clean did with the copies of the tree a leg's legs work in.</summary>
-    /// <param name="Verdict">What was done, as the leg's line says it.</param>
-    /// <param name="Bytes">
-    /// What was removed of them - 0 where every one there was kept - or, in a dry run, what is there; <see langword="null"/>
-    /// where the tree keeps none.
-    /// </param>
-    private sealed record CopiesCleaned(ReachedVerdict Verdict, long? Bytes);
+    /// <summary>How a clean's line says <paramref name="worker"/>, left because a sweep still running claims it, in a dry run and a removal alike.</summary>
+    private static string Claimed(WorkerCopy worker, WorkerLeft left) => $"worker {worker.Number}, '{worker.Path}', is claimed by a sweep still running: {left.Why}";
+
+    /// <summary>
+    /// How a clean's line says <paramref name="worker"/>, left because whether a sweep holds it cannot be told
+    /// (<see cref="WorkerLeft.Untold"/>) or its files could not be counted (<see cref="WorkerLeft.Uncounted"/>): its number,
+    /// then what kept it from being told or counted, naming it, in a dry run and a removal alike.
+    /// </summary>
+    private static string LeftUntold(WorkerCopy worker, WorkerLeft left) => $"worker {worker.Number} was left: {left.Told().TrimEnd('.')}";
 
     /// <summary>
     /// Removes, or measures, the copies of its tree the legs of <paramref name="leg"/>'s host and tree work in - its own
     /// variant's, and those of any variant no leg builds any more - whatever the configuration says now: a copy made under
     /// a setting since changed is still the leg's. Each goes under the lock a run takes on it, so one a run is building in,
-    /// or replacing, is kept and said.
+    /// or replacing, is kept and said; one whether a run holds cannot be told - its own lock, or the record beside that, does
+    /// not read - is left alone in the code of what kept it from being told (<see cref="WorkerLeft.Untold"/>), as is one whose
+    /// files could not be counted, in the code of what kept that (<see cref="WorkerLeft.Uncounted"/>), the copies before it said and the rest still cleaned, as every removal of copies kept in a tree leaves one. The repository's
+    /// own lock file that cannot be read is every run's, and ends the clean (<see cref="LegCopies.Asked"/>).
     /// </summary>
-    private async Task<CopiesCleaned?> CleanCopiesAsync(HarnessContext context, PlacedLeg leg, bool dryRun, CancellationToken cancellationToken)
+    private async Task<KeptCleaned?> CleanCopiesAsync(HarnessContext context, PlacedLeg leg, bool dryRun, CancellationToken cancellationToken)
     {
         var others = OtherLegsKeys(context.Config, leg);
 
@@ -881,9 +1214,9 @@ public sealed class CleanService(
             asides = _localTransport.AsidesInSlot(leg.HostTreeRoot, HarnessLayout.LegsDirectoryName, Cleaned);
             copies = await _localTransport.ListInSlotAsync(leg.HostTreeRoot, HarnessLayout.LegsDirectoryName, Cleaned, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
         {
-            return new CopiesCleaned(ReachedVerdict.Of(LegVerdict.Failed, $"the copies of its tree its legs work in could not be listed: {ex.Message.TrimEnd('.')}"), 0);
+            return Unlisted(KeptNames.Copies, reached, ex, dryRun);
         }
 
         if (copies.Count == 0 && asides.Count == 0)
@@ -900,126 +1233,72 @@ public sealed class CleanService(
 
         if (dryRun)
         {
-            try
+            // Asked, and nothing moved: each copy a run holds is said as the clean would say it; each whether a run
+            // holds cannot be told as the clean would leave it.
+            var held = new List<string>();
+            var told = new List<(WorkerLeft Left, string Said)>();
+
+            foreach (var keeping in LegCopies.Asked(_runLock, context.Layout, made, CommandName).OfType<WorkerLeft>())
             {
-                var held = made
-                    .Select(copy => (Copy: copy, Holder: LegCopies.HeldBy(_runLock, context.Layout, copy.Path, CommandName)))
-                    .Where(held => held.Holder is not null)
-                    .ToList();
-
-                return new CopiesCleaned(
-                    ReachedVerdict.Of(
-                        Verdicts.Worst([LegVerdict.Passed, held.Count > 0 ? LegVerdict.RefusedLocked : LegVerdict.Passed]),
-                        string.Join("; ", held
-                            .Select(held => $"its copy '{held.Copy.Path}' was left, as a run holds it: {held.Holder}")
-                            .Append(MeasuredCopies(made, asides, copies.Where(copy => copy.Origin != CopyOrigin.Made).ToList()))
-                            .Where(part => part.Length > 0))),
-                    copies.Sum(copy => copy.Bytes) + asides.Sum(_fileSystem.DirectorySize));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return new CopiesCleaned(ReachedVerdict.Of(LegVerdict.Failed, $"the copies of its tree its legs work in could not be measured: {ex.Message.TrimEnd('.')}"), 0);
-            }
-        }
-
-        var removed = 0L;
-        var asidesGone = 0;
-        var gone = new List<HostCopyFound>();
-        var kept = new List<string>();
-        string? failure = null;
-
-        try
-        {
-            // Removed first, and outside the lock: nothing works in a copy an earlier removal moved aside.
-            foreach (var aside in asides)
-            {
-                removed += Remove(context.Layout.RepositoryRoot, aside);
-                asidesGone++;
-            }
-
-            var moved = new List<HostCopyFound>();
-
-            // Each copy under the lock a run takes on it: one a run holds is kept, saying who.
-            foreach (var copy in made)
-            {
-                var holder = LegCopies.HeldBy(_runLock, context.Layout, copy.Path, CommandName, () =>
+                if (keeping.As == WorkerLeftAs.Held)
                 {
-                    if (_fileSystem.DirectoryExists(copy.Path))
-                    {
-                        // Still there: another leg of this command, cleaning the same tree, may have taken one no leg builds.
-                        UnfollowedFiles.Move(_fileSystem, context.Layout.RepositoryRoot, copy.Path, RemovalAside.Of(copy.Path), replace: false);
-                        moved.Add(copy);
-                    }
-                });
-
-                if (holder is not null)
+                    held.Add(CopyHeld(keeping));
+                }
+                else
                 {
-                    kept.Add($"its copy '{copy.Path}' was left, as a run holds it: {holder}");
+                    told.Add((keeping, CopyLeftUntold(keeping)));
                 }
             }
 
-            foreach (var copy in moved)
+            return Measured(held, told, copies, asides, left => MeasuredCopies(made, left, copies.Where(copy => copy.Origin != CopyOrigin.Made)));
+        }
+
+        return RemoveKept(context.Layout.RepositoryRoot, KeptNames.Copies, asides, left, going =>
+        {
+            // Each copy under the lock a run takes on it, all asked in one question and moved in its one window: one a run holds is
+            // kept, saying who; one whether a run holds cannot be told, or whose files could not be counted, is left in the code of
+            // what kept it from being, and the rest still go.
+            LegCopies.Asked(_runLock, context.Layout, made, CommandName, (at, keeping) =>
             {
-                removed += Remove(context.Layout.RepositoryRoot, RemovalAside.Of(copy.Path));
-                gone.Add(copy);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failure = ex.Message.TrimEnd('.');
-        }
+                var copy = made[at];
 
-        var said = new List<string>();
-
-        if (failure is not null)
-        {
-            said.Add($"the copies of its tree its legs work in could not all be removed: {failure}");
-        }
-
-        if (gone.Count > 0)
-        {
-            said.Add(
-                $"removed {ReportText.Counted(gone.Count, "leg copy")}, {DiskSpace.Size(removed)}"
-                + (asidesGone > 0 ? " with what an earlier removal of them left aside" : string.Empty)
-                + $": {string.Join(", ", gone.Select(copy => $"'{copy.Path}'"))}");
-        }
-        else if (asidesGone > 0)
-        {
-            said.Add($"removed what an earlier removal of the copies of its tree left aside: {DiskSpace.Size(removed)}");
-        }
-
-        if (failure is not null)
-        {
-            said.Add("what is left of any moved aside is removed by the next clean of this leg");
-        }
-
-        said.AddRange(kept);
-        said.AddRange(left);
-
-        return new CopiesCleaned(
-            ReachedVerdict.Of(
-                Verdicts.Worst([failure is null ? LegVerdict.Passed : LegVerdict.Failed, kept.Count > 0 ? LegVerdict.RefusedLocked : LegVerdict.Passed]),
-                string.Join("; ", said)),
-            removed);
+                if (keeping is { As: WorkerLeftAs.Held })
+                {
+                    going.Held.Add(CopyHeld(keeping));
+                }
+                else if (keeping is not null)
+                {
+                    going.Untold.Add((keeping, CopyLeftUntold(keeping)));
+                }
+                else if (_fileSystem.StandsAtNameOrUnlooked(copy.Path))
+                {
+                    // Still there: another leg of this command, cleaning the same tree, may have taken one no leg builds.
+                    UnfollowedFiles.Move(_fileSystem, context.Layout.RepositoryRoot, copy.Path, RemovalAside.Of(copy.Path), replace: false);
+                    going.Moved.Add((copy.Path, $"'{copy.Path}'"));
+                }
+            });
+        });
     }
+
+    /// <summary>How a clean's line says a leg copy left because a run still running holds it, in a dry run and a removal alike.</summary>
+    private static string CopyHeld(WorkerLeft left) => $"its copy '{left.Path}' was left, as a run holds it: {left.Why}";
+
+    /// <summary>
+    /// How a clean's line says a leg copy left because whether a run holds it cannot be told (<see cref="WorkerLeft.Untold"/>)
+    /// or its files could not be counted (<see cref="WorkerLeft.Uncounted"/>): what kept it from being told or counted, naming
+    /// it, in a dry run and a removal alike.
+    /// </summary>
+    private static string CopyLeftUntold(WorkerLeft left) => $"its copy was left: {left.Told().TrimEnd('.')}";
 
     /// <summary>What a dry run says of the leg's copies: what each holds, and what an earlier removal left aside.</summary>
-    private string MeasuredCopies(IReadOnlyList<HostCopyFound> made, IReadOnlyList<string> asides, IReadOnlyList<HostCopyFound> somebodys)
-    {
-        var said = made
-            .Select(copy => $"{DiskSpace.Size(copy.Bytes)} in '{copy.Path}'")
-            .Concat(somebodys.Select(copy => $"{DiskSpace.Size(copy.Bytes)} in '{copy.Path}', which a clean leaves: {WorktreeReports.Origin(copy)}"))
-            .ToList();
-
-        if (asides.Count > 0)
-        {
-            said.Add($"{DiskSpace.Size(asides.Sum(_fileSystem.DirectorySize))} a removal that did not finish left aside");
-        }
-
-        return made.Count + somebodys.Count > 0
-            ? $"{ReportText.Counted(made.Count + somebodys.Count, "leg copy")}: {string.Join(", ", said)}"
-            : $"no copy its legs work in, and {said.Single()}";
-    }
+    private static string MeasuredCopies(IEnumerable<HostCopyFound> made, IReadOnlyList<long> asides, IEnumerable<HostCopyFound> somebodys)
+        => Sizes(
+            KeptNames.Copies.One,
+            [
+                .. made.Select(copy => $"{WorktreeReports.Held(copy)} in '{copy.Path}'"),
+                .. somebodys.Select(copy => $"{WorktreeReports.Held(copy)} in '{copy.Path}', which a clean leaves: {WorktreeReports.Origin(copy)}"),
+            ],
+            asides);
 
     /// <summary>
     /// Removes <paramref name="directory"/>, and says what it held: counted only once it is gone, so one that could not
@@ -1045,23 +1324,15 @@ public sealed class CleanService(
     /// What a dry run says of the leg's workers: what each holds, each where it is as <paramref name="shown"/> says it, and
     /// what an earlier removal left aside.
     /// </summary>
-    private string MeasuredWorkers(IReadOnlyList<WorkerCopy> workers, IReadOnlyList<string> asides, Func<WorkerCopy, string> shown)
-    {
-        var said = workers
-            .Select(worker => worker.Made
-                ? $"{DiskSpace.Size(worker.Bytes)} in {shown(worker)}"
-                : $"{DiskSpace.Size(worker.Bytes)} in {shown(worker)}, which a clean leaves: {WorktreeReports.Origin(worker.Found)}")
-            .ToList();
-
-        if (asides.Count > 0)
-        {
-            said.Add($"{DiskSpace.Size(asides.Sum(_fileSystem.DirectorySize))} a removal that did not finish left aside");
-        }
-
-        return workers.Count > 0
-            ? $"{ReportText.Counted(workers.Count, "mutation worker")}: {string.Join(", ", said)}"
-            : $"no mutation worker, and {said.Single()}";
-    }
+    private static string MeasuredWorkers(IReadOnlyList<WorkerCopy> workers, IReadOnlyList<long> asides, Func<WorkerCopy, string> shown)
+        => Sizes(
+            KeptNames.Workers.One,
+            [
+                .. workers.Select(worker => worker.Made
+                    ? $"{WorktreeReports.Held(worker.Found)} in {shown(worker)}"
+                    : $"{WorktreeReports.Held(worker.Found)} in {shown(worker)}, which a clean leaves: {WorktreeReports.Origin(worker.Found)}"),
+            ],
+            asides);
 
     /// <summary>
     /// The variant the builds of <paramref name="workers"/> recorded (<see cref="BuildRecord.Variant"/>), by their family's
@@ -1076,11 +1347,15 @@ public sealed class CleanService(
                 family => family.Select(worker => BuildRecord.VariantIn(_fileSystem, worker.Family.BuildDirectoryOf(worker.Number))).FirstOrDefault(variant => variant is not null),
                 StringComparer.Ordinal);
 
-    private static string Unmeasured(string? why) => $"the room on its filesystem could not be measured: {why}";
+    /// <summary>The room on a build directory's filesystem as a clean's line says it: what is free there, or why that could not be measured.</summary>
+    /// <param name="room">The room, as it was read.</param>
+    private static string Said(RoomReading.Told room)
+        => room.IsMeasured(out var disk, out var why) ? disk.Describe() : $"the room on its filesystem could not be measured: {why}";
 
     /// <summary>
     /// What the command ends with when something other than its legs ended it, with the legs that had a line
-    /// by then; asked for data, the ledger is still the whole of standard output (<see cref="LegRunResult.ToOutcome"/>).
+    /// by then, by the one maker of a stopped run's result (<see cref="LegRunResult.Ended"/>); asked for data, the ledger is
+    /// still the whole of standard output (<see cref="LegRunResult.ToOutcome"/>).
     /// </summary>
     private static LegRunResult Stopped(
         int exitCode,
@@ -1088,15 +1363,5 @@ public sealed class CleanService(
         IReadOnlyList<LegEntry> entries,
         double factor,
         IReadOnlyList<string> details)
-        => new(
-            CommandName,
-            Run: null,
-            RunDirectory: null,
-            LedgerReport.From(entries, factor),
-            exitCode,
-            message,
-            Cancelled: exitCode == HarnessExit.Cancelled,
-            Unfinished: [],
-            details,
-            Stopped: true);
+        => LegRunResult.Ended(CommandName, run: null, runDirectory: null, LedgerReport.From(entries, factor), exitCode, message, unfinished: [], details);
 }

@@ -206,7 +206,8 @@ public static class ApiAnswers
     /// The text of each member <paramref name="paths"/> names in the JSON object <paramref name="json"/> holds - a string's
     /// text, or a number as it is written - read as the JSON streams, never holding it whole: what an API's error says of
     /// itself, from a body of any size. A member of another kind is left out; so is every member where the body is no JSON
-    /// object, or no JSON at all - a page of a proxy's - which says nothing of an API's error.
+    /// object, or no JSON at all - a page of a proxy's - which says nothing of an API's error, and where a string of it is no
+    /// Unicode text, read as its one owner reads one (<see cref="JsonDepth.TextOf"/>): a break of the body as any other is.
     /// </summary>
     /// <param name="json">The body, as a stream.</param>
     /// <param name="paths">Each member by its path of names from the object: <c>["error", "type"]</c>.</param>
@@ -269,7 +270,7 @@ public static class ApiAnswers
                             break;
 
                         case JsonTokenType.PropertyName:
-                            named = reader.GetString();
+                            named = JsonDepth.TextOf(ref reader);
                             break;
 
                         case JsonTokenType.String or JsonTokenType.Number when named is not null:
@@ -277,7 +278,7 @@ public static class ApiAnswers
 
                             if (wanted.Contains(path))
                             {
-                                found[path] = reader.TokenType == JsonTokenType.String ? reader.GetString()! : Encoding.UTF8.GetString(reader.ValueSpan);
+                                found[path] = reader.TokenType == JsonTokenType.String ? JsonDepth.TextOf(ref reader)! : Encoding.UTF8.GetString(reader.ValueSpan);
                             }
 
                             named = null;

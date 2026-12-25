@@ -27,6 +27,9 @@ namespace DssHarness.Core.Agents.ClaudeApi;
 /// <param name="records">Where the body of a request the API refuses is kept whole: the step's records; null where none are kept, and it is held.</param>
 public sealed class ClaudeApiProvider(ApiConnection connection, string api, ClaudeApiSettings settings, ApiRecords? records) : IChatProvider
 {
+    /// <summary>Why the API ends an answer that never matched the schema its request held it to: the models after Claude 5.5 alone.</summary>
+    public const string SchemaUnmet = "schema_enforcement_failed";
+
     private readonly ApiConnection _connection = connection ?? throw new ArgumentNullException(nameof(connection));
     private readonly Uri _endpoint = ClaudeApiRequest.Endpoint(api ?? throw new ArgumentNullException(nameof(api)));
     private readonly ClaudeApiSettings _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -344,6 +347,11 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                 _ => null,
             };
 
+            if (_stopReason == SchemaUnmet)
+            {
+                return Failed(ChatFailureKind.SchemaUnmet, $"the answer ended for '{SchemaUnmet}': the model wrote nothing that matches the schema it was held to");
+            }
+
             if (stop is not { } ended)
             {
                 return ApiAnswers.EndedUnknown(_stopReason);
@@ -352,6 +360,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             var calls = _blocks.Where(block => block.Type == Block.ToolUse).Select(block => new ChatCall(block.Id ?? string.Empty, block.Name ?? string.Empty, block.Input)).ToList();
             var message = new JsonObject { ["role"] = "assistant", ["content"] = new JsonArray([.. _blocks.Select(block => (JsonNode)block.Whole())]) };
             var thinking = _blocks.Where(block => block.Type == Block.Thinking).ToList();
+            var texts = _blocks.Where(block => block.Type == Block.Text).ToList();
             var category = ended == ChatStop.Declined && _stopDetails is { } declined ? ApiAnswers.Text(declined, "category") : null;
 
             // An end its calls disagree with, and a call the loop would run that is not whole, are settled alike for every API.
@@ -359,13 +368,16 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                 ended,
                 message.ToJsonString(ApiBody.Json),
                 model,
-                string.Concat(_blocks.Where(block => block.Type == Block.Text).Select(block => block.Written)),
+                string.Concat(texts.Select(block => block.Written)),
                 thinking.Count == 0 ? null : string.Concat(thinking.Select(block => block.Written)),
                 calls,
                 Usage(),
                 _stopReason!,
                 category,
-                ended == ChatStop.Declined ? Credit() : null));
+                ended == ChatStop.Declined ? Credit() : null)
+            {
+                Answer = request.Schema is not null && texts.Count > 1 ? texts[^1].Written : null,
+            });
         }
 
         /// <summary>The credit a declined answer left, where it names a token.</summary>

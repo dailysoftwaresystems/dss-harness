@@ -1,12 +1,16 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using NSubstitute;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 
@@ -19,6 +23,7 @@ namespace DssHarness.Tests;
 internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, ProcessResult> respond) : IHostCommandRunner
 {
     private readonly List<(HostConnection Connection, HostCommand Command)> _calls = [];
+    private readonly List<CancellationToken> _tokens = [];
     private readonly List<HostConnection> _shellProbes = [];
     private readonly List<HostConnection> _settingsReads = [];
 
@@ -78,6 +83,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     /// </summary>
     public bool LoginShellLeavesALineOpen { get; set; }
 
+    /// <summary>What a command waits for before it answers, as one still at work on its host does; by default, nothing.</summary>
+    public Func<HostCommand, Task> AtWork { get; init; } = _ => Task.CompletedTask;
+
     /// <summary>What the ssh shell probe answers; by default a shell that is not cmd.</summary>
     public ProcessResult ShellProbe { get; set; } = HostResults.Ok("%COMSPEC% %COMSPEC%\n");
 
@@ -122,6 +130,18 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
         }
     }
 
+    /// <summary>The token each command was run with, in the order of <see cref="Calls"/>: what could cut its connection.</summary>
+    public IReadOnlyList<CancellationToken> Tokens
+    {
+        get
+        {
+            lock (_calls)
+            {
+                return [.. _tokens];
+            }
+        }
+    }
+
     /// <summary>Every connection the ssh shell probe ran over: the first thing that reaches an ssh host.</summary>
     public IReadOnlyList<HostConnection> ShellProbes
     {
@@ -138,11 +158,27 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     public HostCommand Single(params string[] leadingArguments)
         => Assert.Single(Calls, call => call.Command.Arguments.Take(leadingArguments.Length).SequenceEqual(leadingArguments)).Command;
 
-    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
     {
+        // Every request a row's code hands a host is one the host serves, carrying nothing that is not its kind's
+        // (HostAgentRequest.Problem): so every row that asks through this holds the requests this build's own builders make.
+        Assert.Null(HostResults.Carried(command)?.Problem());
+
+        // What reaches the stream of standard error is kept as the stream holds it (HostResults.Recording), for a result to
+        // carry it as the runner keeps it. A held run's relay frames each line of the run's it relays: a script writes the
+        // run's lines as they are, and they reach the machine that asked framed, as the agent writes them (HostResults.Framing).
+        command = HostResults.Recording(command);
+        var raw = command;
+
+        if (HostResults.IsHeld(HostResults.Carried(command)))
+        {
+            command = HostResults.Framing(command);
+        }
+
         lock (_calls)
         {
             _calls.Add((connection, command));
+            _tokens.Add(cancellationToken);
         }
 
         // The host's own shell first, as it comes: before the agent has run, and so before its marker. A
@@ -171,33 +207,51 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
             Mark(command, glued);
         }
 
-        return Task.FromResult(respond(connection, command));
+        await AtWork(command);
+
+        var result = respond(connection, command);
+
+        // ssh's own words as a lost connection ends travel on the stream the relay writes to, after all it relayed: they reach
+        // the machine that asked unframed, as they would.
+        if (!ReferenceEquals(raw, command) && result.ExitCode == HostProbes.SshFailed && !HostResults.HandedOn(result))
+        {
+            foreach (var line in result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                raw.OnErrorLine?.Invoke(line.TrimEnd('\r'));
+            }
+        }
+
+        return result;
     }
 
-    /// <summary>Writes the agent's start marker on both streams, where the command carries a request with a nonce.</summary>
-    private static void Mark(HostCommand command, string glued = "")
+    /// <summary>
+    /// Writes the agent's start marker on both streams, where the command carries a request with a nonce - for a held run,
+    /// after the line saying it was started: what an agent that reached the host writes first, for a test whose host marks
+    /// only some of its commands (<see cref="Marks"/>).
+    /// </summary>
+    /// <param name="command">The command the agent serves.</param>
+    /// <param name="glued">What the login shell left on the line the marker is written to.</param>
+    public static void Mark(HostCommand command, string glued = "")
     {
-        var input = command.StandardInput.Read();
-
-        if (string.IsNullOrEmpty(input))
+        if (HostResults.Carried(command)?.Nonce is not { Length: > 0 } nonce)
         {
             return;
         }
 
-        HostAgentRequest? request;
+        var request = HostResults.Sent(command);
 
-        try
+        // A held run is relayed by an agent that says first, on each stream, that it serves the run, then how it found it -
+        // started, by this request - and then relays the run's own lines, its keeper's started line first among them.
+        if (HostResults.IsHeld(request))
         {
-            request = JsonSerializer.Deserialize<HostAgentRequest>(input, HostAgentProtocol.JsonOptions);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
+            var serving = glued + HostAgentProtocol.StartedLine(nonce);
+            command.OnOutputLine?.Invoke(serving);
+            command.OnErrorLine?.Invoke(serving);
+            glued = string.Empty;
 
-        if (request?.Nonce is not { Length: > 0 } nonce)
-        {
-            return;
+            var resumed = HostAgentProtocol.ResumedLine(nonce, HostRunState.Started);
+            command.OnOutputLine?.Invoke(resumed);
+            command.OnErrorLine?.Invoke(resumed);
         }
 
         var started = glued + HostAgentProtocol.StartedLine(nonce);
@@ -234,6 +288,48 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     }
 }
 
+/// <summary>
+/// The process on a host that runs a dispatched leg, as the machine that sent it there hears it and answers it: it says
+/// what it has to say of the leg's shards in notes, and reads its answers on the input held open for it.
+/// </summary>
+internal sealed class AskingHost(HostCommand command)
+{
+    /// <summary>The process that asks.</summary>
+    public static readonly HostProcess Agent = new(4242, "boot:17");
+
+    /// <summary>What the host was asked to run.</summary>
+    public HostAgentRequest Request { get; } = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!;
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once.</summary>
+    public void Ask(int shards, string ask = "ask") => Say(new ShardsNote(ask, shards, Agent).Write());
+
+    /// <summary>The next answer: the ask it answers, and what that let run.</summary>
+    public async Task<(string Ask, ShardsLet Let)> AnswerAsync(CancellationToken cancellationToken)
+    {
+        Assert.NotNull(command.StandardInputLines);
+
+        var line = await command.StandardInputLines.NextAsync(cancellationToken);
+
+        Assert.NotNull(line);
+        Assert.True(HostAgentProtocol.TryReadAnswerLine(line, Request.Nonce!, out var ask, out var text), line);
+        return (ask, ShardsLet.Read(text));
+    }
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once, and waits for the answer.</summary>
+    public async Task<ShardsLet> AskAsync(int shards, CancellationToken cancellationToken)
+    {
+        Ask(shards);
+        return (await AnswerAsync(cancellationToken)).Let;
+    }
+
+    /// <summary>Says that none of them runs any more.</summary>
+    public void Ended(string ask = "ask") => Say(new ShardsNote(ask).Write());
+
+    /// <summary>Writes a note of the shards' kind that says <paramref name="text"/>.</summary>
+    public void Say(string text)
+        => command.OnErrorLine!(HostAgentProtocol.NoteLine(Request.Nonce!, ShardsNote.Kind, last: true, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))));
+}
+
 /// <summary>Reports a fixed measurement for each host, and records which hosts were measured, and for which emulators.</summary>
 internal sealed class RecordingInspector(Func<HostId, HostReport> report) : IHostInspector
 {
@@ -255,7 +351,7 @@ internal sealed class RecordingInspector(Func<HostId, HostReport> report) : IHos
     /// What a host answers about each build directory it is asked about, where a test scripts it; unscripted,
     /// a host answers for none.
     /// </summary>
-    public Func<HostId, string, BuildDirectoryRoom>? BuildRooms { get; init; }
+    public Func<HostId, string, ReportedBuildRoom>? BuildRooms { get; init; }
 
     /// <summary>Every host measured, in order.</summary>
     public IReadOnlyList<HostId> Inspected
@@ -376,13 +472,70 @@ internal sealed class NoHosts : IHostInspector, ISyncTransportFactory
         => throw new InvalidOperationException("the test reaches no host.");
 }
 
+/// <summary>
+/// Hosts of which one, <paramref name="met"/>, runs an agent that meets a defect in whatever it is asked, and every other is
+/// reached through <paramref name="others"/>. The one that does is reached through the transport every host is
+/// (<see cref="RemoteSyncTransport"/>), so its end is what that transport makes of an agent that ended in a defect's code
+/// (70), marked there as the host's answer.
+/// </summary>
+/// <param name="met">The host whose agent meets the defect.</param>
+/// <param name="others">What reaches each other host.</param>
+internal sealed class OneHostsAgentMeetsADefect(HostId met, ISyncTransportFactory others) : ISyncTransportFactory
+{
+    /// <summary>What the agent says as it ends.</summary>
+    private const string Met = "Unexpected InvalidOperationException: the agent met a defect.";
+
+    /// <summary>The transport to <paramref name="host"/>, whose agent serves each request by meeting a defect.</summary>
+    public static RemoteSyncTransport To(HostId host) => new(
+        host,
+        new HostSession(new HostConnection { Host = host }, "dssharness"),
+        new ScriptedHostCommands((_, command) => HostResults.Finished(command, HarnessExit.InternalError, Met + "\n")),
+        new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false));
+
+    /// <summary>What <paramref name="host"/> is said to have answered as it served <paramref name="operation"/> so.</summary>
+    public static string Said(HostId host, string operation) => $"{host}: '{operation}' exited {HarnessExit.InternalError}: {Met}";
+
+    public ISyncTransport For(HostReport host) => host.Host == met ? To(met) : others.For(host);
+}
+
+/// <summary>
+/// Reaches a host as <paramref name="inner"/> does, saying each sync operation it asks - the operation, then the first two
+/// values after the copy's root - in order.
+/// </summary>
+internal sealed class AskedOperations(IHostCommandRunner inner) : IHostCommandRunner
+{
+    public List<string> Operations { get; } = [];
+
+    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    {
+        var arguments = HostResults.Sent(command).Arguments;
+
+        // sync-serve, the operation, the mark that operands follow, the copy's root, then the operands.
+        Operations.Add(string.Join(' ', [arguments[1].Text, .. arguments.Skip(4).Take(2).Select(argument => argument.Text)]));
+
+        return inner.RunAsync(connection, command, cancellationToken);
+    }
+
+    public Task<ProcessResult> ProbeShellAsync(HostConnection connection, CancellationToken cancellationToken = default)
+        => inner.ProbeShellAsync(connection, cancellationToken);
+
+    public Task<ProcessResult> ReadSshSettingsAsync(HostConnection connection, CancellationToken cancellationToken = default)
+        => inner.ReadSshSettingsAsync(connection, cancellationToken);
+
+    public Task<ProcessResult> ProbeDefaultWslDistributionAsync(CancellationToken cancellationToken = default)
+        => inner.ProbeDefaultWslDistributionAsync(cancellationToken);
+
+    public Task<ProcessResult> ListRunningWslDistributionsAsync(CancellationToken cancellationToken = default)
+        => inner.ListRunningWslDistributionsAsync(cancellationToken);
+}
+
 /// <summary>Removes no copy from any host, and records none: a deletion that reaches no host.</summary>
 internal sealed class NoHostCopies : IHostCopyRemover
 {
-    public Task<HostCopyRemoval> RemoveAsync(HarnessContext context, string worktree, string tree, HarnessConfig? treeConfig, CancellationToken cancellationToken = default)
+    public Task<HostCopyRemoval> RemoveAsync(HarnessContext context, string worktree, string tree, HarnessConfig? treeConfig, RemovalRecords records, CancellationToken cancellationToken = default)
         => Task.FromResult(HostCopyRemoval.None);
 
-    public IReadOnlyList<LockRequest> RemovalLocks(HarnessContext context, string worktree, string tree, RunId runId) => [];
+    public IReadOnlyList<LockRequest> RemovalLocks(HarnessContext context, string worktree, string tree, RunId runId, RemovalRecords records) => [];
 
     public IReadOnlyList<string> HostsHoldingGone(HarnessContext context) => [];
 
@@ -475,8 +628,8 @@ internal sealed class RecordingLastResort : IHostAgentLastResort
 }
 
 /// <summary>
-/// An input that holds one request, then stays open: silent, until it is told to write a beat, to fail, or to end, as the
-/// machine that asked would.
+/// An input that holds one request, then stays open: silent, until it is told to write a beat or anything else, to fail,
+/// or to end, as the machine that asked would.
 /// </summary>
 internal sealed class BeatingReader(string line) : TextReader
 {
@@ -486,8 +639,14 @@ internal sealed class BeatingReader(string line) : TextReader
     /// <summary>Released each time the reader comes to read: once more than it has been answered, while it waits.</summary>
     private readonly SemaphoreSlim _asked = new(0);
 
+    /// <summary>What of the last thing written a read did not hold.</summary>
+    private ReadOnlyMemory<char> _rest;
+
     /// <summary>Writes a beat, as the machine that asked does while it is there.</summary>
-    public void Beat() => _events.Writer.TryWrite("beat");
+    public void Beat() => Write(HostAgentProtocol.BeatLine + "\n");
+
+    /// <summary>Writes <paramref name="text"/>, which no read gives together with anything else written.</summary>
+    public void Write(string text) => _events.Writer.TryWrite(text);
 
     /// <summary>
     /// Writes a beat and waits until it has been read and the reader has come back for more: whatever read it has
@@ -519,12 +678,23 @@ internal sealed class BeatingReader(string line) : TextReader
     {
         _asked.Release();
 
-        if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        if (_rest.IsEmpty)
         {
-            return 0;
+            if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return 0;
+            }
+
+            var next = await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            _rest = next is Exception failure ? throw failure : ((string)next).AsMemory();
         }
 
-        return await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false) is Exception failure ? throw failure : 1;
+        var read = Math.Min(_rest.Length, buffer.Length);
+
+        _rest[..read].CopyTo(buffer);
+        _rest = _rest[read..];
+        return read;
     }
 }
 
@@ -579,15 +749,111 @@ internal static class HostResults
 
     public static ProcessResult Failed(int exitCode, string error) => new(exitCode, string.Empty, error, TimeSpan.Zero, TimedOut: false);
 
+    /// <summary>
+    /// What a connection to a host's agent comes to where it ended with <paramref name="exitCode"/> and no completion line,
+    /// as the runner that ran it hands it on and keeps it: each line of <paramref name="error"/> handed on as it arrives, as
+    /// it is - the agent's own words, ssh's, never framed as a run's - and the result's standard error all the stream carried,
+    /// the agent's started line where it wrote one among it (<see cref="Recording"/>), kept as the runner keeps it
+    /// (<see cref="Kept"/>). A row whose agent said it serves the request thus reads its end as the real stream has it.
+    /// </summary>
+    /// <param name="command">The command the host runs, as the script was handed it.</param>
+    /// <param name="exitCode">What the connection ended with.</param>
+    /// <param name="error">What came last on standard error, line by line.</param>
+    public static ProcessResult Failed(HostCommand command, int exitCode, string error)
+    {
+        var raw = Raw(command);
+
+        foreach (var line in error.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            raw.OnErrorLine?.Invoke(line.TrimEnd('\r'));
+        }
+
+        string carried;
+
+        if (Streams.TryGetValue(raw, out var stream))
+        {
+            lock (stream)
+            {
+                carried = stream.ToString();
+            }
+        }
+        else
+        {
+            carried = error;
+        }
+
+        var result = new ProcessResult(exitCode, string.Empty, Kept(carried), TimeSpan.Zero, TimedOut: false);
+
+        HandedOnResults.AddOrUpdate(result, result);
+        return result;
+    }
+
+    /// <summary>
+    /// What a connection lost under a host's agent leaves - ssh's own end, <c>255</c> and its words, with no completion line -
+    /// as <see cref="Failed(HostCommand, int, string)"/> hands it on and keeps it, the agent's started line among it where it
+    /// wrote one.
+    /// </summary>
+    /// <param name="command">The command the host runs, as the script was handed it.</param>
+    /// <param name="error">What ssh said as the connection ended.</param>
+    public static ProcessResult Lost(HostCommand command, string error = "Connection to 192.0.2.10 closed by remote host.\n")
+        => Failed(command, HostProbes.SshFailed, error);
+
+    /// <summary>Whether <paramref name="result"/> handed its own lines on as they came (<see cref="Failed(HostCommand, int, string)"/>).</summary>
+    /// <param name="result">What a script answered.</param>
+    public static bool HandedOn(ProcessResult result) => HandedOnResults.TryGetValue(result, out _);
+
+    /// <summary>The results that handed their own lines on (<see cref="Failed(HostCommand, int, string)"/>).</summary>
+    private static readonly ConditionalWeakTable<ProcessResult, ProcessResult> HandedOnResults = new();
+
+    /// <summary>What reached each recording command's stream of standard error (<see cref="Recording"/>).</summary>
+    private static readonly ConditionalWeakTable<HostCommand, StringBuilder> Streams = new();
+
+    /// <summary>
+    /// <paramref name="command"/> keeping every line that reaches its standard error as the stream holds it - the agent's
+    /// started line, a login shell's words, the agent's own - for a result to carry it (<see cref="Failed(HostCommand, int, string)"/>);
+    /// as it is where it reads no standard error.
+    /// </summary>
+    /// <param name="command">The command a host is asked to run.</param>
+    public static HostCommand Recording(HostCommand command)
+    {
+        if (command.OnErrorLine is not { } handOn)
+        {
+            return command;
+        }
+
+        var stream = new StringBuilder();
+        var recording = command with
+        {
+            OnErrorLine = line =>
+            {
+                lock (stream)
+                {
+                    stream.Append(line).Append('\n');
+                }
+
+                handOn(line);
+            },
+        };
+
+        Streams.AddOrUpdate(recording, stream);
+        return recording;
+    }
+
     public static InvalidOperationException Unexpected(HostCommand command)
         => new($"The host was not expected to run '{command.Program} {string.Join(' ', command.Arguments)}'.");
 
-    /// <summary>What the runner that starts a host's transport raises when wsl.exe or ssh would not start.</summary>
+    /// <summary>
+    /// What the runner that starts a host's transport raises when wsl.exe or ssh would not start, marked as it marks it: the
+    /// host was given nothing.
+    /// </summary>
     public static Core.Results.HarnessException TransportWouldNotStart(HostId host)
     {
         var start = TransportStart(host);
 
-        return new(Core.Results.HarnessExit.HostUnavailable, $"{host} could not be reached: {start.Message}", start);
+        var unreached = new Core.Results.HarnessException(Core.Results.HarnessExit.HostUnavailable, $"{host} could not be reached: {start.Message}", start);
+
+        HostOutages.MarkNeverServed(unreached);
+        return unreached;
     }
 
     /// <summary>Why the transport that reaches <paramref name="host"/> would not start, in the words the system gives.</summary>
@@ -610,10 +876,8 @@ internal static class HostResults
     /// </remarks>
     public static ProcessResult Finished(HostCommand command, int exitCode, string error = "")
     {
-        var request = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)
-            ?? throw new InvalidOperationException("The host was sent no request.");
-
-        var nonce = request.Nonce ?? throw new InvalidOperationException("The request carries no nonce.");
+        var request = Sent(command);
+        var nonce = request.Nonce ?? request.ResumeOf ?? throw new InvalidOperationException("The request carries no nonce.");
         var started = HostAgentProtocol.StartedLine(nonce);
         var completion = HostAgentProtocol.CompletionLine(nonce, exitCode);
 
@@ -624,13 +888,211 @@ internal static class HostResults
 
         command.OnErrorLine?.Invoke(completion);
 
+        // A held run's relay says so once it has relayed all the run wrote, on both streams: its machine acknowledges the
+        // end only then. It exits once the end is acknowledged, with no code of the run's.
+        if (IsHeld(request))
+        {
+            command.OnOutputLine?.Invoke(HostAgentProtocol.RelayedLine(nonce));
+
+            return new ProcessResult(0, HostAgentProtocol.RelayedLine(nonce) + "\n", started + "\n" + error + completion + "\n", TimeSpan.Zero, TimedOut: false);
+        }
+
         return new ProcessResult(exitCode, string.Empty, started + "\n" + error + completion + "\n", TimeSpan.Zero, TimedOut: false);
     }
+
+    /// <summary>
+    /// What a connection lost under a host's agent leaves: what was relayed so far, and ssh's own end - <c>255</c> and its
+    /// words - with no completion line, and, for a held run, no relayed line.
+    /// </summary>
+    /// <param name="error">What ssh said as the connection ended.</param>
+    public static ProcessResult Lost(string error = "Connection to 192.0.2.10 closed by remote host.\n")
+        => new(HostProbes.SshFailed, string.Empty, error, TimeSpan.Zero, TimedOut: false);
+
+    /// <summary>
+    /// What the runner keeps of a stream whose lines it hands on as they come (<see cref="StreamKept.Tail"/>): its last
+    /// <see cref="ProcessRunner.TailLength"/> characters, kept as that runner keeps them - for a row whose host wrote more.
+    /// </summary>
+    /// <param name="stream">All the stream carried, as the host wrote it.</param>
+    public static string Kept(string stream)
+    {
+        var tail = new StreamTail(ProcessRunner.TailLength);
+        tail.Add(stream);
+        return tail.ToString();
+    }
+
+    /// <summary>
+    /// What an agent relaying a held run that was asked to be taken up again (<see cref="HostAgentRequestKind.Resume"/>)
+    /// writes first: that it serves the run, then how it found it, on both streams - the earlier lines it writes of its own
+    /// between them, where it writes any. Nothing of the run's follows a run found gone, nor one whose keeper failed as a
+    /// defect.
+    /// </summary>
+    /// <param name="command">The command that carried the request to take the run up.</param>
+    /// <param name="found">How the agent found the run.</param>
+    /// <param name="own">The agent's own lines first, on standard error: its waits, its keeper's defect.</param>
+    /// <returns>The run's nonce, as the request named it.</returns>
+    public static string Resumed(HostCommand command, HostRunState found, params string[] own)
+    {
+        var request = Sent(command);
+        var nonce = request.Kind == HostAgentRequestKind.Resume && request.ResumeOf is { } of
+            ? of
+            : throw new InvalidOperationException("The host was sent no request to take a run up.");
+
+        Serving(command, nonce);
+
+        foreach (var line in own)
+        {
+            command.OnErrorLine?.Invoke(line);
+        }
+
+        var resumed = HostAgentProtocol.ResumedLine(nonce, found);
+        command.OnOutputLine?.Invoke(resumed);
+        command.OnErrorLine?.Invoke(resumed);
+
+        return nonce;
+    }
+
+    /// <summary>
+    /// What an agent relaying a held run writes first, on both streams, before it says how it found the run: that it serves
+    /// it - all a connection lost while the agent waits for an earlier run to stop carries of it.
+    /// </summary>
+    /// <param name="command">The command that carried the request.</param>
+    /// <param name="nonce">The run's nonce.</param>
+    public static void Serving(HostCommand command, string nonce)
+    {
+        var started = HostAgentProtocol.StartedLine(nonce);
+        command.OnOutputLine?.Invoke(started);
+        command.OnErrorLine?.Invoke(started);
+    }
+
+    /// <summary>
+    /// The next line the harness wrote to <paramref name="command"/>'s input held open, where it wrote one already; otherwise
+    /// <see langword="null"/>, waited for never: a line owed by the time a test reads it fails the test where it is never
+    /// written, rather than holding the test.
+    /// </summary>
+    public static string? Written(HostCommand command) => Written(command.StandardInputLines!);
+
+    /// <summary>
+    /// The next line written to <paramref name="lines"/>, where one was written already; otherwise <see langword="null"/>,
+    /// waited for never.
+    /// </summary>
+    public static string? Written(ChildLines lines) => LookedAt(lines) is { IsCompletedSuccessfully: true } next ? next.Result : null;
+
+    /// <summary>
+    /// Whether the harness ended <paramref name="command"/>'s input held open, every line it wrote before taken: its next is
+    /// none, at once.
+    /// </summary>
+    public static bool InputEnded(HostCommand command) => InputEnded(command.StandardInputLines!);
+
+    /// <summary>Whether <paramref name="lines"/> ended, every line written before taken: the next is none, at once.</summary>
+    public static bool InputEnded(ChildLines lines) => LookedAt(lines) is { IsCompletedSuccessfully: true, Result: null };
+
+    /// <summary>The next line written to <paramref name="lines"/>, looked for once and never waited for.</summary>
+    private static Task<string?> LookedAt(ChildLines lines)
+    {
+        using var looking = new CancellationTokenSource();
+        var next = lines.NextAsync(looking.Token);
+
+        looking.Cancel();
+
+        return next;
+    }
+
+    /// <summary>The request <paramref name="command"/> carried to the host's agent; <see langword="null"/> where it carried none.</summary>
+    public static HostAgentRequest? Carried(HostCommand command)
+    {
+        var input = command.StandardInput.Read();
+
+        if (string.IsNullOrEmpty(input))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<HostAgentRequest>(input, HostAgentProtocol.JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The commands framing a held run's lines (<see cref="Framing"/>), each with the command it frames for.</summary>
+    private static readonly ConditionalWeakTable<HostCommand, HostCommand> Raws = new();
+
+    /// <summary>
+    /// <paramref name="command"/> as a relaying agent's lines reach the machine that asked: on each stream, every line after
+    /// the line that says how the run was found framed as the agent frames the run's own (<see cref="HostAgentProtocol.Framed"/>)
+    /// - but the relayed line and what it says of the run's keeper failing as a defect, which are its own - so a script
+    /// writes the run's lines as they are. The command's own callbacks stay at hand (<see cref="Raw"/>).
+    /// </summary>
+    public static HostCommand Framing(HostCommand command)
+    {
+        var request = Sent(command);
+        var nonce = request.Nonce ?? request.ResumeOf ?? throw new InvalidOperationException("The request carries no nonce.");
+        var framing = command with { OnOutputLine = Framed(command.OnOutputLine, nonce), OnErrorLine = Framed(command.OnErrorLine, nonce) };
+
+        Raws.AddOrUpdate(framing, command);
+        return framing;
+    }
+
+    /// <summary>
+    /// The command whose callbacks hand on lines as they are, unframed, where <paramref name="command"/> frames them
+    /// (<see cref="Framing"/>): for what reaches the machine that asked as it is - ssh's own words, the agent's.
+    /// </summary>
+    public static HostCommand Raw(HostCommand command) => Raws.TryGetValue(command, out var raw) ? raw : command;
+
+    private static Action<string>? Framed(Action<string>? handOn, string nonce)
+    {
+        if (handOn is null)
+        {
+            return null;
+        }
+
+        var open = false;
+
+        return line =>
+        {
+            if (open && !HostAgentProtocol.IsRelayedLine(line, nonce) && !FailureLine.TryRead(line, HostAgentProtocol.KeeperCommandName, out _))
+            {
+                handOn(HostAgentProtocol.Framed(line));
+                return;
+            }
+
+            open |= HostAgentProtocol.TryReadResumedLine(line, nonce, out _);
+            handOn(line);
+        };
+    }
+
+    /// <summary>The request <paramref name="command"/> carried to the host.</summary>
+    public static HostAgentRequest Sent(HostCommand command)
+        => JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)
+            ?? throw new InvalidOperationException("The host was sent no request.");
+
+    /// <summary>
+    /// Whether <paramref name="request"/> asks for a run held apart from its connection (<see cref="HostAgentRequest.HoldSeconds"/>),
+    /// or for one to be taken up again: relayed, either way.
+    /// </summary>
+    public static bool IsHeld(HostAgentRequest? request)
+        => request is { Kind: HostAgentRequestKind.Run, HoldSeconds: > 0 } or { Kind: HostAgentRequestKind.Resume };
 }
 
 /// <summary>Stand-ins for what host and leg code reads about this machine, the repository, and its legs.</summary>
 internal static class HostDoubles
 {
+    /// <summary>A program a look finds: at <paramref name="path"/>, or by its own name where none is given.</summary>
+    public static ProgramLocation Found(string program, string? path = null) => new(program, ProgramFound.OnPath, path ?? program);
+
+    /// <summary>A program a look finds nowhere.</summary>
+    public static ProgramLocation Missing(string program) => new(program, ProgramFound.Nowhere);
+
+    /// <summary>
+    /// A program a look cannot place, as the one verdict of a look on a PATH answers it (<see cref="ProcessRunner.Located"/>):
+    /// in none of its whole directories, an entry that is no whole path passed by - left to its start, which reads that
+    /// entry where it starts.
+    /// </summary>
+    public static ProgramLocation Unplaced(string program) => ProcessRunner.Located(program, [program], "bin", windows: false, isExecutable: _ => false);
+
     /// <summary>
     /// The search a survey on <paramref name="platform"/> makes, holding declared tools to their minimum versions,
     /// each copy asked through <paramref name="processRunner"/>; files start where <paramref name="permissions"/>
@@ -667,8 +1129,12 @@ internal static class HostDoubles
             fileSystem ?? new Core.FileSystem.PhysicalFileSystem(FilePermissionsFactory.Create()),
             () => Path.Combine(UserState.DirectoryOf(UnnamedState), MachineSettingsFile.FileNameFor("tests")));
 
-    /// <summary>A machine that runs <paramref name="current"/> on <paramref name="processor"/>.</summary>
-    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null)
+    /// <summary>
+    /// A machine that runs <paramref name="current"/> on <paramref name="processor"/>, its home <paramref name="home"/> and
+    /// its account's as the system keeps it <paramref name="account"/>, the home where none is given; it reports no name or
+    /// address of its own (<see cref="MachineNames.None"/>), so no test asks the machine's resolver.
+    /// </summary>
+    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null, string? account = null)
     {
         var platform = Substitute.For<IHostPlatform>();
         platform.Current.Returns(current);
@@ -680,8 +1146,10 @@ internal static class HostDoubles
             _ => throw new ArgumentOutOfRangeException(nameof(current), current, "Only Windows, Linux and macOS stand-ins are needed."),
         });
         platform.Processor.Returns(processor);
-        platform.PathComparison.Returns(current == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        platform.PathComparison.Returns(current == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
         platform.HomeDirectory.Returns(home ?? TestHost.TemporaryRoot);
+        platform.AccountHome.Returns(account ?? home ?? TestHost.AccountHome);
+        platform.OwnNames.Returns(MachineNames.None);
         return platform;
     }
 
@@ -708,12 +1176,18 @@ internal static class HostDoubles
         Core.Secrets.HostItems? items = null)
     {
         var loader = Substitute.For<IHarnessContextLoader>();
-        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new HarnessContext(new HarnessLayout(root, mainCheckoutRoot ?? root), config)
-            {
-                IsSyncedCopy = syncedCopy,
-                HostItems = items ?? Core.Secrets.HostItems.None,
-            }));
+        var context = new HarnessContext(new HarnessLayout(root, mainCheckoutRoot ?? root), config)
+        {
+            IsSyncedCopy = syncedCopy,
+            HostItems = items ?? Core.Secrets.HostItems.None,
+        };
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(context));
+
+        // At a commit, as the loader reads one: its configuration and its file, the tree's never read.
+        loader.LoadAtAsync(Arg.Any<string>(), Arg.Any<CommittedHarness?>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.Arg<CommittedHarness?>() is { } committed
+                ? context with { Config = committed.Config, ConfigFile = committed.ConfigFile, Committed = committed }
+                : context));
         loader.RepositoryOfAsync(Arg.Any<HarnessContext>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(Path.TrimEndingDirectorySeparator(Path.GetFullPath(call.Arg<HarnessContext>().Layout.MainCheckoutRoot))));
         return loader;
@@ -733,7 +1207,7 @@ internal sealed class KnownTrees : IRepositoryTrees
     /// <summary>The trees each machine holds beside the main checkout's, where a test says any: none, where it says nothing.</summary>
     public Func<HostId, IReadOnlyList<RepositoryTree>> Beside { get; init; } = _ => [];
 
-    /// <summary>Why the trees beside the main checkout's could not be listed, where a test says so.</summary>
+    /// <summary>Why not every tree beside the main checkout's could be listed, where a test says so.</summary>
     public string? Unlisted { get; init; }
 
     public Task<RepositoryTreesFound> HereAsync(HarnessContext context, HostId? here, CancellationToken cancellationToken = default)
@@ -780,7 +1254,21 @@ internal sealed class RecordingLauncher : IDetachedProcessLauncher
     /// <summary>What starting raises, where a test scripts it.</summary>
     public Exception? Raises { get; init; }
 
-    public void StartSelf(IReadOnlyList<string> arguments)
+    /// <summary>The id each start answers, as the process started would carry.</summary>
+    public int ProcessId { get; init; } = 4242;
+
+    /// <summary>Told each start, where a test stands in for the process started - a keeper served in this process.</summary>
+    public Action<IReadOnlyList<string>>? OnStart { get; init; }
+
+    /// <summary>How each process started ends, as the process that started it reads its end; where a test says none, exit 0, having said nothing.</summary>
+    public DetachedEnd? Ends { get; init; }
+
+    /// <summary>How many of the processes started the process that started them let go of.</summary>
+    public int LetGo => Volatile.Read(ref _letGo);
+
+    private int _letGo;
+
+    public DetachedProcess StartSelf(IReadOnlyList<string> arguments)
     {
         if (Raises is { } raised)
         {
@@ -791,13 +1279,32 @@ internal sealed class RecordingLauncher : IDetachedProcessLauncher
         {
             _started.Add(arguments);
         }
+
+        OnStart?.Invoke(arguments);
+        return new DetachedProcess(ProcessId, Task.FromResult(Ends ?? new DetachedEnd(0, null)), new LettingGo(this));
+    }
+
+    /// <summary>Counts a process started let go of, once.</summary>
+    private sealed class LettingGo(RecordingLauncher launcher) : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                Interlocked.Increment(ref launcher._letGo);
+            }
+        }
     }
 }
 
 /// <summary>
 /// This machine as it is, but for whether this process runs elevated, which it answers as <paramref name="elevated"/>:
 /// whatever account runs the suite - an administrator's on a hosted Windows runner - a test of what an elevated tool
-/// refuses holds the answer it was given, and every other test runs its agents as a user's.
+/// refuses holds the answer it was given, and every other test runs its agents as a user's. Its account's home is the
+/// test process's own (<see cref="TestHost.AccountHome"/>), so no test keeps a place's lock or a launch's record in the
+/// machine user's.
 /// </summary>
 /// <param name="elevated">Whether this process is to be taken as running elevated.</param>
 internal sealed class Elevation(bool elevated) : IHostPlatform
@@ -815,6 +1322,15 @@ internal sealed class Elevation(bool elevated) : IHostPlatform
 
     public string HomeDirectory => _machine.HomeDirectory;
 
+    public string? AccountHome => TestHost.AccountHome;
+
+    public string? RoamingApplicationData => _machine.RoamingApplicationData;
+
+    public WindowsRegistryValue? RegistryValue(RegistryRoot root, string key, string name)
+        => _machine.RegistryValue(root, key, name);
+
+    public AnsiCodePage? AnsiCodePage => _machine.AnsiCodePage;
+
     public bool IsPrivilegedProcess => elevated;
 
     public StringComparison PathComparison => _machine.PathComparison;
@@ -823,5 +1339,5 @@ internal sealed class Elevation(bool elevated) : IHostPlatform
 
     public MachineIdentity MachineId => _machine.MachineId;
 
-    public string ExecutableName(string command) => _machine.ExecutableName(command);
+    public MachineNames OwnNames => _machine.OwnNames;
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Platform;
 
@@ -66,7 +67,7 @@ public sealed class LogOwnershipTests
 
         Write(directory, Environment.MachineName, Environment.ProcessId, ProcessStart(), "20250101-120000-deadbeef");
 
-        var claim = await ownership.ClaimAsync(directory, runId, force: true, TestContext.Current.CancellationToken);
+        var claim = await ownership.ClaimAsync(directory, runId, force: LockForce.Given, TestContext.Current.CancellationToken);
 
         Assert.True(claim.Taken);
         Assert.Equal(runId.Value, ownership.Owner(directory)!.RunId);
@@ -74,8 +75,8 @@ public sealed class LogOwnershipTests
     }
 
     /// <summary>
-    /// The same upgrade for a log path: an owner file written before the stamp existed can only be
-    /// judged by whether anything carries its id, and says so rather than looking like a live run.
+    /// The same for a log path: an owner file recorded with no stamp can only be judged by whether anything carries its id, and
+    /// says so rather than looking like a live run.
     /// </summary>
     [Fact]
     public async Task AnOwnerFromAnOlderBuild_IsHeldWhileItsIdIsCarried_AndSaysWhy()
@@ -85,18 +86,46 @@ public sealed class LogOwnershipTests
         var ownership = new LogOwnership(factory.FileSystem, factory.Output, factory.Identity);
         var directory = temp.Combine("runs", "from-before");
 
-        WriteLegacy(directory, Environment.MachineName, Environment.ProcessId);
+        Write(directory, Environment.MachineName, Environment.ProcessId, processStamp: null, "20250101-120000-deadbeef");
 
         var claim = await ownership.ClaimAsync(directory, RunId.New(), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(claim.Taken);
-        Assert.Contains("recorded by an older build", claim.HeldBy, StringComparison.Ordinal);
+        Assert.Contains("recorded without the time its process started", claim.HeldBy, StringComparison.Ordinal);
 
         // And the way out is the one the message names.
         var forced = await ownership.ClaimAsync(
-            directory, RunId.New(), force: true, TestContext.Current.CancellationToken);
+            directory, RunId.New(), force: LockForce.Given, TestContext.Current.CancellationToken);
 
         Assert.True(forced.Taken);
+    }
+
+    /// <summary>
+    /// An owner file only a build older than 0.7.2 wrote - holding the wall-clock start time a build before process stamps
+    /// recorded (processStartedUtc) - is no shape this build reads: refused, 13, naming the owner file and that member, with the
+    /// file left as it was, never read by a path of its own. Red where the member is declared again (LogOwner).
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerFileOnlyABuildOlderThan072Wrote_IsRefusedNamingIt_WithNothingChanged()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var ownership = new LogOwnership(factory.FileSystem, factory.Output, factory.Identity);
+        var directory = temp.Combine("runs", "from-before");
+        var file = LogOwnership.OwnerFile(directory);
+
+        WriteLegacy(directory, Environment.MachineName, int.MaxValue - 1);
+        var before = await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken);
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => ownership.ClaimAsync(
+            directory,
+            RunId.New(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Contains($"The log owner file '{file}'", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("processStartedUtc", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -117,6 +146,29 @@ public sealed class LogOwnershipTests
         Assert.Contains("Reclaimed", factory.StandardOutput.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A directory claimed whose line about the run it was reclaimed from cannot be told - the output failing - is given up
+    /// as that failure is raised: its run never learns it owns it, and this process runs on. Red where the failure alone is
+    /// raised, the directory owned until this process ends.
+    /// </summary>
+    [Fact]
+    public async Task ALogPathClaimedWhoseReclaimCannotBeTold_IsGivenUp_AndTheFailureRaised()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var unwritable = new IOException("There is not enough space on the disk.");
+        var output = new UntellableOutput(factory.Output, line => line.StartsWith("Reclaimed ", StringComparison.Ordinal), unwritable);
+        var ownership = new LogOwnership(factory.FileSystem, output, factory.Identity);
+        var directory = temp.Combine("runs", "abandoned");
+
+        Write(directory, Environment.MachineName, int.MaxValue - 1, "a-process-that-has-gone", "20250101-120000-deadbeef");
+
+        Assert.Same(unwritable, await Assert.ThrowsAsync<IOException>(
+            () => ownership.ClaimAsync(directory, RunId.New(), cancellationToken: TestContext.Current.CancellationToken)));
+        Assert.Single(output.Untold);
+        Assert.Null(ownership.Owner(directory));
+    }
+
     [Fact]
     public async Task ARunGivesUpOnlyItsOwnLogPath()
     {
@@ -135,6 +187,28 @@ public sealed class LogOwnershipTests
 
         await ownership.ReleaseAsync(directory, mine, TestContext.Current.CancellationToken);
         Assert.Null(ownership.Owner(directory));
+    }
+
+    /// <summary>
+    /// An owner naming the run under this process's id and another stamp - left by an ended process whose id this one then
+    /// got - is not this very process's (ProcessHolders.IsThisProcess): the run's release leaves it as it stands. Red where a
+    /// directory's owner is read as this process's by its id alone (DirectoryClaims.Mine): another process's claim was
+    /// removed as this one's.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerNamingThisProcesssIdUnderAnotherStamp_IsNotThisProcesss_AndTheRunsReleaseLeavesIt()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var ownership = new LogOwnership(factory.FileSystem, factory.Output, factory.Identity);
+        var directory = temp.Combine("runs", "reused");
+        var runId = RunId.New();
+
+        Write(directory, factory.Identity.CurrentMachine, factory.Identity.CurrentId, "stamp-of-an-ended-process", runId.Value, factory.Identity.CurrentSystem);
+
+        await ownership.ReleaseAsync(directory, runId, TestContext.Current.CancellationToken);
+
+        Assert.Equal((runId.Value, "stamp-of-an-ended-process"), (ownership.Owner(directory)?.RunId, ownership.Owner(directory)?.ProcessStamp));
     }
 
     /// <summary>
@@ -162,14 +236,15 @@ public sealed class LogOwnershipTests
 
     /// <summary>
     /// A log path that cannot be claimed - its directory cannot be made, or its owner file cannot be
-    /// written - is a refusal naming the file, never an error that reads as a defect in this tool.
+    /// written - ends in the code of a file failure the harness met, naming the file, never a refusal
+    /// of what was asked nor an error that reads as a defect in this tool.
     /// The claim is the first thing a run writes, so this is where a runs directory an earlier run
     /// under sudo left to root is met.
     /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ALogPathThatCannotBeClaimed_IsARefusal_NamingTheOwnerFile(bool directoryIsAFile)
+    public async Task ALogPathThatCannotBeClaimed_EndsInTheCodeOfAFileFailure_NamingTheOwnerFile(bool directoryIsAFile)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -191,14 +266,14 @@ public sealed class LogOwnershipTests
             RunId.New(),
             cancellationToken: TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Contains("The log owner file", refusal.Message, StringComparison.Ordinal);
         Assert.Contains(directoryIsAFile ? "could not be written" : "could not be read", refusal.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
     /// A log path owned by a run on another machine is held - nothing here can ask that machine whether the run still
-    /// goes - saying --force-lock is the way out, and taken when forced: each line saying the owner is another machine's,
+    /// goes - saying --force-lock is the way out to a leg's run, which has it, and taken when forced: each line saying the owner is another machine's,
     /// and never naming that machine, which only the record keeps.
     /// </summary>
     [Fact]
@@ -211,19 +286,55 @@ public sealed class LogOwnershipTests
 
         Write(directory, "another-machine", int.MaxValue - 1, "a-process-elsewhere", "20250101-120000-deadbeef");
 
-        var held = await ownership.ClaimAsync(directory, RunId.New(), cancellationToken: TestContext.Current.CancellationToken);
+        var held = await ownership.ClaimAsync(directory, RunId.New(), force: LockForce.Offered, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(held.Taken);
         Assert.StartsWith($"pid {int.MaxValue - 1} on another machine, run 20250101-120000-deadbeef, since ", held.HeldBy, StringComparison.Ordinal);
         Assert.Contains("--force-lock takes it", held.HeldBy, StringComparison.Ordinal);
         Assert.DoesNotContain("another-machine", held.HeldBy, StringComparison.Ordinal);
 
-        var forced = await ownership.ClaimAsync(directory, RunId.New(), force: true, cancellationToken: TestContext.Current.CancellationToken);
+        var forced = await ownership.ClaimAsync(directory, RunId.New(), force: LockForce.Given, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(forced.Taken);
         Assert.Contains($"from pid {int.MaxValue - 1} on another machine, run 20250101-120000-deadbeef", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.Contains("because --force-lock was given", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("another-machine", factory.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A log path owned by a process of another system under this machine's name - Windows' read from its WSL, or the other
+    /// way round - is held, never judged by this system's process table, said to be another system's with --force-lock the
+    /// way out; one recorded by this very system whose process has gone is reclaimed; and the claim a run takes records the
+    /// system it runs on, so the other system judges it so.
+    /// </summary>
+    [Fact]
+    public async Task ALogPathOwnedInAnotherSystemOfThisMachine_IsHeld_AndAClaimRecordsItsSystem()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var ownership = new LogOwnership(factory.FileSystem, factory.Output, factory.Identity);
+        var directory = temp.Combine("runs", "shared");
+
+        Write(directory, factory.Identity.CurrentMachine, int.MaxValue - 1, "a-process-elsewhere", "20250101-120000-deadbeef", "another-system");
+
+        var held = await ownership.ClaimAsync(directory, RunId.New(), force: LockForce.Offered, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(held.Taken);
+        Assert.StartsWith($"pid {int.MaxValue - 1} in another system, run 20250101-120000-deadbeef, since ", held.HeldBy, StringComparison.Ordinal);
+        Assert.EndsWith(
+            " (that system - Windows, or a WSL distribution of it - cannot be asked from this one whether it still runs; --force-lock takes it)",
+            held.HeldBy,
+            StringComparison.Ordinal);
+
+        Write(directory, "a-name-this-machine-once-had", int.MaxValue - 1, "a-process-gone", "20250101-120000-deadbeef", factory.Identity.CurrentSystem);
+        var runId = RunId.New();
+
+        var reclaimed = await ownership.ClaimAsync(directory, runId, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(reclaimed.Taken);
+        Assert.Equal(
+            (runId.Value, factory.Identity.CurrentMachine, factory.Identity.CurrentSystem),
+            (ownership.Owner(directory)!.RunId, ownership.Owner(directory)!.Machine, ownership.Owner(directory)!.System));
     }
 
     [Fact]
@@ -411,7 +522,7 @@ public sealed class LogOwnershipTests
     /// <summary>This process's own stamp, which is what makes an owner written with it a live one.</summary>
     private static string? ProcessStart() => new ProcessIdentity(new HostPlatform()).Current;
 
-    /// <summary>One owner file exactly as the release before the process stamp wrote it.</summary>
+    /// <summary>One owner file exactly as a build before the process stamp wrote it - a shape older than 0.7.2.</summary>
     private static void WriteLegacy(string logDirectory, string machine, int processId)
     {
         var file = LogOwnership.OwnerFile(logDirectory);
@@ -426,13 +537,66 @@ public sealed class LogOwnershipTests
             + ", \"takenUtc\": \"" + stamp + "\" }");
     }
 
-    private static void Write(string logDirectory, string machine, int processId, string? processStamp, string runId)
+    /// <summary>
+    /// An owner file that cannot be written, whose system's file beside it cannot be taken back either, is refused as any
+    /// owner file that cannot be: a file failure the harness met, naming the owner file, then which file was left and why,
+    /// and what may not be done until it can be - the end of every run, never one leg's failure. Red where the two failures
+    /// are raised as several, which the owner file's write answers no longer: the claim then names neither file and ends a
+    /// leg alone.
+    /// </summary>
+    [Fact]
+    public async Task AnOwnerFileThatCannotBeWritten_NorItsSystemTakenBack_NamesBoth_AndEndsEveryRun()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var directory = temp.Combine("runs", "shared");
+        var file = LogOwnership.OwnerFile(directory);
+        var beside = RecordedSystems.FileOf(file);
+        var files = new ReleasedRecordsTests.BesideKept(
+            new Unwritten(factory.FileSystem, file, new IOException("There is not enough space on the disk.")),
+            beside,
+            new IOException("Another program holds the file."));
+        var ownership = new LogOwnership(files, factory.Output, factory.Identity);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => ownership.ClaimAsync(directory, RunId.New(), cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            $"The log owner file '{file}' could not be written: There is not enough space on the disk. Then, met beside it: '{beside}', written to stand beside '{file}', "
+                + "could not be removed: Another program holds the file. Until it can be, two runs could write one set of logs.",
+            raised.Message);
+        Assert.Equal((HarnessExit.FileFailed, true), (raised.ExitCode, raised.EndsEveryRun));
+        Assert.False(File.Exists(file));
+    }
+
+    /// <summary>The file system, but the whole write of <paramref name="file"/> meets <paramref name="raised"/>.</summary>
+    private sealed class Unwritten(IFileSystem inner, string file, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (string.Equals(path, file, StringComparison.Ordinal))
+            {
+                throw raised;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    private static void Write(string logDirectory, string machine, int processId, string? processStamp, string runId, string? system = null)
     {
         var file = LogOwnership.OwnerFile(logDirectory);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 
         var taken = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         var stampField = processStamp is null ? string.Empty : "\"processStamp\": \"" + processStamp + "\", ";
+
+        // Its system beside the owner file, as this build keeps it, never in it.
+        if (system is not null)
+        {
+            File.WriteAllText(
+                RecordedSystems.FileOf(file),
+                System.Text.Json.JsonSerializer.Serialize(new[] { new SystemOfProcess(machine, processId, processStamp, system) }, JsonStateFile.Options));
+        }
 
         File.WriteAllText(
             file,

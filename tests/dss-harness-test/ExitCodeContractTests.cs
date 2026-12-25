@@ -21,14 +21,14 @@ public sealed class ExitCodeContractTests
     [Fact]
     public void SharedCodes_NeverIntrudeOnThePerCommandRange()
     {
-        // Codes 1-9 belong to individual commands (see VerifyGitStatus). A shared
-        // code landing there would silently collide with a command's own contract,
+        // Codes 1-9 belong to individual commands (see VerifyGitStatus), all but 3, unmeasured, which every command
+        // shares (LegExit.InputsMoved). A shared code landing there would silently collide with a command's own contract,
         // and HarnessExit.All is built by reflection, so a new constant joins the
         // shared set without anyone deciding it should.
         foreach (var description in HarnessExit.All)
         {
             Assert.True(
-                description.Code == 0 || description.Code >= 10,
+                description.Code == 0 || description.Code >= 10 || (description.Code, description.Name) == (LegExit.InputsMoved, nameof(LegExit.InputsMoved)),
                 $"{description.Name} = {description.Code} intrudes on the per-command range 1-9");
         }
     }
@@ -102,10 +102,88 @@ public sealed class ExitCodeContractTests
         Assert.Equal(LegExit.Survived, Verdicts.ExitCodeFor(LegVerdict.Survived));
         Assert.Equal(LegExit.Unattributed, Verdicts.ExitCodeFor(LegVerdict.Unattributed));
 
-        // And the three that reuse a shared code, because their remedy is the shared one.
+        // And the four that reuse a shared code, because their remedy is the shared one: the harness that could not do
+        // its work here for a file it met exits as any command such a failure ends does.
         Assert.Equal(HarnessExit.CommandFailed, Verdicts.ExitCodeFor(LegVerdict.Failed));
+        Assert.Equal(HarnessExit.FileFailed, Verdicts.ExitCodeFor(LegVerdict.FileFailed));
         Assert.Equal(HarnessExit.Refused, Verdicts.ExitCodeFor(LegVerdict.RefusedLocked));
         Assert.Equal(HarnessExit.InternalError, Verdicts.ExitCodeFor(LegVerdict.Poisoned));
+    }
+
+    /// <summary>
+    /// Work that failed as it was done - a program the harness ran reporting failure (20), or a file the harness met
+    /// failing (16) - is one question with one answer (HarnessExit.Failed), which every reader that takes a failure for an
+    /// answer of its own asks, so a file failure said in its own code is taken there as git's failing is; a refusal, a stop,
+    /// a defect, an unfinished run and success are none. Red where either failure is left out, or another code let in.
+    /// </summary>
+    [Theory]
+    [InlineData(HarnessExit.CommandFailed, true)]
+    [InlineData(HarnessExit.FileFailed, true)]
+    [InlineData(HarnessExit.Success, false)]
+    [InlineData(HarnessExit.Refused, false)]
+    [InlineData(HarnessExit.ToolMissing, false)]
+    [InlineData(HarnessExit.Incomplete, false)]
+    [InlineData(HarnessExit.InternalError, false)]
+    [InlineData(HarnessExit.Cancelled, false)]
+    public void WorkThatFailedAsItWasDone_IsAProgramsFailureOrAFilesAlone(int exitCode, bool failed)
+    {
+        Assert.Equal(failed, HarnessExit.Failed(exitCode));
+    }
+
+    /// <summary>
+    /// A failure of a file the harness itself met that no catch answered - a full disk, a denied path, a pipe that closed,
+    /// the system's abort of a call - has a code of its own, 16, among the shared codes the harness could not do its work
+    /// with (the 1x group), so "the thing you asked about failed" (20, the wrapped command ran and reported failure, and
+    /// nothing else) never shares a code with it: the one owner of a file failure's code gives it so
+    /// (KnownCauses.UnplacedCode), and every reader of it reads it there - the session's end (MeaningAmong), a failure said
+    /// in other words (InOtherWords), work stopped part way (PartWay) and several raised together (Together). Red where a file failure is coded 20 again, or 20 explained as more than the wrapped
+    /// command failing.
+    /// </summary>
+    [Fact]
+    public void AFileFailureTheHarnessMet_HasACodeOfItsOwn_NeverTheWrappedCommandsFailure()
+    {
+        Assert.Equal((16, 20), (HarnessExit.FileFailed, HarnessExit.CommandFailed));
+        Assert.Equal(HarnessExit.FileFailed, KnownCauses.UnplacedCode(new IOException("There is not enough space on the disk.")));
+        Assert.Equal(HarnessExit.FileFailed, KnownCauses.UnplacedCode(new UnauthorizedAccessException("Access to the path 'x' is denied.")));
+
+        // Every reader of it reads it there: alone, in other words, part way, and beside another end.
+        var full = new IOException("There is not enough space on the disk.");
+        var together = Assert.IsType<HarnessException>(KnownCauses.Together([full, new IOException("The pipe has been ended.")]));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, HarnessExit.FileFailed, HarnessExit.FileFailed, HarnessExit.FileFailed),
+            (KnownCauses.MeaningAmong(full).ExitCode, KnownCauses.InOtherWords(full, why => why).ExitCode, KnownCauses.PartWay(full).ExitCode, together.ExitCode));
+        Assert.Equal(
+            new ExitCodeDescription(HarnessExit.FileFailed, nameof(HarnessExit.FileFailed), "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; nothing asked about failed: free, allow or repair what it names, then run again."),
+            HarnessExit.Describe(HarnessExit.FileFailed));
+        Assert.Equal(
+            new ExitCodeDescription(HarnessExit.CommandFailed, nameof(HarnessExit.CommandFailed), "The wrapped command ran and reported failure - git or gh only where a commit, a push, a pull request or a workflow's fetch was the work asked for."),
+            HarnessExit.Describe(HarnessExit.CommandFailed));
+    }
+
+    /// <summary>
+    /// The harness's own memory running out ends a command with 16 too, in words that say so: alone, carried by what a task or a
+    /// type's making raised, and beside a file's failure - never 70 as a defect of the tool's, nor 20, which is a program's own.
+    /// A leg's line reads it so.
+    /// </summary>
+    [Fact]
+    public void TheHarnesssOwnMemoryRunningOut_EndsAsWorkItCouldNotDoHere()
+    {
+        var memory = new OutOfMemoryException("Insufficient memory to continue the execution of the program.");
+
+        foreach (var ended in new Exception[] { memory, new AggregateException(memory), new TypeInitializationException("T", memory) })
+        {
+            var meaning = KnownCauses.MeaningAmong(ended);
+
+            Assert.Equal((HarnessExit.FileFailed, false), (meaning.ExitCode, meaning.Defect));
+            Assert.StartsWith("the harness ran out of memory: ", meaning.Message, StringComparison.Ordinal);
+            Assert.Equal((LegVerdict.FileFailed, meaning.Message), (Verdicts.ForFailure(ended)!.Verdict, Verdicts.ForFailure(ended)!.Detail));
+        }
+
+        var beside = KnownCauses.MeaningAmong(KnownCauses.Together([new IOException("There is not enough space on the disk."), memory]));
+
+        Assert.Equal((HarnessExit.FileFailed, false), (beside.ExitCode, beside.Defect));
+        Assert.Contains("the harness ran out of memory", beside.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -152,7 +230,7 @@ public sealed class ExitCodeContractTests
 
         var ofASweep = Verdicts.All.Where(info => info.OfASweep).Select(info => info.ExitCode).ToList();
         var ofEvery = Verdicts.All
-            .Where(info => info is { IsFailure: true, OfASweep: false, ExitCode: >= 1 and <= 9 })
+            .Where(info => info is { IsFailure: true, OfASweep: false, ExitCode: >= 1 and <= 9 } && HarnessExit.Describe(info.ExitCode) is null)
             .Select(info => info.ExitCode)
             .Distinct()
             .Order()
@@ -173,6 +251,24 @@ public sealed class ExitCodeContractTests
         }
     }
 
+    /// <summary>
+    /// The exit-code topic names 3, unmeasured, once, among the codes every command shares - the machine's failure at a file
+    /// of the tree or of a copy, here or at a host, or at a program's output, or a leg's inputs moved, which any command ends
+    /// with (SyncService.SyncHostsAsync's as every other) - and under no command's own codes. Red where it is named apart for
+    /// each command that ends with it, or not among the shared codes.
+    /// </summary>
+    [Fact]
+    public async Task ExitCodeTopic_NamesUnmeasuredOnce_AmongTheCodesEveryCommandShares()
+    {
+        var result = await CliRunner.RunAsync(["help", "exit-codes"], TestContext.Current.CancellationToken);
+        var shared = $"  {LegExit.InputsMoved,3}  {nameof(LegExit.InputsMoved),-16} Unmeasured: the machine could not give a command what it needed - ";
+
+        Assert.DoesNotContain(Blocks(result.StandardOutput), block => block.Value.Contains(LegExit.InputsMoved));
+        Assert.Single(result.StandardOutput.Split('\n'), line => line.StartsWith(shared, StringComparison.Ordinal));
+        Assert.Contains("a leg's inputs-moved or unmeasured", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"Codes 1-9 are reserved for a command's own contract, but {LegExit.InputsMoved}, which every command shares:", result.StandardOutput, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ExitCodeTopic_DocumentsEveryPerCommandCode()
     {
@@ -180,7 +276,7 @@ public sealed class ExitCodeContractTests
         // per-command code from shipping undocumented.
         var result = await CliRunner.RunAsync(["help", "exit-codes"], TestContext.Current.CancellationToken);
 
-        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", "build, test, run, check-mutations", "legs, sync" })
+        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", "build, test, run, check-mutations", "legs, sync", AffectedProof.CommandName })
         {
             Assert.Contains(expected, result.StandardOutput, StringComparison.Ordinal);
         }
@@ -233,7 +329,8 @@ public sealed class ExitCodeContractTests
     {
         Assert.Equal(nameof(HarnessExit.Refused), HarnessExit.Describe(HarnessExit.Refused)?.Name);
 
-        // 2 is verify-git's "not a repository"; it is not a shared code.
+        // 2 is verify-git's "not a repository"; it is not a shared code. 3, unmeasured, is every command's.
         Assert.Null(HarnessExit.Describe(2));
+        Assert.Equal(nameof(LegExit.InputsMoved), HarnessExit.Describe(LegExit.InputsMoved)?.Name);
     }
 }

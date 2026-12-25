@@ -22,11 +22,11 @@ internal static class VerifyGitCommand
             var directory = context.Directory;
             var service = context.Get<VerifyGitService>();
 
-            var status = await service
+            var verification = await service
                 .VerifyAsync(directory, cancellationToken)
                 .ConfigureAwait(false);
 
-            return service.Outcome(directory, status);
+            return service.Outcome(directory, verification);
         });
 
         return command;

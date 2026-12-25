@@ -6,12 +6,64 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
+
+/// <summary>
+/// What a claim of a run hands the session it begins (<see cref="FlowSessions.ClaimAsync"/>): what the session says before
+/// anything else - a dead owner the claim reclaimed, or what a new run's start could not hold its checkout to - and the
+/// pause or the stop asked of the run's engine that the claim handed on to this session in the run's state
+/// (<see cref="FlowState.Handed"/>, <see cref="FlowRunOwner.Claim"/>), which the session hands its records, which carry it
+/// until its engine acts on it, and its engine as its drive begins - with what the claim says of what it took
+/// (<see cref="TakenUp"/>): taken up, closed by a done run, or a copy removed - and the owner record the claim wrote, which
+/// every request handed to the session names, the claim's and its engine's poll's alike (<see cref="FlowHanded.To"/>).
+/// </summary>
+/// <param name="Owner">The session's owner, as its claim wrote it: this process, its start and when the claim was made.</param>
+/// <param name="Said">What the session says before anything else; null where nothing.</param>
+/// <param name="Held">
+/// What the run's state holds of the requests asked of its engine as the claim left it written (<see cref="FlowRequestsHeld"/>):
+/// the request handed on to the session, the copy of ones acted on that <c>stop.json</c> held as the state was written - which
+/// the session's first poll drops once it finds the file without it - the ones a done end closed, and the ones
+/// <c>stop-orchestrator --now</c> took back; for the session's records to carry (<see cref="FlowRunRecords"/>). Null where the
+/// run holds no state yet.
+/// </param>
+/// <param name="TakenUp">
+/// What is said of what the claim made of a request (<see cref="FlowRunOwner.Claim"/>): one a session before left handed on,
+/// taken up by this one; what a done run's claim closed; or the copy of one that asks nothing - closed, taken back by
+/// <c>stop-orchestrator --now</c> or acted on (<see cref="FlowRequestsHeld.AsksNothing"/>) - removed; null where it made none.
+/// </param>
+public sealed record FlowRunClaimed(RunOwner Owner, string? Said, FlowRequestsHeld? Held = null, string? TakenUp = null)
+{
+    /// <summary>What the session says before anything else, in order: the owner reclaimed, then what the claim made of a request.</summary>
+    public IReadOnlyList<string> Lines => [.. new[] { Said, TakenUp }.OfType<string>()];
+
+    /// <summary>The request handed on to the session (<see cref="FlowState.Handed"/>), which its engine takes as its drive begins; null where none was.</summary>
+    public FlowHanded? Handed => Held?.Handed;
+}
+
+/// <summary>
+/// A run a start made (<see cref="FlowSessions.CreateAsync"/>): its layout, what it is as its records name it, and the owner
+/// record its claim wrote before the section was left, which its first session's requests name (<see cref="FlowRunClaimed.Owner"/>).
+/// </summary>
+/// <param name="Run">The run's layout.</param>
+/// <param name="Context">What the run is, as its records name it.</param>
+/// <param name="Owner">The run's owner, as its claim wrote it.</param>
+public sealed record FlowRunMade(OrchestratorLayout Run, FlowRunContext Context, RunOwner Owner)
+{
+    /// <summary>The run's layout and what it is, for a caller that does not ask its owner.</summary>
+    /// <param name="run">The run's layout.</param>
+    /// <param name="context">What the run is.</param>
+    public void Deconstruct(out OrchestratorLayout run, out FlowRunContext context)
+    {
+        run = Run;
+        context = Context;
+    }
+}
 
 /// <summary>
 /// The start of a run and of every session of it: one unfinished run at a time, the run's name, its record, its first
@@ -80,15 +132,16 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// is held to a file inside the repository an agent may read, decided as an agent's read of it is on
     /// <paramref name="inputGround"/>, and opened (<see cref="FlowInputs.OpenFiles"/>), and once its directory is
     /// made each is copied into the run's inputs (<see cref="OrchestratorLayout.InputsDirectory"/>) before its record is
-    /// written; the context keeps the values as they were given. Once the test for another unfinished run - the last look
-    /// at a live owner - has passed, and before anything of the run is written, every run of the repository is swept (<paramref name="sweep"/>), and a start where it keeps a
+    /// written; the context keeps the values as they were given. Once every refusal of the start has passed - the test for
+    /// another unfinished run, the last look at a live owner, the name's, whose it still is, and each file input's - and
+    /// before anything of the run is written, every run of the repository is swept (<paramref name="sweep"/>), and a start where it keeps a
     /// record because its session holds this very process is refused: the run's engine, this process, would be ended with it
     /// by the next command run from outside, which ends what the record names. Swept there, what it keeps is never older
     /// than the start: an owner seen standing before the section and gone since is swept with the rest.
     /// </summary>
     /// <param name="layout">The repository.</param>
     /// <param name="definition">The workflow, as it was read.</param>
-    /// <param name="sweep">Sweeps every run of the repository, as <c>list-orchestrator</c> does, inside the section.</param>
+    /// <param name="sweep">Sweeps every run of the repository, inside the section.</param>
     /// <param name="command">The command starting the run, which a refusal says to run from outside.</param>
     /// <param name="inputGround">
     /// The ground every file input of the run is decided on: an agent's read of the main checkout, as the configuration the
@@ -102,15 +155,26 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// What the run's name chosen is still held to before anything of it is written - the checkout it starts from, its
     /// pull request's base and its path budget - as a refusal's sentence; null where nothing refuses it.
     /// </param>
-    /// <param name="cancellationToken">Stops the read of the main tree, before anything is written.</param>
-    /// <returns>The run's layout and what the run is, as its records name it.</returns>
+    /// <param name="cancellationToken">
+    /// Stops the read of the main tree, before anything is written, and a file input's copy where its put in place waits on
+    /// another program that holds its place - what the start had made of the run then taken back.
+    /// </param>
+    /// <returns>The run's layout, what the run is, as its records name it, and the owner its claim wrote.</returns>
     /// <exception cref="HarnessException">
     /// Another run of the repository is unfinished, the sweep keeps a record whose session holds this very process, the name
     /// is taken, <paramref name="refusal"/> refuses it, a file input names no file inside the repository an agent may read,
     /// or the run's places or a file input's copy could not be made - what the start had made of the run then taken back,
-    /// and said (<see cref="HarnessExit.Refused"/>).
+    /// and said, a copy and a place the system would not make in a file failure's code
+    /// (<see cref="KnownCauses.UnplacedCode"/>) - or its record, its first status or its owner could not be written, taken
+    /// back and said alike, by the failure's code: a place the walk could not see past among what kept any of them from being
+    /// made, or a refusal carrying one, so too, in the place's own words with the place carried on
+    /// (<see cref="KnownCauses.InOtherWords"/>, <see cref="HarnessException.Untold"/>).
     /// </exception>
-    public async Task<(OrchestratorLayout Run, FlowRunContext Context)> CreateAsync(
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> stopped it; what the start had made of the run taken back, or, where it could not
+    /// be, said by the stop (<see cref="StoppedLeavingException"/>).
+    /// </exception>
+    public async Task<FlowRunMade> CreateAsync(
         HarnessLayout layout,
         WorkflowDefinition definition,
         Func<ChildSweep> sweep,
@@ -135,12 +199,10 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
         {
             RefuseAnotherUnfinished(layout, leavingOut: null, differing);
 
-            if (sweep().Refusal($"no run of workflow '{definition.Name}' was started", "a run started inside it would be ended with it by the next command run from outside", command) is { } holding)
-            {
-                throw new HarnessException(HarnessExit.Refused, holding);
-            }
-
-            var name = wantedName is { } given ? New(layout, given) : NextName(layout);
+            // The one entry order of a command that sweeps (ChildSessions): every refusal of the start - the name's owner
+            // asked by --run (New), the name held to what refuses it, whose the name still is, and each file input decided -
+            // before every run of the repository is swept, so a refused start ends nothing and removes no record.
+            var (name, emptied) = wantedName is { } given ? New(layout, given) : (NextName(layout), false);
 
             if (refusal?.Invoke(name) is { } refused)
             {
@@ -149,79 +211,193 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
 
             var run = OrchestratorLayout.Of(layout, name);
 
+            // Whose the name still is, looked at before anything of the run is made: an engine still live over a folder
+            // removed or emptied by hand - said which, as the start found it - or an owner that does not read, refuses the
+            // start with nothing made and nothing taken back.
+            new FlowRunOwner(_store, _identity, _clock).Unowned(run, emptied);
+
             // The files the run's own file inputs name, opened before anything of the run is made, each decided as an agent's
             // read of it is - every agent of the run reads the copy: one that names no file inside the repository an agent
             // may read refuses the start, and the bytes the run keeps are those of the very file decided, read as opened.
             using var files = FlowInputs.OpenFiles(_fileSystem, _platform, definition, FlowInputs.Resolve(definition, inputs), inputGround);
 
-            // The run's places come with it: its temp, where every launch's temporary directory is kept for the run's
-            // life, its artifacts, kept for the run's life and copied wherever asked, and its inputs, where each file a
-            // file input names is copied before the run's record is written, so a run that has a record has its copies -
-            // all taken away with the run. A place or a copy that cannot be made takes back what was made before it and
-            // refuses the start: no directory is left holding no run's record, which a later start of that name is
-            // refused over.
+            // Only then, before anything of the run is written: what any run's steps left running once their starter has gone.
+            if (sweep().Refusal($"no run of workflow '{definition.Name}' was started", "a run started inside it would be ended with it by the next command run from outside", command) is { } holding)
+            {
+                throw new HarnessException(HarnessExit.Refused, holding);
+            }
+
+            // Everything the start makes of the run, taken back as one whatever of it fails, so a run is there whole or not at
+            // all, and its name is free again. Its places come first: its temp, where every launch's temporary directory is
+            // kept for the run's life, its artifacts, kept for the run's life and copied wherever asked, and its inputs,
+            // where each file a file input names is copied before the run's record is written, so a run that has a record has
+            // its copies - all taken away with the run. Then its record, its first status and its owner. One that cannot be
+            // made takes back what was made before it and ends the start in that failure's code, and a stop as a copy waits on
+            // a holder takes it back as well: no directory is left holding a run that never began, which a later start of that
+            // name is refused over.
             try
             {
+                // A folder taken over that holds the mark an old run's deletion left is the new run's once the mark is gone:
+                // a new run's folder never holds another run's mark. Only a folder the start found standing empty can hold
+                // one (New's LeftEmpty), so only that is asked.
+                if (emptied)
+                {
+                    _store.RemoveLeftMark(run);
+                }
+
                 _fileSystem.CreateDirectory(run.Directory);
                 _fileSystem.CreateDirectory(run.TempDirectory);
                 _fileSystem.CreateDirectory(run.ArtifactsDirectory);
                 _fileSystem.CreateDirectory(run.InputsDirectory);
-                files.Keep(_fileSystem, run);
-            }
-            catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
-            {
-                var why = ex is HarnessException ? ex.Message : $"the places of run '{name}' could not be made: {ex.Message.TrimEnd('.')}";
+                files.Keep(_fileSystem, run, cancellationToken);
 
-                throw new HarnessException(HarnessExit.Refused, $"{why}; {Unmade(run)} No run was started.", ex);
-            }
-
-            _store.WriteOrchestrator(
-                run,
-                new OrchestratorRecord
+                var record = new OrchestratorRecord
                 {
                     Kind = OrchestratorRecord.KindName,
                     Name = name,
                     Model = "flow-engine",
                     Parallel = definition.MaxOpenAgents ?? definition.MaxReasoningAgents ?? 2,
                     CreatedAt = _clock.GetUtcNow(),
-                });
+                };
+                Written($"the record of run '{name}'", run.RecordFile, () => _store.WriteOrchestrator(run, record));
+                run = run.ReadAs(record);
 
-            var context = FlowRunContext.Of(name, definition, inputs, startCommit, branch, _clock.GetUtcNow(), inputCopies: true);
-            new WorkflowStatusWriter(_store, run, context).Write(
-                new FlowSnapshot(
+                var context = FlowRunContext.Of(name, definition, inputs, startCommit, branch, _clock.GetUtcNow());
+                var begun = new FlowSnapshot(
                     FlowRunStatus.Running,
                     null,
                     new FlowBudgetRecord(0, 0, 0),
                     0,
                     null,
                     [],
-                    [],
-                    []),
-                _clock.GetUtcNow());
+                    [])
+                {
+                    // The run begins now, and holds no instance yet: its engine names every one it makes by its key.
+                    Ids = new FlowInstanceTree(keyed: true),
+                };
+                // Its plan first - every step of the definition, none started - and its status after it, each named where it fails.
+                var status = new WorkflowStatusWriter(_store, run, context);
+                var now = _clock.GetUtcNow();
+                Written($"the plan of run '{name}'", run.WorkflowPlanFile, () => status.WritePlan(begun, now));
+                Written($"the status of run '{name}'", run.WorkflowStatusFile, () => status.Write(begun, now));
 
-            // Claimed before the section is left: a run made here is never, for a moment, a run nobody owns.
-            _ = new FlowRunOwner(_store, _identity, _clock).Claim(run);
+                // Claimed before the section is left: a run made here is never, for a moment, a run nobody owns. An owner that
+                // cannot be written is the start's own failure, never a claim refused of a run that stands (ProcessOwner.NotWritten).
+                var claimed = new FlowRunOwner(_store, _identity, _clock).Claim(run, unwritten: failed => NotWritten($"the owner of run '{name}'", run.OwnerFile, failed));
 
-            return (run, context);
+                return new FlowRunMade(run, context, claimed.Owner);
+            }
+            catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped))
+            {
+                // The stop it is, whatever the copy it ended left - taken away with the run's directory - and carrying
+                // what of the run could not be taken back, said after it, never left unsaid.
+                throw Left(run) is { } left
+                    ? new StoppedLeavingException(left, stopped.CancellationToken, stopped)
+                    : new OperationCanceledException(null, stopped, stopped.CancellationToken);
+            }
+            catch (Exception ex) when (KnownCauses.Unplaced(ex))
+            {
+                // A copy refused, or a record not written, in its own words and code; a place of the run the system would not
+                // make in the start's words and a file failure's own code (KnownCauses.UnplacedCode), never a refusal.
+                throw KnownCauses.UnplacedInOtherWords(ex, why => KnownCauses.Answerable(ex)
+                    ? $"{why.TrimEnd('.')}; {Unmade(run)} No run was started."
+                    : $"the places of run '{name}' could not be made: {why.TrimEnd('.')}; {Unmade(run)} No run was started.");
+            }
+            catch (Exception ex) when (KnownCauses.Meaning(ex) is { Defect: false, Untold: not null })
+            {
+                // A place the walk could not see past - met making the run's places or writing its records, or carried by the
+                // refusal of a copy - is never a failure of the start's own: what was made is taken back as for any, and the
+                // start refused in the place's own words, the place carried on (KnownCauses.InOtherWords).
+                throw KnownCauses.InOtherWords(ex, said => $"{said.TrimEnd('.')}; {Unmade(run)} No run was started.");
+            }
         }, cancellationToken);
     }
 
+    /// <summary>Writes one record of a run being started (<see cref="CreateAsync"/>), a failure no place made raised naming it (<see cref="NotWritten"/>).</summary>
+    /// <param name="record">What the record is, as the refusal names it.</param>
+    /// <param name="file">Its file.</param>
+    /// <param name="write">Writes it.</param>
+    private static void Written(string record, string file, Action write)
+    {
+        try
+        {
+            write();
+        }
+        catch (Exception failed) when (KnownCauses.Unplaced(failed))
+        {
+            throw NotWritten(record, file, failed);
+        }
+    }
+
+    /// <summary>A record of a run being started that could not be written: named with its file and why, by the failure's code, the failure kept as its cause.</summary>
+    /// <param name="record">What the record is, as the refusal names it.</param>
+    /// <param name="file">Its file.</param>
+    /// <param name="failed">Why, no place's (<see cref="KnownCauses.Unplaced"/>).</param>
+    private static HarnessException NotWritten(string record, string file, Exception failed)
+        => KnownCauses.UnplacedInOtherWords(failed, why => $"{record}, '{file}', could not be written: {why}");
+
     /// <summary>
-    /// Takes back what a start that did not get as far as its record made of <paramref name="run"/> - its directory, which
-    /// the start found not there, and everything in it - and says so, as a refusal's clause after its cause: removed, or
+    /// Takes back what a start that did not get as far as a run claimed made of <paramref name="run"/> - its directory, which
+    /// the start found not there or standing empty, and everything in it - and says so, as a refusal's clause after its cause: removed, or
     /// left where it could not be, naming it and what to do.
     /// </summary>
     /// <param name="run">The run the start was making.</param>
     private string Unmade(OrchestratorLayout run)
+        => Left(run) is { } left ? $"{left}." : $"what the start had made of run '{run.Name}' was removed.";
+
+    /// <summary>
+    /// Takes back what a start that did not get as far as a run claimed made of <paramref name="run"/>, as
+    /// <see cref="Unmade"/> does: <see langword="null"/> where it is gone, else what was left, why and what to do, as a clause
+    /// - the one wording of it, for a refusal's clause and a stop's alike. Removed inside the run's own section, in the order
+    /// its deletion holds the two - the repository's, which the start is in, then the run's: a command that found the run's
+    /// record there writes of it through the one door (<see cref="OrchestrationStore.IntoStanding{T}"/>), whose look and
+    /// write are one entry of that section, so what it writes goes with the rest or is refused, and no folder of a run that
+    /// never began comes back. A section that cannot be entered leaves all of it, said as any other reason is.
+    /// </summary>
+    /// <param name="run">The run the start was making.</param>
+    private string? Left(OrchestratorLayout run)
     {
         try
         {
-            _fileSystem.DeleteDirectory(run.Directory);
-            return $"what the start had made of run '{run.Name}' was removed.";
+            return _store.Exclusively<string?>(run, () =>
+            {
+                _fileSystem.DeleteDirectory(run.Directory);
+                return null;
+            });
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
         {
-            return $"what the start had made of run '{run.Name}', '{run.Directory}', could not be removed ({ex.Message.TrimEnd('.')}): remove it, for a run of that name is refused while it stands.";
+            // A place among them: what ended the start is the end it is refused by, and what is left is said beside it - an
+            // emptied folder as what it is, which holds no run (OrchestrationStore.LeftEmpty), and a look at it that could not
+            // tell said in the clause, never dropped.
+            return Emptied(run, out var untold)
+                ? $"what the start had made of run '{run.Name}' was removed, but not its folder '{run.Directory}' ({KnownCauses.Words(ex).TrimEnd('.')}): it stands empty and holds no run, so a start of that name takes it over and delete-orchestrator {run.Name} removes it"
+                : $"what the start had made of run '{run.Name}', '{run.Directory}', could not be removed ({KnownCauses.Words(ex).TrimEnd('.')}"
+                    + (untold is null ? string.Empty : $"; whether it stands empty could not be told: {untold.TrimEnd('.')}")
+                    + "): remove it, for a run of that name is refused while it stands";
+        }
+    }
+
+    /// <summary>
+    /// Whether what a failed take-back left of <paramref name="run"/> stands empty (<see cref="OrchestrationStore.LeftEmpty"/>),
+    /// looked at only to say it: a look that fails says it as any other folder left, and what it met - a failure no place
+    /// made, or a place the walk could not see past - is handed to the clause in its own words (<see cref="KnownCauses.Words"/>),
+    /// said beside the take-back's failure, never dropped.
+    /// </summary>
+    /// <param name="run">The run the start was making.</param>
+    /// <param name="untold">What the look met, in its own words; null where it answered.</param>
+    private bool Emptied(OrchestratorLayout run, out string? untold)
+    {
+        untold = null;
+
+        try
+        {
+            return _store.LeftEmpty(run.Directory);
+        }
+        catch (Exception unread) when (KnownCauses.UnplacedOrPlace(unread))
+        {
+            untold = KnownCauses.Words(unread);
+            return false;
         }
     }
 
@@ -230,9 +406,18 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// section, which a deletion decides in too: the run still there - one deleted since the session looked at it
     /// refused by name, with no owner written beside it - the test for another unfinished run, leaving out
     /// <paramref name="run"/>, the run's owner claimed - refused where a live one holds it, a dead one reclaimed and said -
-    /// and a request no engine took removed, so it never reaches this session - where it cannot be taken, the claim just
-    /// made is let go before the refusal, so no owner is left behind by a session that never began. Once the claim's last
-    /// look at the owner has found it gone, or none, and before the claim takes it, every run of the repository is swept
+    /// and a request no engine took handed on to the session in the run's state before its file is removed, joined with one a
+    /// session before was handed and left, which is taken up and said - over a run that ended done, whose state hands nothing
+    /// on, closed instead - and a copy of one that asks nothing - closed, taken back by <c>stop-orchestrator --now</c> or acted
+    /// on - removed, each said for what it is (<see cref="FlowRunOwner.Claim"/>,
+    /// <see cref="FlowRunClaimed.Handed"/>): never held by this process alone, so a session that ends, is refused or dies
+    /// before its engine acts on it leaves it for the next claim. One that cannot be taken - it does not read, or it reads
+    /// and cannot be removed - is never passed over by a session that could not apply it: the claim is refused
+    /// (<see cref="HarnessExit.Refused"/>), in words that say what holds and what lets the run be claimed again
+    /// (<see cref="FlowStopAsked.NotTaken"/>), no owner written - and one whose own write fails, of the run's state or of its
+    /// owner, is refused as well, saying which file and what the claim had made of a request by then. Once the claim's last
+    /// look at the owner has found it gone, or none, and what <c>stop.json</c> asks and the run's state have read - every
+    /// refusal of the claim's but the sweep's own passed - and before the claim takes it, every run of the repository is swept
     /// (<paramref name="sweep"/>), which ends what a dead engine left before this session runs beside it, and a session
     /// where it keeps a record because its session holds this very process is refused, the owner file left as it was: a
     /// session of the run inside it would be ended with it by the next command run from outside, which ends what the
@@ -246,72 +431,92 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// </summary>
     /// <param name="layout">The repository.</param>
     /// <param name="run">The run the session is for.</param>
-    /// <param name="sweep">Sweeps every run of the repository, as <c>list-orchestrator</c> does, inside the section.</param>
+    /// <param name="sweep">Sweeps every run of the repository, inside the section.</param>
     /// <param name="command">The command beginning the session, which a refusal says to run from outside.</param>
     /// <param name="cancellationToken">Stops the read of the main tree, before anything is written.</param>
-    /// <returns>What is said of a dead owner reclaimed; null where none was recorded.</returns>
+    /// <returns>
+    /// What is said of a dead owner reclaimed; what the run's state holds of the requests asked of its engine as the claim
+    /// left it, the request handed on to the session among it; and what the claim says of what it took - taken up, closed or
+    /// a copy removed (<see cref="FlowRunClaimed.TakenUp"/>, <see cref="FlowRunOwner.Claim"/>).
+    /// </returns>
     /// <exception cref="HarnessException">
     /// The run is gone, another run of the repository is unfinished, a live engine owns the run, or the sweep keeps a record
     /// whose session holds this very process (<see cref="HarnessExit.Refused"/>); the run's state does not read, so its start
-    /// cannot be marked (<see cref="FlowRunOwner.Claim"/>); or a request left for an engine that ended cannot be taken, the
-    /// claim this process made let go first. The sweep's refusal and the state's come before the owner is written.
+    /// cannot be marked (<see cref="FlowRunOwner.Claim"/>); or a request left for an engine that ended cannot be taken
+    /// (<see cref="HarnessExit.Refused"/>). Each comes before the owner is written. A place
+    /// the walk could not see past that the claim meets is refused so too, in the refusal of the place, which it carries
+    /// (<see cref="KnownCauses.Refusal"/>, <see cref="HarnessExit.Refused"/>) - never raised bare.
     /// </exception>
-    public async Task<string?> ClaimAsync(HarnessLayout layout, OrchestratorLayout run, Func<ChildSweep> sweep, string command, CancellationToken cancellationToken = default)
+    public async Task<FlowRunClaimed> ClaimAsync(HarnessLayout layout, OrchestratorLayout run, Func<ChildSweep> sweep, string command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(sweep);
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
 
+        try
+        {
+            return await ClaimHeldAsync(layout, run, sweep, command, cancellationToken).ConfigureAwait(false);
+        }
+        catch (UntoldPathException untold)
+        {
+            // A place the walk could not see past that the claim meets - the run's record or another run's, the section's
+            // lock, the run's owner or its state as its start is marked, a request an engine left - refuses the claim as
+            // every refusal of it does: in the refusal of the place, carried on (KnownCauses.Refusal), which each command
+            // that claims a run answers as it answers any refusal of its claim - its records named, its line in the run's
+            // log, and an answer it handed over said to stay in the inbox (FlowService.AnswerAsync).
+            throw KnownCauses.Refusal(untold);
+        }
+    }
+
+    /// <summary>The claim <see cref="ClaimAsync"/> makes, a place it meets raised bare for it to refuse the claim by.</summary>
+    private async Task<FlowRunClaimed> ClaimHeldAsync(HarnessLayout layout, OrchestratorLayout run, Func<ChildSweep> sweep, string command, CancellationToken cancellationToken)
+    {
         var differing = await DifferingAsync(layout, run.Name, cancellationToken).ConfigureAwait(false);
 
         return AcrossRuns(layout, () =>
         {
-            if (_store.ReadOrchestrator(run) is null)
+            // Read strictly, a record that does not read refusing the claim, and held to be the run the command read: one
+            // deleted since, or another made by its name, is taken by no session of this one - the one owner of a run gone
+            // handed the record as read and the run as the command read it, so it is read and looked at once and judged against
+            // what the command read, never against a layout read as the record just read (OrchestrationStore.GoneAsRead).
+            if (_store.GoneAsRead(run, _store.ReadOrchestrator(run)) is { } gone)
             {
-                throw new HarnessException(HarnessExit.Refused, OrchestrationReports.NoOrchestrator(run.Name));
+                throw OrchestratorGoneException.Raised(gone);
             }
 
             RefuseAnotherUnfinished(layout, run.Name, differing);
 
-            var owner = new FlowRunOwner(_store, _identity, _clock);
-            var reclaimed = owner.Claim(run, taking: () =>
+            return new FlowRunOwner(_store, _identity, _clock).Claim(run, taking: () =>
             {
                 if (sweep().Refusal($"run '{run.Name}' was not taken", "a session of the run inside it would be ended with it by the next command run from outside", command) is { } holding)
                 {
                     throw new HarnessException(HarnessExit.Refused, holding);
                 }
             });
-
-            try
-            {
-                // A pause or a stop asked of an engine that ended before it took it was asked of that engine, and of no
-                // session after it.
-                _ = _store.TakeStopFile(run);
-            }
-            catch
-            {
-                // A claim is never left behind by a session that does not begin: what this process just wrote is let go,
-                // so the run stands as no session holds it, and the refusal is the one said.
-                owner.Release(run);
-                throw;
-            }
-
-            return reclaimed;
         }, cancellationToken);
     }
 
-    /// <summary>The name <c>--run</c> gave, where nothing is there by it: a run's record refused as taken, and a directory that holds none refused as well.</summary>
-    private string New(HarnessLayout layout, string given)
+    /// <summary>
+    /// The name <c>--run</c> gave, where nothing is there by it: a run's record refused as taken
+    /// (<see cref="OrchestrationStore.NameTaken"/>: one being deleted as being deleted), and a directory that holds
+    /// none refused as well - save one that stands empty, what a removal left (<see cref="OrchestrationStore.LeftEmpty"/>),
+    /// which is no run and which the start takes over - and whether its folder stands so, empty, rather than gone.
+    /// </summary>
+    private (string Name, bool Emptied) New(HarnessLayout layout, string given)
     {
         var run = OrchestratorLayout.Of(layout, given);
 
-        if (_fileSystem.KindOf(run.RecordFile) == PathKind.File)
+        // By the one owner of a name a run holds: one whose deletion has begun is refused as being deleted, never as one a
+        // resume goes on with.
+        if (_store.NameTaken(run) is { } taken)
         {
-            throw new HarnessException(HarnessExit.Refused, OrchestrationReports.RunExists(run));
+            throw new HarnessException(HarnessExit.Refused, taken.Refusal);
         }
 
-        if (_fileSystem.KindOf(run.Directory) != PathKind.None)
+        var stands = _fileSystem.KindOf(run.Directory) != PathKind.None;
+
+        if (stands && !_store.LeftEmpty(run.Directory))
         {
             throw new HarnessException(
                 HarnessExit.Refused,
@@ -319,7 +524,7 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
                 + "Nothing was changed: remove it, or name the run otherwise.");
         }
 
-        return given;
+        return (given, stands);
     }
 
     /// <summary>
@@ -340,7 +545,7 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
             {
                 owed.AddRange(FoldLedger.OwedPaths(_store.ReadFolds(other)));
             }
-            catch (HarnessException)
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
                 // The section reads it again, and says it cannot be read.
             }
@@ -351,10 +556,11 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
             return null;
         }
 
-        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished.
+        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished. One below a link,
+        // which the tree does not hold, is not asked of git, which may look for rules through the link.
         var main = layout.MainCheckoutRoot;
         var asked = owed.Distinct(StringComparer.Ordinal).ToList();
-        var ignored = await _git.FindIgnoredAsync(main, asked, cancellationToken).ConfigureAwait(false);
+        var ignored = await _git.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(_fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
 
         return await FoldLedger.DifferingAsync(_git, _fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }
@@ -373,7 +579,9 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
                 continue;
             }
 
-            if (Unfinished(other, differing) is { } why)
+            // What the other run holds, read as one held to it (OrchestrationStore.RecordsOfTheRun): one deleted as it is
+            // read - gone from the moment its deletion begins - is passed over, never its removal failing this start.
+            if (_store.RecordsOfTheRun(other, () => Unfinished(other, differing)) is { Read: { } why })
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -385,22 +593,35 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     /// <summary>Why <paramref name="other"/> is unfinished and holds work in the tree, or cannot be told not to; null where it is not the run this test refuses.</summary>
     private string? Unfinished(OrchestratorLayout other, IReadOnlySet<string>? differing)
     {
-        if (new FlowRunOwner(_store, _identity, _clock).Live(other) is not null)
+        FlowState? state;
+        var owner = new FlowRunOwner(_store, _identity, _clock);
+
+        try
         {
-            return "running; owned by a live engine";
+            if (owner.Live(other) is not null)
+            {
+                return "running; owned by a live engine";
+            }
+
+            state = _store.ReadFlowState(other);
+        }
+        catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+        {
+            // It may hold work in the tree, so it refuses the start too, named with why and the ways on.
+            throw KnownCauses.InOtherWords(met, unread => $"whether run '{other.Name}' of this repository is unfinished cannot be told: {ReportText.Sentence(unread)} The way on: "
+                + ListedUnread.WayOn(met, OrchestrationReports.Line(OrchestratorService.ListCommand, other.Name), owner.MayBeLive(other) ? null : $"{OrchestrationReports.Line(OrchestratorService.DeleteCommand, other.Name)} deletes it"));
         }
 
-        var file = _store.ReadFlow(other);
-
-        if (file is null || file.Status is not (nameof(FlowRunStatus.Running) or nameof(FlowRunStatus.Paused) or nameof(FlowRunStatus.Stopped) or nameof(FlowRunStatus.Failed)))
+        if (state is null || state.Status is not (nameof(FlowRunStatus.Running) or nameof(FlowRunStatus.Paused) or nameof(FlowRunStatus.Stopped) or nameof(FlowRunStatus.Failed)))
         {
             return null;
         }
 
-        var status = file.Status.ToLower(CultureInfo.InvariantCulture);
+        var status = state.Status.ToLower(CultureInfo.InvariantCulture);
         var agents = _store.Agents(other);
 
-        if (agents.FirstOrDefault(entry => entry.Record is null) is { } unreadable)
+        // A folder with no record names no agent, so it holds no worktree; one whose record is there and does not read may.
+        if (agents.FirstOrDefault(entry => entry is { Record: null, Unrecorded: false }) is { } unreadable)
         {
             return $"{status}, and whether its agent '{unreadable.Name}' holds a worktree cannot be told: {unreadable.Problem!.TrimEnd('.')}";
         }
@@ -413,7 +634,7 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
         {
             uncommitted = FoldLedger.Uncommitted(_store.ReadFolds(other), differing).Count;
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return $"{status}, and whether its ledger holds a fold not yet committed cannot be told: {ex.Message.TrimEnd('.')}";
         }
@@ -430,7 +651,7 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
             held.Add($"{uncommitted.ToString(CultureInfo.InvariantCulture)} fold{(uncommitted == 1 ? string.Empty : "s")} in its ledger not yet committed");
         }
 
-        return held.Count > 0 ? $"{status}; {string.Join(", and ", held)}" : null;
+        return held.Count > 0 ? $"{status}; {ReportText.Clauses(held, "and")}" : null;
     }
 
     /// <summary>
@@ -469,9 +690,6 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
 /// </summary>
 public static class FlowRunPaths
 {
-    /// <summary>The step types that run legs, each in the tree its step names.</summary>
-    private static readonly IReadOnlySet<string> LegSteps = new HashSet<string>(StringComparer.Ordinal) { "build", "test", "run", "check-mutations" };
-
     /// <summary>
     /// Checks the longest path the run's worktrees and the copies and workers inside them make, against the margin and
     /// the limit the repository's settings declare.
@@ -488,6 +706,7 @@ public static class FlowRunPaths
     /// worker of it, which hold the tree's files; 0 where none is said.
     /// </param>
     /// <param name="builds">What a build on this machine adds below the tree itself (<see cref="WorktreeRoom.ForBuilds"/>); 0 where none builds there.</param>
+    /// <param name="reserve">The reserve each copy's and worker's build is counted by, in place of the configured one.</param>
     /// <returns>Whether the longest path stays within the budget, with what it needs and what it may have.</returns>
     public static PathBudgetResult Check(
         IPathBudget budget,
@@ -497,7 +716,8 @@ public static class FlowRunPaths
         IReadOnlyList<VariantKey> copied,
         IReadOnlyList<VariantKey> swept,
         int written = 0,
-        int builds = 0)
+        int builds = 0,
+        int? reserve = null)
     {
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(settings);
@@ -515,19 +735,20 @@ public static class FlowRunPaths
         // holds as the tree does.
         var file = written;
         var inside = Math.Max(file, builds);
+        var below = reserve ?? settings.PathBudgetReserve;
 
         foreach (var variant in copied)
         {
             var copy = LegCopies.PathOf(tree, variant);
 
-            inside = Math.Max(inside, Below(tree, copy, variant.DirectoryUnder(copy), settings.PathBudgetReserve, file));
+            inside = Math.Max(inside, Below(tree, copy, variant.DirectoryUnder(copy), below, file));
         }
 
         foreach (var variant in swept)
         {
             var workers = MutationWorkers.Of(tree, variant);
 
-            inside = Math.Max(inside, Below(tree, workers.PathOf(1), workers.BuildDirectoryOf(1), settings.PathBudgetReserve, file));
+            inside = Math.Max(inside, Below(tree, workers.PathOf(1), workers.BuildDirectoryOf(1), below, file));
         }
 
         return budget.Check(tree, inside, settings.PathBudgetMargin, settings.PathLimit);
@@ -548,13 +769,30 @@ public static class FlowRunPaths
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
     /// <returns>What a refusal says where the longest path passes the budget; null where it stays within it.</returns>
     public static string? RefusalAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0)
+        => TooLongAtStart(budget, context, run, definition, platformKey, written) is { } why
+            ? $"run '{run}' of '{definition.Name}' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it: "
+                + $"{why} Nothing was made."
+            : null;
+
+    /// <summary>
+    /// What the path budget says of a run of <paramref name="definition"/> whose deepest worktree passes it, with the reserve
+    /// that would let it fit where one would (<see cref="PathReserve.Mend"/>); null where it stays within it. What a run's
+    /// start is refused by, a plan's item is held to, and init says of a repository whose path is too long already.
+    /// </summary>
+    /// <param name="budget">Reckons a path against this machine's limit.</param>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="run">The run's name.</param>
+    /// <param name="definition">The workflow, as it was read.</param>
+    /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
+    public static string? TooLongAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0)
     {
         var (result, tree) = AtStart(budget, context, run, definition, platformKey, written);
 
         return result.IsWithinBudget
             ? null
-            : $"run '{run}' of '{definition.Name}' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it: "
-                + $"{result.Describe(tree)} Nothing was made.";
+            : result.Describe(tree)
+                + PathReserve.Mend(context.Config.Worktrees, result, reserve => AtStart(budget, context, run, definition, platformKey, written, reserve).Result);
     }
 
     /// <summary>The path budget of a run of <paramref name="definition"/> at its start, and the deepest worktree it reckons from; see <see cref="RefusalAtStart"/>.</summary>
@@ -564,8 +802,9 @@ public static class FlowRunPaths
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
+    /// <param name="reserve">The reserve every build is counted by, in place of the configured one.</param>
     /// <returns>Whether the longest path stays within the budget, with what it needs and what it may have, and the worktree it was reckoned from.</returns>
-    public static (PathBudgetResult Result, string Tree) AtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0)
+    public static (PathBudgetResult Result, string Tree) AtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, int? reserve = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(definition);
@@ -573,12 +812,12 @@ public static class FlowRunPaths
 
         var config = context.Config;
         var settings = config.Worktrees;
-        var digits = OrchestrationRules.LongestGeneratedAgentName(definition.MaxInstances ?? WorkflowDefinition.DefaultMaxInstances) - OrchestrationRules.GeneratedAgentPrefix.Length;
+        var digits = OrchestrationRules.LongestGeneratedAgentName(new FlowInstanceCaps(definition).MostAgents(), run) - OrchestrationRules.GeneratedAgentPrefix.Length;
         var agent = OrchestrationRules.GeneratedAgentPrefix + new string('9', digits);
         var copied = new List<VariantKey>();
         var swept = new List<VariantKey>();
 
-        foreach (var step in WorkflowFiles.Steps(definition).Select(entry => entry.Step).Where(step => step.Type is { } type && LegSteps.Contains(type)))
+        foreach (var step in WorkflowFiles.Steps(definition).Select(entry => entry.Step).Where(step => step.Type is { } type && WorkflowStepTypes.LegSteps.Contains(type)))
         {
             foreach (var leg in LegsOf(step, config).Where(leg => LegTrees.BuildsHere(leg, platformKey)))
             {
@@ -598,7 +837,7 @@ public static class FlowRunPaths
 
         var root = WorktreeAddress.Plain(run).PathUnder(context.Layout.WorktreesDirectoryUnder(settings.Root));
 
-        return (Check(budget, settings, root, agent, copied, swept, written, WorktreeRoom.ForBuilds(config, platformKey)), Path.Combine(root, agent));
+        return (Check(budget, settings, root, agent, copied, swept, written, WorktreeRoom.ForBuilds(config, platformKey, reserve), reserve), Path.Combine(root, agent));
     }
 
     /// <summary>

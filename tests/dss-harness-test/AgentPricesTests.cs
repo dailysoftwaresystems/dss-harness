@@ -2,6 +2,7 @@ using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -241,13 +242,51 @@ public sealed class AgentModelTests
         Assert.Equal(
             [
                 ("claude-fable-5-2", 1_000_000L, 128_000L),
-                ("claude-opus-5-5", 1_000_000L, 128_000L),
-                ("claude-sonnet-5-5", 1_000_000L, 128_000L),
+                ("claude-opus-5-6", 1_000_000L, 128_000L),
+                ("claude-sonnet-5-6", 1_000_000L, 128_000L),
                 ("claude-haiku-5-5", 1_000_000L, 128_000L),
                 ("glm-5.4", 1_000_000L, 131_072L),
                 ("glm-5.3-flash", 1_000_000L, 131_072L),
             ],
             providers.SelectMany(provider => provider.Models).Select(model => (model.Code, model.ContextTokens, model.MaxOutputTokens)));
+    }
+
+    /// <summary>
+    /// Claude Opus 5.6 is the high tier's Claude model, under its own name, taking every effort and at the prices of
+    /// Anthropic's pricing page on the date its provider names: a miss, a hit, output, a five-minute cache write and an
+    /// hour's.
+    /// </summary>
+    [Fact]
+    public void TheHighTiersClaudeModel_IsOpus56_AtThePricesReadOnItsProvidersDate()
+    {
+        var provider = AgentProviderTemplates.Read().Providers[0];
+        var model = Assert.Single(provider.Models, model => model.Tiers.Contains("high"));
+
+        Assert.Equal(("claude-opus-5-6", "Claude Opus 5.6", "2026-12-21"), (model.Code, model.Name, provider.ReadOn));
+        Assert.Equal(["high"], model.Tiers);
+        Assert.Equal(["low", "medium", "high", "xhigh", "max"], model.Efforts);
+        Assert.Equal(
+            (4, 0.2, 20, 5, 8, (LargePromptPrices?)null),
+            (model.PriceInputMiss, model.PriceInputHit, model.PriceOutput, model.PriceCacheWrite, model.PriceCacheWrite1h, model.LargePrompt));
+    }
+
+    /// <summary>
+    /// Claude Sonnet 5.6 is the Claude model of the balanced tier and the reporting one, under its own name, taking every
+    /// effort and at the prices of Anthropic's pricing page on the date its provider names: a miss, a hit, output, a
+    /// five-minute cache write and an hour's.
+    /// </summary>
+    [Fact]
+    public void TheBalancedAndReportingTiersClaudeModel_IsSonnet56_AtThePricesReadOnItsProvidersDate()
+    {
+        var provider = AgentProviderTemplates.Read().Providers[0];
+        var model = Assert.Single(provider.Models, model => model.Tiers.Contains("balanced"));
+
+        Assert.Equal(("claude-sonnet-5-6", "Claude Sonnet 5.6", "2026-12-21"), (model.Code, model.Name, provider.ReadOn));
+        Assert.Equal(["balanced", "reporting"], model.Tiers);
+        Assert.Equal(["low", "medium", "high", "xhigh", "max"], model.Efforts);
+        Assert.Equal(
+            (2, 0.1, 10, 2.5, 4, (LargePromptPrices?)null),
+            (model.PriceInputMiss, model.PriceInputHit, model.PriceOutput, model.PriceCacheWrite, model.PriceCacheWrite1h, model.LargePrompt));
     }
 
     /// <summary>Each tier is its models in the order they are tried, another company's model last.</summary>
@@ -257,12 +296,27 @@ public sealed class AgentModelTests
         var (_, _, tierConfig) = AgentProviderTemplates.Read();
 
         Assert.Equal(["claude-fable-5-2", "glm-5.4"], tierConfig["best"]);
-        Assert.Equal(["claude-opus-5-5", "glm-5.4"], tierConfig["high"]);
-        Assert.Equal(["claude-sonnet-5-5", "glm-5.4"], tierConfig["balanced"]);
+        Assert.Equal(["claude-opus-5-6", "glm-5.4"], tierConfig["high"]);
+        Assert.Equal(["claude-sonnet-5-6", "glm-5.4"], tierConfig["balanced"]);
         Assert.Equal(["claude-haiku-5-5", "glm-5.3-flash"], tierConfig["fast"]);
-        Assert.Equal(["claude-sonnet-5-5", "glm-5.3-flash"], tierConfig["reporting"]);
+        Assert.Equal(["claude-sonnet-5-6", "glm-5.3-flash"], tierConfig["reporting"]);
     }
 
+    /// <summary>
+    /// What an analysis runs on as init seeds it is said the same everywhere, from the template: the help of both topics that
+    /// say the tier, the README and the architecture. Red where one says another tier's models.
+    /// </summary>
+    [Fact]
+    public void TheReportingTiersModels_AreSaidAsTheTemplateSeedsThem()
+    {
+        var said = AgentProviderTemplates.TierSaid("reporting");
+
+        Assert.Equal("Claude Sonnet 5.6, then GLM 5.3 Flash", said);
+        Assert.Contains($"init seeds it as it seeds every other tier ({said}), so a configuration init wrote", Prose.Words(DssHarness.Core.Help.HelpTopics.Render("agent-clients")), StringComparison.Ordinal);
+        Assert.Contains($"which init seeds, as it seeds every other tier ({said}), the person's to change", Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")), StringComparison.Ordinal);
+        Assert.Contains(said, Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains($"`Agents\\Templates\\agent-providers.json`: {said}, the person's to change", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// The configuration init writes holds the sections whole, resolves with no problem, and the shipped workflow holds
@@ -295,12 +349,253 @@ public sealed class AgentModelTests
 public sealed class AgentRunSpendTests
 {
     /// <summary>
-    /// The turns of a run are counted at the model serving each - the one it started on, then the one a fallback moved
-    /// it to - and a turn of a kind its model holds no price of makes the run's dollars unknown, the sentence naming the
-    /// key to fill, while its tokens are still counted.
+    /// A launch that begins and pays for turns, then declines, earns the run its beginning: the launch the fallback moves to,
+    /// passed over as one that could not be started - its session opened, no answer served - and the run then ending as one
+    /// that never started, takes back its own beginning alone. So the run is said as made, by the one reader of its cost
+    /// (FlowAskedCost) - its model the one that served the paid turns, its cost theirs - which is what keeps an analysis's
+    /// record and says an asking's cost; and the launch that began is the one whose session's opening is said as when its
+    /// prompt was given (AgentRunSpend.BeganAt), never the passed-over one's. Red where a launch's end that never started
+    /// clears what an earlier launch began (AgentRunSpend.Began), or the walk's leaving the launch (LaunchLeft) drops it.
     /// </summary>
     [Fact]
-    public async Task ATurnWithoutAPrice_LeavesTheRunsDollarsUnknown_NeverZero()
+    public async Task ALaterLaunchThatNeverStarted_KeepsTheBeginningAnEarlierLaunchEarned()
+    {
+        var providers = Anthropic();
+        var spend = new AgentRunSpend(providers, "claude-opus-5-5");
+        var turn = new AgentUsage(InputTokens: 1_000_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var began = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began });
+        await spend.EmitAsync(new UsageReported(turn, turn));
+        await spend.EmitAsync(new LaunchLeft());
+        await spend.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", "claude-api", "claude-fable-5-1", "anthropic", "claude-api", "declined", AgentFallback.NewConversation, 1, ThrewAway: false, CreditAsked: false));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-fable-5-1", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began.AddMinutes(1) });
+        await spend.EmitAsync(new FallbackPassedOver("claude-fable-5-1", "no answer was served", Tried: true));
+
+        Assert.Equal((true, (DateTimeOffset?)began), (spend.Began, spend.BeganAt));
+
+        await spend.EmitAsync(new RunFinished(AgentRunStatus.NotStarted, "no answer was served"));
+
+        var cost = new FlowAskedCost(spend);
+
+        Assert.Equal(
+            (true, (DateTimeOffset?)began, true, "claude-opus-5-5", (double?)5.0, (long?)1_000_000L),
+            (spend.Began, spend.BeganAt, cost.Ran, cost.Model, cost.Usd, cost.Tokens));
+    }
+
+    /// <summary>
+    /// A run whose only launch opened its session and was never served an answer began nothing: its end says it never
+    /// started, and the one reader of its cost says no run was made.
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseOnlyLaunchNeverStarted_BeganNothing()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5");
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic"));
+
+        Assert.True(spend.Began);
+
+        await spend.EmitAsync(new RunFinished(AgentRunStatus.NotStarted, "no answer was served"));
+
+        Assert.Equal((false, (DateTimeOffset?)null, false, (string?)null), (spend.Began, spend.BeganAt, new FlowAskedCost(spend).Ran, new FlowAskedCost(spend).Model));
+    }
+
+    /// <summary>
+    /// An entry the walk passes over untried - the declining model's other key, said before the move a decline makes inside
+    /// the launch - was never handed a launch, and takes nothing back: the launch under way began and paid, and the run that
+    /// then completes on the model moved to is a run made. Its analysis is given (FlowAnalysed.Given, which refuses a run
+    /// that never began), its cost said, its beginning the session the launch opened, the move said from the model it began
+    /// on. Red where every entry passed over is read as one the walk tried and could not start (AgentRunSpend's
+    /// FallbackPassedOver.Tried).
+    /// </summary>
+    [Fact]
+    public async Task AnEntryPassedOverUntried_BeforeAMoveInsideTheLaunch_TakesBackNothing()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5", effort: "high");
+        var turn = new AgentUsage(InputTokens: 1_000_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var began = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began });
+        await spend.EmitAsync(new UsageReported(turn, turn));
+        await spend.EmitAsync(new FallbackPassedOver("claude-opus-5-5", "a decline passes over the model's other keys"));
+        await spend.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", "claude-api", "claude-fable-5-1", "anthropic", "claude-api", "declined (cyber)", AgentFallback.SentAgain, 1, ThrewAway: true, CreditAsked: false, "ANTHROPIC_KEY", "ANTHROPIC_KEY"));
+        await spend.EmitAsync(new UsageReported(turn, turn.Plus(turn)));
+        await spend.EmitAsync(new RunFinished(AgentRunStatus.Completed) { Turns = 2 });
+
+        var analysed = FlowAnalysed.Given(new FlowAnalysis("the summary", [], []), spend);
+        var cost = new FlowAskedCost(spend);
+
+        Assert.Equal(
+            (true, (DateTimeOffset?)began, HarnessExit.Success, "claude-fable-5-1", (double?)10.0, "claude-opus-5-5", "declined (cyber)", "high"),
+            (spend.Began, spend.BeganAt, analysed.ExitCode, cost.Model, cost.Usd, spend.FallbackFrom, spend.FallbackWhy, spend.Effort));
+    }
+
+    /// <summary>
+    /// Two moves, an entry passed over untried before the second, and the entry the second reached tried and never started:
+    /// the run is said moved from the model it began on, why the first move was made, and stands on the model its last
+    /// launch that began stood on, begun as that launch opened its session. Red where the entry passed over untried puts
+    /// back what the run stood on, so the entry tried finds nothing to put back and the run is said on the model it never
+    /// started on (AgentRunSpend's FallbackPassedOver.Tried), or where what is put back is not what the run stood on as the
+    /// walk left the launch before the move (LaunchLeft).
+    /// </summary>
+    [Fact]
+    public async Task TwoMoves_AnEntryPassedOverUntriedBeforeTheSecond_TheFallbackSaidFromTheFirstModel()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5");
+        var began = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began });
+        await spend.EmitAsync(new LaunchLeft());
+        await spend.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", "claude-api", "claude-fable-5-1", "anthropic", "claude-api", "declined (cyber)", AgentFallback.NewConversation, 1, ThrewAway: false, CreditAsked: false));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-fable-5-1", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began.AddMinutes(1) });
+        await spend.EmitAsync(new LaunchLeft());
+        await spend.EmitAsync(new FallbackPassedOver("claude-fable-5-1", "a decline passes over the model's other keys"));
+        await spend.EmitAsync(new FallbackStarted("claude-fable-5-1", "anthropic", "claude-api", "glm-5.3", "zai", "glm", "declined (bio)", AgentFallback.NewConversation, 2, ThrewAway: false, CreditAsked: false));
+        await spend.EmitAsync(new SessionStarted("glm", "glm-5.3", "hash", [], [], HandedConversation: false, Provider: "zai") { At = began.AddMinutes(2) });
+        await spend.EmitAsync(new FallbackPassedOver("glm-5.3", "no answer was served", Tried: true));
+        await spend.EmitAsync(new RunFinished(AgentRunStatus.Refused, "the model declined the request (bio)") { Turns = 2 });
+
+        Assert.Equal(
+            ("claude-opus-5-5", "declined (cyber)", "claude-fable-5-1", true, (DateTimeOffset?)began.AddMinutes(1)),
+            (spend.FallbackFrom, spend.FallbackWhy, spend.Account().Model, spend.Began, spend.BeganAt));
+    }
+
+    /// <summary>
+    /// A client's own move - a decline served on another model inside the launch - is no end of that launch: where the launch
+    /// then never started, the run began nothing, and no moment its prompt was given is said. Red where every move ends the
+    /// launch under way (AgentRunSpend's FallbackStarted), which keeps a beginning its own end takes back.
+    /// </summary>
+    [Fact]
+    public async Task AClientsOwnMoveInsideALaunchThatNeverStarted_BeganNothing()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5");
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic"));
+        await spend.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", "claude-api", "claude-fable-5-1", "anthropic", "claude-api", "declined (cyber)", AgentFallback.SentAgain, 1, ThrewAway: true, CreditAsked: false));
+        await spend.EmitAsync(new RunFinished(AgentRunStatus.NotStarted, "no answer was served"));
+
+        Assert.Equal((false, (DateTimeOffset?)null, false), (spend.Began, spend.BeganAt, new FlowAskedCost(spend).Ran));
+    }
+
+    /// <summary>
+    /// A launch the walk moved to, whose client moved again on its own before the entry was passed over as one that could not
+    /// be started, puts back what the run stood on before the walk's move - never what the client's own move found: its
+    /// model and effort the first launch's, no move said, its prompt given as that launch opened its session. Red where a
+    /// client's own move ends the launch under way, so the one passed over is said as when the run began.
+    /// </summary>
+    [Fact]
+    public async Task AClientsOwnMoveInsideALaunchPassedOver_PutsBackWhatStoodBeforeTheWalksMove()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5", effort: "high");
+        var began = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began });
+        await spend.EmitAsync(new LaunchLeft());
+        await spend.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", "claude-api", "claude-fable-5-1", "anthropic", "claude-api", "declined (cyber)", AgentFallback.NewConversation, 1, ThrewAway: false, CreditAsked: false));
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-fable-5-1", "hash", [], [], HandedConversation: false, Provider: "anthropic") { At = began.AddMinutes(1) });
+        await spend.EmitAsync(new FallbackStarted("claude-fable-5-1", "anthropic", "claude-api", "glm-5.3", "zai", "glm", "declined (bio)", AgentFallback.SentAgain, 2, ThrewAway: true, CreditAsked: false));
+        await spend.EmitAsync(new FallbackPassedOver("glm-5.3", "no answer was served", Tried: true));
+
+        Assert.Equal(
+            (true, (DateTimeOffset?)began, "claude-opus-5-5", "high", (string?)null, (string?)null),
+            (spend.Began, spend.BeganAt, spend.Account().Model, spend.Effort, spend.FallbackFrom, spend.FallbackWhy));
+    }
+
+    /// <summary>
+    /// An entry passed over before the walk's first launch - one the machine cannot use - leaves the run as the step set it:
+    /// on its model, at the effort the step gives it, no move said. Red where it puts back a state no move made, wiping the
+    /// step's effort and model.
+    /// </summary>
+    [Fact]
+    public async Task AnEntryPassedOverBeforeTheFirstLaunch_KeepsTheStepsModelAndEffort()
+    {
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5", effort: "high");
+
+        await spend.EmitAsync(new RunStarted(1));
+        await spend.EmitAsync(new FallbackPassedOver("claude-fable-5-1", "it cannot be used on this machine"));
+
+        Assert.Equal(("high", "claude-opus-5-5", (string?)null, false), (spend.Effort, spend.Account().Model, spend.FallbackFrom, spend.Began));
+
+        await spend.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic"));
+
+        Assert.Equal(("high", "claude-opus-5-5", true), (spend.Account().Effort, spend.Account().Model, spend.Began));
+    }
+
+    /// <summary>
+    /// A run whose turns each cost an amount a cost is counted in, at prices the configuration accepts, and whose sum passes
+    /// the largest number a cost is counted in, is refused at the turn that passes it, code 12, naming the prices it was
+    /// counted at - its dollars and tokens what the turns before it made, nothing of it counted - never a sum no answer or
+    /// record holds: two turns of a million output tokens at 7e28 per million. Red where the run's dollars are summed past
+    /// that range (AgentRunSpend's usage, AgentPrices.InDecimal).
+    /// </summary>
+    [Fact]
+    public async Task ARunsDollarsPastTheLargestNumberACostIsCountedIn_AreRefusedAtTheTurnThatPassesIt()
+    {
+        var spend = new AgentRunSpend(Anthropic(priceOutput: 7e28), "claude-opus-5-5");
+        var turn = new AgentUsage(InputTokens: 0, OutputTokens: 1_000_000, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+
+        await spend.EmitAsync(new UsageReported(turn, turn));
+        var refused = await Assert.ThrowsAsync<HarnessException>(async () => await spend.EmitAsync(new UsageReported(turn, turn)));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, "what the agent's run spent is past the largest number a cost is counted in, at the prices of providers 'anthropic', model 'claude-opus-5-5': priceOutput; nothing of it was charged: give the model prices a cost can be counted at"),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal((7e28, 1_000_000L, 1), (spend.Dollars.Counted, spend.Tokens, spend.Turns.Count));
+    }
+
+    /// <summary>
+    /// A turn priced by the model's large-prompt set - its prompt over the set's bound - is named by the keys that priced it
+    /// where a sum it passes is refused: <c>largePrompt.priceInputMiss</c> and <c>largePrompt.priceOutput</c>, never the
+    /// flat keys, which priced nothing of it. Red where the refusal names the flat keys of the kinds the turn used
+    /// (FlowTurnSpend.PricedAt, FlowTurnSpend.Keys).
+    /// </summary>
+    [Fact]
+    public async Task ARefusalOfATurnTheLargePromptSetPriced_NamesItsKeys()
+    {
+        var spend = new AgentRunSpend(Anthropic(large: new LargePromptPrices { OverTokens = 100_000, PriceInputMiss = 10, PriceOutput = 7e28 }), "claude-opus-5-5");
+        var turn = new AgentUsage(InputTokens: 200_000, OutputTokens: 1_000_000, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+
+        await spend.EmitAsync(new UsageReported(turn, turn));
+        var refused = await Assert.ThrowsAsync<HarnessException>(async () => await spend.EmitAsync(new UsageReported(turn, turn)));
+
+        Assert.Equal(
+            (HarnessExit.ConfigInvalid, "what the agent's run spent is past the largest number a cost is counted in, at the prices of providers 'anthropic', model 'claude-opus-5-5': largePrompt.priceInputMiss, largePrompt.priceOutput; nothing of it was charged: give the model prices a cost can be counted at"),
+            (refused.ExitCode, refused.Message));
+        Assert.Equal(["largePrompt.priceInputMiss", "largePrompt.priceOutput"], Assert.Single(spend.Turns).Keys!);
+    }
+
+    /// <summary>
+    /// An amount in dollars given that is no finite number - a share the engine works out, a budget built in code - is said
+    /// to be no finite number, never past the largest number a cost is counted in, which it may not be; one at or below zero
+    /// is left to its giver, which refuses or reads it in its own words; one above zero within a decimal's range passes.
+    /// Red where every amount no cost is counted in is said past that number (AgentPrices.PastCountingProblem).
+    /// </summary>
+    [Fact]
+    public void AnAmountThatIsNoFiniteNumber_IsSaidSo_AndOneBelowZeroIsLeftToItsGiver()
+    {
+        Assert.Equal(
+            [
+                "budget.usd is no finite number, found NaN",
+                "budget.usd is no finite number, found Infinity",
+                "budget.usd is no finite number, found -Infinity",
+                null,
+                null,
+                "budget.usd is past the largest number a cost is counted in (about 7.9e28), found 1E+30",
+            ],
+            new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, -1e30, 7.9e28, 1e30 }.Select(amount => AgentPrices.PastCountingProblem("budget.usd", amount)));
+    }
+
+    /// <summary>The configuration's one provider, with two models of the best tier, each priced - their output at <paramref name="priceOutput"/>.</summary>
+    /// <param name="priceOutput">The models' price of a million output tokens.</param>
+    /// <param name="large">The models' large-prompt set; none where null.</param>
+    internal static AgentProviders Anthropic(double priceOutput = 25, LargePromptPrices? large = null)
     {
         var (providers, problems) = AgentProviders.Resolve(new HarnessConfig
         {
@@ -318,8 +613,8 @@ public sealed class AgentRunSpendTests
                     ReadOn = "2026-10-12",
                     Models =
                     [
-                        new AgentModelConfig { Code = "claude-opus-5-5", Name = "Opus", Tiers = ["best"], Efforts = ["high"], ContextTokens = 200000, MaxOutputTokens = 32000, PriceInputMiss = 5, PriceInputHit = 0.5, PriceOutput = 25 },
-                        new AgentModelConfig { Code = "claude-fable-5-1", Name = "Fable", Tiers = ["best"], Efforts = ["high"], ContextTokens = 200000, MaxOutputTokens = 32000, PriceInputMiss = 5, PriceInputHit = 0.5, PriceOutput = 25 },
+                        new AgentModelConfig { Code = "claude-opus-5-5", Name = "Opus", Tiers = ["best"], Efforts = ["high"], ContextTokens = 200000, MaxOutputTokens = 32000, PriceInputMiss = 5, PriceInputHit = 0.5, PriceOutput = priceOutput, LargePrompt = large },
+                        new AgentModelConfig { Code = "claude-fable-5-1", Name = "Fable", Tiers = ["best"], Efforts = ["high"], ContextTokens = 200000, MaxOutputTokens = 32000, PriceInputMiss = 5, PriceInputHit = 0.5, PriceOutput = priceOutput, LargePrompt = large },
                     ],
                 },
             ],
@@ -327,8 +622,20 @@ public sealed class AgentRunSpendTests
 
         Assert.Empty(problems);
 
+        return providers!;
+    }
+
+    /// <summary>
+    /// The turns of a run are counted at the model serving each - the one it started on, then the one a fallback moved
+    /// it to - and a turn of a kind its model holds no price of makes the run's dollars unknown, the sentence naming the
+    /// key to fill, while its tokens are still counted.
+    /// </summary>
+    [Fact]
+    public async Task ATurnWithoutAPrice_LeavesTheRunsDollarsUnknown_NeverZero()
+    {
+        var providers = Anthropic();
         var events = new SpendingEvents();
-        var spend = new AgentRunSpend(providers!, "claude-opus-5-5", events);
+        var spend = new AgentRunSpend(providers, "claude-opus-5-5", events);
         var first = new AgentUsage(InputTokens: 1_000_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
 
         await spend.EmitAsync(new UsageReported(first, first));
@@ -354,12 +661,13 @@ public sealed class AgentRunSpendTests
     }
 
     /// <summary>
-    /// The run's account counts the pages past the first its <c>graph</c> calls asked for, each as its call ends well,
-    /// whichever client called the tool - the API clients by the runtime's name, Claude Code by its served name: how many
-    /// in all, and the deepest page one answer reached with how many pages were asked of that answer - an answer its
-    /// operation and its inputs less the page, whatever order they were written in, so another query of the same
-    /// operation is another answer. A call that named no page past the first, a call of another tool, and a call answered
-    /// with a usage line - a page past an answer's last - count nothing.
+    /// The run's account counts the pages past the first its <c>graph</c> calls were given, each as its call ends well, by
+    /// the answer its end says the graph tool kept it as - whichever client called the tool, by whatever name: how many in
+    /// all, and the deepest page one answer reached with how many pages were asked of that answer, another answer of the same
+    /// operation counted on its own. A call whose end says no page - a first page, a call of another tool - and a call that
+    /// did not end well count nothing; the input a call was written with is never read for it (each spelling of one ask is
+    /// one answer as the tool keeps it: AgentToolRuntimeTests'
+    /// <c>AGraphPagesCallEnd_SaysTheAnswerAsTheToolKeptIt_AndARunCountsEachSpellingOfOneAskAsOneAnswer</c>).
     /// </summary>
     [Fact]
     public async Task TheRunsAccount_CountsTheGraphPagesItsCallsAskedForPastTheFirst()
@@ -387,29 +695,30 @@ public sealed class AgentRunSpendTests
 
         var spend = new AgentRunSpend(providers!, "glm-5.3");
 
-        async Task Asked(string id, string input, bool ok = true, string tool = AgentGraphSupport.ToolName)
+        async Task Asked(string id, GraphPageAsk? page, bool ok = true, string tool = AgentGraphSupport.ToolName)
         {
             await spend.EmitAsync(new ToolCallStarted(id, tool, AgentToolRunner.Harness));
-            await spend.EmitAsync(new ToolCallFinished(id, Ok: ok, TimeSpan.Zero, input, ok ? "a page" : "a usage line"));
+            await spend.EmitAsync(new ToolCallFinished(id, Ok: ok, TimeSpan.Zero, """{"op":"find","query":"Other","page":8}""", ok ? "a page" : "a usage line", GraphPage: page));
         }
 
         // Claude Code calls the engine's tools by the names its tool server serves them under.
         var served = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeTools.ServedName(AgentGraphSupport.ToolName);
 
-        await Asked("g1", """{"op":"find","query":"Total","page":2}""");
-        await Asked("g2", """{"op":"find","query":"Total","page":6}""", tool: served);
-        await Asked("g3", """{"op":"find","query":"Total"}""");
-        await Asked("g4", """{"op":"body","symbols":["Total"],"page":3}""");
-        await Asked("g5", """{"op":"find","query":"Total","page":9}""", ok: false);
-        await Asked("g6", """{"page":3,"query":"Total","op":"find"}""");
-        await Asked("g7", """{"op":"find","query":"Rate","page":2}""");
-        await Asked("g8", """{"op":"find","query":"Tax","page":5}""", tool: served);
+        await Asked("g1", new GraphPageAsk("find", "find Total", 2));
+        await Asked("g2", new GraphPageAsk("find", "find Total", 6), tool: served);
+        await Asked("g3", null);
+        await Asked("g4", new GraphPageAsk("body", "body Total", 3));
+        await Asked("g5", new GraphPageAsk("find", "find Total", 9), ok: false);
+        await Asked("g6", new GraphPageAsk("find", "find Total", 3));
+        await Asked("g7", new GraphPageAsk("find", "find Rate", 2));
+        await Asked("g8", new GraphPageAsk("find", "find Tax", 5), tool: served);
+        await Asked("g9", new GraphPageAsk("find", "find Total", 4));
         await spend.EmitAsync(new ToolCallStarted("v1", AgentTools.ViewFile, AgentToolRunner.Harness));
         await spend.EmitAsync(new ToolCallFinished("v1", Ok: true, TimeSpan.Zero, """{"path":"a.txt"}""", "the file"));
 
-        // Six pages past the first in all; the deepest answer is find Total's, three of them asked of it.
+        // Seven pages past the first in all; the deepest answer is find Total's, four of them asked of it.
         Assert.NotEqual(AgentGraphSupport.ToolName, served);
-        Assert.Equal(new FlowStepGraphPages(6, new FlowStepGraphAsk("find", 3, 6)), spend.Account().GraphPages);
+        Assert.Equal(new FlowStepGraphPages(7, new FlowStepGraphAsk("find", 4, 6)), spend.Account().GraphPages);
     }
 
     /// <summary>
@@ -459,6 +768,103 @@ public sealed class AgentRunSpendTests
     }
 
     /// <summary>
+    /// What was used past what was said - a request left, an answer cut - is said with what was counted, never as a price missing,
+    /// the model's or its provider's; and so is a run its stream leaves without its end, whose process went, once and for no
+    /// other. Red where such a report is counted as all that was used, and a total too low is read as the whole.
+    /// </summary>
+    [Fact]
+    public async Task WhatWasUsedPastWhatWasSaid_IsSaidWithWhatWasCounted()
+    {
+        const string Cut = "an answer was cut";
+        const string Gone = "the engine's process ended before all that its agent used was said";
+        var providers = Anthropic();
+        var begun = new AgentUsage(100_000, 0, 0, 0, 0, 0);
+        AgentRunSpend Opened(string? model) => new(providers, serving: model);
+        var part = Opened("claude-opus-5-5");
+        await part.EmitAsync(new UsageReported(begun, begun, Cut));
+
+        Assert.Equal((new FlowDollars(0.5, Cut), false, true), (part.Dollars, part.Unpriced, part.Reported));
+
+        var nothing = Opened(null);
+        await nothing.EmitAsync(new UsageReported(AgentUsage.None, AgentUsage.None, Cut));
+
+        Assert.Equal((new FlowDollars(0, Cut), false), (nothing.Dollars, nothing.Unpriced));
+
+        // Read back: a run that went on as its process ended, one that ended, and one that never began.
+        var session = new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", Effort: "high");
+
+        foreach (var (stream, left) in new (AgentEvent[], string?)[] { ([new RunStarted(1), session], Gone), ([new RunStarted(1), session, new RunFinished(AgentRunStatus.Completed)], null), ([new RunStarted(1)], null) })
+        {
+            var read = Opened(null);
+
+            foreach (var happened in stream)
+            {
+                await read.EmitAsync(happened);
+            }
+
+            read.LeftWithItsProcess();
+            Assert.Equal((new FlowDollars(0, left), left is not null), (read.Dollars, read.Reported));
+            Assert.All(read.Turns, turn => Assert.True(turn.Unreported));
+        }
+    }
+
+    /// <summary>
+    /// What a client's program asked of a model beside its agent is the run's at that model's price, and serves nothing of it; of a
+    /// model nobody lists nothing is counted, the dollars say so, and it is no price a person is asked for. Red where it is priced as
+    /// the model serving the run, or taken for it.
+    /// </summary>
+    [Fact]
+    public async Task WhatAModelBesideTheAgentUsed_IsCountedAtItsOwnPrice()
+    {
+        var used = new AgentUsage(1_000_000, 0, 0, 0, 0, 0);
+        var beside = new AgentUsage(1234, 25, 0, 0, 0, 0);
+        var spend = new AgentRunSpend(Anthropic(), serving: "claude-opus-5-5");
+        await spend.EmitAsync(new UsageReported(used, used));
+        await spend.EmitAsync(new UsageReported(beside, used.Plus(beside), Model: "claude-unlisted-1"));
+
+        Assert.Equal(
+            (new FlowDollars(5, "no provider lists 'claude-unlisted-1', whose prices the cost is counted at"), false, "claude-opus-5-5"),
+            (spend.Dollars, spend.Unpriced, spend.Account().Model));
+
+        var entry = spend.Turns.Aggregate(new FlowStepAttempt(1), (attempt, turn) => attempt.Charged(turn));
+        Assert.Equal(("claude-opus-5-5", "anthropic", 2), (entry.Model, entry.Provider, entry.Reports));
+        Assert.Equal(["claude-opus-5-5", "claude-unlisted-1"], entry.Parts!.Select(part => part.Model));
+    }
+
+    /// <summary>
+    /// An attempt cut off twice as its engine's process ended is charged, at each start after, with the reports of its stream it was
+    /// not charged with before, each once: what the engine says of itself is none of them. Red where that is counted among them, and
+    /// the first answer after it is lost.
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptCutOffTwice_IsChargedWithEachAnswerOnce()
+    {
+        var answer = new AgentUsage(100_000, 0, 0, 0, 0, 0);
+        List<AgentEvent> stream = [new RunStarted(1), new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", Effort: "high"), new UsageReported(answer, answer)];
+        var entry = await TakenUp(new FlowStepAttempt(1));
+
+        Assert.Equal((0.5, 1), (entry.Usd, entry.Reports));
+
+        stream.AddRange([.. stream]);
+        entry = await TakenUp(entry);
+
+        Assert.Equal((1.0, 2, "the engine's process ended before all that its agent used was said"), (entry.Usd, entry.Reports, entry.Uncounted));
+
+        async Task<FlowStepAttempt> TakenUp(FlowStepAttempt charged)
+        {
+            var read = new AgentRunSpend(Anthropic(), serving: null);
+
+            foreach (var happened in stream)
+            {
+                await read.EmitAsync(happened);
+            }
+
+            read.LeftWithItsProcess();
+            return read.Turns.Skip(charged.Reports ?? 0).Aggregate(charged, (attempt, turn) => attempt.Charged(turn));
+        }
+    }
+
+    /// <summary>
     /// Parts fold into one: the counted sums add, and the first reason a part could not be counted is kept - a later
     /// counted part never makes the whole known again, and a part said uncounted with no reason still says one.
     /// </summary>
@@ -472,6 +878,9 @@ public sealed class AgentRunSpendTests
 
         Assert.Equal(new FlowDollars(2.0, "no price for 'a'"), whole);
         Assert.Equal(new FlowDollars(0, "a part came with no cost said or counted of it"), FlowDollars.Of(null, null));
+
+        // One counted as far as it was said: its dollars stand, and why they are not all of it.
+        Assert.Equal("at least 1.50 USD (the rest is not known: an answer was cut)", FlowDollars.Of(1.5, "an answer was cut").Said());
         Assert.Equal("at least 2.00 of 40.00 USD (the rest is not known: no price for 'a')", whole.Said(40));
         Assert.Equal("2.5 of 40 USD", new FlowDollars(2.5).Said(40, "0.####"));
     }
@@ -494,5 +903,7 @@ public sealed class AgentRunSpendTests
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 }

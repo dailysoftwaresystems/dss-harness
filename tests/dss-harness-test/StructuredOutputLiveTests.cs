@@ -13,7 +13,7 @@ using NamedFiles = DssHarness.Core.Orchestration.Flow.WorkflowFiles;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The envelope live (slice 26), person-run alone, each test skipped unless the person names the key slot of its
+/// The envelope live, person-run alone, each test skipped unless the person names the key slot of its
 /// provider (<see cref="ClaudeApiClientLiveTests.SlotVariable"/>, <see cref="ZaiApiProbeTests.SlotVariable"/>): the copy of
 /// each shipped schema's envelope the Claude API is sent is one it takes, and a step held to an envelope completes
 /// through each API client, its notes kept. What the wire carried is copied where <see cref="LiveRecords.RecordsVariable"/>

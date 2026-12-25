@@ -13,7 +13,7 @@ internal static class UpCommand
     internal static Command Create() => SetUpCommand.Create(
         Name,
         SetUpDirection.Up,
-        "Bring a set-up up on this machine: run the 'up' command line config.json declares for it under setUp, at the root of the tree.");
+        "Bring a set-up up on this machine: run the 'up' commands config.json declares for it under setUp, in turn, each at the root of the tree or at its own workingDirectory.");
 }
 
 /// <summary>Wires <c>DssHarness down</c>.</summary>
@@ -24,10 +24,10 @@ internal static class DownCommand
     internal static Command Create() => SetUpCommand.Create(
         Name,
         SetUpDirection.Down,
-        "Bring a set-up down on this machine: run the 'down' command line config.json declares for it under setUp, at the root of the tree.");
+        "Bring a set-up down on this machine: run the 'down' commands config.json declares for it under setUp, in turn, each at the root of the tree or at its own workingDirectory.");
 }
 
-/// <summary>What <c>up</c> and <c>down</c> share: one argument, <c>--input</c>, <c>--json</c>, and the service that runs the line.</summary>
+/// <summary>What <c>up</c> and <c>down</c> share: one argument, <c>--input</c>, <c>--json</c>, and the service that runs the commands.</summary>
 internal static class SetUpCommand
 {
     internal static Command Create(string commandName, SetUpDirection direction, string description)
@@ -44,7 +44,7 @@ internal static class SetUpCommand
 
         var json = new Option<bool>("--json")
         {
-            Description = "Write the line that ran, its exit code and how long it took, as JSON.",
+            Description = "Write each command that ran - its words as a list, its exit code (null where it was stopped before it exited) and how long it took - and the words of each not run, as JSON, on every exit: where the commands stopped, or a line of up's or down's could not be told or a process slot of theirs given back, after the code and the line that say why.",
         };
 
         var command = new Command(commandName, description);

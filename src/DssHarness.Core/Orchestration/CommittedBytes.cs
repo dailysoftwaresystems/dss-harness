@@ -20,7 +20,7 @@ internal static class CommittedBytes
         ArgumentNullException.ThrowIfNull(git);
 
         return (await git.ReadBlobsAsync(tree, [blob], cancellationToken).ConfigureAwait(false))[0]
-            ?? throw new HarnessException(HarnessExit.CommandFailed, $"git holds no blob {blob}.");
+            ?? throw GitFailure.Of($"git holds no blob {blob}.");
     }
 
     /// <summary>The bytes a checkout of <paramref name="blob"/> writes at <paramref name="path"/> in <paramref name="tree"/>.</summary>

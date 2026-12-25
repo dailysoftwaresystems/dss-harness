@@ -13,13 +13,13 @@ public sealed class ClaudeLineTests
     /// <summary>The line kinds the client passes by, as the recordings hold them.</summary>
     private static readonly HashSet<(string, string?)> PassedBy =
     [
-        ("system", "status"),
+        ("system", "status"), ("system", "commands_changed"), ("system", "session_metadata"),
         ("system", "thinking_tokens"),
         ("system", "task_summary"),
         ("system", "model_fallback"),
     ];
 
-    public static TheoryData<string> Channels => ["oldest", "stable", "latest"];
+    public static TheoryData<string> Channels => [.. ClaudeCodeProbe.Recorded.Select(kept => kept.Channel)];
 
     /// <summary>
     /// Every line of every recording reads, each as its kind: a launch's start, a message, a piece, a result and each
@@ -166,15 +166,15 @@ public sealed class ClaudeLineTests
     }
 
     /// <summary>
-    /// A call Claude Code's own deny rules refused reads as refused by a rule and not run - by its result alone on a version
-    /// that stamps nothing, by its result and a rejected decision on one that does - and a call that ran and said those
-    /// same words reads as what it is: a call that ran, refused by nothing.
+    /// A call Claude Code's own deny rules refused reads as refused by a rule and not run, by its result and the rejected
+    /// decision beside it - and a result in those words with no decision is no rule's refusal, nor is a call's that ran and
+    /// said them. Red where the words alone make one (ClaudeLine.UserOf).
     /// </summary>
     [Theory]
-    [InlineData(null, false, true)]
+    [InlineData(null, false, false)]
     [InlineData("""{"decision":"reject","source":"config","reason_type":"rule"}""", false, true)]
     [InlineData("""{"decision":"accept","source":"user_temporary"}""", true, false)]
-    public void AResultInTheDenyRulesWords_IsARefusalByARule_OnlyWhereItDidNotRun(string? decision, bool ran, bool refused)
+    public void AResultInTheDenyRulesWords_IsARefusalByARule_OnlyWhereItWasRejected(string? decision, bool ran, bool refused)
     {
         var meta = new JsonObject { ["id"] = "toolu_1" };
 
@@ -282,6 +282,14 @@ public sealed class ClaudeLineTests
         Assert.Equal(("stop", (int?)null, "end_turn"), Piece("""{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_details":null}}"""));
         Assert.Equal(("stop", (int?)null, "refusal:cyber"), Piece("""{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}}}"""));
         Assert.Equal(("message_delta", (int?)null, (string?)null), Piece("""{"type":"message_delta","delta":{}}"""));
+
+        Assert.Equal(new AgentUsage(2, 1, 40, 5, 0, 0), Used("""{"type":"message_start","message":{"model":"m","usage":{"input_tokens":2,"output_tokens":1,"cache_read_input_tokens":40,"cache_creation_input_tokens":5}}}"""));
+        Assert.Equal(new AgentUsage(2, 15, 40, 5, 0, 0), Used("""{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":2,"output_tokens":15,"cache_read_input_tokens":40,"cache_creation_input_tokens":5}}"""));
+        Assert.Null(Used("""{"type":"message_start","message":{"model":"m"}}"""));
+        Assert.Null(Used("""{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"""));
+
+        static AgentUsage? Used(string @event)
+            => Assert.IsType<ClaudeLine.Piece>(ClaudeLine.Read($$"""{"type":"stream_event","event":{{@event}}}""")).Usage is { } usage ? ClaudeLine.UsageOf(usage) : null;
 
         static (string, int?, string?) Piece(string @event)
         {

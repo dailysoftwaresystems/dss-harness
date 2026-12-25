@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Runners;
 
 namespace DssHarness.Core.Execution;
@@ -32,7 +33,7 @@ public sealed class GrowingMask(ActionValues began) : ILineMask
     {
         ArgumentNullException.ThrowIfNull(secrets);
 
-        var named = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var named = new EnvironmentVariables();
 
         foreach (var secret in secrets.Where(secret => secret is { Length: > 0 }))
         {
@@ -44,7 +45,7 @@ public sealed class GrowingMask(ActionValues began) : ILineMask
             return;
         }
 
-        var adding = new ActionValues(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), named);
+        var adding = new ActionValues(new EnvironmentVariables(), named);
 
         while (true)
         {

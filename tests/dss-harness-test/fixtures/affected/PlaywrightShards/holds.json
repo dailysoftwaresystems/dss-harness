@@ -1,0 +1,20 @@
+{
+  "units": [
+    {
+      "unit": "[phone] › e2e/a.spec.js",
+      "file": "e2e/a.spec.js"
+    },
+    {
+      "unit": "[phone] › e2e/sub/b.spec.js",
+      "file": "e2e/sub/b.spec.js"
+    },
+    {
+      "unit": "[web] › e2e/a.spec.js",
+      "file": "e2e/a.spec.js"
+    },
+    {
+      "unit": "[web] › e2e/sub/b.spec.js",
+      "file": "e2e/sub/b.spec.js"
+    }
+  ]
+}

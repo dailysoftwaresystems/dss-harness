@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -19,9 +20,8 @@ namespace DssHarness.Core.Agents.SideTasks;
 /// <param name="fileSystem">Makes the side-task's directory.</param>
 /// <param name="store">Reads and writes the owner file, strictly.</param>
 /// <param name="identity">This process, and how another's liveness is told.</param>
-/// <param name="paths">This machine's limit on a path's length, which a new side-task's records are held to.</param>
 /// <param name="clock">When the side-task was taken.</param>
-public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore store, IProcessIdentity identity, IPathBudget paths, TimeProvider? clock = null)
+public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore store, IProcessIdentity identity, TimeProvider? clock = null)
 {
     /// <summary>What a side-task's owner file is, as a refusal names it.</summary>
     public const string OwnerKind = "a side-task's owner";
@@ -33,8 +33,7 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
     public const string ClaimsLockName = ".claims.lock";
 
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
-    private readonly IPathBudget _paths = paths ?? throw new ArgumentNullException(nameof(paths));
-    private readonly SideTaskStore _records = new(fileSystem);
+    private readonly SideTaskStore _records = new(fileSystem, clock);
     private readonly ProcessOwner _owner = new(store, identity, clock);
 
     /// <summary>The path naming the lock every claim and release of the side-tasks under <paramref name="root"/> is taken under.</summary>
@@ -47,18 +46,23 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
 
     /// <summary>
     /// Claims a side-task to open it again: its record read inside the claim, refused (13) where it holds none or a live
-    /// owner holds it - a chat open in another process - and a dead owner reclaimed and said.
+    /// owner holds it - a chat open in another process - and a dead owner reclaimed and said. Nothing is swept here: a
+    /// side-task opened again is set up from the record read here, and swept once that set-up has passed
+    /// (<c>SideTaskService.AgainAsync</c>).
     /// </summary>
     /// <param name="layout">The side-task's layout.</param>
     /// <returns>The side-task's record, and what is said of a dead owner's record reclaimed; null where none was recorded.</returns>
-    /// <exception cref="HarnessException">The side-task holds no record, a live owner holds it (<see cref="HarnessExit.Refused"/>), or its owner or record does not read as one.</exception>
+    /// <exception cref="HarnessException">
+    /// The side-task holds no record, or a live owner holds it (<see cref="HarnessExit.Refused"/>),
+    /// its owner or record does not read as one, or its owner could not be written (<see cref="ProcessOwner.NotWritten"/>).
+    /// </exception>
     public (SideTaskRecord Record, string? Reclaimed) ClaimAgain(SideTaskLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
 
         _fileSystem.CreateDirectory(layout.Root);
 
-        return MachineWideFile.Update(ClaimsLock(layout.Root), MachineWideFile.Window, () =>
+        return MachineWideFile.Update(_fileSystem, ClaimsLock(layout.Root), MachineWideFile.Window, () =>
         {
             var record = _records.Read(layout)
                 ?? throw new HarnessException(HarnessExit.Refused, $"side-task '{layout.Name}' names no side-task of this repository: list-side-tasks lists them. Nothing was changed.");
@@ -71,17 +75,32 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
     /// Claims a new side-task and writes its first record inside the claim, so no side-task is ever left without one: the
     /// name the person gave, refused (13) where a side-task holds it; or the name derived from when it began, given the
     /// smallest free suffix (<c>-2</c>, <c>-3</c>, ...) where others began in the same second, however many did. A name
-    /// whose records this machine's paths cannot hold - its owner file or its record past the machine's limit on a path's
-    /// length (<see cref="IPathBudget"/>), or a name the file system refuses as one - is refused (13) saying so, nothing
-    /// written.
+    /// the file system refuses as one - its length among why - (<see cref="KnownCauses.NameRefused"/>)
+    /// is refused (13) saying so and that another name mends it, nothing written, and no path is held to a length of this
+    /// tool's: it reaches its records past Windows' 260 characters as any other, and so does Claude Code what it is launched with; an owner that cannot be written for any
+    /// other failure refuses the claim as every claim's does, in the failure's code (<see cref="ProcessOwner.NotWritten"/>).
+    /// Where its directory or its first record cannot be made once the owner is written - a full disk, a file standing where
+    /// its directory would be - the claim gives the owner back and raises what it met as it came: no side-task is ever left
+    /// claimed by this process with no record. Whatever of these it raises once its name is chosen - a refusal, a failure
+    /// no place made, a place - is raised with what the claim came to (<see cref="CameTo"/>): the layout it chose, a derived
+    /// name's suffix and all, and whether it made the side-task's directory.
     /// </summary>
     /// <param name="root">The repository's <c>.side-tasks/</c> directory.</param>
     /// <param name="name">The name asked for.</param>
     /// <param name="derived">Whether the name was derived rather than given, so a suffix may free it.</param>
     /// <param name="record">The side-task's first record, from the name it takes.</param>
+    /// <param name="taking">
+    /// What is decided at the claim itself, given the layout chosen, once every refusal of the claim has passed and before its
+    /// owner is written - a refusal it throws the claim's, nothing written; null where nothing is.
+    /// </param>
     /// <returns>The side-task's layout and first record, and what is said of a dead owner's record reclaimed; null where none was recorded.</returns>
-    /// <exception cref="HarnessException">The name is taken, or its records do not fit this machine's paths (<see cref="HarnessExit.Refused"/>).</exception>
-    public (SideTaskLayout Layout, SideTaskRecord Record, string? Reclaimed) ClaimNew(string root, string name, bool derived, Func<string, SideTaskRecord> record)
+    /// <exception cref="HarnessException">
+    /// The name is taken, or the file system refuses it
+    /// (<see cref="HarnessExit.Refused"/>); or its owner could not be written (<see cref="ProcessOwner.NotWritten"/>).
+    /// A failure of a file's, or a place the walk could not see past, met reading the name's record or making its directory
+    /// or its first record, is raised as it came.
+    /// </exception>
+    public (SideTaskLayout Layout, SideTaskRecord Record, string? Reclaimed) ClaimNew(string root, string name, bool derived, Func<string, SideTaskRecord> record, Action<SideTaskLayout>? taking = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -89,40 +108,97 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
 
         _fileSystem.CreateDirectory(root);
 
-        return MachineWideFile.Update(ClaimsLock(root), MachineWideFile.Window, () =>
+        return MachineWideFile.Update(_fileSystem, ClaimsLock(root), MachineWideFile.Window, () =>
         {
             var layout = derived ? Free(root, name) : new SideTaskLayout(root, name);
-
-            if (_records.Read(layout) is not null)
-            {
-                throw new HarnessException(HarnessExit.Refused, $"side-task '{name}' is taken: --resume {name} opens it again, or --name gives a new one another name. Nothing was changed.");
-            }
-
-            if (Unfit(layout) is { } unfit)
-            {
-                throw new HarnessException(HarnessExit.Refused, $"side-task '{layout.Name}' cannot keep its records on this machine: {unfit} --name gives it a shorter name. Nothing was changed.");
-            }
-
-            string? reclaimed;
+            var made = false;
 
             try
             {
-                reclaimed = Claim(layout);
+                return Claimed(layout, record, () => made = true, taking);
             }
-            catch (IOException ex)
+            catch (Exception raised) when (KnownCauses.UnplacedOrPlace(raised))
             {
-                // The file system's own limit on a name - its length among them - is its own to say: the owner file, the
-                // longest name the side-task's records take, is the first it refuses, and nothing was written before it.
-                throw new HarnessException(HarnessExit.Refused, $"side-task '{layout.Name}' cannot keep its records on this machine: its owner file '{layout.OwnerFile}' could not be written ({ex.Message.TrimEnd('.')}); --name gives it another name. Nothing was changed.", ex);
+                // What the claim came to goes with what it raised, as it came: the layout it chose and whether it made the
+                // side-task's directory, for its caller to name the records there are.
+                Came.AddOrUpdate(raised, new ClaimCameTo(layout, made));
+                throw;
             }
+        });
+    }
 
+    /// <summary>
+    /// What a new side-task's claim came to where it raised <paramref name="raised"/> once its name was chosen
+    /// (<see cref="ClaimNew"/>): the layout it chose, and whether it made the side-task's directory; null where the claim
+    /// raised it before it chose one - its root unmade, the root's listing unread, the claims' lock not taken - or did not
+    /// raise it.
+    /// </summary>
+    /// <param name="raised">What was raised.</param>
+    public static ClaimCameTo? CameTo(Exception raised)
+    {
+        ArgumentNullException.ThrowIfNull(raised);
+        return Came.TryGetValue(raised, out var came) ? came : null;
+    }
+
+    /// <summary>What a new side-task's claim came to, kept with what it raised (<see cref="CameTo"/>).</summary>
+    private static readonly ConditionalWeakTable<Exception, ClaimCameTo> Came = new();
+
+    /// <summary>What a new side-task's claim came to where it raised once its name was chosen (<see cref="CameTo"/>).</summary>
+    /// <param name="Layout">The layout it chose: the name asked, or a derived name with its suffix.</param>
+    /// <param name="Made">Whether it made the side-task's directory before it raised.</param>
+    public sealed record ClaimCameTo(SideTaskLayout Layout, bool Made);
+
+    /// <summary>
+    /// Claims <paramref name="layout"/>, chosen for a new side-task, inside the claims' lock: refused where a side-task holds
+    /// it, its owner written, then its directory and its first record made -
+    /// <paramref name="made"/> told once its directory is made, and <paramref name="taking"/> asked once every refusal of the
+    /// claim has passed, before its owner is written.
+    /// </summary>
+    private (SideTaskLayout Layout, SideTaskRecord Record, string? Reclaimed) Claimed(SideTaskLayout layout, Func<string, SideTaskRecord> record, Action made, Action<SideTaskLayout>? taking)
+    {
+        if (_records.Read(layout) is not null)
+        {
+            throw new HarnessException(HarnessExit.Refused, $"side-task '{layout.Name}' is taken: --resume {layout.Name} opens it again, or --name gives a new one another name. Nothing was changed.");
+        }
+
+        // The file system's own limit on a name - its length among them - is its own to say: the owner file, the longest
+        // name the side-task's records take, is the first it refuses, and nothing was written before it. Another name is
+        // advised for that alone: what else keeps the file from being written would keep another name's.
+        var reclaimed = Claim(
+            layout,
+            failed => KnownCauses.NameRefused(failed)
+                ? new HarnessException(
+                    HarnessExit.Refused,
+                    $"side-task '{layout.Name}' cannot keep its records on this machine: its owner file '{layout.OwnerFile}' could not be written ({failed.Message.TrimEnd('.')}); --name gives it another name. Nothing was changed.",
+                    failed)
+                : null,
+            taking is null ? null : () => taking(layout));
+
+        try
+        {
             var first = record(layout.Name);
 
             _fileSystem.CreateDirectory(layout.Directory);
-            _records.Write(layout, first);
+            made();
 
-            return (layout, first, reclaimed);
-        });
+            return (layout, _records.Write(layout, first, from: 0), reclaimed);
+        }
+        catch (Exception failed)
+        {
+            // The owner just written is given back, inside the claim, where what follows it fails: a side-task no record
+            // holds is never left claimed by this process until it ends. What giving it back meets is raised beside
+            // the failure, never in its place.
+            try
+            {
+                _owner.Release(layout.OwnerFile, OwnerKind);
+            }
+            catch (Exception unreleased)
+            {
+                throw KnownCauses.BesideFailure(failed, unreleased);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>
@@ -130,23 +206,19 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
     /// its end leave is never written over a claim another process took after this one was taken for gone.
     /// </summary>
     /// <param name="layout">The side-task's layout.</param>
-    /// <param name="record">The record, whole.</param>
-    /// <returns>Whether it was written: false where the side-task is another process's now.</returns>
-    public bool Keep(SideTaskLayout layout, SideTaskRecord record)
+    /// <param name="record">The record, whole, as it was last kept or read with what changed since.</param>
+    /// <param name="from">The index of the first turn written or written over since (<see cref="SideTaskStore.Write"/>).</param>
+    /// <param name="logged">Told where the log of turns ends once its turns are appended, before the record is written (<see cref="SideTaskStore.Write"/>); null where nothing asks.</param>
+    /// <param name="lookedFrom">The first turn not looked at yet, whatever earlier writes met (<see cref="SideTaskStore.Write"/>); <paramref name="from"/> where null.</param>
+    /// <param name="looked">Told once every turn was looked at, before anything is written (<see cref="SideTaskStore.Write"/>); null where nothing asks.</param>
+    /// <returns>The record as written, naming how far its turns' log reads; null where the side-task is another process's now.</returns>
+    public SideTaskRecord? Keep(SideTaskLayout layout, SideTaskRecord record, int from, Action<SideTaskTurnsKept>? logged = null, int? lookedFrom = null, Action? looked = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(record);
 
-        return MachineWideFile.Update(ClaimsLock(layout.Root), MachineWideFile.Window, () =>
-        {
-            if (!_owner.Holds(layout.OwnerFile, OwnerKind))
-            {
-                return false;
-            }
-
-            _records.Write(layout, record);
-            return true;
-        });
+        return MachineWideFile.Update(_fileSystem, ClaimsLock(layout.Root), MachineWideFile.Window, () =>
+            _owner.Holds(layout.OwnerFile, OwnerKind) ? _records.Write(layout, record, from, logged, lookedFrom, looked) : null);
     }
 
     /// <summary>
@@ -159,7 +231,7 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        MachineWideFile.Update(ClaimsLock(layout.Root), MachineWideFile.Window, () =>
+        MachineWideFile.Update(_fileSystem, ClaimsLock(layout.Root), MachineWideFile.Window, () =>
         {
             _owner.Release(layout.OwnerFile, OwnerKind);
             return true;
@@ -175,13 +247,20 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
         return _owner.Live(layout.OwnerFile, OwnerKind) is not null;
     }
 
-    /// <summary>Claims <paramref name="layout"/>'s owner for this process, inside the claims' lock.</summary>
-    private string? Claim(SideTaskLayout layout)
+    /// <summary>
+    /// Claims <paramref name="layout"/>'s owner for this process, inside the claims' lock: where it could not be written,
+    /// refused as <paramref name="unwritten"/> says, else - where it is null or answers null - in the one wording of it
+    /// (<see cref="ProcessOwner.NotWritten"/>); <paramref name="taking"/> asked once no live owner holds it, before the owner
+    /// is written.
+    /// </summary>
+    private string? Claim(SideTaskLayout layout, Func<Exception, HarnessException?>? unwritten = null, Action? taking = null)
         => _owner.Claim(
             layout.OwnerFile,
             OwnerKind,
             $"side-task '{layout.Name}'",
-            held => $"side-task '{layout.Name}' is open in another process ({held}); end its chat there, or wait for it to leave. Nothing was changed.");
+            held => $"side-task '{layout.Name}' is open in another process ({held}); end its chat there, or wait for it to leave. Nothing was changed.",
+            taking is null ? null : _ => taking(),
+            unwritten);
 
     /// <summary>
     /// The first of <paramref name="name"/>, <c>name-2</c>, <c>name-3</c>, ... no entry of <paramref name="root"/> holds in
@@ -214,23 +293,5 @@ public sealed class SideTaskOwner(IFileSystem fileSystem, OrchestrationStore sto
                 return new SideTaskLayout(root, candidate);
             }
         }
-    }
-
-    /// <summary>
-    /// Why this machine's paths cannot hold <paramref name="layout"/>'s records, as its limit on a path's length says it
-    /// (<see cref="PathBudgetResult.Describe"/>): the owner file beside the side-task's directory, and the record inside it,
-    /// are what the claim writes; null where both fit, or the machine sets no limit.
-    /// </summary>
-    private string? Unfit(SideTaskLayout layout)
-    {
-        foreach (var (path, reserve) in new[] { (layout.OwnerFile, 0), (layout.Directory, SideTaskLayout.TaskFileName.Length) })
-        {
-            if (_paths.Check(path, reserve, margin: 0) is { IsWithinBudget: false } exceeded)
-            {
-                return exceeded.Describe(path);
-            }
-        }
-
-        return null;
     }
 }

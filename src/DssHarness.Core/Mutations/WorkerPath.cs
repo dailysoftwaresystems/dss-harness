@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Mutations;
 
@@ -86,7 +87,7 @@ internal static class WorkerPath
         ArgumentException.ThrowIfNullOrWhiteSpace(workerRoot);
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workerRoot));
-        var spellings = new HashSet<string>(StringComparer.Ordinal) { root, root.Replace('\\', '/'), root.Replace("\\", "\\\\", StringComparison.Ordinal) };
+        var spellings = new HashSet<string>(StringComparer.Ordinal) { root, PathContainment.Forward(root), root.Replace("\\", "\\\\", StringComparison.Ordinal) };
 
         if (root.Length > 1 && root[1] == ':' && char.IsAsciiLetter(root[0]))
         {

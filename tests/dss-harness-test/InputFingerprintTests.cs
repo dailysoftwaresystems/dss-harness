@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using NSubstitute;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
@@ -235,6 +236,44 @@ public sealed class InputFingerprintTests
         Assert.Contains("config/c.lang.json", withWatch.Changed);
     }
 
+    /// <summary>
+    /// On Linux and macOS an input below a directory named <c>a\b</c> is one input of its own, named as the tree has it,
+    /// beside <c>a/b/x.c</c>, another file: its change is named alone, the watch hears a write to it by that name, and a link
+    /// input leading to it hears it too - never both keyed <c>a/b/x.c</c>, one taken for the other and the comparison of the
+    /// two ending raw. Red where a backslash was turned to '/' on every system, by the snapshot, the watch or the name of
+    /// where a link leads. Windows reads a backslash as a separator, so no tree there holds such a name.
+    /// </summary>
+    [Fact]
+    public async Task AnInputBelowADirectoryNamedWithABackslash_IsAnInputOfItsOwn()
+    {
+        Assert.SkipWhen(PathContainment.IsSeparator('\\'), "Only a system whose separator is '/' alone holds a backslash in a name.");
+
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string[] inputs = ["a\\b/x.c", "a/b/x.c"];
+        var fingerprint = Create();
+
+        temp.WriteFile(Path.Combine("a\\b", "x.c"), "one\n");
+        temp.WriteFile(Path.Combine("a", "b", "x.c"), "other\n");
+
+        var before = await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken);
+
+        temp.WriteFile(Path.Combine("a\\b", "x.c"), "changed\n");
+
+        var after = await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken);
+
+        Assert.Equal(["a\\b/x.c"], InputFingerprint.Compare(before, after).Changed);
+
+        File.CreateSymbolicLink(temp.Combine("l"), temp.Combine("a\\b", "x.c"));
+
+        var kind = new ScriptedWatchKind(wholeRoot: true);
+
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, [.. inputs, "l"], StringComparer.Ordinal, kind);
+
+        kind.Sink!.Written(temp.Combine("a\\b", "x.c"));
+        Assert.Equal(["a\\b/x.c", "l"], watch.Changed);
+    }
+
     [Fact]
     public async Task AWatchThatLostItsEvents_IsUnmeasured()
     {
@@ -353,7 +392,7 @@ public sealed class InputFingerprintTests
         Seed(temp);
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites, before.Files));
 
         // What macOS delivers late: word of the write that made the file, after the first reading held it.
         watch.Record(temp.Combine("config/c.lang.json"));
@@ -377,7 +416,7 @@ public sealed class InputFingerprintTests
         var path = temp.Combine("config/c.lang.json");
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         File.Move(path, path + ".aside");
         await File.WriteAllTextAsync(path, "{\"for this run\": true}", TestContext.Current.CancellationToken);
@@ -412,7 +451,7 @@ public sealed class InputFingerprintTests
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         await File.WriteAllTextAsync(path, "{\"rewrite!\": true}", TestContext.Current.CancellationToken);
         Assert.Equal(original.Length, (await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken)).Length);
@@ -442,7 +481,7 @@ public sealed class InputFingerprintTests
         File.Delete(temp.Combine("corpus/sample.txt"));
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         // Word of the file, looked at only once it has gone again: absent then and absent now.
         watch.Record(temp.Combine("corpus/sample.txt"));
@@ -474,7 +513,7 @@ public sealed class InputFingerprintTests
         var written = File.GetLastWriteTimeUtc(path);
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         // Made a while after the original, so a coarse clock that stamps files still tells the two
         // apart; then dated as the original and moved over it.
@@ -541,11 +580,17 @@ public sealed class InputFingerprintTests
         temp.WriteFile("src/b/y.cpp", "y");
         temp.WriteFile("README.md", "readme");
 
-        using var watch = new InputWatch(temp.Path, [".worktrees/.gitkeep", "src/a/x.cpp", "src/b/y.cpp", "README.md"], StringComparer.Ordinal, new ScriptedWatchKind());
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, [".worktrees/.gitkeep", "src/a/x.cpp", "src/b/y.cpp", "README.md"], StringComparer.Ordinal, new ScriptedWatchKind());
 
         Assert.Null(watch.Failure);
         Assert.Equal(
-            [WatchTarget.Entries(temp.Path), WatchTarget.Entries(temp.Combine(".worktrees")), WatchTarget.NamesOnly(temp.Combine("src")), WatchTarget.Entries(temp.Combine("src", "a")), WatchTarget.Entries(temp.Combine("src", "b"))],
+            [
+                WatchTarget.Entries(temp.Path),
+                WatchTarget.Entries(temp.Combine(".worktrees"), temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("src"), temp.Path),
+                WatchTarget.Entries(temp.Combine("src", "a"), temp.Path),
+                WatchTarget.Entries(temp.Combine("src", "b"), temp.Path),
+            ],
             watch.Watched);
     }
 
@@ -568,10 +613,15 @@ public sealed class InputFingerprintTests
         Directory.CreateDirectory(temp.Combine(".m", "357e24cw-1", "build"));
         Directory.CreateDirectory(temp.Combine(".legs", "357e24c", "build"));
 
-        using (var scripted = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, new ScriptedWatchKind()))
+        using (var scripted = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, new ScriptedWatchKind()))
         {
             Assert.Equal(
-                [WatchTarget.NamesOnly(temp.Path), WatchTarget.Entries(temp.Combine(".legs")), WatchTarget.Entries(temp.Combine(".m")), WatchTarget.Entries(temp.Combine("src"))],
+                [
+                    WatchTarget.NamesOnly(temp.Path),
+                    WatchTarget.Entries(temp.Combine(".legs"), temp.Path),
+                    WatchTarget.Entries(temp.Combine(".m"), temp.Path),
+                    WatchTarget.Entries(temp.Combine("src"), temp.Path),
+                ],
                 scripted.Watched);
         }
 
@@ -611,7 +661,7 @@ public sealed class InputFingerprintTests
             temp.WriteFile(input, "f");
         }
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.OrdinalIgnoreCase, new ScriptedWatchKind());
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.OrdinalIgnoreCase, new ScriptedWatchKind());
 
         Assert.Single(watch.Watched, target => string.Equals(target.Directory, temp.Combine("src"), StringComparison.OrdinalIgnoreCase));
         Assert.Equal(4, watch.Watched.Count);
@@ -629,7 +679,7 @@ public sealed class InputFingerprintTests
         var inputs = Enumerable.Range(0, 40_000).Select(index => $"t{index % 4}/d{index:00000}/f.cpp").ToList();
         var kind = new ScriptedWatchKind(wholeRoot: true);
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, kind);
 
         Assert.Null(watch.Failure);
         Assert.Equal([WatchTarget.AllTheWayDown(temp.Path)], watch.Watched);
@@ -682,7 +732,7 @@ public sealed class InputFingerprintTests
         using var temp = new TempDirectory();
         var kind = new ScriptedWatchKind(wholeRoot: true);
 
-        using var watch = new InputWatch(temp.Path, ["unread.txt"], StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["unread.txt"], StringComparer.Ordinal, kind);
 
         kind.Sink!.Overflowed("Too many changes at once in directory.");
 
@@ -757,6 +807,111 @@ public sealed class InputFingerprintTests
 
         Assert.Equal(InputChange.Unchanged, InputFingerprint.Compare(before, after).Change);
         Assert.Equal(inputs, InputFingerprint.Compare(before, after, watch).Changed);
+    }
+
+    /// <summary>
+    /// An input that is a link whose walk meets a place it cannot see past is raised as its times are read, naming the
+    /// place: never read without its times, nor recorded as an input that could not be read.
+    /// </summary>
+    [Fact]
+    public async Task AnInputThatLeadsUntoldPastAPlace_IsRaisedAsItIsRead_NeverReadWithoutItsTimes()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var untold = new UntoldPast(new BecomesALink(factory.FileSystem, input) { Linked = true }, input);
+        var fingerprint = new InputFingerprint(untold, factory.Platform, factory.Output);
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Message(Path.Combine(temp.Path, "corpus/sample.txt")), raised.Message);
+    }
+
+    /// <summary>
+    /// Where an input that is a link leads cannot be told past a place, the watch is not made, naming the place: never left
+    /// unwatched there while the work runs.
+    /// </summary>
+    [Fact]
+    public async Task AWatchOfALinkThatLeadsUntoldPastAPlace_IsNotMade_NamingThePlace()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var untold = new UntoldPast(new BecomesALink(factory.FileSystem, input) { Linked = true }, input);
+        var kind = new ScriptedWatchKind();
+
+        var raised = Assert.Throws<UntoldPathException>(() => new InputFingerprint(untold, factory.Platform, kind).Watch(temp.Path, Inputs, before));
+
+        Assert.Same(Assert.Single(untold.Raised), raised);
+        Assert.Equal(untold.Place, raised.Place);
+        Assert.Equal(0, kind.Starts);
+    }
+
+    /// <summary>
+    /// An input that becomes a link while the work runs, leading past a place the walk cannot see past, is kept as the
+    /// watch is told of it and looks at it again, and raised where what the watch saw is read, naming the place: never a
+    /// change alone.
+    /// </summary>
+    [Fact]
+    public async Task AnInputLookedAtAgainAsTheWatchIsToldOfIt_ThatLeadsUntoldPastAPlace_IsRaisedWhereTheWatchIsRead()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var linked = new BecomesALink(factory.FileSystem, input);
+        var untold = new UntoldPast(linked, input);
+        using var watch = new InputWatch(untold, temp.Path, Inputs, StringComparer.Ordinal, new ScriptedWatchKind(), reportsEarlierWrites: true, before.Files);
+
+        linked.Linked = true;
+        watch.Record(input);
+
+        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
+        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+    }
+
+    /// <summary>
+    /// An input that becomes a link while the work runs, leading past a place the walk cannot see past, is kept as an
+    /// overflow has it looked at again, and raised where what the watch saw is read, naming the place: never a span left
+    /// unanswered for alone.
+    /// </summary>
+    [Fact]
+    public async Task AnInputLookedAtAgainAfterAnOverflow_ThatLeadsUntoldPastAPlace_IsRaisedWhereTheWatchIsRead()
+    {
+        using var temp = new TempDirectory();
+        Seed(temp);
+        var factory = new HarnessFactory();
+        var input = temp.Combine("corpus", "sample.txt");
+        var before = await Create().TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var linked = new BecomesALink(factory.FileSystem, input);
+        var untold = new UntoldPast(linked, input);
+        var kind = new ScriptedWatchKind(wholeRoot: true);
+        using var watch = new InputWatch(untold, temp.Path, Inputs, StringComparer.Ordinal, kind, found: before.Files);
+
+        linked.Linked = true;
+        kind.Sink!.Overflowed("Too many changes at once in directory.");
+
+        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
+        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+    }
+
+    /// <summary>A disk on which one file is said to be a link once <see cref="Linked"/> is set: by its standing and its kind.</summary>
+    private sealed class BecomesALink(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Whether the file is said to be a link now.</summary>
+        public bool Linked { get; set; }
+
+        public override FileStanding? StandingOf(string path)
+            => Is(path) && base.StandingOf(path) is { } standing ? standing with { Link = true } : base.StandingOf(path);
+
+        public override PathKind KindOf(string path) => Is(path) ? PathKind.Link : base.KindOf(path);
+
+        private bool Is(string path) => Linked && string.Equals(Path.GetFullPath(path), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The runtime's own watcher, which the tests of a real watch run under.</summary>

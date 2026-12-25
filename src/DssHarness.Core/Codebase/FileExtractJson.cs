@@ -9,10 +9,14 @@ namespace DssHarness.Core.Codebase;
 /// with the square of how deep a file nests: each node by its place, and each name of a node - its id, its qualified name,
 /// its signature, its scope and the scope it is seen in - written against its parent's names (<see cref="StoredName"/>), the
 /// node it is declared inside by that node's place; each node a reference is made from, a literal is held by, a node of its
-/// own file names (<see cref="CodeQualifierKinds.Own"/>) and a node's names are written onto, by its place; and each scope's
-/// parent by its place where the extract declares it, its name written against that one's. Read back, every field that
-/// names a node is that node's own id, and a scope that is its parent's qualified name is that very name, so the extract
-/// held is the one written and holds each name once.
+/// own file names (<see cref="CodeQualifierKinds.Own"/>), a path its code makes is made by, a node's names are written
+/// onto and whose code binds a value's members as C# does (<see cref="FileExtract.NodesByValue"/>), by its place; each
+/// group a test is in, and each tag one carries, once, by its own name and the place of the one before it; and each
+/// scope's parent by its place where the extract declares it, its name written against that one's. Each
+/// text and each list of texts is written once, a text or a list met again as its place (<see cref="StoredTexts"/>), so no record
+/// grows with what it repeats either.
+/// Read back, every field that names a node is that node's own id, and a scope that is its parent's qualified name is
+/// that very name, so the extract held is the one written and holds each name once.
 /// </summary>
 internal sealed class FileExtractJson : JsonConverter<FileExtract>
 {
@@ -21,13 +25,21 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
     /// <inheritdoc/>
     public override FileExtract Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        => (JsonSerializer.Deserialize<StoredExtract>(ref reader, options) ?? throw new JsonException("an extract is null")).Extract();
+    {
+        // One table per record, open for the record's reading: each text and each list of texts of it is read through it.
+        using var table = StoredTexts.Open(options);
+
+        return (JsonSerializer.Deserialize<StoredExtract>(ref reader, table.Options) ?? throw new JsonException("an extract is null")).Extract();
+    }
 
     /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, FileExtract value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(value);
-        JsonSerializer.Serialize(writer, StoredExtract.Of(value), options);
+
+        // One table per record, open for the record's writing: each text and each list of texts of it is written through it.
+        using var table = StoredTexts.Open(options);
+        JsonSerializer.Serialize(writer, StoredExtract.Of(value), table.Options);
     }
 
     /// <summary>The name of <paramref name="node"/> the field <paramref name="field"/> holds.</summary>
@@ -80,15 +92,51 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public IReadOnlyList<ExtractAddressRoot> AddressRoots { get; init; } = [];
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractPathMappings? PathMappings { get; init; }
+
         public IReadOnlyList<StoredReference> References { get; init; } = [];
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Bound { get; init; }
+
+        public IReadOnlyList<ExtractEdge>? Edges { get; init; }
 
         public string? FolderScope { get; init; }
 
         public string? Generated { get; init; }
 
-        public IReadOnlyList<ExtractDynamic> Dynamic { get; init; } = [];
+        public IReadOnlyList<StoredDynamic> Dynamic { get; init; } = [];
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public StoredBuilt? Built { get; init; }
 
         public IReadOnlyList<StoredLiteral>? Literals { get; init; }
+
+        public IReadOnlyList<StoredPath>? Paths { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<StoredBuiltInCall>? BuiltInCalls { get; init; }
+
+        public IReadOnlyList<ExtractItem>? Items { get; init; }
+
+        public ExtractCode? Code { get; init; }
+
+        public IReadOnlyList<string>? Generates { get; init; }
+
+        public IReadOnlyList<ExtractAnalyzer>? Analyzers { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool SaysOfCode { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ProjectsUnseen { get; init; }
+
+        public string? Unread { get; init; }
+
+        public IReadOnlyList<StoredListed>? Groups { get; init; }
+
+        public IReadOnlyList<StoredListed>? Tags { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? Published { get; init; }
@@ -103,13 +151,42 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool WrittenWhole { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool InstancesByValue { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<int>? NodesByValue { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool FolderUnit { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TestsBelow { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractSettings? Gives { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool PublishesTaken { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? LayoutRoots { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<string>? Sees { get; init; }
+
+        public IReadOnlyList<ExtractBuild>? Builds { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractSurface? Surface { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<ExtractRoot>? LoadRoots { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<ExtractDirectoryFiles>? DirectoryFiles { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<ExtractExport>? OwnNames { get; init; }
 
         /// <summary><paramref name="extract"/> as its record holds it.</summary>
         /// <exception cref="JsonException">A field names a node, or a scope, the extract holds none of: no sound extract does, and none is kept otherwise.</exception>
@@ -125,6 +202,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
             int Place(QualifiedName id, string why) => places.TryGetValue(id, out var at) ? at : throw new JsonException($"{why} '{id.Whole()}', which the extract holds no node of");
 
+            var (groups, groupPlaces) = Placed(extract.GroupsOfTests());
+            var (tags, tagPlaces) = Placed(extract.TagsOfTests());
             var stored = new StoredNode[nodes.Count];
 
             for (var at = 0; at < nodes.Count; at++)
@@ -138,8 +217,12 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 StoredName Name(string field, QualifiedName name) => named is null ? new StoredName(name.Whole()) : StoredName.Against(name.Whole(), BasesOf(named, field));
                 StoredName Text(string field, string name) => named is null ? new StoredName(name) : StoredName.Against(name, BasesOf(named, field));
 
-                stored[at] = new StoredNode(Name("id", node.Id), node.Kind, node.Name, Name("qualified", node.Qualified), node.Start, node.End, Text("signature", node.Signature))
+                // A header held as a type and an own part is written so: the type once in the record's table (<see cref="StoredTexts"/>), the part the declarator's own.
+                var shared = node.Signed is { Head: { } head } ? head : null;
+
+                stored[at] = new StoredNode(Name("id", node.Id), node.Kind, node.Name, Name("qualified", node.Qualified), node.Start, node.End, Text("signature", shared is null ? node.Signature : node.Signed!.Own))
                 {
+                    SignatureHead = shared,
                     SubKind = node.SubKind,
                     Scope = node.Scope is { } scope ? Name("scope", scope) : null,
                     Parent = parent,
@@ -148,10 +231,33 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Modifiers = node.Modifiers,
                     MinArity = node.MinArity,
                     MaxArity = node.MaxArity,
+                    At = node.At,
                     Prototype = node.Prototype,
                     Test = node.Test,
                     TestByType = node.TestByType,
+                    TestByMacro = node.TestByMacro,
                     TestBase = node.TestBase,
+                    Listed = node.Listed is { } listed
+                        ? new StoredTest(listed.Frameworks)
+                        {
+                            Group = listed.Groups is CodeTestNames<string?> group ? groupPlaces[group] : null,
+                            Name = listed.Name,
+                            Title = listed.Title,
+                            Cases = listed.Cases,
+                            ByType = listed.ByType,
+                            BuiltOn = listed.BuiltOn,
+                            Tag = listed.Tags is CodeTestNames<string> tag ? tagPlaces[tag] : null,
+                        }
+                        : null,
+                    RunsNone = node.RunsNone,
+                    WithHolder = node.WithHolder,
+                    Initialized = node.Initialized,
+                    InitializedBy = node.InitializedBy,
+                    WithProject = node.WithProject,
+                    Anonymous = node.Anonymous,
+                    Top = node.Top,
+                    Textual = node.Textual,
+                    Entry = node.Entry,
                     Parametrizes = node.Parametrizes,
                     Part = node.Part,
                     MembersByReceiver = node.MembersByReceiver,
@@ -184,35 +290,94 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     : new StoredScope(new StoredName(scope.Name.Whole()), scope.Open) { Parent = scope.Parent?.Whole() })],
                 Imports = extract.Imports,
                 AddressRoots = extract.AddressRoots,
+                PathMappings = extract.PathMappings,
                 References = [.. (extract.References ?? []).Select(reference => new StoredReference(Place(reference.From, $"a reference to '{reference.Name}' is made from"), reference.Kind, reference.Name, reference.Line)
                 {
                     Arity = reference.Arity,
                     Probe = reference.Probe,
                     Around = reference.Around,
+                    Generator = reference.Generator,
                     Qualifier = reference.Qualifier is not { } qualifier ? null
                         : qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } ? new StoredQualifier(qualifier.Kind) { Node = Place(own, $"a reference to '{reference.Name}' names the node") }
                         : new StoredQualifier(qualifier.Kind) { Name = qualifier.Name?.Whole(), Link = qualifier.Link },
+                    Targets = reference.Targets,
+                    Perhaps = reference.Perhaps,
+                    Constructor = reference.Constructor,
+                    MakesNone = reference.MakesNone,
+                    Implied = reference.Implied,
                 })],
+                Bound = extract.Bound,
+                Edges = extract.Edges,
                 FolderScope = extract.FolderScope,
                 Generated = extract.Generated,
-                Dynamic = extract.Dynamic,
+                Dynamic = [.. extract.Dynamic.Select(mark => StoredDynamic.Of(mark, mark.Node is { } node ? Place(node, string.Create(CultureInfo.InvariantCulture, $"its mark at line {mark.Line} stands in")) : null))],
+                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types } : null,
                 Literals = extract.Literals is { } literals
-                    ? [.. literals.Select(literal => new StoredLiteral(literal.Value, [.. literal.Places.Select(place => new StoredPlace(place.Line) { Node = place.Node is { } node ? Place(node, $"its literal '{literal.Value}' is held by") : null })]))]
+                    ? [.. literals.Select(literal => new StoredLiteral(literal.Value, [.. literal.Places.Select(place => new StoredPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? Place(node, $"its literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))]
                     : null,
+                BuiltInCalls = extract.BuiltInCalls is { } calls ? [.. calls.Select(call => new StoredBuiltInCall(call.Name, call.Line) { Node = call.Node is { } node ? Place(node, $"a call of '{call.Name}' is made by") : null })] : null,
+                Paths = extract.Paths is { } paths
+                    ? [.. paths.Select(path => new StoredPath(path.Names, path.Line)
+                    {
+                        Node = path.Node is { } node ? Place(node, $"the path '{path.Names}' its code makes is made by") : null,
+                        Beside = path.Beside,
+                        Open = path.Open,
+                        Within = path.Within,
+                        Binds = path.Binds,
+                    })]
+                    : null,
+                Items = extract.Items,
+                Code = extract.Code,
+                Generates = extract.Generates,
+                Analyzers = extract.Analyzers,
+                SaysOfCode = extract.SaysOfCode,
+                ProjectsUnseen = extract.ProjectsUnseen,
+                Unread = extract.Unread,
+                Groups = groups.Count > 0 ? groups : null,
+                Tags = tags.Count > 0 ? tags : null,
                 Published = extract.Published,
                 BoundWithin = extract.BoundWithin,
                 KindsApart = extract.KindsApart,
                 WrittenWhole = extract.WrittenWhole,
+                InstancesByValue = extract.InstancesByValue,
+                NodesByValue = extract.NodesByValue is { } byValue ? [.. byValue.Select(id => Place(id, "it says the code binds a value's members as C# does of")).Order()] : null,
                 FolderUnit = extract.FolderUnit,
+                TestsBelow = extract.TestsBelow,
+                Gives = extract.Gives,
                 PublishesTaken = extract.PublishesTaken,
                 LayoutRoots = extract.LayoutRoots,
+                Sees = extract.Sees,
+                Builds = extract.Builds,
+                Surface = extract.Surface,
+                LoadRoots = extract.LoadRoots,
+                DirectoryFiles = extract.DirectoryFiles,
+                OwnNames = extract.OwnNames,
             };
+
+            // Each of the names a test is listed by as the record holds it, and its place there, which is after what is before it.
+            static (List<StoredListed> Stored, Dictionary<CodeTestNames<T>, int> Places) Placed<T>(IEnumerable<CodeTestNames<T>> names)
+                where T : class?
+            {
+                var stored = new List<StoredListed>();
+                var places = new Dictionary<CodeTestNames<T>, int>(ReferenceEqualityComparer.Instance);
+
+                foreach (var one in names)
+                {
+                    places[one] = stored.Count;
+                    stored.Add(new StoredListed { Name = one.Name as string, After = one.Before is { } before ? places[before] : null });
+                }
+
+                return (stored, places);
+            }
         }
 
         /// <summary>The extract this record holds: each name made again from the ones it is written against, each node a field names by its place that node's own id.</summary>
-        /// <exception cref="JsonException">A place is no node's or no scope's of the extract, a node or a scope is written against one written against it in turn, or a name keeps what its base does not hold.</exception>
+        /// <exception cref="JsonException">A place is no node's, no scope's, no group's or no tag's of the extract, a node or a scope is written against one written against it in turn, or a name keeps what its base does not hold.</exception>
         public FileExtract Extract()
         {
+            var groups = Named<string?>("group", Groups, name => name);
+            var tags = Named("tag", Tags, name => name ?? throw new JsonException("a tag has no name"));
+
             var nodes = new ExtractNode[Nodes.Count];
 
             StoredName.InBaseOrder(
@@ -256,11 +421,13 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
                     var scope = stored.Scope is { } scoped ? Name(scoped, "scope") : null;
 
-                    // The signature is text, not a name: read back against the parent's name it was written against.
+                    // The signature is text, not a name: read back against the parent's name it was written against. A type
+                    // the record names beside it is the one every later declarator of its declaration shares (<see cref="HeaderText"/>).
                     string Signature(StoredName text) => text.Text(parent is null ? null : NameOf(parent, text.Field ?? "signature"));
 
-                    nodes[at] = new ExtractNode(Name(stored.Id, "id"), stored.Kind, stored.Name, Name(stored.Qualified, "qualified"), stored.Start, stored.End, Signature(stored.Signature))
+                    nodes[at] = new ExtractNode(Name(stored.Id, "id"), stored.Kind, stored.Name, Name(stored.Qualified, "qualified"), stored.Start, stored.End, string.Empty)
                     {
+                        Signed = stored.SignatureHead is { } shared ? HeaderText.After(shared, Signature(stored.Signature)) : HeaderText.Whole(Signature(stored.Signature)),
                         SubKind = stored.SubKind,
 
                         // A scope that is its parent's qualified name is that very name: held once.
@@ -271,10 +438,33 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         Modifiers = stored.Modifiers,
                         MinArity = stored.MinArity,
                         MaxArity = stored.MaxArity,
+                        At = stored.At,
                         Prototype = stored.Prototype,
                         Test = stored.Test,
                         TestByType = stored.TestByType,
+                        TestByMacro = stored.TestByMacro,
                         TestBase = stored.TestBase,
+                        Listed = stored.Listed is { } listed
+                            ? new ExtractTest(listed.Frameworks)
+                            {
+                                Groups = listed.Group is { } group ? At("group", groups, group) : null,
+                                Name = listed.Name,
+                                Title = listed.Title,
+                                Cases = listed.Cases,
+                                ByType = listed.ByType,
+                                BuiltOn = listed.BuiltOn,
+                                Tags = listed.Tag is { } tag ? At("tag", tags, tag) : null,
+                            }
+                            : null,
+                        RunsNone = stored.RunsNone,
+                        WithHolder = stored.WithHolder,
+                        Initialized = stored.Initialized,
+                        InitializedBy = stored.InitializedBy,
+                        WithProject = stored.WithProject,
+                        Anonymous = stored.Anonymous,
+                        Top = stored.Top,
+                        Textual = stored.Textual,
+                        Entry = stored.Entry,
                         Parametrizes = stored.Parametrizes,
                         Part = stored.Part,
                         MembersByReceiver = stored.MembersByReceiver,
@@ -342,11 +532,18 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Scopes = scopes,
                 Imports = Imports,
                 AddressRoots = AddressRoots,
+                PathMappings = PathMappings,
                 References = [.. References.Select((reference, at) => new ExtractReference(IdAt(reference.From, $"reference {at.ToString(CultureInfo.InvariantCulture)} is made from"), reference.Kind, reference.Name, reference.Line)
                 {
                     Arity = reference.Arity,
                     Probe = reference.Probe,
                     Around = reference.Around,
+                    Generator = reference.Generator,
+                    Targets = reference.Targets,
+                    Perhaps = reference.Perhaps,
+                    Constructor = reference.Constructor,
+                    MakesNone = reference.MakesNone,
+                    Implied = reference.Implied,
                     Qualifier = reference.Qualifier is not { } qualifier ? null
                         : qualifier.Node is { } own
                             ? qualifier.Kind == CodeQualifierKinds.Own && qualifier.Name is null && qualifier.Link is null
@@ -354,24 +551,106 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                                 : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"reference {at}'s qualifier names a node by its place, and only one of its own file does, alone"))
                             : new ExtractQualifier(qualifier.Kind, qualifier.Name is { } named ? QualifiedName.Of(named) : null) { Link = qualifier.Link },
                 })],
+                Bound = Bound,
+                Edges = Edges,
                 FolderScope = FolderScope,
                 Generated = Generated,
-                Dynamic = Dynamic,
-                Literals = Literals is null ? null : [.. Literals.Select(literal => new ExtractLiteral(literal.Value, [.. literal.Places.Select(place => new ExtractLiteralPlace(place.Line) { Node = place.Node is { } node ? IdAt(node, $"a place of the literal '{literal.Value}' is held by") : null })]))],
+                Dynamic = [.. Dynamic.Select((mark, at) => mark.Mark(mark.Node is { } node ? IdAt(node, $"mark {at.ToString(CultureInfo.InvariantCulture)} stands in") : null))],
+                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types } : null,
+                Literals = Literals is null ? null : [.. Literals.Select(literal => new ExtractLiteral(literal.Value, [.. literal.Places.Select(place => new ExtractLiteralPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? IdAt(node, $"a place of the literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))],
+                Paths = Paths is null ? null : [.. Paths.Select((path, at) => new ExtractPath(path.Names, path.Line)
+                {
+                    Node = path.Node is { } node ? IdAt(node, $"path {at.ToString(CultureInfo.InvariantCulture)} is made by") : null,
+                    Beside = path.Beside,
+                    Open = path.Open,
+                    Within = path.Within,
+                    Binds = path.Binds,
+                })],
+                BuiltInCalls = BuiltInCalls is null ? null : [.. BuiltInCalls.Select(call => new ExtractBuiltInCall(call.Name, call.Line) { Node = call.Node is { } node ? IdAt(node, $"a call of '{call.Name}' is made by") : null })],
+                Items = Items,
+                Code = Code,
+                Generates = Generates,
+                Analyzers = Analyzers,
+                SaysOfCode = SaysOfCode,
+                ProjectsUnseen = ProjectsUnseen,
+                Unread = Unread,
                 Published = Published,
                 BoundWithin = BoundWithin,
                 KindsApart = KindsApart,
                 WrittenWhole = WrittenWhole,
+                InstancesByValue = InstancesByValue,
+                NodesByValue = NodesByValue?.Select(at => IdAt(at, "it says the code binds a value's members as C# does of")).ToHashSet(),
                 FolderUnit = FolderUnit,
+                TestsBelow = TestsBelow,
+                Gives = Gives,
                 PublishesTaken = PublishesTaken,
                 LayoutRoots = LayoutRoots,
+                Sees = Sees,
+                Builds = Builds,
+                Surface = Surface,
+                LoadRoots = LoadRoots,
+                DirectoryFiles = DirectoryFiles,
+                OwnNames = OwnNames,
             };
+
+            static List<CodeTestNames<T>> Named<T>(string what, IReadOnlyList<StoredListed>? stored, Func<string?, T> name)
+                where T : class?
+            {
+                var named = new List<CodeTestNames<T>>();
+
+                foreach (var one in stored ?? [])
+                {
+                    named.Add(CodeTestNames<T>.After(one.After is { } before ? At(what, named, before) : null, name(one.Name)));
+                }
+
+                return named;
+            }
+
+            static CodeTestNames<T> At<T>(string what, List<CodeTestNames<T>> named, int at)
+                where T : class?
+                => at >= 0 && at < named.Count ? named[at] : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"a {what} is named by its place, {at}, and is none of the {named.Count} before it"));
         }
+    }
+
+    /// <summary>One of the names a test is listed by, as its record holds it: the name - none, of a group, where code makes it - and the one before it by its place, before its own.</summary>
+    private sealed record StoredListed
+    {
+        public string? Name { get; init; }
+
+        public int? After { get; init; }
+    }
+
+    /// <summary>What a runner lists a test by, as its record holds it: the innermost group it is in, and the last tag it carries, by their places.</summary>
+    private sealed record StoredTest(IReadOnlyList<string> Frameworks)
+    {
+        public int? Group { get; init; }
+
+        public string? Name { get; init; }
+
+        public string? Title { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Cases { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ByType { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool BuiltOn { get; init; }
+
+        public int? Tag { get; init; }
     }
 
     /// <summary>One node as its record holds it: its names written against its parent's, its parent by its place.</summary>
     private sealed record StoredNode(StoredName Id, string Kind, string Name, StoredName Qualified, int Start, int End, StoredName Signature)
     {
+        /// <summary>
+        /// The type every later declarator of a declaration shares, where the node's signature (<see cref="Signature"/>) is the
+        /// declarator's own part after it (<see cref="ExtractNode.Signed"/>); <see langword="null"/> where the signature is the whole header.
+        /// Written once in the record however many declarators hold it (<see cref="StoredTexts"/>).
+        /// </summary>
+        public string? SignatureHead { get; init; }
+
         public string? SubKind { get; init; }
 
         public StoredName? Scope { get; init; }
@@ -388,6 +667,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public int? MaxArity { get; init; }
 
+        public int? At { get; init; }
+
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Prototype { get; init; }
 
@@ -398,7 +679,38 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool TestByType { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TestByMacro { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TestBase { get; init; }
+
+        public StoredTest? Listed { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool RunsNone { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool WithHolder { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Initialized { get; init; }
+
+        public IReadOnlyList<string>? InitializedBy { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool WithProject { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Anonymous { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Top { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Textual { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Entry { get; init; }
 
         public IReadOnlyList<string>? Parametrizes { get; init; }
 
@@ -436,7 +748,6 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public string? Parent { get; init; }
     }
 
-    /// <summary>One reference as its record holds it: the node it is made from by its place.</summary>
     private sealed record StoredReference(int From, string Kind, string Name, int Line)
     {
         public int? Arity { get; init; }
@@ -448,6 +759,21 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Around { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Generator { get; init; }
+
+        public IReadOnlyList<string>? Targets { get; init; }
+
+        public IReadOnlyList<string>? Perhaps { get; init; }
+
+        public IReadOnlyList<string>? Constructor { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool MakesNone { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Implied { get; init; }
     }
 
     /// <summary>A reference's qualifier as its record holds it: a node of its own file by its place.</summary>
@@ -463,9 +789,81 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
     /// <summary>One literal as its record holds it.</summary>
     private sealed record StoredLiteral(string Value, IReadOnlyList<StoredPlace> Places);
 
+    /// <summary>
+    /// One dynamic mark as its record holds it (<see cref="ExtractDynamic"/>): every member of the mark, the node it stands in
+    /// by its place, and each reach it may find with what it is asked on carried whatever it is - none, for a reach of any.
+    /// </summary>
+    private sealed record StoredDynamic(int Line, string Why, string Kind)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Unread { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? Node { get; init; }
+
+        /// <summary>Of a mark of a project's own code, the id of the declaration only generated code declares it stands in; null of any other.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Generated { get; init; }
+
+        /// <summary><paramref name="mark"/> as its record holds it, the node it stands in at <paramref name="node"/>.</summary>
+        public static StoredDynamic Of(ExtractDynamic mark, int? node) => new(mark.Line, mark.Why, mark.Kind)
+        {
+            Unread = mark.Unread,
+            Node = node,
+        };
+
+        /// <summary>The mark it holds, which stands in <paramref name="node"/>.</summary>
+        public ExtractDynamic Mark(QualifiedName? node) => new(Line, Why, Kind)
+        {
+            Unread = Unread,
+            Node = node,
+        };
+    }
+
+    /// <summary>What a project's own code reaches as its record holds it (<see cref="ExtractBuilt"/>): its marks stand in no node of the file's (<see cref="StoredDynamic.Generated"/>).</summary>
+    private sealed record StoredBuilt(string Language, IReadOnlyList<string> Reaches, IReadOnlyList<string> Files)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<StoredDynamic>? Dynamic { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ExtractEdge>? Edges { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ExtractBuiltType>? Types { get; init; }
+    }
+
     /// <summary>One place of a literal as its record holds it: the node that holds it by its place.</summary>
     private sealed record StoredPlace(int Line)
     {
         public int? Node { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Joined { get; init; }
+
+        public ExtractBinding? Binds { get; init; }
+    }
+
+    /// <summary>One call of a function the language gives as its record holds it: the node that makes it by its place.</summary>
+    private sealed record StoredBuiltInCall(string Name, int Line)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? Node { get; init; }
+    }
+
+    /// <summary>One path the code makes as its record holds it: the node that makes it by its place.</summary>
+    private sealed record StoredPath(string Names, int Line)
+    {
+        public int? Node { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Beside { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Open { get; init; }
+
+        public string? Within { get; init; }
+
+        public ExtractBinding? Binds { get; init; }
     }
 }

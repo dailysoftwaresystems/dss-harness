@@ -66,8 +66,7 @@ public sealed record ActionStep
     public bool RunsOn(string os) => PlatformScope.Applies(RunOn, os);
 
     /// <summary>Environment for this step, applied over the runner's own.</summary>
-    public IReadOnlyDictionary<string, string> Env { get; init; }
-        = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>
     /// Pattern proving the step ran, checked in addition to its exit code. Already known to compile.
@@ -188,6 +187,12 @@ public sealed record ActionStep
     }
 
     /// <summary>
+    /// Whether the step's <c>run</c> was written as one plain line rather than a list - deprecated, read as its words split
+    /// by white space, and warned of on every read of the file (<see cref="Processes.CommandLineText.Plain"/>).
+    /// </summary>
+    public bool PlainLine { get; init; }
+
+    /// <summary>
     /// The steps declared before this one that run first whenever it runs, from <c>needs</c>, as they
     /// were written. A run that names only this step runs these too, in the order they are declared.
     /// </summary>
@@ -200,6 +205,58 @@ public sealed record ActionStep
     /// </summary>
     public IReadOnlyList<ActionInput> Inputs { get; init; } = [];
 
+    /// <summary>
+    /// Why <paramref name="path"/>, a step's working directory, names no directory under the step's own root - it is an
+    /// absolute path, or it climbs out of that root with <c>..</c> - as what follows the path in a refusal; null where it
+    /// names one. The one rule, asked of the directory as the file writes it when the file is read, and of the directory
+    /// every value given for a name in it fills it in to as a run starts (<see cref="FilledDirectoryProblem"/>).
+    /// </summary>
+    /// <param name="path">The directory, as written or as filled in.</param>
+    /// <remarks>
+    /// Both halves matter, and neither is theoretical. <c>Path.Combine</c> discards everything before a rooted second
+    /// argument, so <c>workingDirectoryRoot: action</c> with an absolute directory would run at that absolute path, having
+    /// named a root it never used; and <c>..</c> climbs out of any root by arithmetic the combine performs for it. A step
+    /// that declares a root and then leaves it has declared nothing - whoever's value takes it there.
+    /// </remarks>
+    public static string? DirectoryProblem(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // Rooted by every platform's rules: a drive letter written on Linux is not rooted there, and a step must not mean
+        // two different directories on two machines.
+        return path.Length == 0 || PlatformPaths.IsRootedOnAnyPlatform(path) ? "is an absolute path"
+            : PlatformPaths.ClimbsOut(path) ? "climbs out of the step's own root with '..'"
+            : null;
+    }
+
+    /// <summary>
+    /// Why this step's working directory, with each name in it filled in from <paramref name="given"/>, names no directory
+    /// under the step's own root (<see cref="DirectoryProblem"/>), as a refusal of the step says it; null where it names
+    /// one, declares none, or fills in to nothing, which the run refuses as naming no directory. A person's value and an
+    /// agent's alike: the file's rule holds for the directory the step runs in, not only for the text it is written as.
+    /// </summary>
+    /// <param name="given">The values the step's names are filled from.</param>
+    /// <param name="runner">The runner, as the refusal names it.</param>
+    /// <remarks>
+    /// A name this tool fills - a leg's directory, such as <c>{buildDir}</c> - stands as written (<see cref="LegPathNames.FillGiven"/>):
+    /// the place it names is the tool's own, never a giver's.
+    /// </remarks>
+    public string? FilledDirectoryProblem(IReadOnlyDictionary<string, string> given, string runner)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+
+        if (WorkingDirectory is not { Length: > 0 } written)
+        {
+            return null;
+        }
+
+        var filled = LegPathNames.FillGiven(written, given);
+
+        return !string.IsNullOrWhiteSpace(filled) && DirectoryProblem(filled) is { } problem
+            ? $"Step '{Name}' of runner '{runner}' runs in '{filled}' once its names are filled in, which {problem}: its "
+                + $"workingDirectory '{written}' names a directory under the step's own root, whatever value fills it in."
+            : null;
+    }
 
     /// <summary>
     /// The directory this step runs in, relative to the directory the leg's run works in - its tree
@@ -266,7 +323,7 @@ public sealed record ActionStep
         [
             .. Commands.Select((command, index) => new RunnerPhase
             {
-                Name = total == 1 ? Name : $"{Name} ({index + 1}/{total})",
+                Name = PhaseLogs.Numbered(Name, index, total),
 
                 // The step's own name, not the phase's. A step of three commands is three phases
                 // sharing one directory, because it is one step's work: keyed by the phase name
@@ -281,7 +338,7 @@ public sealed record ActionStep
                 WorkingDirectory = working,
                 WatchContention = WatchContention,
                 RequireInputsUnmoved = RequireInputsUnmoved,
-                Env = new Dictionary<string, string>(Env, StringComparer.OrdinalIgnoreCase),
+                Env = new EnvironmentVariables(Env),
 
                 // The witness belongs to the step, so it is checked against the step's last command:
                 // that is the one whose finishing means the step did its work. Copied to every line

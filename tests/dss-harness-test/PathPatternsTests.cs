@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Sync;
 
@@ -11,6 +12,43 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class PathPatternsTests
 {
+    /// <summary>
+    /// The configuration's reading of a path - either slash on every system - is said with what it covers where it is used
+    /// (a runner's <c>cleanDirectories</c>, the worktrees root) and its exceptions, as the code reads them:
+    /// <c>test.inputs</c>, a list of the tree's own paths, and a project's <c>path</c> and each <c>workingDirectory</c>, read
+    /// as this machine spells a path, so on Linux and macOS a backslash in one is a character of a name. Red where the
+    /// account said <c>test.inputs</c> was the one exception, or left out where the cleaned directories and the worktrees
+    /// root are read.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysTestInputsAreReadAsThisMachineSpellsAPath()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            Prose.Words(
+                "a runner's `cleanDirectories` as they are emptied "
+                + $"(`{nameof(DssHarness.Core.Runners.RunnerRunService)}`), the worktrees root as worktrees are made under it "
+                + $"(`{nameof(HarnessLayout)}.{nameof(HarnessLayout.WorktreesDirectoryUnder)}`), `mutations.registry` and "
+                + "`mutations.textDirectory` as a sweep, a listing and the arms' gate read them "
+                + $"(`{nameof(DssHarness.Core.Mutations.TreeRegistryFiles)}.{nameof(DssHarness.Core.Mutations.TreeRegistryFiles.Configured)}`), each of "
+                + $"`ci.workflows` as `check-ci-legs` reads it (`{nameof(DssHarness.Core.Ci.CiLegsService)}`), a project's `buildOutputs` as a build is held "
+                + $"to them and `{{product}}` names one (`{nameof(ProjectConfig)}.{nameof(ProjectConfig.DeclaredOutputs)}`), each read where it is used as its "
+                + "check at load reads it. "
+                + "Its exceptions are `test.inputs`: a list of the tree's own paths, which a leg fingerprints, lists and watches as "
+                + "this machine's file system names them, so each is read as this machine spells a path "
+                + $"(`{nameof(DssHarness.Core.FileSystem.PathContainment)}.{nameof(DssHarness.Core.FileSystem.PathContainment.Forward)}`, "
+                + $"`{nameof(DssHarness.Core.Testing.TestService)}.{nameof(DssHarness.Core.Testing.TestService.PatternsDirectory)}`)"),
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words(
+                "and a project's `path` (`projects`) and each `workingDirectory` - a leg's, a runner step's, a set-up's - joined to "
+                + "the tree as this machine spells a path wherever they are read"),
+            architecture,
+            StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// An entry is rooted unless it says otherwise, which is what every configuration written
     /// before this means. A bare name covering that name at any depth would quietly stop
@@ -25,6 +63,21 @@ public sealed class PathPatternsTests
     [InlineData("build", "rebuild", false)]
     public void ABareEntry_IsRooted(string pattern, string path, bool covered)
         => Assert.Equal(covered, PathPatterns.Matches([pattern], path));
+
+    /// <summary>
+    /// An entry of the harness's own configuration is read with either slash parting its names on every system, for one
+    /// configuration serves every system it runs on: <c>src\gen/</c> is the directory <c>src/gen</c> on Linux and macOS
+    /// too, where a path of the system itself holds a backslash as a character of a name
+    /// (<see cref="PathPatterns.NormalizePath"/>). One owner reads it so (<see cref="PathPatterns.Slashed"/>), and
+    /// <see cref="PathPatterns.Normalize"/> reads through it.
+    /// </summary>
+    [Fact]
+    public void AConfiguredEntry_IsReadWithEitherSlashOnEverySystem()
+    {
+        Assert.Equal("src/gen/", PathPatterns.Slashed(@"src\gen/"));
+        Assert.Equal("src/gen", PathPatterns.Normalize(@".\src\gen\"));
+        Assert.Equal(OperatingSystem.IsWindows() ? "src/gen" : @"src\gen", PathPatterns.NormalizePath(@"src\gen"));
+    }
 
     /// <summary>
     /// A cache directory appears wherever its language put it, and a list that can only name one
@@ -64,6 +117,10 @@ public sealed class PathPatternsTests
     [InlineData("build/./x")]
     [InlineData("build//x")]
     [InlineData("**/./x")]
+    [InlineData("{.env,secrets}")]
+    [InlineData("**/{a,b}")]
+    [InlineData("x{y{a},b}/z")]
+    [InlineData("{src/a,lib}")]
     public void APatternThisCannotUnderstand_IsRefused(string pattern)
         => Assert.NotNull(PathPatterns.Problem(pattern));
 
@@ -73,6 +130,12 @@ public sealed class PathPatternsTests
     [InlineData(".harness-config")]
     [InlineData("./build")]
     [InlineData("tools/build/")]
+    [InlineData("app/[id]")]
+    [InlineData("{{cookiecutter.slug}}")]
+    [InlineData("a{b")]
+    [InlineData("a{b,c")]
+    [InlineData("a,b}")]
+    [InlineData("a,{b}")]
     public void APatternThisUnderstands_IsAccepted(string pattern)
         => Assert.Null(PathPatterns.Problem(pattern));
 
@@ -322,14 +385,44 @@ public sealed class SyncExclusionsReachTests
     }
 
     /// <summary>
+    /// An entry whose name is a link at the root is there, wherever the link leads - to nothing, or past a place this user may
+    /// not look in - so it is never said to match nothing though another of its name is deeper, and the place never ends the
+    /// sync that asks. Red where the name is asked by where the link leads.
+    /// </summary>
+    /// <param name="untold">Whether the link leads past a place; else to nothing.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEntryThatIsALinkAtTheRoot_IsThere_WhereverItLeads(bool untold)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var link = temp.Combine("build");
+        var target = Directory.CreateDirectory(temp.Combine("gone")).FullName;
+
+        TestLinks.DirectoryLink(link, target);
+        Directory.Delete(target);
+        Directory.CreateDirectory(temp.Combine("a", "build"));
+
+        var exclusions = new SyncExclusions(new SyncConfig { NeverTransfer = ["build", "absent"] }, worktreesRoot: ".worktrees");
+        Directory.CreateDirectory(temp.Combine("a", "absent"));
+        IFileSystem files = untold ? new LinkToUntold(harness.FileSystem, link, temp.Combine("locked")) : harness.FileSystem;
+
+        Assert.Equal(["absent"], Searched(exclusions, files, harness, temp.Path).MatchingNothing);
+    }
+
+    /// <summary>
     /// What the search for rooted entries matching nothing finds in the tree at <paramref name="root"/>, made as the tree's
     /// manifest is read, as a sync reads it.
     /// </summary>
     private static RootedEntryReport Searched(SyncExclusions exclusions, HarnessFactory harness, string root)
-    {
-        var search = exclusions.SearchRootedEntries(harness.FileSystem, root);
+        => Searched(exclusions, harness.FileSystem, harness, root);
 
-        new ManifestBuilder(harness.FileSystem, harness.Platform)
+    private static RootedEntryReport Searched(SyncExclusions exclusions, IFileSystem files, HarnessFactory harness, string root)
+    {
+        var search = exclusions.SearchRootedEntries(files, root);
+
+        new ManifestBuilder(files, harness.Platform)
             .BuildAsync(root, exclusions.IsWithheldFromTransfer, search, TestContext.Current.CancellationToken)
             .GetAwaiter()
             .GetResult();

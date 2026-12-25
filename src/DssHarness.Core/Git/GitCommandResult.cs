@@ -14,12 +14,12 @@ public sealed record GitCommandResult(
     /// <summary>Whether git reported success.</summary>
     public bool Succeeded => !TimedOut && ExitCode == 0;
 
-    /// <summary>Non-empty output lines, trimmed.</summary>
-    public IReadOnlyList<string> OutputLines => StandardOutput
-        .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        .Select(line => line.TrimEnd('\r'))
-        .Where(line => line.Length > 0)
-        .ToList();
+    /// <summary>
+    /// Each line of the output as git printed it, in order, cut by the one rule of git's output (<see cref="GitLines"/>):
+    /// split at each line feed alone, every empty line left out, and never trimmed - a space at either end and every
+    /// carriage return kept, for git ends its lines with a line feed alone and a name it prints may hold either.
+    /// </summary>
+    public IReadOnlyList<string> OutputLines => [.. GitLines.Of(StandardOutput).Where(line => line.Length > 0)];
 
     /// <summary>The best available description of a failure.</summary>
     public string FailureMessage
@@ -44,4 +44,11 @@ public sealed record GitCommandResult(
             return output.Length > 0 ? output : $"git exited with code {ExitCode}.";
         }
     }
+
+    /// <summary>
+    /// <see cref="FailureMessage"/> ending a sentence, by the one owner of how a message ending in another's words ends
+    /// (<see cref="Output.ReportText.Sentence"/>): one full stop after git's words, never two, so a message may end in it and
+    /// a caller may say its own sentence after.
+    /// </summary>
+    public string FailureSentence => Output.ReportText.Sentence(FailureMessage);
 }

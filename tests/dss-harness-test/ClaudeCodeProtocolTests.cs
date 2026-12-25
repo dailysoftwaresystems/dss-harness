@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.ClaudeCode;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The recorded protocol of Claude Code, as the probe of part 03's slice 12 took it on every channel - the oldest version
-/// this tool takes, the stable channel's and the latest: the curated recordings hold every line kind and every point the
+/// The recorded protocol of Claude Code, as its probe (<c>ClaudeCodeProbeTests</c>) took it on every channel kept - the oldest
+/// version this tool takes, and the npm stable and latest ones (<see cref="ClaudeCodeProbe.Recorded"/>): the curated recordings hold every line kind and every point the
 /// probe settled, and the fake <c>claude</c> - built from them - asks, waits and ends its turns as the real one does.
 /// Nothing here runs anything live or asks the network; the one live test that made the recordings is the machine's own
 /// and never runs in continuous integration, where no login is.
@@ -15,19 +18,24 @@ namespace DssHarness.Tests;
 public sealed class ClaudeCodeProtocolTests
 {
     /// <summary>The channels the probe recorded, each with the version it ran.</summary>
-    public static TheoryData<string, string> Channels() => new()
+    public static TheoryData<string, string> Channels()
     {
-        { "oldest", "2.1.287" },
-        { "stable", "2.1.292" },
-        { "latest", "2.1.303" },
-    };
+        var data = new TheoryData<string, string>();
+
+        foreach (var (channel, version) in ClaudeCodeProbe.Recorded)
+        {
+            data.Add(channel, version);
+        }
+
+        return data;
+    }
 
     /// <summary>Every curated recording of every channel, by channel and file.</summary>
     public static TheoryData<string, string> CuratedFiles()
     {
         var data = new TheoryData<string, string>();
 
-        foreach (var channel in new[] { "oldest", "stable", "latest" })
+        foreach (var (channel, _) in ClaudeCodeProbe.Recorded)
         {
             foreach (var file in Directory.GetFiles(Fixtures(channel, ""), "*.jsonl").Select(Path.GetFileName).Order(StringComparer.Ordinal))
             {
@@ -43,9 +51,9 @@ public sealed class ClaudeCodeProtocolTests
     {
         var data = new TheoryData<string, string>();
 
-        foreach (var channel in new[] { "oldest", "stable", "latest" })
+        foreach (var (channel, _) in ClaudeCodeProbe.Recorded)
         {
-            foreach (var model in new[] { "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5" })
+            foreach (var model in ClaudeCodeProbe.OtherModels.Append(ClaudeCodeProbe.ScenarioModel))
             {
                 data.Add(channel, model);
             }
@@ -55,8 +63,29 @@ public sealed class ClaudeCodeProtocolTests
     }
 
     /// <summary>
+    /// The recordings kept are of versions this tool takes: the oldest it takes is recorded on that very version, no folder
+    /// holds a recording of an older one, and no two hold the same - so the version needed never moves past what the
+    /// protocol was read of. The models recorded are the Claude models <c>init</c> writes.
+    /// </summary>
+    [Fact]
+    public void TheRecordings_AreOfTheVersionsTaken_AndTheModelsInitWrites()
+    {
+        var needed = Version.Parse(ClaudeCodeUpdateService.Needed);
+
+        Assert.Equal(ClaudeCodeUpdateService.Needed, Assert.Single(ClaudeCodeProbe.Recorded, kept => kept.Channel == "oldest").Version);
+        Assert.All(ClaudeCodeProbe.Recorded, kept => Assert.True(Version.Parse(kept.Version) >= needed, $"{kept.Channel} is recorded on {kept.Version}, older than {needed}"));
+        Assert.Equal(ClaudeCodeProbe.Recorded.Count, ClaudeCodeProbe.Recorded.Select(kept => kept.Version).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(
+            ClaudeCodeProbe.Recorded.Select(kept => kept.Channel).Order(StringComparer.Ordinal),
+            Directory.GetDirectories(ClaudeCodeProbe.Fixtures(string.Empty)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            DssHarness.Core.Agents.AgentProviderTemplates.Read().Providers.Single(provider => provider.Name == "anthropic").Models.Select(model => model.Code).Order(StringComparer.Ordinal),
+            ClaudeCodeProbe.OtherModels.Append(ClaudeCodeProbe.ScenarioModel).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// Every channel's recording parses, and holds what a launch is: the tools as it names them - the schema's own
-    /// <c>StructuredOutput</c> among them, the same on the oldest version as on the latest - the model <c>--model</c>
+    /// <c>StructuredOutput</c> among them - the model <c>--model</c>
     /// was given, the version of the program, and <c>none</c> as the key source under the person's login.
     /// </summary>
     [Theory]
@@ -69,7 +98,7 @@ public sealed class ClaudeCodeProtocolTests
         Assert.All(began, launch =>
         {
             Assert.Equal(version, launch.Version);
-            Assert.Equal("claude-sonnet-5-5", launch.Model);
+            Assert.Equal(ClaudeCodeProbe.ScenarioModel, launch.Model);
             Assert.Equal("none", launch.ApiKeySource);
             Assert.Equal(
                 ["Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "StructuredOutput", "WebFetch", "WebSearch", "Write"],
@@ -105,13 +134,12 @@ public sealed class ClaudeCodeProtocolTests
             .ToHashSet(StringComparer.Ordinal);
 
         Assert.All(lines.Select(ClaudeCodeProbe.AskOf).OfType<ClaudeCodeProbe.Ask>(), ask => Assert.Contains(ask.ToolUseId, made));
-        // The account's own members, each where the version writes it - a seven-day window's event on 2.1.287 leaves out the
-        // overage's two, 2.1.308 and 2.1.310 add whether it is enabled, and the later recordings say its usage as utilization.
+        // The account's own members, each where the event holds it.
         Assert.All(lines.Where(line => line.Kind == "rate_limit_event").Select(line => line.Node["rate_limit_info"]!.AsObject()), limit =>
         {
             Assert.Contains(limit, member => member.Key is "overageStatus" or "unifiedWindows" or "utilization");
 
-            foreach (var member in new[] { "overageStatus", "overageDisabledReason", "overageEnabled", "unifiedWindows", "utilization" }.Where(limit.ContainsKey))
+            foreach (var member in new[] { "overageStatus", "overageDisabledReason", "overageEnabled", "unifiedWindows", "usageScopes", "utilization", "surpassedThreshold" }.Where(limit.ContainsKey))
             {
                 Assert.Equal("<elided: the account's own>", limit[member]!.GetValue<string>());
             }
@@ -157,7 +185,7 @@ public sealed class ClaudeCodeProtocolTests
 
         // (d) The denial the host made ran nothing and is counted by its turn's own result; the allowed calls ran.
         Assert.Contains("denied by the probe", results);
-        Assert.Contains("marker=settings", results);
+        Assert.Contains("marker=settings", results.Select(Printed));
         Assert.Equal(1, ends[5].Denials);
         Assert.False(found["wroteDenied"]!.GetValue<bool>());
         Assert.True(found["wroteWritten"]!.GetValue<bool>());
@@ -337,7 +365,7 @@ public sealed class ClaudeCodeProtocolTests
     [MemberData(nameof(ModelsOnChannels))]
     public void AModelId_IsRunAsWritten_AndNamedInInitAndEveryMessage(string channel, string model)
     {
-        var lines = Lines(channel, model == "claude-sonnet-5-5" ? "shapes.jsonl" : $"model-{model}.jsonl");
+        var lines = Lines(channel, model == ClaudeCodeProbe.ScenarioModel ? "shapes.jsonl" : $"model-{model}.jsonl");
         var models = ClaudeCodeProbe.ModelsOf(lines);
 
         Assert.All(lines.Select(ClaudeCodeProbe.BeganOf).OfType<ClaudeCodeProbe.Began>(), began => Assert.Equal(model, began.Model));
@@ -400,23 +428,21 @@ public sealed class ClaudeCodeProtocolTests
     {
         _ = version;
 
-        Assert.Contains("marker=settings", ClaudeCodeProbe.ToolResultsOf(Lines(channel, "shapes.jsonl")));
-        Assert.Equal("marker=settings lower=project", ClaudeCodeProbe.ToolResultsOf(Lines(channel, "env-project.jsonl"))[0]);
+        Assert.Contains("marker=settings", ClaudeCodeProbe.ToolResultsOf(Lines(channel, "shapes.jsonl")).Select(Printed));
+        Assert.Equal("marker=settings lower=project", Printed(ClaudeCodeProbe.ToolResultsOf(Lines(channel, "env-project.jsonl"))[0]));
         Assert.Equal("marker=settings lower=user", ClaudeCodeProbe.FindingsOf(Fixtures(channel, "findings.jsonl"))["env-user"]["hookSaw"]!.GetValue<string>());
-        Assert.Equal("marker=process", ClaudeCodeProbe.ToolResultsOf(Lines(channel, "env-desktop-entrypoint.jsonl"))[0]);
+        Assert.Equal("marker=process", Printed(ClaudeCodeProbe.ToolResultsOf(Lines(channel, "env-desktop-entrypoint.jsonl"))[0]));
     }
 
     /// <summary>
-    /// An <c>Edit</c> after a ranged <c>Read</c> holds, on the stable channel and <c>latest</c> alike (recorded
-    /// 2026-11-04 on 2.1.311 and 2.1.318, slice 27e): Claude Code takes an <c>Edit</c> of a file whose only read was a
+    /// An <c>Edit</c> after a ranged <c>Read</c> holds, on every channel: Claude Code takes an <c>Edit</c> of a file whose only read was a
     /// <c>Read</c> with <c>offset</c> and <c>limit</c> - the edited text inside the range that read reached and outside
     /// it - each asked of the host and neither refused by itself, and both writes ran. The graph tool's <c>edit</c>
     /// operation is therefore not given on this client; an agent that means to change a body reads its lines and Edits
     /// them.
     /// </summary>
     [Theory]
-    [InlineData("stable", "2.1.311")]
-    [InlineData("latest", "2.1.318")]
+    [MemberData(nameof(Channels))]
     public void AnEditAfterARangedRead_IsTakenAskedAndRun(string channel, string version)
     {
         _ = version;
@@ -461,15 +487,14 @@ public sealed class ClaudeCodeProtocolTests
 
         var findings = ClaudeCodeProbe.FindingsOf(Fixtures(channel, "findings.jsonl"));
 
-        // The launches of the 2026-10-19 scenario on every channel, and ranged-edit (2026-11-04) on the stable tag and
-        // latest alone, for the oldest version taken changes nothing there.
-        Assert.Equal(channel == "oldest" ? 23 : 24, findings.Count);
+        // Every launch of the probe left its findings.
+        Assert.Equal(25, findings.Count);
         Assert.All(findings.Values, found => Assert.Equal("none", found["sessionFile"]!.GetValue<string>()));
     }
 
     /// <summary>
-    /// The engine's tool server is served over the control channel to a host that is no SDK, on every channel (slice 22b3,
-    /// recorded 2026-10-26 on 2.1.287, 2.1.308 and 2.1.310): an MCP server of type <c>sdk</c> that <c>--mcp-config</c>
+    /// The engine's tool server is served over the control channel to a host that is no SDK, on every channel:
+    /// an MCP server of type <c>sdk</c> that <c>--mcp-config</c>
     /// names is connected by <c>mcp_message</c>s before the launch's init - its initialize, its notification, its tool
     /// list - its tools stand in the init beside <c>--tools</c>, which named none of them, and the server is connected;
     /// each call of one is asked of the host first, by its ask rule, and only then sent as <c>tools/call</c>, naming in
@@ -477,9 +502,7 @@ public sealed class ClaudeCodeProtocolTests
     /// denies is never sent.
     /// </summary>
     [Theory]
-    [InlineData("oldest", "2.1.287")]
-    [InlineData("stable", "2.1.308")]
-    [InlineData("latest", "2.1.310")]
+    [MemberData(nameof(Channels))]
     public void TheEnginesToolServer_IsServedOverTheControlChannel(string channel, string version)
     {
         var lines = Lines(channel, "mcp-message.jsonl");
@@ -517,19 +540,17 @@ public sealed class ClaudeCodeProtocolTests
     }
 
     /// <summary>
-    /// A call Claude Code's own deny rules refuse is never asked of the host, on every channel (recorded 2026-10-26 on
-    /// 2.1.287, 2.1.308 and 2.1.310): a file tool's - a read, a write - is refused as Claude Code reads the call's input and
-    /// told by its result alone, the same words on every version, a permission decision <c>reject</c> by a <c>rule</c>
-    /// beside it from 2.1.308 and nothing on 2.1.287; a search's and a command's by a <c>system/permission_denied</c> line
+    /// A call Claude Code's own deny rules refuse is never asked of the host, on every channel: a file tool's - a read, a
+    /// write, an edit - is refused as Claude Code reads the call's input and told by its result alone, a permission decision
+    /// <c>reject</c> by a <c>rule</c> beside it; a search's and a command's by a <c>system/permission_denied</c> line
     /// besides, and their results stamped <c>permission-rule</c>. Each reads as a call that did not run, and the file
-    /// tools' as refused by a rule.
+    /// tools' as refused by a rule - but a notebook's edit, which fails on its input first, for it was not read.
     /// </summary>
     [Theory]
-    [InlineData("oldest", false)]
-    [InlineData("stable", true)]
-    [InlineData("latest", true)]
-    public void ACallClaudeCodesOwnDenyRulesRefuse_IsNeverAsked_AndReadsAsRefusedByARule(string channel, bool stampsTheDecision)
+    [MemberData(nameof(Channels))]
+    public void ACallClaudeCodesOwnDenyRulesRefuse_IsNeverAsked_AndReadsAsRefusedByARule(string channel, string version)
     {
+        Assert.Equal(version, VersionOf(channel, "deny-rules.jsonl"));
         var lines = Lines(channel, "deny-rules.jsonl");
         var calls = lines
             .Where(line => line.Kind == "assistant")
@@ -544,7 +565,7 @@ public sealed class ClaudeCodeProtocolTests
             .ToDictionary(pair => pair.Result.CallId, StringComparer.Ordinal);
         var refusals = lines.Select(line => ClaudeLine.Read(line.Node.ToJsonString())).OfType<ClaudeLine.Refusal>().ToList();
 
-        Assert.Equal(["Read", "Grep", "Write", "Bash"], calls.Select(call => call.Tool));
+        Assert.Equal(["Read", "Grep", "Write", "Bash", "Edit", "NotebookEdit", "Glob"], calls.Select(call => call.Tool));
         Assert.Empty(lines.Select(ClaudeCodeProbe.AskOf).OfType<ClaudeCodeProbe.Ask>());
 
         foreach (var (id, tool) in calls)
@@ -553,12 +574,18 @@ public sealed class ClaudeCodeProtocolTests
             Assert.False(result.Ran, $"{tool} read as a call that ran");
             Assert.False(result.Ok);
 
-            if (tool is "Read" or "Write")
+            if (tool is "NotebookEdit")
+            {
+                Assert.StartsWith(ClaudeLine.InputErrorMark, result.Content, StringComparison.Ordinal);
+                Assert.Null(meta?["permission_decision"]);
+                Assert.False(result.RefusedByRule);
+            }
+            else if (tool is "Read" or "Write" or "Edit")
             {
                 Assert.Equal(ClaudeLine.DeniedByRuleResult, result.Content);
                 Assert.True(result.RefusedByRule, $"{tool} did not read as refused by a rule");
                 Assert.DoesNotContain(refusals, refusal => refusal.CallId == id);
-                Assert.Equal(stampsTheDecision ? """{"decision":"reject","source":"config","reason_type":"rule"}""" : null, meta?["permission_decision"]?.ToJsonString());
+                Assert.Equal("""{"decision":"reject","source":"config","reason_type":"rule"}""", meta?["permission_decision"]?.ToJsonString());
                 Assert.Null(meta?["non_execution_kind"]);
             }
             else
@@ -570,6 +597,48 @@ public sealed class ClaudeCodeProtocolTests
 
         var found = ClaudeCodeProbe.FindingsOf(Fixtures(channel, "findings.jsonl"))["deny-rules"];
         Assert.False(found["wroteWritten"]!.GetValue<bool>());
+    }
+
+    /// <summary>What a command printed, its result's first line: Claude Code says the shell's directory after it.</summary>
+    private static string Printed(string result) => result.Split('\n')[0];
+
+    /// <summary>The version a channel's recording of a launch ran, as its init says it.</summary>
+    private static string VersionOf(string channel, string file)
+        => Lines(channel, file).Select(line => line.Node["claude_code_version"]?.GetValue<string>()).First(version => version is not null)!;
+
+    /// <summary>
+    /// Every call Claude Code decided is stamped with its decision, on every channel and in every launch: one that ran,
+    /// whether it was asked of the host or not and whether it succeeded or failed, carries an <c>accept</c>; one with no
+    /// decision failed on its input under the input-error mark, and never ran - so what a result says of its call is read
+    /// from its stamps. The <c>failed-calls</c> launch holds each way one fails.
+    /// </summary>
+    /// <param name="channel">The channel.</param>
+    /// <param name="version">Its version.</param>
+    [Theory]
+    [MemberData(nameof(Channels))]
+    public void EveryCallClaudeCodeDecides_IsStamped_AndOneItDoesNotFailedOnItsInput(string channel, string version)
+    {
+        Assert.Equal(version, VersionOf(channel, "failed-calls.jsonl"));
+
+        foreach (var file in Directory.EnumerateFiles(Fixtures(channel, string.Empty), "*.jsonl").Where(file => Path.GetFileName(file) != "findings.jsonl"))
+        {
+            foreach (var user in Lines(channel, Path.GetFileName(file)).Select(line => ClaudeLine.Read(line.Node.ToJsonString())).OfType<ClaudeLine.User>())
+            {
+                foreach (var result in user.Results)
+                {
+                    var decision = (user.Node["tool_result_meta"] as JsonArray ?? []).FirstOrDefault(meta => meta?["id"]?.GetValue<string>() == result.CallId)?["permission_decision"]?["decision"]?.GetValue<string>();
+
+                    Assert.True(
+                        result.Ran ? decision == "accept" : decision == "reject" || (decision is null && result.Content.StartsWith(ClaudeLine.InputErrorMark, StringComparison.Ordinal)),
+                        $"{Path.GetFileName(file)}: {result.CallId} ran {result.Ran}, decided {decision}: {result.Content}");
+                }
+            }
+        }
+
+        var failed = Lines(channel, "failed-calls.jsonl").Select(line => ClaudeLine.Read(line.Node.ToJsonString())).OfType<ClaudeLine.User>().SelectMany(user => user.Results).Where(result => !result.Ok).ToList();
+
+        Assert.Equal([true, false, false], failed.Select(result => result.Ran));
+        Assert.DoesNotContain(Lines(channel, "failed-calls.jsonl").Select(ClaudeCodeProbe.AskOf).OfType<ClaudeCodeProbe.Ask>(), ask => ask.ToolUseId == failed[0].CallId);
     }
 
     /// <summary>
@@ -873,6 +942,68 @@ public sealed class ClaudeCodeProtocolTests
 
     /// <summary>One curated recording's file.</summary>
     private static string Fixtures(string channel, string file) => ClaudeCodeProbe.Fixtures(channel, file);
+
+    /// <summary>
+    /// The pieces of an answer say what it used - its start what it read, its stop all of it - where nothing else does: a turn cut
+    /// on its budget ends saying it used nothing, and the lines of its answer say next to nothing written.
+    /// </summary>
+    /// <param name="channel">The channel recorded.</param>
+    /// <param name="version">The version it ran.</param>
+    [Theory]
+    [MemberData(nameof(Channels))]
+    public void AnAnswersPieces_SayWhatItUsed_WhereItsTurnsResultSaysNothing(string channel, string version)
+    {
+        Assert.NotEmpty(version);
+        var lines = File.ReadLines(Fixtures(channel, "budget.jsonl")).Where(line => line.Length > 0).Select(ClaudeLine.Read).ToList();
+        var used = new ClaudeApiUsage(cacheTtl: null);
+        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "start").Usage, ClaudeLine.Written));
+        var begun = used.Used();
+        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "stop").Usage, ClaudeLine.Written));
+        var whole = used.Used();
+        var line = lines.OfType<ClaudeLine.Assistant>().First(answer => answer.Usage is not null).Usage!;
+
+        Assert.NotEmpty(lines.OfType<ClaudeLine.Result>());
+        Assert.All(lines.OfType<ClaudeLine.Result>(), result => Assert.Equal(DssHarness.Core.Agents.AgentUsage.None, result.Usage));
+        Assert.Equal(begun with { OutputTokens = whole.OutputTokens }, whole);
+        Assert.Equal(line with { OutputTokens = whole.OutputTokens }, whole);
+        Assert.True(whole.OutputTokens > line.OutputTokens && whole.CacheReadTokens > 0 && whole.CacheWrite1hTokens > 0 && whole.CacheWriteTokens == 0);
+    }
+
+    /// <summary>
+    /// What a turn's end says each model used of the launch so far costs, at the prices the harness ships, what that end says the
+    /// launch cost: it holds every request that is charged - the one a turn's cut ended, whose use the turn's own count leaves out,
+    /// and those Claude Code asked beside its agent.
+    /// </summary>
+    /// <param name="channel">The channel recorded.</param>
+    /// <param name="version">The version it ran.</param>
+    [Theory]
+    [MemberData(nameof(Channels))]
+    public void TheAccountOfEachModel_CostsWhatTheLaunchDid(string channel, string version)
+    {
+        Assert.NotEmpty(version);
+        var providers = AgentProviderTemplates.Read().Providers;
+        var (accounts, cut, beside) = (0, 0, 0);
+
+        foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(Fixtures(channel, "budget.jsonl"))!, "*.jsonl"))
+        {
+            foreach (var result in File.ReadLines(file).Where(line => line.Length > 0).Select(ClaudeLine.Read).OfType<ClaudeLine.Result>().Where(result => result.Models is not null))
+            {
+                accounts++;
+                cut += result.TerminalReason == ClaudeLine.CutInAnAnswer ? 1 : 0;
+                beside += result.Models!.Count > 1 ? 1 : 0;
+                Assert.Equal((double)result.CostUsd!.Value, (double)result.Models!.Values.Sum(model => model.CostUsd), 0.0000001);
+
+                foreach (var (named, said) in result.Models)
+                {
+                    var (provider, model) = providers.SelectMany(provider => provider.Models!, (provider, model) => (provider, model)).Single(listed => listed.model.Code == named);
+                    var hour = said.Usage with { CacheWriteTokens = 0, CacheWrite1hTokens = said.Usage.CacheWriteTokens };
+                    Assert.Equal((double)said.CostUsd, AgentPrices.CostOf(provider, model, hour)!.Value, 0.0000001);
+                }
+            }
+        }
+
+        Assert.True(accounts > 20 && cut > 0 && beside > 0, $"{accounts} accounts, {cut} of a cut answer, {beside} of more than one model");
+    }
 
     /// <summary>One curated recording's lines.</summary>
     private static List<ClaudeCodeProbe.Line> Lines(string channel, string file) => ClaudeCodeProbe.Read(Fixtures(channel, file));

@@ -24,7 +24,7 @@ public interface IAnchorRegistryLock
     /// <param name="cancellationToken">Ends the wait for the lock where it has not been taken; the work, once begun, ends as it ends.</param>
     /// <exception cref="HarnessException">
     /// The lock could not be opened: it belongs to another user (<see cref="HarnessExit.Refused"/>), or the system would
-    /// not open it (<see cref="HarnessExit.HostUnavailable"/>); or another process held it past a bound the lock was given
+    /// not open it (<see cref="HarnessExit.FileFailed"/>); or another process held it past a bound the lock was given
     /// (<see cref="HarnessExit.Refused"/>). Where none was given, the lock is waited for while its holder lives.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> ended the wait, nothing read or changed.</exception>
@@ -74,7 +74,7 @@ public static class AnchorRegistryReading
 /// </para>
 /// <para>
 /// The lock is waited for while its holder lives, through the hold every machine-wide lock of the tool is waited for by
-/// (<see cref="MachineWideMutex.HoldAsync"/>): a holder that ends holding it lets it go as it ends - the system passes a
+/// (<see cref="MachineWideMutex.HoldAsync(string, string, TimeSpan, CancellationToken, bool)"/>): a holder that ends holding it lets it go as it ends - the system passes a
 /// mutex its holder ended holding to the next to wait - so a wait ends when the holder does, however long its work. The
 /// wait is told as it begins, naming what holds the lock, and every <see cref="Waits.SaidEvery"/> while it lasts
 /// (<see cref="Waits.ForAsync"/>), so a change waiting on a long one reads as waiting, never as hung; the person's

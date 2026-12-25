@@ -3,9 +3,12 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -46,7 +49,7 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(Path.Combine(elsewhere.Path, "linked")));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
     }
 
     [Fact]
@@ -65,7 +68,7 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await service.DeleteAsync(temp.Path, "held", force: true, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.StartsWith("Could not finish deleting '", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("; part of it may already be gone: ", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("delete-worktree held --force", outcome.Outcome.Message, StringComparison.Ordinal);
@@ -86,7 +89,7 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(Directory.Exists(path));
         Assert.DoesNotContain(git.Runs, run => run.Arguments is ["worktree", "remove", ..]);
-        Assert.Equal(2, (await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken)).Count);
+        Assert.Equal(2, (await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken)).Placed.Count);
     }
 
     [Fact]
@@ -240,7 +243,7 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await Service(harness, git).DeleteAsync(temp.Path, "kept", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.Contains("git still has it registered", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.False(Directory.Exists(path));
     }
@@ -261,7 +264,7 @@ public sealed class WorktreeRemovalTests
         var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "linked", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
 
         var recreated = await harness.WorktreeService.CreateAsync(temp.Path, "linked", useRandomName: false, cancellationToken);
         Assert.True(recreated.Succeeded, recreated.Outcome.Message);
@@ -271,7 +274,7 @@ public sealed class WorktreeRemovalTests
     public async Task AForcedDeleteThroughALinkedWorktreesDirectory_ReportsARecordThatSurvives_WithGitsReason()
     {
         // With the .git file gone, git cannot name the record's directory, so the record is looked
-        // for in git's list, which names it by the link's target.
+        // for among git's records, whose own names it by the link's target.
         using var temp = new TempDirectory();
         using var elsewhere = new TempDirectory();
         var harness = await PrepareAsync(temp);
@@ -288,7 +291,7 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await Service(harness, git).DeleteAsync(temp.Path, "linked", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.Contains("git still has it registered", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("error: could not clear the record", outcome.Outcome.Message, StringComparison.Ordinal);
     }
@@ -320,7 +323,7 @@ public sealed class WorktreeRemovalTests
 
         var failed = await Service(harness, git).DeleteAsync(temp.Path, "partial", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.StartsWith("git could not remove worktree 'partial': error: failed to delete 'build.log'", failed.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("its .git file and git's record of it are already gone", failed.Outcome.Message, StringComparison.Ordinal);
 
@@ -361,7 +364,7 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
         Assert.True(File.Exists(canary), "Deleting the worktree deleted what a junction in it led to.");
         Assert.Contains(outcome.Outcome.Details ?? [], detail => detail.StartsWith("removed 2 directory junction(s) first, as links", StringComparison.Ordinal));
     }
@@ -386,11 +389,40 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await Service(harness, git, fileSystem).DeleteAsync(temp.Path, "stuck", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.Equal(
             $"Worktree 'stuck' was not deleted: its directory junction '{Path.Combine(path, "b")}' could not be removed as a link: Access is denied. "
             + $"Only the 1 junction(s) before it were removed, as links, and what each led to is untouched: {Path.Combine(path, "a")}; git was not run. "
             + $"Deal with that junction, then run '{ToolPackage.Command} delete-worktree stuck' again.",
+            outcome.Outcome.Message);
+        Assert.DoesNotContain(git.Runs, run => run.Arguments is ["worktree", "remove", ..]);
+        Assert.True(File.Exists(Path.Combine(path, ".git")));
+        Assert.True(Directory.Exists(gitDirectory));
+    }
+
+    /// <summary>
+    /// A volume mounted on a directory of the worktree stops the deletion before git is run, said as the mounted volume it
+    /// is - never gone into, never unmounted here - and never as a junction that could not be removed as a link, which
+    /// would send the person to a link that is not there: exit 16, the worktree's .git file and git's record of it kept.
+    /// </summary>
+    [Fact]
+    public async Task AVolumeMountedInTheWorktree_StopsTheDelete_SaidAsTheMountedVolumeItIs()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "mounted");
+        var gitDirectory = await GitDirectoryAsync(harness, path);
+        var git = new InterceptingGitClient(harness.GitClient);
+        var fileSystem = new JunctionsAnswered(harness.FileSystem, directory => throw JunctionRemovalException.Mounted(Path.Combine(directory, "disk"), []));
+
+        var outcome = await Service(harness, git, fileSystem).DeleteAsync(temp.Path, "mounted", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(
+            $"Worktree 'mounted' was not deleted: the directory '{Path.Combine(path, "disk")}' is never gone into: a mounted volume is there, and it is "
+            + "never unmounted here. Nothing of it was removed; git was not run. "
+            + $"Deal with that mounted volume, then run '{ToolPackage.Command} delete-worktree mounted' again.",
             outcome.Outcome.Message);
         Assert.DoesNotContain(git.Runs, run => run.Arguments is ["worktree", "remove", ..]);
         Assert.True(File.Exists(Path.Combine(path, ".git")));
@@ -463,7 +495,7 @@ public sealed class WorktreeRemovalTests
 
         var failed = await Service(harness, git).DeleteAsync(temp.Path, "left", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.Equal(
             $"git reported worktree 'left' removed, but '{path}' still exists. It stopped part way: its files, its .git file and git's record of it "
             + $"are already gone. Every check passed before removal began, so run '{ToolPackage.Command} delete-worktree left --force' to finish deleting it.",
@@ -473,6 +505,78 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(forced.Succeeded, forced.Outcome.Message);
         Assert.False(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// What a removal left that could not be looked at once it was over - the worktree's directory, or git's record of it,
+    /// checked or forced, and where git failed to clear the record - is said so with why, and with what finishes it, in the
+    /// failed look's own code (16) where nothing else failed: never said to be there, still a worktree or still registered,
+    /// nor taken for gone and the deletion passed.
+    /// </summary>
+    /// <param name="left">What could not be looked at: the directory, the record, or, where git failed first, the record or the worktree's .git.</param>
+    /// <param name="force">Whether the deletion was forced.</param>
+    [Theory]
+    [InlineData("directory", false)]
+    [InlineData("directory", true)]
+    [InlineData("record", false)]
+    [InlineData("record", true)]
+    [InlineData("git failed", false)]
+    [InlineData("git failed, its .git", false)]
+    public async Task WhatARemovalLeft_ThatCannotBeLookedAt_IsSaidSo_NeverToBeThereNorGone(string left, bool force)
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "left");
+        var gitDirectory = await GitDirectoryAsync(harness, path);
+        var asked = false;
+        var gitFailed = left.StartsWith("git failed", StringComparison.Ordinal);
+        var git = new InterceptingGitClient(harness.GitClient)
+        {
+            InsteadOfRun = arguments =>
+            {
+                asked |= arguments is ["worktree", "remove", ..];
+
+                return asked && gitFailed && arguments is ["worktree", "remove", ..] ? new GitCommandResult(1, string.Empty, "fatal: not now") : null;
+            },
+        };
+        var unlooked = left switch { "directory" => path, "git failed, its .git" => Path.Combine(path, ".git"), _ => gitDirectory };
+        var files = new UnlookedAt(harness.FileSystem, unlooked, () => asked && (gitFailed || !Directory.Exists(unlooked)));
+
+        var failed = await Service(harness, git, files).DeleteAsync(temp.Path, "left", force, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        var finish = $"run '{ToolPackage.Command} delete-worktree left --force'";
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
+        Assert.Equal(
+            (left, force) switch
+            {
+                ("directory", false) => $"git reported worktree 'left' removed, but whether '{path}' still exists could not be told: {UnlookedAt.Why}. "
+                    + $"Every check passed before removal began, so {finish} to finish deleting it.",
+                ("directory", true) => $"Whether '{path}' still exists after it was deleted could not be told: {UnlookedAt.Why}. Once it can be looked at, {finish}.",
+                ("record", _) => $"Worktree 'left' is deleted, but whether git still has it registered could not be confirmed: {UnlookedAt.Why}.",
+                _ => $"git could not remove worktree 'left': fatal: not now. What is left of it could not be told: '{unlooked}' could not be looked at: {UnlookedAt.Why}. "
+                    + $"Every check passed before removal began, so {finish} to finish deleting it.",
+            },
+            failed.Outcome.Message);
+    }
+
+    /// <summary>
+    /// A copy git reported made whose directory could not be looked at is no copy made, nor one that does not exist: whether
+    /// it is there could not be told, in the failed look's own code (16).
+    /// </summary>
+    [Fact]
+    public async Task ACopyMadeThatCannotBeLookedAt_FailsSayingWhy_NeverMadeNorSaidNotToExist()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = Path.Combine(temp.Path, "copies", "made");
+
+        var made = await Service(harness, harness.GitClient, new UnlookedAt(harness.FileSystem, path, () => Directory.Exists(path)))
+            .CreateCopyAsync(temp.Path, path, "HEAD", cancellationToken);
+
+        Assert.Equal(HarnessExit.FileFailed, made.Outcome.ExitCode);
+        Assert.Equal($"git reported the copy of commit HEAD made, but whether '{path}' is there could not be told: {UnlookedAt.Why}.", made.Outcome.Message);
     }
 
     /// <summary>
@@ -578,7 +682,7 @@ public sealed class WorktreeRemovalTests
         Assert.DoesNotContain(git.Runs, run => run.Arguments is ["worktree", "remove", ..]);
         Assert.True(File.Exists(Path.Combine(path, ".git")));
         Assert.True(Directory.Exists(gitDirectory));
-        Assert.Equal(2, (await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Count);
+        Assert.Equal(2, (await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed.Count);
     }
 
     /// <summary>
@@ -597,6 +701,18 @@ public sealed class WorktreeRemovalTests
         var path = await CreateAsync(harness, temp, "inside");
         harness.ProcessContext.Fixed = Path.Combine(temp.Path, "typed-from");
         var here = new HeldEntry(harness.ProcessContext.CurrentDirectory, HeldReason);
+
+        // Where this command's own directory cannot be read, none of what is held is said to be it, and the refusal stands.
+        harness.ProcessContext.Unreadable = true;
+        var unread = await Service(harness, harness.GitClient, new HoldsAnswered(harness.FileSystem, _ => [here]))
+            .DeleteAsync(temp.Path, "inside", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
+        harness.ProcessContext.Unreadable = false;
+
+        Assert.Equal(HarnessExit.Refused, unread.Outcome.ExitCode);
+        Assert.Contains(
+            $"already gone. Close what holds it, then run '{ToolPackage.Command} delete-worktree inside' again. Windows said: ",
+            unread.Outcome.Message,
+            StringComparison.Ordinal);
 
         var alone = await Service(harness, harness.GitClient, new HoldsAnswered(harness.FileSystem, _ => [here]))
             .DeleteAsync(temp.Path, "inside", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
@@ -660,7 +776,7 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await Service(harness, git, fileSystem).DeleteAsync(temp.Path, "unread", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.StartsWith(
             $"'{Assert.Single(fileSystem.AskedAbout)}' could not be looked through for what another program holds in it: {UnreadableReason} "
             + "Nothing was deleted",
@@ -711,7 +827,7 @@ public sealed class WorktreeRemovalTests
             failed = await harness.WorktreeService.DeleteAsync(temp.Path, "held", force: true, deleteEvidence: false, cancellationToken: cancellationToken);
         }
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.StartsWith("Could not finish deleting '", failed.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("delete-worktree held --force", failed.Outcome.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(path, ".git")));
@@ -761,40 +877,114 @@ public sealed class WorktreeRemovalTests
         var harness = await PrepareAsync(temp);
         var path = await CreateAsync(harness, temp, "lookup");
         harness.FileSystem.DeleteDirectory(path);
-        var git = new InterceptingGitClient(harness.GitClient)
-        {
-            ListWorktreesFailure = new HarnessException(HarnessExit.CommandFailed, "Could not list the worktrees: simulated failure"),
-        };
+        var records = await RecordsAsync(harness, temp);
 
-        var outcome = await Service(harness, git).DeleteAsync(temp.Path, "lookup", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
+        var outcome = await Service(harness, harness.GitClient, new UnlistedRecords(harness.FileSystem, records))
+            .DeleteAsync(temp.Path, "lookup", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
-        Assert.StartsWith("Could not list the worktrees: simulated failure", outcome.Outcome.Message, StringComparison.Ordinal);
-        Assert.Contains("Nothing was deleted", outcome.Outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(
+            $"Could not read git's worktree records in '{records}': {UnlistedRecords.Why} Nothing was deleted: git's record of worktree 'lookup' could not be looked up.",
+            outcome.Outcome.Message);
         Assert.DoesNotContain("--force", outcome.Outcome.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task AListingThatFailsAfterTheDeletion_SaysTheWorktreeIsAlreadyDeleted()
+    public async Task RecordsThatCannotBeReadAfterTheDeletion_SayTheWorktreeIsAlreadyDeleted()
     {
         using var temp = new TempDirectory();
         var harness = await PrepareAsync(temp);
         var path = await CreateAsync(harness, temp, "unlisted");
 
-        // Without its .git file, git cannot name the record's directory, so git's list is asked, and fails once the
-        // directory is gone.
+        // Another's record keeps the directory of them there, which git takes away with the last of them.
+        await CreateAsync(harness, temp, "other");
+
+        // Without its .git file, git cannot name the record's directory, so git's records are asked, and cannot be read once
+        // the directory is gone.
         File.Delete(Path.Combine(path, ".git"));
-        var git = new InterceptingGitClient(harness.GitClient)
-        {
-            ListWorktreesFailure = new HarnessException(HarnessExit.CommandFailed, "Could not list the worktrees: simulated failure"),
-            ListWorktreesFailsWhen = () => !Directory.Exists(path),
-        };
+        var records = await RecordsAsync(harness, temp);
 
-        var outcome = await Service(harness, git).DeleteAsync(temp.Path, "unlisted", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
+        var outcome = await Service(harness, harness.GitClient, new UnlistedRecords(harness.FileSystem, records, () => !Directory.Exists(path)))
+            .DeleteAsync(temp.Path, "unlisted", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
-        Assert.StartsWith("Worktree 'unlisted' is deleted, but whether git still has it registered could not be confirmed", outcome.Outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(
+            $"Worktree 'unlisted' is deleted, but whether git still has it registered could not be confirmed: Could not read git's worktree records in '{records}': {UnlistedRecords.Why}",
+            outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// git's record of a worktree gone already is found, weighed and cleared by itself, whatever git's whole list holds: beside
+    /// a worktree that list names in a way no reader can tell, a locked one is refused for its lock, and once unlocked it is
+    /// deleted, its record gone and the name free again. Red where the record is looked for in the list, or its clearing
+    /// confirmed there (WorktreeService.RecordToClearAsync, ClearRecordAsync).
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeGoneAlready_IsCleared_BesideOneNoReaderCanTell()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        ListingAlso? listing = null;
+        var harness = new HarnessFactory(processes: inner => listing = new ListingAlso(inner));
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig { Worktrees = Relaxed });
+        var path = await CreateAsync(harness, temp, "gone");
+        var record = (await harness.GitClient.GetLocationAsync(path, token))!.GitDirectory;
+        await harness.RunGitAsync(temp.Path, ["worktree", "lock", "--reason", "on a USB disk", path], token);
+        harness.FileSystem.DeleteDirectory(path);
+        listing!.Also = $"worktree elsewhere\nHEAD {new string('a', 40)}\ndetached\n\n";
+
+        var locked = await harness.WorktreeService.DeleteAsync(temp.Path, "gone", force: false, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal(HarnessExit.Refused, locked.Outcome.ExitCode);
+        Assert.Contains("it is locked: on a USB disk", locked.Outcome.Message, StringComparison.Ordinal);
+
+        await harness.RunGitAsync(temp.Path, ["worktree", "unlock", path], token);
+        var cleared = await harness.WorktreeService.DeleteAsync(temp.Path, "gone", force: false, deleteEvidence: false, cancellationToken: token);
+
+        Assert.True(cleared.Succeeded, cleared.Outcome.Message);
+        Assert.False(Directory.Exists(record));
+    }
+
+    /// <summary>
+    /// A record whose HEAD names a commit git does not find is never cleared as one with nothing to lose: what clearing it would
+    /// delete cannot be checked, which fails the deletion, the record kept. Red where such a HEAD reads as a branch with no
+    /// commit yet (WorktreeInspector.RecordedHeadAsync).
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeGoneAlready_WhoseHeadNamesNoCommitGitFinds_IsNotCleared()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "gone");
+        var record = (await harness.GitClient.GetLocationAsync(path, token))!.GitDirectory;
+        var missing = new string('b', 40);
+        harness.FileSystem.DeleteDirectory(path);
+        await File.WriteAllTextAsync(Path.Combine(record, "HEAD"), missing + "\n", token);
+
+        var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "gone", force: false, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
+        Assert.StartsWith(
+            $"git finds no commit by what '{Path.Combine(Path.GetFullPath(record), "HEAD")}' says its worktree stands on, '{missing}', so what clearing that record would delete cannot be checked. Nothing was deleted",
+            outcome.Outcome.Message,
+            StringComparison.Ordinal);
+        Assert.True(Directory.Exists(record));
+    }
+
+    /// <summary>The directory git keeps the records of the repository's worktrees in, whole.</summary>
+    private static async Task<string> RecordsAsync(HarnessFactory harness, TempDirectory temp)
+        => Path.Combine((await harness.GitClient.GetLocationAsync(temp.Path, TestContext.Current.CancellationToken))!.GitDirectory, "worktrees");
+
+    /// <summary>The real file system, save that git's records of its worktrees cannot be listed: each time, or each time <paramref name="when"/> says.</summary>
+    private sealed class UnlistedRecords(IFileSystem inner, string records, Func<bool>? when = null) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Why they cannot be.</summary>
+        public const string Why = "The disk would not give the listing.";
+
+        public override IEnumerable<string> EnumerateDirectories(string path)
+            => Path.GetFullPath(path) == Path.GetFullPath(records) && (when?.Invoke() ?? true) ? throw new IOException(Why) : base.EnumerateDirectories(path);
     }
 
     /// <summary>
@@ -810,13 +1000,13 @@ public sealed class WorktreeRemovalTests
         File.Delete(Path.Combine(path, ".git"));
         var git = new InterceptingGitClient(harness.GitClient)
         {
-            ListWorktreesFailure = new HarnessException(HarnessExit.CommandFailed, "Could not list the worktrees: simulated failure"),
+            ListWorktreesFailure = DssHarness.Core.Git.GitFailure.Of("Could not list the worktrees: simulated failure."),
         };
 
         var outcome = await Service(harness, git).DeleteAsync(temp.Path, "unlisted", force: true, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
-        Assert.StartsWith("Could not list the worktrees: simulated failure Nothing was deleted: whether", outcome.Outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
+        Assert.StartsWith("Could not list the worktrees: simulated failure. Nothing was deleted: whether", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("--force", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.True(Directory.Exists(path));
     }
@@ -835,7 +1025,7 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
     }
 
     /// <summary>
@@ -860,7 +1050,7 @@ public sealed class WorktreeRemovalTests
 
         var failed = await Service(harness, git).DeleteAsync(temp.Path, "remains", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.Equal(
             "git could not remove worktree 'remains': error: could not lock the worktree's record. It stopped part way: its files are already gone, "
             + $"and its .git file and git's record of it are still there, so it is still a worktree: 'git -C {path} checkout -- .' puts back the files "
@@ -901,7 +1091,8 @@ public sealed class WorktreeRemovalTests
         var failed = await Service(harness, git, fileSystem).DeleteAsync(
             temp.Path, "stuck", force: false, deleteEvidence: false, discardUncommitted: true, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        // A file another program holds is a file failure the harness met, said in its own code, never the wrapped command's.
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.Equal(
             $"Worktree 'stuck' was not deleted whole: {HeldReason.TrimEnd('.')}; git was not run. Some of its files may already be gone, and its .git "
             + $"file and git's record of it are still there, so it is still a worktree: 'git -C {path} checkout -- .' puts back the files its index "
@@ -919,6 +1110,194 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(File.Exists(Path.Combine(path, "README.md")));
     }
+
+    /// <summary>
+    /// A place the walk cannot see past met as the removal empties the worktree stops it as a file failure does, git never
+    /// run, and ends 13 naming the place - never as nothing done - with what is left and the --force that finishes it said.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPlaceMetAsTheWorktreeIsEmptied_EndsRefusedNamingIt_WithTheForceThatFinishesIt()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "stuck");
+        var git = new InterceptingGitClient(harness.GitClient);
+        var fileSystem = new UntoldOn(harness.FileSystem, nameof(IFileSystem.EmptyDirectory), path);
+
+        var failed = await Service(harness, git, fileSystem).DeleteAsync(
+            temp.Path, "stuck", force: false, deleteEvidence: false, discardUncommitted: true, cancellationToken: cancellationToken);
+
+        Assert.Equal(HarnessExit.Refused, failed.Outcome.ExitCode);
+        Assert.StartsWith(
+            $"Worktree 'stuck' was not deleted whole: {KnownCauses.Refusal(Assert.Single(fileSystem.Raised)).Message.TrimEnd('.')}; git was not run. ",
+            failed.Outcome.Message,
+            StringComparison.Ordinal);
+        Assert.EndsWith($"run '{ToolPackage.Command} delete-worktree stuck --force' to finish deleting it.", failed.Outcome.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(git.Runs, run => run.Arguments is ["worktree", "remove", ..]);
+        Assert.True(File.Exists(Path.Combine(path, ".git")));
+    }
+
+    /// <summary>
+    /// A copy inside a directory whose taking away a place the walk cannot see past stops part way is said as every copy left
+    /// is, the place carried beside the lines for the caller to say - never only inside a line - and every other copy inside
+    /// is still taken away.
+    /// </summary>
+    [Fact]
+    public async Task ACopyWhoseTakingAwayAnUntoldPlaceStops_IsSaidLeft_ThePlaceCarriedBesideTheLines_TheRestTakenAway()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var below = Path.Combine(temp.Path, "run");
+        var stuck = Path.Combine(below, "stuck");
+        var other = Path.Combine(below, "other");
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", stuck], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", other], cancellationToken);
+        var fileSystem = new UntoldOn(harness.FileSystem, nameof(IFileSystem.DeleteDirectory), stuck);
+
+        var copies = await Service(harness, GitLeaving(harness, "stuck"), fileSystem).RemoveCopiesUnderAsync(temp.Path, below);
+
+        var raised = Assert.Single(fileSystem.Raised);
+        Assert.Same(raised, copies.Untold);
+        var line = Assert.Single(copies.Lines);
+        Assert.StartsWith("the copy '", line, StringComparison.Ordinal);
+        Assert.Contains(KnownCauses.Refusal(raised).Message.TrimEnd('.'), line, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(stuck));
+        Assert.False(Directory.Exists(other));
+    }
+
+    /// <summary>
+    /// Of two copies inside a directory, the first whose taking away a place the walk cannot see past stops part way and the
+    /// next one a plain file failure leaves, the first place goes back beside the lines - never lost to the later failure,
+    /// which carries none - and both copies are said left. Whichever copy is taken away first meets the place.
+    /// </summary>
+    [Fact]
+    public async Task ThePlaceTheFirstCopysTakingAwayMet_GoesBackBesideTheLines_ThoughALaterCopyIsLeftByAFileFailure()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var below = Path.Combine(temp.Path, "run");
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", Path.Combine(below, "one")], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", Path.Combine(below, "two")], cancellationToken);
+        var fileSystem = new UntoldFirstThenHeld(harness.FileSystem, below);
+        var git = new InterceptingGitClient(harness.GitClient)
+        {
+            InsteadOfRun = arguments => arguments is ["worktree", "remove", .., var removed]
+                ? new GitCommandResult(1, string.Empty, $"fatal: '{removed}' could not be removed")
+                : null,
+        };
+
+        var copies = await Service(harness, git, fileSystem).RemoveCopiesUnderAsync(temp.Path, below);
+
+        Assert.Same(Assert.Single(fileSystem.Raised), copies.Untold);
+        Assert.Equal(2, copies.Lines.Count);
+        Assert.All(copies.Lines, line => Assert.StartsWith("the copy '", line, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The real file system, save that deleting a directory inside <paramref name="below"/> raises: for the first directory
+    /// asked, that where it leads cannot be told past the place above it (<see cref="UntoldPathException"/>); for any other,
+    /// that it is held open (<see cref="IOException"/>) - whichever order the copies are taken away in.
+    /// </summary>
+    private sealed class UntoldFirstThenHeld(IFileSystem inner, string below) : PassThroughFileSystem(inner)
+    {
+        private readonly string _below = Path.TrimEndingDirectorySeparator(Path.GetFullPath(below));
+        private string? _first;
+
+        /// <summary>Each place raised, in order.</summary>
+        public List<UntoldPathException> Raised { get; } = [];
+
+        public override void DeleteDirectory(string path)
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+            if (PathContainment.IsStrictlyInside(_below, full, StringComparison.OrdinalIgnoreCase))
+            {
+                _first ??= full;
+
+                if (string.Equals(_first, full, StringComparison.Ordinal))
+                {
+                    var untold = new UntoldPathException(path, _below, UntoldPast.Why);
+                    Raised.Add(untold);
+                    throw untold;
+                }
+
+                throw new IOException("The process cannot access the file because it is being used by another process.");
+            }
+
+            base.DeleteDirectory(path);
+        }
+    }
+
+    /// <summary>
+    /// A copy of what names no commit of the repository is refused (13), the same however often it is asked; one git does
+    /// not make of a commit that is there is git's not answering (16), marked so, for whoever tries again.
+    /// </summary>
+    [Fact]
+    public async Task ACopyOfWhatNamesNoCommit_IsRefused_AndOneGitDoesNotMake_IsGitsNotAnswering()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = Path.Combine(temp.Path, "copies", "one");
+        var none = new string('1', 40);
+
+        var refused = await harness.WorktreeService.CreateCopyAsync(temp.Path, path, none, cancellationToken);
+
+        Assert.Equal(
+            (HarnessExit.Refused, false, $"'{none}' names no commit of the repository, so no copy of it was made at '{path}'."),
+            (refused.Outcome.ExitCode, refused.Outcome.GitFailed, refused.Outcome.Message));
+
+        // A file where git keeps its worktrees' records: it can make none.
+        temp.WriteFile(".git/worktrees", "in the way");
+        var unmade = await harness.WorktreeService.CreateCopyAsync(temp.Path, path, "HEAD", cancellationToken);
+
+        Assert.Equal((HarnessExit.FileFailed, true), (unmade.Outcome.ExitCode, unmade.Outcome.GitFailed));
+        Assert.True(KnownCauses.RefusalOf(unmade.Outcome, "said otherwise").GitFailed);
+    }
+
+    /// <summary>
+    /// A copy made where an earlier attempt left one, whose taking away a place the walk cannot see past stops part way, is
+    /// refused (13) naming the place, the place carried on - never a failure (20) that a run reads as its own step failing.
+    /// </summary>
+    [Fact]
+    public async Task ACopyMadeOverALeftoverWhoseTakingAwayAnUntoldPlaceStops_IsRefusedNamingIt_CarryingThePlace()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = Path.Combine(temp.Path, "copies", "left");
+        await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", path], cancellationToken);
+        var fileSystem = new UntoldOn(harness.FileSystem, nameof(IFileSystem.DeleteDirectory), path);
+
+        var made = await Service(harness, GitLeaving(harness, "left"), fileSystem).CreateCopyAsync(temp.Path, path, "HEAD", cancellationToken);
+
+        var raised = Assert.Single(fileSystem.Raised);
+        Assert.Equal(HarnessExit.Refused, made.Outcome.ExitCode);
+        Assert.Same(raised, made.Outcome.Untold);
+        Assert.StartsWith("The copy of commit ", made.Outcome.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            $"was not made: the copy an earlier attempt left there could not be taken away: Could not finish deleting '{path}'; part of it may already be gone: "
+            + KnownCauses.Refusal(raised).Message,
+            made.Outcome.Message,
+            StringComparison.Ordinal);
+        Assert.True(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// The real git client, save that its removal of a worktree named <paramref name="named"/> fails and leaves its directory,
+    /// as git leaves one it cannot treat as a worktree, for the harness to delete itself.
+    /// </summary>
+    private static InterceptingGitClient GitLeaving(HarnessFactory harness, string named)
+        => new(harness.GitClient)
+        {
+            InsteadOfRun = arguments => arguments is ["worktree", "remove", .., var removed]
+                && string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(removed)), named, StringComparison.Ordinal)
+                    ? new GitCommandResult(1, string.Empty, $"fatal: '{removed}' could not be removed")
+                    : null,
+        };
 
     /// <summary>
     /// On Windows, a worktree holding a path past 260 characters - a build's, deep in an ignored directory - is deleted
@@ -951,7 +1330,7 @@ public sealed class WorktreeRemovalTests
 
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
     }
 
     [Fact]
@@ -995,27 +1374,7 @@ public sealed class WorktreeRemovalTests
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
         Assert.Contains("delete-worktree hung --force", harness.StandardError.ToString(), StringComparison.Ordinal);
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken));
-    }
-
-    [Fact]
-    public async Task ARecordWhoseDirectoryCannotBeFound_FailsBeforeAnythingIsDeleted()
-    {
-        // Without the record's own directory, which HEAD is this worktree's, and which submodule
-        // repositories clearing it deletes, cannot be known.
-        using var temp = new TempDirectory();
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var harness = await PrepareAsync(temp);
-        var path = await CreateAsync(harness, temp, "unfound");
-        harness.FileSystem.DeleteDirectory(path);
-
-        var outcome = await Service(harness, harness.GitClient, new RecordHidingFileSystem(harness.FileSystem))
-            .DeleteAsync(temp.Path, "unfound", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
-
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
-        Assert.Contains("the directory holding its record could not be found", outcome.Outcome.Message, StringComparison.Ordinal);
-        Assert.Contains("Nothing was deleted", outcome.Outcome.Message, StringComparison.Ordinal);
-        Assert.Equal(2, (await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Count);
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken)).Placed);
     }
 
     [Fact]
@@ -1036,7 +1395,7 @@ public sealed class WorktreeRemovalTests
 
         var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "looped", force: false, deleteEvidence: false, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.StartsWith("Could not follow the links in the worktree's path", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("Nothing was deleted", outcome.Outcome.Message, StringComparison.Ordinal);
     }
@@ -1093,7 +1452,7 @@ public sealed class WorktreeRemovalTests
         var harness = await PrepareAsync(temp);
         var path = await CreateAsync(harness, temp, "verified");
 
-        // Without its .git file git cannot name the record's directory, so git's list is asked.
+        // Without its .git file git cannot name the record's directory, so git's records are asked.
         File.Delete(Path.Combine(path, ".git"));
         var removals = 0;
         var git = new InterceptingGitClient(harness.GitClient)
@@ -1119,7 +1478,7 @@ public sealed class WorktreeRemovalTests
         Assert.Contains("is past its point of no return and goes on to its end", harness.StandardError.ToString(), StringComparison.Ordinal);
         Assert.True(outcome.Succeeded, outcome.Outcome.Message);
         Assert.False(Directory.Exists(path));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, TestContext.Current.CancellationToken)).Placed);
     }
 
     /// <summary>
@@ -1157,7 +1516,7 @@ public sealed class WorktreeRemovalTests
             ],
             outcome.Outcome.Details);
         Assert.False(Directory.Exists(path));
-        Assert.Single(await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken));
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed);
     }
 
     /// <summary>
@@ -1284,20 +1643,9 @@ public sealed class WorktreeRemovalTests
         await harness.CommitAllAsync(temp.Path, $"ignore {pattern}", TestContext.Current.CancellationToken);
     }
 
-    /// <summary>The git directory of the worktree at <paramref name="path"/>, which is git's record of it.</summary>
+    /// <summary>The git directory of the worktree at <paramref name="path"/>, which is git's record of it, as the tool spells every place git answers: the system's own way.</summary>
     private static async Task<string> GitDirectoryAsync(HarnessFactory harness, string path)
-        => (await harness.RunGitAsync(path, ["rev-parse", "--absolute-git-dir"], TestContext.Current.CancellationToken)).StandardOutput.Trim();
-
-    /// <summary>The real file system, except that git's worktree records cannot be listed.</summary>
-    private sealed class RecordHidingFileSystem(IFileSystem inner) : PassThroughFileSystem(inner)
-    {
-        private static readonly string Records = Path.Combine(".git", "worktrees");
-
-        public override IEnumerable<string> EnumerateDirectories(string path)
-            => Path.TrimEndingDirectorySeparator(path).EndsWith(Records, StringComparison.OrdinalIgnoreCase)
-                ? []
-                : base.EnumerateDirectories(path);
-    }
+        => Path.GetFullPath((await harness.RunGitAsync(path, ["rev-parse", "--absolute-git-dir"], TestContext.Current.CancellationToken)).StandardOutput.Trim());
 
     /// <summary>Replaces the worktrees directory of <paramref name="temp"/> with a link to <paramref name="target"/>.</summary>
     private static async Task LinkWorktreesDirectoryAsync(HarnessFactory harness, TempDirectory temp, TempDirectory target)
@@ -1341,6 +1689,426 @@ public sealed class WorktreeRemovalTests
 
         Assert.Equal("real", Assert.Single(listed).Name);
         Assert.Contains($"'odd' under the worktrees root, '{odd}', could not be looked in", harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A directory under the worktrees root that is closed whole - whether it holds a .git of its own cannot be looked at
+    /// either - is said once with its name and why, nothing below it listed, and the rest listed; and so is a closed
+    /// directory below an orchestrator's, the orchestrator's other worktrees listed. The root closed still ends the command.
+    /// Red where the failed look ends the listing, and where it is read as a .git that is there.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryThatCannotBeToldToHoldAGit_IsSaid_AndTheRestListed()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await CreateAsync(harness, temp, "real");
+        Assert.True((await harness.WorktreeService.CreateAtAsync(temp.Path, WorktreeAddress.Nested("o1", "api"), token)).Succeeded);
+        var root = Path.GetDirectoryName(HarnessFactory.WorktreePath(temp.Path, "real"))!;
+        var odd = Directory.CreateDirectory(Path.Combine(root, "odd")).FullName;
+        var below = Directory.CreateDirectory(Path.Combine(root, "o1", "x")).FullName;
+        var closed = new UnlookedAt(
+            new UnlookedAt(new UnlistableFileSystem(harness.FileSystem, odd), Path.Combine(odd, ".git")),
+            Path.Combine(below, ".git"));
+
+        var listed = await Service(harness, harness.GitClient, closed).ListAsync(temp.Path, token);
+
+        Assert.Equal(["o1/api", "real"], listed.Select(worktree => worktree.Name));
+        Assert.Equal(
+            [
+                $"list-worktree: WARN - 'o1/x' is not listed: '{below}' could not be looked in: {UnlookedAt.Why}.",
+                $"list-worktree: WARN - 'odd' is not listed, nor any worktree below it: '{odd}' could not be looked in: {UnlookedAt.Why}.",
+            ],
+            harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).Order(StringComparer.Ordinal));
+
+        var ended = await Assert.ThrowsAsync<HarnessException>(
+            () => Service(harness, harness.GitClient, new UnlistableFileSystem(harness.FileSystem, root)).ListAsync(temp.Path, token));
+
+        Assert.Equal(HarnessExit.FileFailed, ended.ExitCode);
+        Assert.StartsWith($"the worktrees root, '{root}', could not be looked in: ", ended.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A directory under the worktrees root that is itself a link past a place that cannot be looked in is said once with its
+    /// name and the place, and the rest listed; and so is one below an orchestrator's. Red where only a look that failed is
+    /// that directory's own, and the place ends the listing.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryWhoseOwnLinkLeadsPastAPlace_IsSaid_AndTheRestListed()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await CreateAsync(harness, temp, "real");
+        Assert.True((await harness.WorktreeService.CreateAtAsync(temp.Path, WorktreeAddress.Nested("o1", "api"), token)).Succeeded);
+        var root = Path.GetDirectoryName(HarnessFactory.WorktreePath(temp.Path, "real"))!;
+        var odd = Directory.CreateDirectory(Path.Combine(root, "odd")).FullName;
+        var below = Directory.CreateDirectory(Path.Combine(root, "o1", "x")).FullName;
+        var past = new LinkToUntold(harness.FileSystem, odd, temp.Combine("closed"));
+        var both = new LinkToUntold(past, below, temp.Combine("shut"));
+
+        var listed = await Service(harness, harness.GitClient, both).ListAsync(temp.Path, token);
+
+        Assert.Equal(["o1/api", "real"], listed.Select(worktree => worktree.Name));
+        Assert.Equal(
+            [
+                $"list-worktree: WARN - 'o1/x' is not listed: {ReportText.Sentence(KnownCauses.Refusal(both.Raised(below)).Message)}",
+                $"list-worktree: WARN - 'odd' is not listed, nor any worktree below it: {ReportText.Sentence(KnownCauses.Refusal(past.Raised(odd)).Message)}",
+            ],
+            harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A directory whose own <c>.git</c> holds a configuration none git reads is said with its name, the file and why, and the
+    /// rest listed, its orchestrator's others among them: it is that directory's alone, though it ends in the code git failing
+    /// does - and git failing at a directory still ends the listing in that code, and one whose output can no longer be read
+    /// ends it as itself. Red where the code tells the two, and where a failure being a file's takes it for the directory's.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryWhoseConfigurationDoesNotRead_IsSaid_AndTheRestListed_WhereGitFailingEndsTheListing()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await CreateAsync(harness, temp, "real");
+        Assert.True((await harness.WorktreeService.CreateAtAsync(temp.Path, WorktreeAddress.Nested("o1", "api"), token)).Succeeded);
+        var below = Path.Combine(Path.GetDirectoryName(HarnessFactory.WorktreePath(temp.Path, "real"))!, "o1", "x");
+        var configuration = Path.Combine(below, ".git", "config");
+        Directory.CreateDirectory(Path.GetDirectoryName(configuration)!);
+        await File.WriteAllTextAsync(configuration, "[harness]\n\tagent = \"o1/x\n", token);
+
+        var listed = await harness.WorktreeService.ListAsync(temp.Path, token);
+
+        Assert.Equal(["o1/api", "real"], listed.Select(worktree => worktree.Name));
+        Assert.Equal(
+            [$"list-worktree: WARN - 'o1/x' is not listed: The configuration of the repository at '{below}' could not be read: '{configuration}' is none git reads: a value's quote is not closed on its line."],
+            harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')));
+
+        // Read, the mark is this checkout's, and what the directory borrows is git's to say, which fails.
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, token))!.Path.Replace("\\", "\\\\", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(configuration, $"[harness]\n\tmainCheckout = \"{main}\"\n\tagent = \"o1/x\"\n", token);
+        var failing = new InterceptingGitClient(harness.GitClient)
+        {
+            InsteadOfRunIn = (_, arguments) => arguments.Contains("count-objects", StringComparer.Ordinal) ? new GitCommandResult(128, string.Empty, "fatal: no answer") : null,
+        };
+
+        var ended = await Assert.ThrowsAsync<HarnessException>(() => Service(harness, failing, harness.FileSystem).ListAsync(temp.Path, token));
+
+        Assert.Equal((HarnessExit.FileFailed, false), (ended.ExitCode, ended.OneDirectorys));
+        Assert.StartsWith("Which objects the repository at '", ended.Message, StringComparison.Ordinal);
+
+        // A git whose output can no longer be read is git failing too, though a file's failure: it ends the listing as itself.
+        var unread = new ChildOutputUnreadException("git", new IOException("The pipe has been ended."), uncontained: null);
+        var unreadable = new InterceptingGitClient(harness.GitClient)
+        {
+            InsteadOfRunIn = (_, arguments) => arguments.Contains("count-objects", StringComparer.Ordinal) ? throw unread : null,
+        };
+
+        Assert.Same(unread, await Assert.ThrowsAsync<ChildOutputUnreadException>(() => Service(harness, unreadable, harness.FileSystem).ListAsync(temp.Path, token)));
+    }
+
+    /// <summary>
+    /// A file where a worktree gone by hand would be is no worktree and is never cleared round: deleting the worktree is
+    /// refused (13) for what stands there, --force or not, git's record of the worktree and the file as they were. Red where
+    /// --force passes it over (WorktreeService.RefuseNoDirectory).
+    /// </summary>
+    /// <param name="force">Whether the deletion is forced.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatStandsAtAGoneWorktreesPathAndIsNoDirectory_RefusesItsDeletion_ForcedOrNot(bool force)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "gone");
+        var record = (await harness.GitClient.GetLocationAsync(path, token))!.GitDirectory;
+        harness.FileSystem.DeleteDirectory(path);
+        File.WriteAllText(path, "nobody's\n");
+
+        var refused = await harness.WorktreeService.DeleteAsync(temp.Path, "gone", force, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"Worktree 'gone' was not deleted, --force or not: '{path}' is a file, where the worktree would be, "
+                + "and it is nothing the harness made. Nothing was written or removed: move it away, then delete the worktree again."),
+            (refused.Outcome.ExitCode, refused.Outcome.Message));
+        Assert.Equal(("nobody's\n", true), (File.ReadAllText(path), Directory.Exists(record)));
+    }
+
+    /// <summary>
+    /// A link at a worktree's name is never the worktree it leads to: deleting that name is refused (13), saying where it
+    /// leads, and forced removes the link alone - the other worktree's uncommitted work, its files and git's record of it
+    /// all as they were; one that leads to nothing the same, git's own record of the name left. A junction and a symbolic link
+    /// alike on Windows. Red where git is given the link's path, which deletes the other worktree
+    /// (WorktreeService.DeletionAsync).
+    /// </summary>
+    /// <param name="force">Whether the deletion is forced.</param>
+    /// <param name="symbolic">Whether the link is a symbolic one on Windows too, where it is a junction else.</param>
+    /// <param name="dead">Whether what it leads to is gone.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task ALinkAtAWorktreesName_IsRefused_AndForcedGoesAlone_WhatItLeadsToAsItWas(bool force, bool symbolic, bool dead)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var (other, record) = await WithWorkAsync(harness, temp);
+        var gone = await CreateAsync(harness, temp, "wt");
+        var goneRecord = await GitDirectoryAsync(harness, gone);
+        harness.FileSystem.DeleteDirectory(gone);
+        var target = dead ? Directory.CreateDirectory(temp.Combine("led-to")).FullName : other;
+        Link(gone, target, symbolic);
+
+        if (dead)
+        {
+            Directory.Delete(target);
+        }
+
+        var leads = harness.FileSystem.ResolveLinks(gone);
+
+        var deleted = await harness.WorktreeService.DeleteAsync(temp.Path, "wt", force, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal(
+            force
+                ? (HarnessExit.Success, $"removed the link at '{gone}', where worktree 'wt' would be, and nothing it led to")
+                : (HarnessExit.Refused, $"Worktree 'wt' was not deleted: '{gone}' is a link to '{leads}', and nothing a link leads to is deleted as the worktree of its name. "
+                    + $"Nothing was removed; '{ToolPackage.Command} delete-worktree wt --force' removes the link alone."),
+            (deleted.Outcome.ExitCode, deleted.Outcome.Message));
+        Assert.Equal(
+            force ? [$"what git or a host may still keep of a worktree 'wt' is left: '{ToolPackage.Command} delete-worktree wt' deals with it"] : Array.Empty<string>(),
+            deleted.Outcome.Details ?? []);
+        Assert.Equal(force ? PathKind.None : PathKind.Link, harness.FileSystem.KindAtName(gone));
+        Assert.Equal(("a week of work\n", true, true), (File.ReadAllText(Path.Combine(other, "work.txt")), Directory.Exists(record), Directory.Exists(goneRecord)));
+        Assert.True(File.Exists(Path.Combine(other, ".git")), "the other worktree is git's still");
+
+        if (!force)
+        {
+            TestLinks.RemoveDirectoryLink(gone);
+        }
+    }
+
+    /// <summary>
+    /// A link at the directory of an orchestrator's agents' worktrees makes none of what it leads to theirs: deleting one
+    /// through it is refused (13), forced or not, naming the link and where it leads, as is making one, and the link alone goes
+    /// as the name given is its own - the other orchestrator's agent's uncommitted work, its files and git's record of it as
+    /// they were - by the one rule of which link stands on a worktree's way, which the architecture names. Red where the last
+    /// name alone is asked (WorktreeInspector.LinkOnTheWayTo). Making one by a name the link's end holds names the link too,
+    /// never says that one already exists, as the link is asked before what stands at the name, which is looked at through it
+    /// (red where the name is asked first, WorktreeService's MakeAtAsync).
+    /// </summary>
+    /// <param name="force">Whether the deletion is forced.</param>
+    /// <param name="symbolic">Whether the link is a symbolic one on Windows too, where it is a junction else.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ALinkAboveAWorktreesName_RefusesItsDeletion_ForcedOrNot_WhatItLeadsToAsItWas(bool force, bool symbolic)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var root = Path.GetDirectoryName(HarnessFactory.WorktreePath(temp.Path, "o1"))!;
+        var group = Path.Combine(root, "o1");
+        var (other, record) = await WithWorkAsync(harness, temp, Path.Combine(root, "o2", "a7"));
+        Link(group, Path.GetDirectoryName(other)!, symbolic);
+        var leads = harness.FileSystem.ResolveLinks(group);
+
+        var deleted = await harness.WorktreeService.DeleteAsync(temp.Path, "o1/a7", force, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"Worktree 'o1/a7' was not deleted, --force or not: '{group}', the directory it would be in, is a link to '{leads}', and nothing reached through a link is "
+                + $"deleted as the worktree of its name. Nothing was removed; '{ToolPackage.Command} delete-worktree o1 --force' removes that link alone."),
+            (deleted.Outcome.ExitCode, deleted.Outcome.Message));
+        AssertAsItWas();
+
+        var made = await harness.WorktreeService.CreateAtAsync(temp.Path, WorktreeAddress.Nested("o1", "a8"), token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"A worktree named 'o1/a8' cannot be made: '{group}' is a link to '{leads}', and no worktree is made through a link. Remove the link, or name the orchestrator otherwise."),
+            (made.Outcome.ExitCode, made.Outcome.Message));
+
+        var over = await harness.WorktreeService.CreateAtAsync(temp.Path, WorktreeAddress.Nested("o1", "a7"), token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"A worktree named 'o1/a7' cannot be made: '{group}' is a link to '{leads}', and no worktree is made through a link. Remove the link, or name the orchestrator otherwise."),
+            (over.Outcome.ExitCode, over.Outcome.Message));
+        AssertAsItWas();
+
+        var unlinked = await harness.WorktreeService.DeleteAsync(temp.Path, "o1", force: true, deleteEvidence: false, cancellationToken: token);
+
+        Assert.True(unlinked.Succeeded, unlinked.Outcome.Message);
+        Assert.Equal(PathKind.None, harness.FileSystem.KindAtName(group));
+        AssertAsItWas();
+        Assert.Contains(
+            Prose.Words(
+                "Every name of the address is asked, by the one rule of which link stands on a worktree's way, above it or at its name "
+                + $"(`{nameof(WorktreeInspector)}.{nameof(WorktreeInspector.LinkOnTheWayTo)}`), which create-worktree, delete-worktree, every verb on an agent "
+                + "(`AgentWorktrees.StandingAsync`) and every step of a run (`AgentWorktrees.WorkedIn`) read:"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+        void AssertAsItWas() => Assert.Equal(
+            ("a week of work\n", true, true),
+            (File.ReadAllText(Path.Combine(other, "work.txt")), File.Exists(Path.Combine(other, ".git")), Directory.Exists(record)));
+    }
+
+    /// <summary>
+    /// A link on the way to a copy's place, below the orchestrators' directory, makes nothing it leads to a copy: git's record
+    /// there is none, and moving, making and taking away each change nothing, naming the link and where it leads - the
+    /// worktree behind it with its uncommitted work as it was. Red where the last name alone is asked
+    /// (WorktreeService.StoppedByALinkAbove).
+    /// </summary>
+    /// <param name="symbolic">Whether the link is a symbolic one on Windows too, where it is a junction else.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALinkAboveACopysPlace_RefusesEveryWorkOnIt_WhatItLeadsToAsItWas(bool symbolic)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var root = new HarnessLayout(temp.Path, temp.Path).OrchestratorsDirectory;
+        var (other, record) = await WithWorkAsync(harness, temp, Path.Combine(root, "o2", "temp", "rerun"));
+        var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token) ?? throw new InvalidOperationException("the repository has no commit");
+        var link = Path.Combine(root, "o1");
+        var copy = Path.Combine(link, "temp", "rerun");
+        Link(link, Path.Combine(root, "o2"), symbolic);
+        var why = $"'{link}', on the way to it, is a link to '{harness.FileSystem.ResolveLinks(link)}', and no copy is made, moved or taken away through a link. Nothing was changed; remove the link, then run again.";
+
+        var moved = await harness.WorktreeService.MoveCopyAsync(temp.Path, copy, head, token);
+        var made = await harness.WorktreeService.CreateCopyAsync(temp.Path, copy, head, token);
+        var removed = await harness.WorktreeService.RemoveCopyAsync(temp.Path, copy);
+
+        Assert.Null(await harness.WorktreeService.FindCopyAsync(temp.Path, copy, token));
+        Assert.Equal(
+            [
+                (HarnessExit.Refused, $"The copy at '{copy}' was not moved to commit {ReportText.Commit(head)}: {why}"),
+                (HarnessExit.Refused, $"The copy of commit {ReportText.Commit(head)} at '{copy}' was not made: {why}"),
+                (HarnessExit.Refused, $"The copy at '{copy}' was not taken away: {why}"),
+            ],
+            new[] { moved, made, removed }.Select(outcome => (outcome.Outcome.ExitCode, outcome.Outcome.Message)));
+        Assert.Equal(
+            ("a week of work\n", true, true),
+            (File.ReadAllText(Path.Combine(other, "work.txt")), File.Exists(Path.Combine(other, ".git")), Directory.Exists(record)));
+        TestLinks.RemoveDirectoryLink(link);
+    }
+
+    /// <summary>
+    /// A link at the place of a copy of a commit is no copy, whatever worktree it leads to: git's record there is none, nothing
+    /// is checked out through it, and making the copy, or taking it away, removes the link as itself - the worktree it led to
+    /// with its uncommitted work as it was each time. Red where git is given the link's path (WorktreeService.UnlinkedAt,
+    /// MovedCopyAsync, FindCopyAsync).
+    /// </summary>
+    /// <param name="symbolic">Whether the link is a symbolic one on Windows too, where it is a junction else.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALinkAtACopysPlace_IsNoCopy_AndGoesAsItself_WhatItLeadsToAsItWas(bool symbolic)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var (other, record) = await WithWorkAsync(harness, temp);
+        var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token) ?? throw new InvalidOperationException("the repository has no commit");
+        var copy = temp.Combine("copies", "made");
+        Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+        Link(copy, other, symbolic);
+
+        Assert.Null(await harness.WorktreeService.FindCopyAsync(temp.Path, copy, token));
+
+        var moved = await harness.WorktreeService.MoveCopyAsync(temp.Path, copy, head, token);
+
+        Assert.Equal(
+            $"git was not asked to move the copy at '{copy}' to commit {ReportText.Commit(head)}: a link stands there, and nothing it leads to is the copy's.",
+            moved.Outcome.Message);
+        Assert.Equal((false, PathKind.Link), (moved.Succeeded, harness.FileSystem.KindAtName(copy)));
+        AssertAsItWas();
+
+        var made = await harness.WorktreeService.CreateCopyAsync(temp.Path, copy, head, token);
+
+        Assert.True(made.Succeeded, made.Outcome.Message);
+        Assert.Equal((PathKind.Directory, false), (harness.FileSystem.KindAtName(copy), File.Exists(Path.Combine(copy, "work.txt"))));
+        AssertAsItWas();
+
+        Assert.True((await harness.WorktreeService.RemoveCopyAsync(temp.Path, copy)).Succeeded);
+        Link(copy, other, symbolic);
+
+        var removed = await harness.WorktreeService.RemoveCopyAsync(temp.Path, copy);
+
+        Assert.True(removed.Succeeded, removed.Outcome.Message);
+        Assert.Equal(PathKind.None, harness.FileSystem.KindAtName(copy));
+        AssertAsItWas();
+
+        void AssertAsItWas() => Assert.Equal(
+            ("a week of work\n", true, true),
+            (File.ReadAllText(Path.Combine(other, "work.txt")), File.Exists(Path.Combine(other, ".git")), Directory.Exists(record)));
+    }
+
+    /// <summary>One of git's linked worktrees, at <paramref name="at"/> or named 'other', with a file git was never told of, and the directory git keeps its record of it in.</summary>
+    private static async Task<(string Path, string Record)> WithWorkAsync(HarnessFactory harness, TempDirectory temp, string? at = null)
+    {
+        if (at is not null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
+            await harness.RunGitAsync(temp.Path, ["worktree", "add", "--quiet", "--detach", at], TestContext.Current.CancellationToken);
+        }
+
+        var other = at ?? await CreateAsync(harness, temp, "other");
+        File.WriteAllText(Path.Combine(other, "work.txt"), "a week of work\n");
+
+        return (other, await GitDirectoryAsync(harness, other));
+    }
+
+    /// <summary>Makes a link to a directory: a symbolic one, or a junction on Windows.</summary>
+    private static void Link(string link, string target, bool symbolic)
+    {
+        if (symbolic)
+        {
+            TestLinks.OrSkip(() => Directory.CreateSymbolicLink(link, target));
+        }
+        else
+        {
+            TestLinks.DirectoryLink(link, target);
+        }
+    }
+
+    /// <summary>
+    /// A deletion that left copies on hosts is one to wait out only where each of them is held and nothing else is left: beside
+    /// one that cannot be told, or a claim giving the locks back left, waiting ends nothing, so its cause is none - a holder
+    /// still said to hold a copy. Red where one held copy decides for all, or the claim left is passed over
+    /// (WorktreeService.AndItsHostCopiesAsync).
+    /// </summary>
+    /// <param name="beside">What is left beside a copy a sweep holds.</param>
+    /// <param name="cause">What the deletion is typed as refused for.</param>
+    [Theory]
+    [InlineData("another held", OutcomeCause.LockHeld)]
+    [InlineData("one untold", OutcomeCause.None)]
+    [InlineData("a claim", OutcomeCause.None)]
+    public async Task ADeletionThatLeftCopiesOnHosts_IsAWait_OnlyWhereEachIsHeldAndNothingElseIsLeft(string beside, OutcomeCause cause)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await CreateAsync(harness, temp, "kept");
+        CopyLeft[] left = [CopyLeft.Held, .. beside == "another held" ? [CopyLeft.Held] : beside == "one untold" ? [CopyLeft.Untold] : Array.Empty<CopyLeft>()];
+        var copies = Substitute.For<IHostCopyRemover>();
+        _ = copies
+            .RemoveAsync(Arg.Any<HarnessContext>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<HarnessConfig?>(), Arg.Any<RemovalRecords>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new HostCopyRemoval([.. left.Select((_, index) => $"ssh h{index}: its copy stays")], left, Interrupted: false, [])
+            {
+                ClaimLeft = beside == "a claim" ? new HarnessException(HarnessExit.Refused, "A claim was left.") : null,
+            }));
+
+        var deleted = await harness.Worktrees(harness.FileSystem, hostCopies: copies).DeleteAsync(temp.Path, "kept", force: false, deleteEvidence: false, cancellationToken: token);
+
+        Assert.Equal((HarnessExit.Refused, cause), (deleted.Outcome.ExitCode, deleted.Outcome.Cause));
     }
 
     private static WorktreeService Service(HarnessFactory harness, IGitClient git, IFileSystem? fileSystem = null)
@@ -1388,17 +2156,44 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Runs at the start of every call.</summary>
     public Action? BeforeEveryCall { get; init; }
 
+    /// <summary>What each question of whether git goes by a file's own execute bit is answered, whatever this machine keeps; git's own answer where null.</summary>
+    public bool? Trusts { get; init; }
+
     /// <summary>Runs before each status question that lists untracked files one by one, with the directory it asks about.</summary>
     public Action<string>? BeforeReadStatus { get; init; }
 
     /// <summary>Runs before each question of what a work tree changes since a commit, with the directory and the commit.</summary>
     public Action<string, string>? BeforeListChangedSince { get; init; }
 
+    /// <summary>Runs before each question of what git would store for a tree's files, with the paths asked for.</summary>
+    public Action<IReadOnlyList<string>>? BeforeListStagedIds { get; init; }
+
+    /// <summary>Runs before each question of which paths git ignores, with the paths asked about.</summary>
+    public Action<IReadOnlyList<string>>? BeforeFindIgnored { get; init; }
+
+    /// <summary>Runs before each listing of a whole index, with the directory it asks about and the repository in it whose index it is.</summary>
+    public Action<string, NestedRepository?>? BeforeListIndex { get; init; }
+
+    /// <summary>Runs before each question of where a repository's index is, with the directory it asks about.</summary>
+    public Action<string>? BeforeGetIndexFile { get; init; }
+
+    /// <summary>
+    /// Runs before each question asked of a repository by a directory of it or its git directory - whether it is one, where
+    /// it is, its root, its status, what a reference names, its commits or its stash - with that directory.
+    /// </summary>
+    public Action<string>? BeforeAskingOf { get; init; }
+
     /// <summary>Runs before each read of blobs' bytes, with the objects asked for.</summary>
     public Action<IReadOnlyList<string>>? BeforeReadBlobs { get; init; }
 
     /// <summary>What a read of blobs' bytes answers instead, given the objects asked for and what git read; null keeps git's answer.</summary>
     public Func<IReadOnlyList<string>, IReadOnlyList<byte[]?>, IReadOnlyList<byte[]?>?>? AfterReadBlobs { get; init; }
+
+    /// <summary>What a read of blobs' sizes answers instead, given the objects asked for and what git read.</summary>
+    public Func<IReadOnlyList<string>, IReadOnlyList<long?>, IReadOnlyList<long?>>? AfterReadBlobSizes { get; init; }
+
+    /// <summary>Asked before each blob is written to a file of its own, with the blob: a failure to raise instead, or <see langword="null"/> to write it.</summary>
+    public Func<string, HarnessException?>? UnpackFailure { get; init; }
 
     /// <summary>Runs before each arbitrary git command, with its arguments.</summary>
     public Action<IReadOnlyList<string>>? BeforeRun { get; init; }
@@ -1461,11 +2256,17 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>A failure moving HEAD and the index throws instead of asking git, as a git stopped part way would.</summary>
     public HarnessException? ResetFailure { get; init; }
 
+    /// <summary>A failure asking what a commit holds at paths throws instead of asking git, as a git that cannot look would.</summary>
+    public HarnessException? ListEntriesFailure { get; init; }
+
     /// <summary>A failure asking where two histories part throws instead of asking git, as a git that cannot look would.</summary>
     public HarnessException? MergeBaseFailure { get; init; }
 
     /// <summary>Runs before each checkout of paths at a commit, with the paths it asks git to write.</summary>
     public Action<IReadOnlyList<string>>? BeforeCheckOut { get; init; }
+
+    /// <summary>Runs as each checkout of paths at a commit has ended, told the paths it wrote.</summary>
+    public Action<IReadOnlyList<string>>? AfterCheckOut { get; init; }
 
     /// <summary>
     /// A path a checkout of paths cannot write: asked for it among others, git writes the others, then fails naming it, as
@@ -1495,11 +2296,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         string gitDirectory,
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
-        => Call(() => inner.CountRepositoryCommitsAsync(gitDirectory, revisions, Token(cancellationToken)));
+        => Call(() => inner.CountRepositoryCommitsAsync(Asking(gitDirectory), revisions, Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
-        string from,
+        string? from,
         string to,
         IReadOnlyList<string> paths,
         StringComparison comparison,
@@ -1507,7 +2308,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.CountTouchesAsync(directory, from, to, paths, comparison, Token(cancellationToken)));
 
     public Task<bool> HasStashAsync(string gitDirectory, CancellationToken cancellationToken = default)
-        => Call(() => inner.HasStashAsync(gitDirectory, Token(cancellationToken)));
+        => Call(() => inner.HasStashAsync(Asking(gitDirectory), Token(cancellationToken)));
 
     /// <summary>Every arbitrary git command, and whether its call could still be cancelled.</summary>
     public IReadOnlyList<(string[] Arguments, bool Cancellable)> Runs
@@ -1523,20 +2324,45 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 
     public bool IsInstalled() => inner.IsInstalled();
 
+    /// <summary><paramref name="directory"/>, told to <see cref="BeforeAskingOf"/> first.</summary>
+    private string Asking(string directory)
+    {
+        BeforeAskingOf?.Invoke(directory);
+
+        return directory;
+    }
+
     public Task<bool> IsRepositoryAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.IsRepositoryAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.IsRepositoryAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<string?> GetRepositoryRootAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetRepositoryRootAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.GetRepositoryRootAsync(Asking(directory), Token(cancellationToken)));
+
+    public Task<(string Root, string Prefix)?> GetRepositoryRootAndPrefixAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.GetRepositoryRootAndPrefixAsync(Asking(directory), Token(cancellationToken)));
+
+    /// <summary>A failure asking for the top of the work tree at a directory throws instead of asking git, given the directory; null asks git.</summary>
+    public Func<string, HarnessException?>? WorkTreeTopFailure { get; init; }
+
+    public Task<string?> GetWorkTreeTopAsync(string directory, CancellationToken cancellationToken = default)
+        => WorkTreeTopFailure?.Invoke(directory) is { } failure
+            ? Task.FromException<string?>(failure)
+            : Call(() => inner.GetWorkTreeTopAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<GitWorktree?> GetMainWorktreeAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.GetMainWorktreeAsync(directory, Token(cancellationToken)));
 
+    public Task<(GitWorktree Main, GitWorktreeList Listed)?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default)
+        => Call(() => inner.GetMainWorktreeAsync(directory, top, Token(cancellationToken)));
+
     public Task<bool> IsDirtyAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.IsDirtyAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.IsDirtyAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitStatusEntry>> GetStatusAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetStatusAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.GetStatusAsync(Asking(directory), Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitStatusEntry>> GetStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => Call(() => inner.GetStatusAsync(Asking(directory), leftOut, Token(cancellationToken)));
 
     public Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.IgnoresCaseAsync(directory, Token(cancellationToken)));
@@ -1548,7 +2374,14 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() =>
         {
             BeforeReadStatus?.Invoke(directory);
-            return inner.ReadStatusAsync(directory, Token(cancellationToken));
+            return inner.ReadStatusAsync(Asking(directory), Token(cancellationToken));
+        });
+
+    public Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => Call(() =>
+        {
+            BeforeReadStatus?.Invoke(directory);
+            return inner.ReadStatusAsync(Asking(directory), leftOut, Token(cancellationToken));
         });
 
     public Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default)
@@ -1572,7 +2405,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.HeldAtAsync(directory, commit, paths, Token(cancellationToken)));
 
     public Task<IReadOnlyDictionary<string, GitEntry>> ListEntriesAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
-        => Call(() => inner.ListEntriesAtAsync(directory, commit, paths, Token(cancellationToken)));
+        => ListEntriesFailure is { } failure
+            ? Task.FromException<IReadOnlyDictionary<string, GitEntry>>(failure)
+            : Call(() => inner.ListEntriesAtAsync(directory, commit, paths, Token(cancellationToken)));
 
     public Task<GitPathHistory> ListHeldInHistoryAsync(string directory, string tip, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
         => Call(() => inner.ListHeldInHistoryAsync(directory, tip, paths, Token(cancellationToken)));
@@ -1581,7 +2416,10 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.ListRenamesAsync(directory, tip, path, Token(cancellationToken)));
 
     public Task<IReadOnlyList<string>> ListStagedIdsAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
-        => Call(() => inner.ListStagedIdsAsync(directory, paths, Token(cancellationToken)));
+    {
+        BeforeListStagedIds?.Invoke(paths);
+        return Call(() => inner.ListStagedIdsAsync(directory, paths, Token(cancellationToken)));
+    }
 
     public Task<IReadOnlyList<byte[]>> ReadStagedAsync(string directory, string path, IReadOnlyList<GitContent> contents, CancellationToken cancellationToken = default)
         => Call(() => inner.ReadStagedAsync(directory, path, contents, Token(cancellationToken)));
@@ -1599,8 +2437,19 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             ? Task.FromException<T>(failure)
             : Call(() => inner.CheckedOutAsync(directory, path, blob, executable, use, Token(cancellationToken)));
 
+    public Task<T> CheckedOutTogetherAsync<T>(
+        string directory,
+        IReadOnlyList<(string Path, string Blob)> files,
+        Func<string, IReadOnlyDictionary<string, string>, Task<T>> use,
+        CancellationToken cancellationToken = default)
+        => files.Select(file => CheckedOutFailure?.Invoke(file.Path, file.Blob)).FirstOrDefault(met => met is not null) is { } failure
+            ? Task.FromException<T>(failure)
+            : Call(() => inner.CheckedOutTogetherAsync(directory, files, use, Token(cancellationToken)));
+
     public Task<T> UnpackedAsync<T>(string directory, string blob, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
-        => Call(() => inner.UnpackedAsync(directory, blob, use, Token(cancellationToken)));
+        => UnpackFailure?.Invoke(blob) is { } failure
+            ? Task.FromException<T>(failure)
+            : Call(() => inner.UnpackedAsync(directory, blob, use, Token(cancellationToken)));
 
     public async Task<IReadOnlyList<byte[]?>> ReadBlobsAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)
     {
@@ -1610,8 +2459,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         return AfterReadBlobs?.Invoke(objects, read) ?? read;
     }
 
-    public Task<IReadOnlyList<long?>> ReadBlobSizesAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)
-        => Call(() => inner.ReadBlobSizesAsync(directory, objects, Token(cancellationToken)));
+    public async Task<IReadOnlyList<long?>> ReadBlobSizesAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)
+    {
+        var read = await Call(() => inner.ReadBlobSizesAsync(directory, objects, Token(cancellationToken)));
+        return AfterReadBlobSizes?.Invoke(objects, read) ?? read;
+    }
 
     public Task<IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>> ReadAttributesAsync(
         string directory,
@@ -1621,24 +2473,39 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         CancellationToken cancellationToken = default)
         => Call(() => inner.ReadAttributesAsync(directory, attributes, paths, unread, Token(cancellationToken)));
 
-    public Task<IReadOnlyList<GitWorktree>> ListWorktreesAsync(string directory, CancellationToken cancellationToken = default)
+    public Task<GitWorktreeList> ListWorktreesAsync(string directory, CancellationToken cancellationToken = default)
         => ListWorktreesFailure is { } failure && (ListWorktreesFailsWhen?.Invoke() ?? true)
-            ? Task.FromException<IReadOnlyList<GitWorktree>>(failure)
+            ? Task.FromException<GitWorktreeList>(failure)
             : Call(() => inner.ListWorktreesAsync(directory, Token(cancellationToken)));
 
-    public Task<GitLocation?> GetLocationAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetLocationAsync(directory, Token(cancellationToken)));
+    /// <summary>A failure asking where a directory is to git throws instead of asking it, given the directory; null asks git.</summary>
+    public Func<string, HarnessException?>? LocationFailure { get; init; }
 
-    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.ListIndexAsync(directory, Token(cancellationToken)));
+    public Task<GitLocation?> GetLocationAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => (LocationFailure?.Invoke(directory) ?? CopyFailure?.Invoke(nameof(GetLocationAsync))) is { } failure
+            ? Task.FromException<GitLocation?>(failure)
+            : inner.GetLocationAsync(Asking(directory), Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default, NestedRepository? nested = null)
+    {
+        BeforeListIndex?.Invoke(directory, nested);
+
+        return Call(() => inner.ListIndexAsync(directory, Token(cancellationToken), nested));
+    }
 
     public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
         => Call(() => inner.ListIndexAsync(directory, paths, Token(cancellationToken)));
 
-    public Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default)
+    public Task<bool> TrustsExecutableAsync(string directory, CancellationToken cancellationToken = default)
+        => Trusts is { } trusts ? Task.FromResult(trusts) : Call(() => inner.TrustsExecutableAsync(directory, Token(cancellationToken)));
+
+    public Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default)
+        => Call(() => inner.RecordedExecutableAsync(directory, nested, Token(cancellationToken)));
+
+    public Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
     {
         BeforeEveryCall?.Invoke();
-        return inner.IndexExactlyAsync(directory, paths, Token(cancellationToken));
+        return inner.IndexExactlyAsync(directory, paths, executable, Token(cancellationToken));
     }
 
     public async Task CheckOutAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
@@ -1650,10 +2517,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         {
             await inner.CheckOutAtAsync(directory, commit, [.. paths.Where(path => path != held)], Token(cancellationToken)).ConfigureAwait(false);
 
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not write what {commit} holds into '{directory}': error: unable to unlink old '{held}': Invalid argument");
+            throw DssHarness.Core.Git.GitFailure.Of($"git could not write what {commit} holds into '{directory}': error: unable to unlink old '{held}': Invalid argument");
         }
 
         await inner.CheckOutAtAsync(directory, commit, paths, Token(cancellationToken)).ConfigureAwait(false);
+        AfterCheckOut?.Invoke(paths);
     }
 
     public Task<IReadOnlySet<string>> ListHeldAsAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
@@ -1666,7 +2534,14 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     }
 
     public Task<string> GetIndexFileAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetIndexFileAsync(directory, Token(cancellationToken)));
+    {
+        BeforeGetIndexFile?.Invoke(directory);
+
+        return Call(() => inner.GetIndexFileAsync(directory, Token(cancellationToken)));
+    }
+
+    public Task<string> GetGitFileAsync(string directory, string name, CancellationToken cancellationToken = default)
+        => Call(() => inner.GetGitFileAsync(directory, name, Token(cancellationToken)));
 
     public Task<IReadOnlyList<string>> FindEditedFilesAsync(
         string directory,
@@ -1677,13 +2552,13 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.FindEditedFilesAsync(directory, indexCopy, assumedUnchanged, skipWorktree, Token(cancellationToken)));
 
     public Task<string?> ResolveGitDirectoryAsync(string directory, string path, CancellationToken cancellationToken = default)
-        => Call(() => inner.ResolveGitDirectoryAsync(directory, path, Token(cancellationToken)));
+        => Call(() => inner.ResolveGitDirectoryAsync(Asking(directory), path, Token(cancellationToken)));
 
     public Task<int> CountCommitsAsync(
         string directory,
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
-        => Call(() => inner.CountCommitsAsync(directory, revisions, Token(cancellationToken)));
+        => Call(() => inner.CountCommitsAsync(Asking(directory), revisions, Token(cancellationToken)));
 
     /// <summary>A failure asking whether git ignores a path throws instead of asking git, as a git that cannot read the tree would.</summary>
     public HarnessException? IsIgnoredFailure { get; init; }
@@ -1703,15 +2578,24 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         });
 
     public Task<IReadOnlySet<string>> FindIgnoredAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
-        => Call(() => inner.FindIgnoredAsync(directory, paths, Token(cancellationToken)));
+    {
+        BeforeFindIgnored?.Invoke(paths);
+        return Call(() => inner.FindIgnoredAsync(directory, paths, Token(cancellationToken)));
+    }
 
     public Task<string?> ResolveCommitAsync(string directory, string reference, CancellationToken cancellationToken = default)
         => Call(() => ResolveCommitFails?.Invoke(directory, reference) == true
-            ? Task.FromException<string?>(new HarnessException(HarnessExit.CommandFailed, $"git could not resolve '{reference}': fatal: unable to read index"))
-            : inner.ResolveCommitAsync(directory, reference, Token(cancellationToken)));
+            ? Task.FromException<string?>(DssHarness.Core.Git.GitFailure.Of($"git could not resolve '{reference}': fatal: unable to read index"))
+            : inner.ResolveCommitAsync(Asking(directory), reference, Token(cancellationToken)));
 
     public Task<IReadOnlyList<string>> ParentsOfAsync(string directory, string commit, CancellationToken cancellationToken = default)
         => Call(() => inner.ParentsOfAsync(directory, commit, Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitRef>> ListRefsAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.ListRefsAsync(directory, Token(cancellationToken)));
+
+    public Task<IReadOnlyList<string>> ListCommitsStartingAsync(string directory, string prefix, CancellationToken cancellationToken = default)
+        => Call(() => inner.ListCommitsStartingAsync(directory, prefix, Token(cancellationToken)));
 
     public Task<string?> MergeBaseAsync(string directory, string first, IReadOnlyList<string> others, CancellationToken cancellationToken = default)
         => Call(() => MergeBaseFailure is { } failure
@@ -1733,19 +2617,35 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>What each pack made left out, in the order they were made.</summary>
     public List<string?> Packed { get; } = [];
 
+    /// <summary>What every pack of history raises instead of being made, as git's failure to pack; <see langword="null"/> packs.</summary>
+    public HarnessException? PackFailure { get; init; }
+
     public Task<GitHistoryPack> PackHistoryAsync(string directory, GitHistoryWanted wanted, string? leftOut, string into, CancellationToken cancellationToken = default)
     {
         Packed.Add(leftOut);
-        return Call(() => inner.PackHistoryAsync(directory, wanted, leftOut, into, Token(cancellationToken)));
+        return PackFailure is { } failure
+            ? Task.FromException<GitHistoryPack>(failure)
+            : Call(() => inner.PackHistoryAsync(directory, wanted, leftOut, into, Token(cancellationToken)));
     }
 
+    /// <summary>
+    /// What a question of a copy's repository raises instead of asking git, as git failing there, given the question's name -
+    /// where it is (<see cref="GetLocationAsync"/>), its history read (<see cref="ReadHistoryAsync"/>) or a piece of it kept
+    /// (<see cref="ReceiveHistoryAsync"/>); <see langword="null"/> asks git.
+    /// </summary>
+    public Func<string, HarnessException?>? CopyFailure { get; init; }
+
     public Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default)
-        => Call(() => inner.ReadHistoryAsync(directory, wanted, Token(cancellationToken)));
+        => Call(() => CopyFailure?.Invoke(nameof(ReadHistoryAsync)) is { } failure
+            ? Task.FromException<GitHistoryHeld>(failure)
+            : inner.ReadHistoryAsync(directory, wanted, Token(cancellationToken)));
 
     public Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)
     {
         BeforeEveryCall?.Invoke();
-        return inner.ReceiveHistoryAsync(directory, pack, offset, piece, Token(cancellationToken));
+        return CopyFailure?.Invoke(nameof(ReceiveHistoryAsync)) is { } failure
+            ? Task.FromException(failure)
+            : inner.ReceiveHistoryAsync(directory, pack, offset, piece, Token(cancellationToken));
     }
 
     public Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default)
@@ -1771,6 +2671,82 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         CancellationToken cancellationToken = default)
         => Call(() => inner.ListFilesAtCommitAsync(directory, commit, Token(cancellationToken)));
 
+    public Task<IReadOnlyList<GitTreeFile>> ListFilesUnderAtCommitAsync(
+        string directory,
+        string commit,
+        string path,
+        CancellationToken cancellationToken = default)
+        => Call(() => inner.ListFilesUnderAtCommitAsync(directory, commit, path, Token(cancellationToken)));
+
+    public Task ReadBlobsAtCommitAsync(
+        string directory,
+        string commit,
+        IReadOnlyList<string> paths,
+        Func<string, Stream, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.ReadBlobsAtCommitAsync(directory, commit, paths, each, Token(cancellationToken));
+    }
+
+    public Task LogAsync(
+        string directory,
+        string? from,
+        string to,
+        IReadOnlyList<string> paths,
+        Func<GitCommitEntry, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.LogAsync(directory, from, to, paths, each, Token(cancellationToken));
+    }
+
+    public Task<GitCommitEntry> ReadCommitAsync(string directory, string commit, CancellationToken cancellationToken = default)
+        => Call(() => inner.ReadCommitAsync(directory, commit, Token(cancellationToken)));
+
+    public Task<string> EmptyTreeAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.EmptyTreeAsync(directory, Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitChange>> ListChangesAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+        => Call(() => inner.ListChangesAsync(directory, from, to, paths, Token(cancellationToken)));
+
+    public Task DiffAsync(
+        string directory,
+        string from,
+        string? to,
+        IReadOnlyList<string> paths,
+        Func<GitName, bool> shows,
+        Func<string, CancellationToken, ValueTask> line,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.DiffAsync(directory, from, to, paths, shows, line, Token(cancellationToken));
+    }
+
+    public Task DiffContentsAsync(string directory, IReadOnlyList<GitContentPair> pairs, Func<string, CancellationToken, ValueTask> line, CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.DiffContentsAsync(directory, pairs, line, Token(cancellationToken));
+    }
+
+    public Task BlameAsync(
+        string directory,
+        string commit,
+        string path,
+        long? start,
+        long? end,
+        Func<GitBlameLine, CancellationToken, Task> each,
+        CancellationToken cancellationToken = default)
+    {
+        BeforeEveryCall?.Invoke();
+        return inner.BlameAsync(directory, commit, path, start, end, each, Token(cancellationToken));
+    }
+
     public Task<IReadOnlyList<GitName>> ListDirectoriesAtCommitAsync(
         string directory,
         string commit,
@@ -1780,8 +2756,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<IReadOnlyList<GitName>> ListNamesAsync(
         string directory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken = default)
-        => Call(() => inner.ListNamesAsync(directory, arguments, Token(cancellationToken)));
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null)
+        => Call(() => inner.ListNamesAsync(directory, arguments, Token(cancellationToken), nested));
 
     public Task<IReadOnlyList<GitWorkingFile>> ListWorkingFilesAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.ListWorkingFilesAsync(directory, Token(cancellationToken)));
@@ -1860,11 +2837,18 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         return inner.CredentialAsync(directory, url, cancellationToken);
     }
 
-    public async Task<GitCommandResult> RunAsync(
+    public Task<GitCommandResult> RunAsync(
         string directory,
         IReadOnlyList<string> arguments,
         bool echoOutput = false,
         CancellationToken cancellationToken = default)
+        => InterceptedAsync(directory, arguments, cancellationToken, () => inner.RunAsync(directory, arguments, echoOutput, Token(cancellationToken)));
+
+    public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        => InterceptedAsync(directory, arguments, cancellationToken, () => inner.MakeRepositoryAsync(directory, arguments, Token(cancellationToken)));
+
+    /// <summary>A command of git's own words, recorded and answered as the test says, else by <paramref name="asked"/>.</summary>
+    private async Task<GitCommandResult> InterceptedAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken, Func<Task<GitCommandResult>> asked)
     {
         BeforeEveryCall?.Invoke();
         BeforeRun?.Invoke(arguments);
@@ -1884,7 +2868,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             return scripted;
         }
 
-        var result = await inner.RunAsync(directory, arguments, echoOutput, Token(cancellationToken));
+        var result = await asked();
         return AfterRun is null ? result : AfterRun(arguments, result);
     }
 

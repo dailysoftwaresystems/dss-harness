@@ -1,8 +1,10 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -109,13 +111,14 @@ public sealed class ArmListingReader(
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <param name="sweeps">Whether what is read is to be swept, rather than listed or checked: a sweep needs more of it.</param>
     /// <exception cref="HarnessException">
-    /// No registry is configured, it or a text it cites cannot be read whole, the registry is not UTF-8 or a line of it
+    /// No registry is configured, a text it cites cannot be read whole, the registry is not UTF-8 or a line of it
     /// opens with a byte order mark (<see cref="RegistryText.TryRead"/>), it or a text it cites is one a sync
     /// withholds from every copy of the tree - by the configuration's rules or by git's - a scope names no leg, or a
     /// selected arm runs a binary with no report arguments configured where <paramref name="sweeps"/> - a listing runs
-    /// none, and needs none (<see cref="HarnessExit.ConfigInvalid"/>); or
+    /// none, and needs none (<see cref="HarnessExit.ConfigInvalid"/>); or the registry could not be read, a file failure
+    /// the harness met (<see cref="HarnessExit.FileFailed"/>); or
     /// <c>--arms</c> names an arm it does not declare (<see cref="HarnessExit.UsageError"/>); or git could not be asked
-    /// what it ignores in the tree (<see cref="HarnessExit.CommandFailed"/>), which no sync of it could be made without.
+    /// what it ignores in the tree (<see cref="GitFailure.Exit"/>), which no sync of it could be made without.
     /// </exception>
     internal async Task<SweepArms> ReadAsync(HarnessContext context, IReadOnlyList<string>? armNames, string command, CancellationToken cancellationToken, bool sweeps = true)
     {
@@ -135,7 +138,7 @@ public sealed class ArmListingReader(
         }
 
         var registry = settings.Registry!;
-        var file = TreeRegistryFiles.In(root, registry);
+        var file = TreeRegistryFiles.Configured(root, registry);
 
         byte[] bytes;
 
@@ -143,10 +146,11 @@ public sealed class ArmListingReader(
         {
             bytes = _fileSystem.ReadAllBytes(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // There, and not read: the registry's refusal, as one that is not there is - never a defect of this tool.
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"mutations.registry names '{registry}', which could not be read: {ex.Message}");
+            // There, and not read: a file failure the harness met, in that failure's code - never the configuration's
+            // fault, nor a defect of this tool.
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"mutations.registry names '{registry}', which could not be read: {why}");
         }
 
         // Read as the one reader of a registry's bytes reads it - UTF-8 and nothing else, a byte order mark at its start
@@ -190,6 +194,13 @@ public sealed class ArmListingReader(
 
         var selected = ArmSelection.Resolve(validation.Registry, armNames);
 
+        // An arm the proof alone reads leaves out what a sweep builds, runs and judges by: a sweep refuses it, each named,
+        // before it asks anything else of the arms it selected.
+        if (sweeps && selected.Where(arm => arm.OnlyProved).ToList() is { Count: > 0 } proved)
+        {
+            throw new HarnessException(HarnessExit.ConfigInvalid, string.Join(Environment.NewLine, proved.Select(arm => OnlyProvedRefusal(arm, command))));
+        }
+
         if (sweeps && selected.Any(arm => arm.Kind == RedKind.TestRed) && settings.ReportArgs is not { Count: > 0 })
         {
             throw new HarnessException(
@@ -216,6 +227,18 @@ public sealed class ArmListingReader(
 
         return new SweepArms(validation.Registry, selected, validation.Scopes);
     }
+
+    /// <summary>
+    /// Why a sweep refuses <paramref name="arm"/>, which only <c>prove-affected-tests</c> reads: it leaves out the target, the
+    /// runner, the cases and the diag a sweep builds, runs and judges an arm by, and the sweep does not reach its leg's
+    /// language yet.
+    /// </summary>
+    /// <param name="arm">An arm of <see cref="MutationArm.OnlyProved"/>.</param>
+    /// <param name="command">The command refusing it.</param>
+    internal static string OnlyProvedRefusal(MutationArm arm, string command)
+        => $"line {arm.Line}: arm '{arm.Id}' leaves out its target, runner, cases and diag, which {command} builds, runs and judges "
+            + $"an arm by: {command} sweeps legs built by CMake with the Ninja generator, and not its leg's language yet. "
+            + "prove-affected-tests runs it, building its legs as each builds and running their tests whole.";
 
     /// <summary>
     /// Each arm the registry of <paramref name="context"/>'s tree declares, by its id, with the file its own site mutates -

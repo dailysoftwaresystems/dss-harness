@@ -1,8 +1,6 @@
 ---
 name: review-scope
 description: Says which aspects of a review a change has anything of, so that only those reviewers start
-maxTurns: 20
-maxMinutes: 10
 capabilities: [read, run]
 writes: false
 ---

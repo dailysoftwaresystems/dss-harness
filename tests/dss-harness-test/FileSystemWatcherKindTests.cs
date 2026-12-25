@@ -95,6 +95,25 @@ public sealed class FileSystemWatcherKindTests
         Assert.All(watchers, watcher => Assert.Equal(1, watcher.Disposed));
     }
 
+    /// <summary>A watcher whose letting go the system fails, denies or aborts keeps no other from being let go of, and ends nothing.</summary>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("denied")]
+    [InlineData("aborted")]
+    public void AWatcherTheSystemEndsTheLettingGoOf_KeepsNoOther(string how)
+    {
+        var watchers = new List<Watcher>();
+        var kind = new FileSystemWatcherKind((target, _) =>
+        {
+            watchers.Add(new Watcher(target, watchers.Count == 0 ? RaisingStream.Raised(how) : null));
+            return watchers[^1];
+        });
+
+        kind.Start(Three, new RecordingWatchSink()).Dispose();
+
+        Assert.Equal([1, 1, 1], watchers.Select(watcher => watcher.Disposed));
+    }
+
     /// <summary>
     /// With the runtime's watcher: a directory that is not there is refused in the system's words, and the directory
     /// before it is no longer watched once the refusal has left - a file made in it is heard by a watch that did start,
@@ -277,7 +296,7 @@ public sealed class FileSystemWatcherKindTests
 
         var kind = new FileSystemWatcherKind((target, sink) => FileSystemWatcherKind.Started(raising = new RaisingWatcher(target.Directory), sink, _ => { }));
 
-        using var watch = new InputWatch(temp.Path, ["src/App.cs", "App.csproj"], StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["src/App.cs", "App.csproj"], StringComparer.Ordinal, kind);
 
         raising!.Rename(Path.Combine("build", "obj", "a.tmp"), string.Empty);
         raising.Rename(string.Empty, Path.Combine("build", "obj", "project.assets.json"));
@@ -381,13 +400,21 @@ public sealed class FileSystemWatcherKindTests
     }
 
     /// <summary>What stands for one of the runtime's watchers: it says what it was made for, and how often it was let go.</summary>
-    private sealed class Watcher(WatchTarget target) : IDisposable
+    private sealed class Watcher(WatchTarget target, Exception? raises = null) : IDisposable
     {
         public WatchTarget Target { get; } = target;
 
         public int Disposed { get; private set; }
 
-        public void Dispose() => Disposed++;
+        public void Dispose()
+        {
+            Disposed++;
+
+            if (raises is not null)
+            {
+                throw raises;
+            }
+        }
     }
 
     /// <summary>

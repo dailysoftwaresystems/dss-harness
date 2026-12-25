@@ -26,6 +26,11 @@ internal static class ContainExecCommand
             Description = "The Windows job object to join, named by the process runner that made it.",
             HelpName = "name",
         };
+        var counted = new Option<string>(ContainExec.CountedOption)
+        {
+            Description = "The Windows job object the program is counted in beside it, named by the process runner that made it.",
+            HelpName = "name",
+        };
         var group = new Option<bool>(ContainExec.GroupOption)
         {
             Description = "Start the program in a process group of its own, apart from the terminal.",
@@ -33,6 +38,10 @@ internal static class ContainExecCommand
         var scope = new Option<bool>(ContainExec.ScopeOption)
         {
             Description = "Become the program inside Landlock's scope of abstract sockets and signals, on Linux.",
+        };
+        var utf8 = new Option<bool>(ContainExec.Utf8Option)
+        {
+            Description = "Make the console the program is started in UTF-8, on Windows.",
         };
         var status = new Option<string>(ContainExec.StatusOption)
         {
@@ -46,8 +55,10 @@ internal static class ContainExecCommand
         };
 
         command.Options.Add(job);
+        command.Options.Add(counted);
         command.Options.Add(group);
         command.Options.Add(scope);
+        command.Options.Add(utf8);
         command.Options.Add(status);
         command.Options.Add(starter);
 
@@ -69,8 +80,10 @@ internal static class ContainExecCommand
             // streams it was given belong to the program it starts.
             return Task.FromResult(ContainExec.Run(
                 parseResult.GetValue(job),
+                parseResult.GetValue(counted),
                 parseResult.GetValue(group),
                 parseResult.GetValue(scope),
+                parseResult.GetValue(utf8),
                 parseResult.GetValue(status),
                 parseResult.GetValue(starter),
                 tokens[0],

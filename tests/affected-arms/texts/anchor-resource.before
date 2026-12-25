@@ -1,0 +1,1 @@
+    <EmbeddedResource Include="Anchors/Templates/anchor-registry.md" LogicalName="DssHarness.Core.Anchors.Templates.anchor-registry.md" />

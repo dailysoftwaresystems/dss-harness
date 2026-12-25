@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
@@ -124,6 +125,51 @@ public sealed class RoomMakingHold : IDisposable
     }
 }
 
+/// <summary>
+/// What a machine keeps of one heavy leg's start, beside the slots' record: a leg holds its slot from the moment it is
+/// granted it, and takes no memory until it is let start, so what a leg behind it waits for is that start, never the slot.
+/// </summary>
+/// <param name="Holder">The leg's entry in the slots' record, which the row is of: a row whose entry has gone counts for nothing.</param>
+/// <param name="Stood">
+/// Its number among the legs that came to stand to start, each after the ones before it; 0 while it waits for a slot, the
+/// memory or room, and so is about to start for no other.
+/// </param>
+/// <param name="StartedUtc">When it was let start; <see langword="null"/> until it is.</param>
+internal sealed record LegStart(SlotEntry Holder, int Stood = 0, DateTimeOffset? StartedUtc = null)
+{
+    /// <summary>
+    /// What it was expected to take at most, in bytes, as it was let start: what of it its machine's reading does not show
+    /// yet is claimed until it does. <see langword="null"/> where no run of it is kept, and it is waited for by its start.
+    /// </summary>
+    public long? Expected { get; init; }
+
+    /// <summary>The most it is known to have taken since, in bytes.</summary>
+    public long Took { get; init; }
+
+    /// <summary>
+    /// The entry of the leg whose work started the command this leg is of (<see cref="HeavyLegTold"/>): that leg waits for this
+    /// one, which so never waits for it. <see langword="null"/> for a leg of a command no leg started.
+    /// </summary>
+    public SlotEntry? Under { get; init; }
+
+    /// <summary>Whether it runs under the slot of <see cref="Under"/>, which does nothing meanwhile but wait for it, and takes none of its own.</summary>
+    public bool Lent { get; init; }
+
+    /// <summary>
+    /// Whether it stands to start and is held back for the memory it takes itself: no leg that came later is let start before
+    /// it, or a stream of small ones would pass it for ever.
+    /// </summary>
+    public bool Held { get; init; }
+
+    /// <summary>What of the memory it was expected to take no reading shows yet, in bytes: none once it took it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long Claimed => StartedUtc is null ? 0 : Math.Max(0, (Expected ?? 0) - Took);
+
+    /// <summary>Whether nothing is kept of its start: a build before this one admitted it, or the record was removed.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Untold { get; init; }
+}
+
 /// <summary>One of the heavy legs in line, and whether it holds a slot: what a dry run reads to say where a holder's leg stands.</summary>
 /// <param name="Entry">The leg's entry in the record.</param>
 /// <param name="HoldsSlot">
@@ -194,6 +240,12 @@ internal sealed record SlotStanding(
     int Slots,
     QueueAhead? TenantsAhead = null)
 {
+    /// <summary>
+    /// The leg this one runs within, whose slot it holds or waits for, while that leg stands and holds one: this one waits for
+    /// nothing else of the machine. <see langword="null"/> for a leg within none, and once that leg has gone.
+    /// </summary>
+    public SlotEntry? Lender { get; init; }
+
     /// <summary>How many legs are ahead of it in line.</summary>
     public int Ahead => InLineAhead.Count;
 }
@@ -204,7 +256,13 @@ public enum DispatchClassName
     /// <summary>Heavy legs: a build, a test, a run that builds, a step marked heavy, a unit of a sweep.</summary>
     Heavy,
 
-    /// <summary>Machine steps' processes, heavy or not: shown with their capacity, and asked by no unit yet.</summary>
+    /// <summary>
+    /// Each shard of a leg's tests, asked for as its runner is about to start and given back as that runner ends, beside the
+    /// <see cref="Heavy"/> slot its leg holds; and each heavy program a leg runs whole, for exactly its run
+    /// (<see cref="PhaseRequest.ProcessSlot"/>) - a phase of a leg's build, its tests where they are not split, the whole work
+    /// of a WSL leg whose tests are not, and a runner's step or a set-up's command whose program builds or runs tests
+    /// (<see cref="HeavyCommands"/>).
+    /// </summary>
     Process,
 
     /// <summary>Reasoning agents of every run and side-task: shown with their capacity, and asked by no unit yet.</summary>
@@ -214,14 +272,15 @@ public enum DispatchClassName
 /// <summary>One class of unit the dispatch queue serves, with its capacity, its holders and its waiting units.</summary>
 /// <param name="Class">The class.</param>
 /// <param name="Capacity">
-/// How many units of it the machine takes at once; <see langword="null"/> where no section declares admission, and the
-/// machine takes every unit at once.
+/// How many units of it the machine takes at once; <see langword="null"/> where no section declares admission, and nothing
+/// limits the class - which the process class always is, by the machine's logical processors then.
 /// </param>
 /// <param name="Holders">The units holding, in the order they asked.</param>
 /// <param name="Waiting">The units waiting, in the order the queue serves them.</param>
 /// <param name="Asked">
-/// Whether any unit asks the class yet: the heavy class's are every heavy leg's; the process and agent classes are
-/// configured and shown, and asked by nothing until their units are queued.
+/// Whether any unit asks the class yet: the heavy class's are every heavy leg's, and the process class's each shard of a
+/// leg's tests and each heavy program a leg runs whole; the agent class is configured and shown, and asked by
+/// nothing until its units are queued.
 /// </param>
 public sealed record DispatchClass(
     DispatchClassName Class,
@@ -256,8 +315,8 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 
 /// <summary>
 /// The machine's dispatch queue, one per machine and per user of it: the admission owner of the heavy legs every command
-/// this user runs there asks for, kept in one record whichever repository or worktree a command runs in, and fair by
-/// tenant. A unit holds a slot once the queue grants it one - a mark written in the same change of the record that
+/// this user runs there asks for, and of each shard of their tests, each class (<see cref="DispatchClassName"/>) kept in a
+/// record of its own whichever repository or worktree a command runs in, with a count of its own, and fair by tenant. A unit holds a slot once the queue grants it one - a mark written in the same change of the record that
 /// grants it (<see cref="QueuedUnit.HeldSinceUtc"/>) - and the units waiting are granted the slots left, in the fair
 /// order (<see cref="DispatchOrder"/>): deficit round-robin over their tenants, each tenant's deficit credited its
 /// share each round and a unit started once its tenant owes nothing, charged its estimated cost as it starts, so
@@ -278,9 +337,11 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// <para>
 /// Each entry carries the count its own command's rule allows, since commands of repositories that declare different
 /// counts share one record: no unit is granted a slot beside more holders than the fewest any holder or it allows, so
-/// no leg ever runs beside more legs than its own configuration allows. A command whose rule declares no admission never
-/// joins the line. Where the machine's settings file declares its own count (<see cref="Configuration.MachineSettings"/>),
-/// that count is every leg's, read again at each look: what a machine can hold is the machine's, and a worktree whose
+/// no leg ever runs beside more legs than its own configuration allows. A command where no section declares admission
+/// never joins the heavy legs' line; its shards join the process class's, by the built-in rule
+/// (<see cref="Configuration.AdmissionSettings.BuiltInRule"/>). Where the machine's settings file declares its own count
+/// (<see cref="Configuration.MachineSettings"/>), that count is every leg's, read again at each look: what a machine can
+/// hold is the machine's, and a worktree whose
 /// config.json was committed before the machine's count was raised would else hold every leg behind it to the old one.
 /// A file that cannot be read at a look refuses a leg's own admission, before its work; a unit of a leg whose work has
 /// begun - an arm of a sweep - is weighed instead by the count the file declared as that work began, which its place
@@ -311,6 +372,13 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// process alone, unlike the run lock's entries, which may name another machine.
 /// </para>
 /// <para>
+/// The process class keeps the same records as the heavy class, read by the same rules, in files of its own beside them
+/// (<see cref="ProcessPathFor"/>): a build from before it never reads them, and would count a shard found among the heavy
+/// legs as one. A leg takes its heavy slot before any of its shards asks the process class, and a unit of the process class
+/// asks for nothing more while it holds its slot - not a heavy leg's, nor another of its own - so each one granted ends by
+/// its runner's end, and no two commands wait on each other, whatever the two counts.
+/// </para>
+/// <para>
 /// Beside the slots, the room each admitted leg's build still needed as it was placed, by the filesystem it fills, claimed
 /// whole as it was let start and held, like its slot, until its work ends: a command counts the room its own legs need as
 /// it places them, and two commands each placing one leg on one host both found it room and filled its disk between them.
@@ -332,6 +400,7 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// declares none; none is read where left out. Refused with the file's <see cref="Configuration.ConfigException"/> where
 /// the file cannot be read.
 /// </param>
+/// <param name="machineProcesses">The count of process units that file declares, read and refused as the heavy legs' is.</param>
 /// <param name="tenants">
 /// How two tenants are told apart - a tenant names its repository by its path, so as this machine compares paths;
 /// ordinal where left out.
@@ -347,24 +416,27 @@ public sealed class MachineDispatchQueue(
     Func<string> path,
     Func<int?>? machineSlots = null,
     IEqualityComparer<string>? tenants = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    Func<int?>? machineProcesses = null)
 {
     /// <summary>The command name this reports under.</summary>
     public const string CommandName = "admission";
 
-    private const string Subject = "The record of the heavy legs admitted onto this machine";
-
-    private const string Consequence = "Until it can be, no heavy leg is admitted onto this machine.";
+    private const string HeavyUnit = "heavy leg";
 
     private const string RoomSubject = "The record of the room the heavy legs admitted onto this machine claim";
 
     private const string RoomConsequence = "Until it can be, no heavy leg whose build's need is known is admitted onto this machine.";
 
+    /// <summary>What a refusal calls the record of the heavy legs' starts.</summary>
+    private const string StartsSubject = "The record of when the heavy legs admitted onto this machine were let start";
+
+    /// <summary>What follows while it cannot be read or written.</summary>
+    private const string StartsConsequence = "Until it can be, no heavy leg is admitted onto this machine.";
+
     private const string MakingSubject = "The record of the legs making room on this machine from other trees' idle builds";
 
     private const string MakingConsequence = "Until it can be, no leg makes room on this machine from other trees' idle builds.";
-
-    private const string QueueSubject = "The record of what the dispatch queue keeps of the heavy legs admitted onto this machine";
 
     /// <summary>
     /// The tenant every unit of a local command is charged to: within it, the unit's repository names its own
@@ -375,10 +447,18 @@ public sealed class MachineDispatchQueue(
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput _output = output;
     private readonly IProcessIdentity _identity = identity;
-    private readonly Func<int?> _machineSlots = machineSlots ?? (() => null);
     private readonly IEqualityComparer<string> _tenants = tenants ?? StringComparer.Ordinal;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private readonly Lazy<MachineWideList<SlotEntry>> _record = new(() => Record<SlotEntry>(fileSystem, path, Subject, Consequence));
+    private readonly ClassLine _heavy = new(
+        fileSystem,
+        output,
+        path,
+        machineSlots ?? (() => null),
+        new ClassWords(DispatchClassName.Heavy, HeavyUnit, "heavy-leg slot", "the arms of a sweep"),
+        settings => settings.HeavyLegs);
+
+    // Named beside the heavy class's record as that was named, as every record of this queue is.
+    private ClassLine? _process;
 
     // The settings file's refusal last said at a look that weighed a unit by the count its leg's work began by: said once,
     // whichever unit looks and however often, until the file reads again or is refused in other words.
@@ -388,7 +468,7 @@ public sealed class MachineDispatchQueue(
     // name, naming it again says so a second time.
     private Lazy<MachineWideList<RoomClaim>>? _claims;
     private Lazy<MachineWideList<RoomMaking>>? _making;
-    private UnitDurations? _durations;
+    private UnitPeaks? _peaks;
 
     /// <summary>Slots kept in the record at <paramref name="path"/>.</summary>
     /// <param name="fileSystem">Reads and writes the record.</param>
@@ -398,8 +478,17 @@ public sealed class MachineDispatchQueue(
     /// <param name="machineSlots">The count this machine's settings file declares, read at each look; none where left out.</param>
     /// <param name="tenants">How two tenants are told apart; ordinal where left out.</param>
     /// <param name="clock">The time of day kept in the records; the system's where left out.</param>
-    public MachineDispatchQueue(IFileSystem fileSystem, IHarnessOutput output, IProcessIdentity identity, string path, Func<int?>? machineSlots = null, IEqualityComparer<string>? tenants = null, TimeProvider? clock = null)
-        : this(fileSystem, output, identity, () => path, machineSlots, tenants, clock)
+    /// <param name="machineProcesses">The count of process units that file declares, read at each look; none where left out.</param>
+    public MachineDispatchQueue(
+        IFileSystem fileSystem,
+        IHarnessOutput output,
+        IProcessIdentity identity,
+        string path,
+        Func<int?>? machineSlots = null,
+        IEqualityComparer<string>? tenants = null,
+        TimeProvider? clock = null,
+        Func<int?>? machineProcesses = null)
+        : this(fileSystem, output, identity, () => path, machineSlots, tenants, clock, machineProcesses)
     {
     }
 
@@ -420,6 +509,17 @@ public sealed class MachineDispatchQueue(
     /// <summary>What the record's file name begins with.</summary>
     private const string FilePrefix = "admission";
 
+    /// <summary>The directory the memory the heavy legs took is kept in, one record per name, beside the slots' record (<see cref="UnitPeaks"/>).</summary>
+    /// <param name="slots">The slots' record.</param>
+    public static string PeaksPathFor(string slots) => Path.ChangeExtension(slots, ".peaks");
+
+    /// <summary>
+    /// The file what is kept of the heavy legs' starts is in, beside the slots' record: a file of its own, for a build before
+    /// this one refuses a record holding a member it does not know.
+    /// </summary>
+    /// <param name="slots">The slots' record.</param>
+    public static string StartsPathFor(string slots) => Path.ChangeExtension(slots, ".starts.json");
+
     /// <summary>The record of the room admitted legs claim, beside the slots' record at <paramref name="slots"/>.</summary>
     /// <param name="slots">The slots' record.</param>
     public static string RoomPathFor(string slots) => Path.ChangeExtension(slots, ".room.json");
@@ -430,6 +530,13 @@ public sealed class MachineDispatchQueue(
     /// </summary>
     /// <param name="slots">The slots' record.</param>
     public static string MakingPathFor(string slots) => Path.ChangeExtension(slots, ".making.json");
+
+    /// <summary>
+    /// The record of the process units asking this machine for a slot, beside the heavy legs' at <paramref name="slots"/>:
+    /// one of its own, which a build before it never reads, with its own records beside it, named as the heavy legs' are.
+    /// </summary>
+    /// <param name="slots">The heavy legs' record.</param>
+    public static string ProcessPathFor(string slots) => Path.ChangeExtension(slots, ".process.json");
 
     /// <summary>
     /// The record of what the dispatch queue keeps of each unit beyond its entry in the slots' record at
@@ -448,35 +555,52 @@ public sealed class MachineDispatchQueue(
     public static string DurationsPathFor(string slots) => Path.ChangeExtension(slots, ".durations");
 
     /// <summary>
-    /// The tenant a unit of <paramref name="repository"/> is charged to: <c>local/&lt;repository&gt;</c>, its path
-    /// forward-slashed, for a local command - every worktree, leg copy and host copy of one repository naming it alike
-    /// (<see cref="Repository.IHarnessContextLoader.RepositoryOfAsync"/>) - or <see cref="LocalTenant"/> where none was said.
+    /// The tenant a unit of <paramref name="repository"/> is charged to: <c>local/&lt;repository&gt;</c>, its path written
+    /// forward as this machine spells it (<see cref="PathContainment.Forward"/>) - on Linux and macOS a backslash a
+    /// character of a name, so checkouts <c>a\b</c> and <c>a/b</c> are two tenants there - for a local command, every
+    /// worktree, leg copy and host copy of one repository naming it alike
+    /// (<see cref="Repository.IHarnessContextLoader.RepositoryOfAsync"/>), or <see cref="LocalTenant"/> where none was said.
     /// </summary>
     /// <param name="repository">The repository the unit's tree is of, as its main checkout is spelt on this machine.</param>
     public static string TenantOf(string? repository)
-        => string.IsNullOrWhiteSpace(repository) ? LocalTenant : $"{LocalTenant}/{repository.Replace('\\', '/').Trim('/')}";
+        => string.IsNullOrWhiteSpace(repository) ? LocalTenant : $"{LocalTenant}/{PathContainment.Forward(repository).Trim('/')}";
 
     /// <summary>The slots' record, as a refusal names it for whoever must look at what it holds.</summary>
     /// <exception cref="HarnessException">No directory of this user's own could be named to keep it in.</exception>
     public string Location => File.Path;
 
+    /// <summary>The record of <paramref name="class"/>'s slots, as a refusal names it; see <see cref="Location"/>.</summary>
+    /// <param name="class">A class units ask.</param>
+    /// <exception cref="HarnessException">No directory of this user's own could be named to keep it in.</exception>
+    internal string LocationOf(DispatchClassName @class) => Of(@class).File.Path;
+
     /// <summary>The record of the room admitted legs claim, beside the slots', as a refusal names it.</summary>
     /// <exception cref="HarnessException">No directory of this user's own could be named to keep it in.</exception>
     public string RoomLocation => Claims.Path;
 
-    private MachineWideList<SlotEntry> File => _record.Value;
+    private MachineWideList<SlotEntry> File => _heavy.File;
 
     private MachineWideList<RoomClaim> Claims
-        => (_claims ??= new(() => Record<RoomClaim>(_fileSystem, () => RoomPathFor(File.Path), RoomSubject, RoomConsequence))).Value;
+        => (_claims ??= new(() => Record<RoomClaim>(_fileSystem, () => RoomPathFor(File.Path), RoomSubject, RoomConsequence, HeavyUnit))).Value;
 
     private MachineWideList<RoomMaking> Making
-        => (_making ??= new(() => Record<RoomMaking>(_fileSystem, () => MakingPathFor(File.Path), MakingSubject, MakingConsequence))).Value;
+        => (_making ??= new(() => Record<RoomMaking>(_fileSystem, () => MakingPathFor(File.Path), MakingSubject, MakingConsequence, HeavyUnit))).Value;
 
-    /// <summary>How long each unit held its slot, kept beside the slots' record.</summary>
-    private UnitDurations Durations => _durations ??= new UnitDurations(_fileSystem, _output, DurationsPathFor(File.Path));
+    private ClassLine Process => _process ??= new(
+        _fileSystem,
+        _output,
+        () => ProcessPathFor(File.Path),
+        machineProcesses ?? (() => null),
+        new ClassWords(DispatchClassName.Process, "process unit", "process slot", "the shards of a test"),
+        settings => settings.Processes);
 
-    /// <summary>The record of what the queue keeps of each unit beyond its entry, beside the slots'.</summary>
-    private string QueuePath => QueuePathFor(File.Path);
+    /// <summary>The line <paramref name="class"/>'s units stand in.</summary>
+    private ClassLine Of(DispatchClassName @class) => @class switch
+    {
+        DispatchClassName.Heavy => _heavy,
+        DispatchClassName.Process => Process,
+        _ => throw new ArgumentOutOfRangeException(nameof(@class), @class, "No unit asks this class."),
+    };
 
     /// <summary>
     /// Holds the making of room on <paramref name="filesystem"/> from other trees' idle builds for <paramref name="forLeg"/>,
@@ -509,6 +633,13 @@ public sealed class MachineDispatchQueue(
             }
 
             return ([.. live, entry], null);
+        },
+        giveBack: behind =>
+        {
+            if (behind is null)
+            {
+                StopMaking(entry);
+            }
         });
 
         return by is null ? RoomMakingHold.Taken(this, entry) : RoomMakingHold.Behind(by);
@@ -527,21 +658,22 @@ public sealed class MachineDispatchQueue(
                 + "leaves the record with the next change this process makes to it, or once this process has ended."));
 
     /// <summary>
-    /// The count of heavy legs this machine's settings file declares, read now, or <see langword="null"/> where it declares
-    /// none - a file that cannot be read refused as every reader of this record handles a refusal: as the record's own
+    /// The count of <paramref name="line"/>'s units this machine's settings file declares, read now, or
+    /// <see langword="null"/> where it declares none - a file that cannot be read refused as every reader of this record handles a refusal: as the record's own
     /// could not be read, with the settings file's words, and the exit of a configuration that is wrong. But for a look at
     /// <paramref name="place"/>, where it is a unit of a leg whose work has begun (<see cref="SlotPlace.WorkBegunBy"/>):
     /// that unit is weighed by the count the file declared as that work began, and the refusal said once, until the file
     /// reads again - refused, a file put wrong mid-sweep would end a leg that has run with a configuration's error, losing
     /// its line and its verdict.
     /// </summary>
+    /// <param name="line">The line read.</param>
     /// <param name="place">The place looked at; <see langword="null"/> for a reading of the whole line.</param>
     /// <exception cref="HarnessException">This machine's settings file could not be read, and no leg's work began by it.</exception>
-    private int? MachineSlots(SlotPlace? place)
+    private int? MachineSlots(ClassLine line, SlotPlace? place)
     {
         try
         {
-            var read = _machineSlots?.Invoke();
+            var read = line.Machine();
 
             Volatile.Write(ref _unreadSaid, null);
             return read;
@@ -552,11 +684,11 @@ public sealed class MachineDispatchQueue(
             {
                 _output.Warn(
                     CommandName,
-                    $"{ex.Message} The units of a leg whose work had begun - the arms of a sweep - are still admitted, each by the "
+                    $"{ex.Message} The units of a leg whose work had begun - {line.Words.UnitsOfWork} - are still admitted, each by the "
                     + "count the file declared as that work began.");
             }
 
-            return begun.SettingsFile?.HeavyLegs;
+            return begun.SettingsFile is { } declared ? line.Declared(declared) : null;
         }
         catch (Configuration.ConfigException ex)
         {
@@ -565,9 +697,9 @@ public sealed class MachineDispatchQueue(
     }
 
     /// <summary>
-    /// Records a unit as asking for a slot, last in line, with what the queue keeps of it beside its entry - its tenant,
-    /// weight, priority, aging bound and what its name's history says it costs - both written in one change of the slots'
-    /// record, and returns its place; given back when the place is disposed.
+    /// Records a unit as asking for a slot of its class, last in line there, with what the queue keeps of it beside its
+    /// entry - its tenant, weight, priority, aging bound and what its name's history says it costs - both written in one
+    /// change of the slots' record, and returns its place; given back when the place is disposed.
     /// </summary>
     /// <param name="runId">The run the leg is part of.</param>
     /// <param name="command">The command running it.</param>
@@ -575,7 +707,7 @@ public sealed class MachineDispatchQueue(
     /// <param name="host">The host its tree is on, as the command line names it.</param>
     /// <param name="tree">The tree it works in, on that host.</param>
     /// <param name="variant">Its build variant, where it has one.</param>
-    /// <param name="slots">How many heavy legs the command's configuration lets this machine run at once.</param>
+    /// <param name="slots">How many units of the class the command's configuration lets this machine run at once.</param>
     /// <param name="workBegunBy">
     /// The reading of the machine's rule the leg's work began by, where what asks is a unit of that work; see
     /// <see cref="SlotPlace.WorkBegunBy"/>.
@@ -587,6 +719,9 @@ public sealed class MachineDispatchQueue(
     /// <param name="priority">The run's priority, at least 1.</param>
     /// <param name="ageAfter">How long a unit waits before its tenant's share begins to age (<see cref="AdmissionRule.AgeAfter"/>).</param>
     /// <param name="weight">The tenant's weight, above 0: 1 for every tenant of a local command.</param>
+    /// <param name="class">The class the unit asks.</param>
+    /// <param name="under">The heavy leg this command runs within, as it was told it; <see langword="null"/> where it runs within none.</param>
+    /// <param name="work">What work the unit runs, which names the history of its memory (<see cref="PeakName.Work"/>).</param>
     /// <exception cref="HarnessException">The record could not be named, read or written.</exception>
     internal SlotPlace Ask(
         string runId,
@@ -600,8 +735,14 @@ public sealed class MachineDispatchQueue(
         string? repository = null,
         int priority = DispatchOrder.LeastPriority,
         TimeSpan? ageAfter = null,
-        double weight = DispatchOrder.LocalWeight)
+        double weight = DispatchOrder.LocalWeight,
+        DispatchClassName @class = DispatchClassName.Heavy,
+        HeavyLegTold? under = null,
+        string? work = null)
     {
+        var asked = Of(@class);
+        SlotEntry? within = null;
+
         ArgumentOutOfRangeException.ThrowIfLessThan(slots, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(priority, DispatchOrder.LeastPriority);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(weight);
@@ -623,26 +764,37 @@ public sealed class MachineDispatchQueue(
             entry,
             TenantOf(repository),
             priority,
-            Durations.CostOf(repository, command, leg),
+            asked.Durations.CostOf(repository, command, leg),
             (ageAfter ?? TimeSpan.FromMinutes(AdmissionSettings.DefaultAgeAfterMinutes)).TotalMinutes)
         {
             Weight = weight,
         };
 
-        File.Change((entries, afterwards) =>
-        {
-            List<SlotEntry> line = [.. Live(entries, entry => entry, "a heavy-leg slot", afterwards), entry];
-            var kept = Queued();
+        asked.File.Update(
+            (entries, afterwards) =>
+            {
+                List<SlotEntry> line = [.. Live(entries, entry => entry, asked.Words.ASlot, afterwards), entry];
+                var kept = asked.Queued();
 
-            Keep(kept, kept with { Units = [.. RowsOf(kept, line).Values, unit] });
-            return line;
-        });
+                asked.Keep(kept, kept with { Units = [.. RowsOf(kept, line).Values, unit] });
 
-        return new SlotPlace(this, entry, unit, repository, workBegunBy);
+                if (@class == DispatchClassName.Heavy)
+                {
+                    var starts = StartsOf(line);
+
+                    within = under is null ? null : line.Find(under.Names);
+                    KeepStart(starts, new LegStart(entry) { Under = within });
+                }
+
+                return ((IReadOnlyList<SlotEntry>?)line, entry);
+            },
+            giveBack: placed => GiveBack(asked, placed));
+
+        return new SlotPlace(this, entry, unit, repository, workBegunBy) { Class = @class, Under = within, Work = work ?? string.Empty };
     }
 
     /// <summary>
-    /// Where <paramref name="place"/> stands now among the legs asking this machine for a slot, reclaiming those whose
+    /// Where <paramref name="place"/> stands now among the units asking this machine for a slot of its class, reclaiming those whose
     /// process has ended, and granting the slots left to the units waiting, in the fair order, in the same change of the
     /// record (<see cref="DispatchOrder.Read"/>): a unit holds a slot once it is granted one, until it gives it back. A place
     /// the record lost - a record removed by hand - is asked for again, last in line, holding nothing.
@@ -657,15 +809,17 @@ public sealed class MachineDispatchQueue(
         ArgumentNullException.ThrowIfNull(place);
         ObjectDisposedException.ThrowIf(place.Left, place);
 
-        // Read before the record is taken, and at each look: a machine whose count is raised while legs wait takes them by it.
-        var machine = MachineSlots(place);
+        var asked = Of(place.Class);
 
-        return File.Update((entries, afterwards) =>
+        // Read before the record is taken, and at each look: a machine whose count is raised while units wait takes them by it.
+        var machine = MachineSlots(asked, place);
+
+        return asked.File.Update((entries, afterwards) =>
         {
-            var live = Live(entries, entry => entry, "a heavy-leg slot", afterwards);
+            var live = Live(entries, entry => entry, asked.Words.ASlot, afterwards);
             var lost = !live.Contains(place.Entry);
             var line = lost ? [.. live, place.Entry] : live;
-            var kept = Queued();
+            var kept = asked.Queued();
             var rows = RowsOf(kept, line);
 
             // Lost from either record, it asks again: its entry last in line, and its row as it asked, holding nothing.
@@ -674,12 +828,287 @@ public sealed class MachineDispatchQueue(
                 rows[place.Entry] = place.Unit;
             }
 
-            var reading = DispatchOrder.Read(line, rows, kept.Tenants, machine, _clock.GetUtcNow(), _tenants, grant: true);
+            var starts = place.Class == DispatchClassName.Heavy ? StartsOf(line) : [];
+            var lender = place.Under is { } under && LendersOf(line, rows, starts).Contains(under) ? under : null;
+            var holding = lender is null ? null : LentBy(lender, place, starts);
+            var reading = Ordered(line, rows, kept.Tenants, starts, machine, grant: true);
 
-            Keep(kept, reading.Record);
+            asked.Keep(kept, reading.Record);
 
-            return (line.SequenceEqual(entries) ? null : line, reading.StandingOf(place.Entry, machine));
+            var standing = holding is null
+                ? reading.StandingOf(place.Entry, machine, place.Class)
+                : new SlotStanding(
+                    holding == place.Entry,
+                    reading.Holders,
+                    holding == place.Entry ? [] : [holding],
+                    1,
+                    holding == place.Entry ? null : new QueueAhead(place.Class, [rows.GetValueOrDefault(holding)?.Tenant ?? TenantOf(null)])) { Lender = lender };
+
+            return (line.SequenceEqual(entries) ? null : line, standing);
+        },
+
+        // The place, whatever it was granted, stays the one its unit holds and gives back.
+        giveBack: null);
+    }
+
+    /// <summary>
+    /// The legs of <paramref name="line"/> a leg within them runs under the slot of: each that holds one, granted or lent, and
+    /// so waits for the command that leg is of.
+    /// </summary>
+    private static HashSet<SlotEntry> LendersOf(IReadOnlyList<SlotEntry> line, IReadOnlyDictionary<SlotEntry, QueuedUnit> rows, IReadOnlyDictionary<SlotEntry, LegStart> starts)
+        => [.. line.Where(entry => rows.GetValueOrDefault(entry)?.HeldSinceUtc is not null || starts.GetValueOrDefault(entry) is { Lent: true })];
+
+    /// <summary>
+    /// The leg that runs under the slot of <paramref name="lender"/>, one at a time of those within it: <paramref name="place"/>'s
+    /// from now, where none did. The lender waits for each of them, so its slot is free for one, and waited for in line they
+    /// would wait for a leg that waits for them.
+    /// </summary>
+    private SlotEntry LentBy(SlotEntry lender, SlotPlace place, Dictionary<SlotEntry, LegStart> starts)
+    {
+        if (starts.Values.FirstOrDefault(start => start.Lent && start.Under == lender) is { } lent)
+        {
+            return lent.Holder;
+        }
+
+        KeepStart(starts, MineOf(starts, place) with { Lent = true });
+        return place.Entry;
+    }
+
+    /// <summary>
+    /// The queue as <paramref name="line"/> stands (<see cref="DispatchOrder.Read"/>), each leg that runs within one that holds a
+    /// slot left out of the order: it takes none but that one's. The one that runs under it is among the holders, and the
+    /// others wait after the legs the order serves. One whose lender has gone is a leg like any other.
+    /// </summary>
+    private DispatchOrder.Reading Ordered(
+        IReadOnlyList<SlotEntry> line,
+        IReadOnlyDictionary<SlotEntry, QueuedUnit> rows,
+        IReadOnlyList<TenantDeficit> tenants,
+        IReadOnlyDictionary<SlotEntry, LegStart> starts,
+        int? machine,
+        bool grant)
+    {
+        var lenders = starts.Values.Any(start => start.Under is not null) ? LendersOf(line, rows, starts) : [];
+        var within = starts.Values.Where(start => start.Under is { } under && lenders.Contains(under)).ToDictionary(start => start.Holder, start => start.Lent);
+        var reading = DispatchOrder.Read(within.Count == 0 ? line : [.. line.Where(entry => !within.ContainsKey(entry))], rows, tenants, machine, _clock.GetUtcNow(), _tenants, grant);
+
+        if (within.Count == 0)
+        {
+            return reading;
+        }
+
+        var holders = reading.Holders.ToHashSet();
+
+        return reading with
+        {
+            Holders = [.. line.Where(entry => holders.Contains(entry) || within.GetValueOrDefault(entry))],
+            Waiting = [.. reading.Waiting, .. line.Where(entry => within.TryGetValue(entry, out var lent) && !lent)],
+            Record = reading.Record with { Units = [.. line.Where(reading.Rows.ContainsKey).Select(entry => reading.Rows[entry])] },
+        };
+    }
+
+    /// <summary>What is kept of <paramref name="place"/>'s leg, or what is where nothing is.</summary>
+    private static LegStart MineOf(IReadOnlyDictionary<SlotEntry, LegStart> starts, SlotPlace place)
+        => starts.GetValueOrDefault(place.Entry) ?? new LegStart(place.Entry) { Under = place.Under };
+
+    /// <summary>
+    /// Has <paramref name="place"/>, a heavy leg that holds its slot, stand among those about to start, and answers the
+    /// starts it stands behind: of each leg that came to stand so before it - let start since, or still about to be -
+    /// and of each among <paramref name="holders"/> that has no row, which a build before this one admitted. Each stands by a
+    /// number given it under the slots' record's own lock, so of two asking together one stands first and the other sees it
+    /// start; one that came to stand later is behind this leg in turn, so no leg waits for a stream of later ones.
+    /// </summary>
+    /// <param name="place">The leg's place.</param>
+    /// <param name="holders">The legs that hold a slot, as its last look found them: what tells one with no row, and nothing of the rows, which may be newer.</param>
+    internal IReadOnlyList<LegStart> StandToStart(SlotPlace place, IReadOnlyList<SlotEntry> holders)
+        => Kept(
+            place,
+            starts => MineOf(starts, place) is { Stood: > 0 } stood ? stood : MineOf(starts, place) with { Stood = NextOf(starts) },
+            (starts, mine) =>
+            [
+                .. starts.Values.Where(start => start.Holder != place.Entry && start.Stood > 0 && start.Stood < mine.Stood),
+                .. holders
+                    .Where(holder => holder != place.Entry && !starts.ContainsKey(holder))
+                    .Select(holder => new LegStart(holder) { Untold = true }),
+            ]);
+
+    /// <summary>
+    /// Keeps that <paramref name="place"/>'s leg, which stands to start, is held back for the memory it takes itself: it keeps
+    /// its number, and each leg that comes to start after it waits behind it (<see cref="LegStart.Held"/>).
+    /// </summary>
+    /// <param name="place">The leg's place.</param>
+    internal void HoldBack(SlotPlace place)
+        => _ = Kept(place, starts => MineOf(starts, place) with { Held = true }, static (_, _) => []);
+
+    /// <summary>Has <paramref name="place"/> stand among those about to start no more: what holds it back now is no other leg's start.</summary>
+    /// <param name="place">The leg's place.</param>
+    internal void StandBack(SlotPlace place)
+        => _ = Kept(place, starts => MineOf(starts, place) with { Stood = 0, StartedUtc = null, Expected = null, Took = 0, Held = false }, static (_, _) => []);
+
+    /// <summary>
+    /// What is kept of the start of each leg let start that runs still, but <paramref name="place"/>'s and each that runs within
+    /// another whose expected memory holds its own.
+    /// </summary>
+    /// <param name="place">The leg's place.</param>
+    internal IReadOnlyList<LegStart> LetStart(SlotPlace place)
+        => Kept(
+            place,
+            starts => MineOf(starts, place),
+            (starts, _) =>
+            {
+                var within = new Dictionary<SlotEntry, bool>();
+
+                return [.. starts.Values.Where(start => start.StartedUtc is not null && start.Holder != place.Entry && !Within(start))];
+
+                // Whether a leg it runs within was let start with what it takes known, all it starts counted: this one's
+                // memory is in that already. Each leg told once, however many run within it.
+                bool Within(LegStart start)
+                {
+                    if (start.Under is not { } under || !starts.TryGetValue(under, out var above))
+                    {
+                        return false;
+                    }
+
+                    if (!within.TryGetValue(start.Holder, out var told))
+                    {
+                        within[start.Holder] = told = above is { StartedUtc: not null, Expected: not null } || Within(above);
+                    }
+
+                    return told;
+                }
+            });
+
+    /// <summary>Keeps that <paramref name="place"/>'s leg, which was let start, is known to have taken <paramref name="bytes"/> at most so far: it claims so much less.</summary>
+    /// <param name="place">The leg's place.</param>
+    /// <param name="bytes">The most it held at once.</param>
+    internal void Took(SlotPlace place, long bytes)
+        => _ = Kept(place, starts => MineOf(starts, place) with { Took = bytes }, static (_, _) => []);
+
+    /// <summary>
+    /// What <paramref name="place"/>'s leg is expected to take of this machine's memory at most, in bytes, by the runs of it
+    /// kept (<see cref="UnitPeaks.Expected(PeakName, string)"/>); <see langword="null"/> where none is.
+    /// </summary>
+    /// <param name="place">The leg's place.</param>
+    internal long? ExpectedOf(SlotPlace place) => Peaks.Expected(NameOf(place), place.Entry.Tree);
+
+    /// <summary>Keeps that <paramref name="place"/>'s leg, whose work ended, took <paramref name="bytes"/> at most (<see cref="UnitPeaks.Record"/>).</summary>
+    /// <param name="place">The leg's place.</param>
+    /// <param name="bytes">The most it held at once.</param>
+    /// <param name="whole">Whether its work ran to its end and passed.</param>
+    /// <param name="expected">What it was expected to take; one that took more is said, and its next run is weighed by it.</param>
+    internal void KeepPeak(SlotPlace place, long bytes, bool whole, long? expected)
+    {
+        if (bytes > expected)
+        {
+            _output.Info(
+                CommandName,
+                $"leg '{place.Entry.Leg}' took ~{DiskSpace.Size(bytes)} of the memory at most, where its runs before took ~{DiskSpace.Size(expected.Value)}: its next start is weighed by the more.");
+        }
+
+        Peaks.Record(NameOf(place), place.Entry.Tree, bytes, whole, _clock.GetUtcNow());
+    }
+
+    private static PeakName NameOf(SlotPlace place)
+        => new(place.Repository ?? string.Empty, place.Entry.Command, place.Entry.Leg, place.Entry.Variant ?? string.Empty, place.Work);
+
+    private UnitPeaks Peaks => _peaks ??= new UnitPeaks(_fileSystem, _output, PeaksPathFor(File.Path));
+
+    /// <summary>Keeps that <paramref name="place"/>'s leg is let start now: what a leg behind it reads the memory by.</summary>
+    /// <param name="place">The leg's place.</param>
+    /// <param name="expected">What it is expected to take at most, in bytes (<see cref="ExpectedOf"/>).</param>
+    internal void Start(SlotPlace place, long? expected = null)
+        => _ = Kept(
+            place,
+            starts =>
+            {
+                var mine = MineOf(starts, place);
+
+                return mine with { Stood = mine.Stood > 0 ? mine.Stood : NextOf(starts), StartedUtc = _clock.GetUtcNow(), Expected = expected, Took = 0, Held = false };
+            },
+            static (_, _) => []);
+
+    /// <summary>The number of the leg that comes to stand to start next.</summary>
+    private static int NextOf(IReadOnlyDictionary<SlotEntry, LegStart> starts) => starts.Values.Select(start => start.Stood).DefaultIfEmpty().Max() + 1;
+
+    /// <summary>Keeps the row <paramref name="made"/> makes of <paramref name="place"/>'s leg, under the slots' record's lock, and answers what <paramref name="read"/> reads of the rows then.</summary>
+    private IReadOnlyList<LegStart> Kept(
+        SlotPlace place,
+        Func<IReadOnlyDictionary<SlotEntry, LegStart>, LegStart> made,
+        Func<IReadOnlyDictionary<SlotEntry, LegStart>, LegStart, IReadOnlyList<LegStart>> read)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ObjectDisposedException.ThrowIf(place.Left, place);
+
+        return _heavy.File.Update(entries =>
+        {
+            var starts = StartsOf(entries);
+            var mine = made(starts);
+            var answer = read(starts, mine);
+
+            KeepStart(starts, mine);
+            return ((IReadOnlyList<SlotEntry>?)null, answer);
         });
+    }
+
+    /// <summary>What is kept of the start of each leg of <paramref name="line"/>, read under the slots' record's lock.</summary>
+    private Dictionary<SlotEntry, LegStart> StartsOf(IReadOnlyList<SlotEntry> line)
+    {
+        var standing = new HashSet<SlotEntry>(line);
+        var starts = new Dictionary<SlotEntry, LegStart>();
+        var path = StartsPathFor(File.Path);
+        var kept = MachineWideFile.Read<List<LegStart>>(
+            _fileSystem,
+            path,
+            ex => $"{StartsSubject} '{path}' could not be read: {ReportText.Sentence(ex.Message)} {StartsConsequence}",
+            $"Remove it once no {HeavyUnit} runs or waits on this machine.");
+
+        foreach (var start in kept ?? [])
+        {
+            if (standing.Contains(start.Holder))
+            {
+                starts[start.Holder] = start;
+            }
+        }
+
+        return starts;
+    }
+
+    /// <summary>Keeps <paramref name="mine"/> among <paramref name="starts"/>, what is kept of the legs of the line (<see cref="StartsOf"/>), under the slots' record's lock; nothing written where it stands so already.</summary>
+    private void KeepStart(Dictionary<SlotEntry, LegStart> starts, LegStart mine)
+    {
+        if (starts.TryGetValue(mine.Holder, out var was) && was == mine)
+        {
+            return;
+        }
+
+        starts[mine.Holder] = mine;
+
+        var path = StartsPathFor(File.Path);
+
+        MachineWideFile.Written($"{StartsSubject} '{path}'", StartsConsequence, () =>
+        {
+            _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
+            JsonStateFile.Write(_fileSystem, path, starts.Values.ToList(), CancellationToken.None);
+        });
+    }
+
+    /// <summary>
+    /// <paramref name="class"/>'s record as it stands, whole and read without its lock: what tells one state of it from the
+    /// next. A unit that waits in line looks again as it changes - a slot given back, a unit asking - never only once its poll
+    /// has passed. Told by what the record holds, which is one state's alone, never by its date: a change made within the tick
+    /// of the file system's clock the record was dated in leaves that as it was, and a tick may last longer than the wait
+    /// between two looks. A record that cannot be read tells none apart, and is looked at once the poll has passed.
+    /// </summary>
+    /// <param name="class">The class.</param>
+    internal string? RecordOf(DispatchClassName @class)
+    {
+        try
+        {
+            return _fileSystem.ReadAllText(Of(@class).File.Path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -695,6 +1124,10 @@ public sealed class MachineDispatchQueue(
     /// whose room never reads still takes the leg; false where it read the room before, and decides nothing on a reading
     /// that old.
     /// </param>
+    /// <param name="whatever">
+    /// Whether it is claimed though it does not fit: for a leg that waits for no room (<see cref="SlotStanding.Lender"/>), so
+    /// the legs that do wait beside it.
+    /// </param>
     /// <exception cref="ObjectDisposedException">The place was given back.</exception>
     /// <exception cref="HarnessException">The record could not be named, read or written.</exception>
     /// <remarks>
@@ -703,15 +1136,13 @@ public sealed class MachineDispatchQueue(
     /// be not-admitted where that is longer than its machine allows, rather than start into a disk it fills. A room that
     /// cannot be read, taken, is claimed against every filesystem of the machine, since nothing says which one it fills.
     /// </remarks>
-    internal RoomStanding Claim(SlotPlace place, RoomNeed room, bool takeUnread)
+    internal RoomStanding Claim(SlotPlace place, RoomNeed room, bool takeUnread, bool whatever = false)
     {
         ArgumentNullException.ThrowIfNull(place);
         ArgumentNullException.ThrowIfNull(room);
         ObjectDisposedException.ThrowIf(place.Left, place);
 
-        var (disk, unmeasured) = room.At is { } at
-            ? DiskSpace.Measure(_fileSystem, at)
-            : (null, room.Unmeasured ?? "it was not measured as the leg was placed");
+        var reading = room.Reading(_fileSystem);
 
         return Claims.Update((entries, afterwards) =>
         {
@@ -720,15 +1151,14 @@ public sealed class MachineDispatchQueue(
             // At most one claim per leg: one of its own already there is replaced, never added to.
             List<RoomClaim> kept = [.. live.Where(claim => claim.Holder != place.Entry)];
 
-            if (disk is null)
+            if (!reading.IsMeasured(out var disk, out var unmeasured))
             {
                 if (!takeUnread)
                 {
                     return (kept.SequenceEqual(entries) ? null : kept, new RoomStanding(false, null, 0, [], unmeasured));
                 }
 
-                // Set as the claim is decided, so a line said after the record is let go that fails never leaves a
-                // claim this process does not give back.
+                // Set as the claim is decided, so it is its place's to give back whatever is said once the record is let go.
                 place.Claimed = true;
 
                 return (
@@ -740,7 +1170,7 @@ public sealed class MachineDispatchQueue(
                 .Where(claim => claim.Filesystem is null || string.Equals(claim.Filesystem, disk.Filesystem, StringComparison.Ordinal))
                 .ToList();
             var claimed = others.Sum(claim => claim.Bytes);
-            var fits = disk.FreeBytes - claimed >= room.Bytes;
+            var fits = whatever || disk.FreeBytes - claimed >= room.Bytes;
 
             List<RoomClaim> written = fits ? [.. kept, new RoomClaim(place.Entry, room.Bytes, disk.Filesystem)] : kept;
             place.Claimed |= fits;
@@ -748,7 +1178,10 @@ public sealed class MachineDispatchQueue(
             return (
                 written.SequenceEqual(entries) ? null : written,
                 new RoomStanding(fits, disk, claimed, [.. others.Select(claim => claim.Holder)], null));
-        });
+        },
+
+        // What it claimed is its place's, which gives it back with its slot (SlotPlace.Claimed).
+        giveBack: null);
     }
 
     /// <summary>
@@ -763,19 +1196,30 @@ public sealed class MachineDispatchQueue(
     internal void Leave(SlotPlace place, TimeSpan? held)
     {
         var entry = place.Entry;
+        var asked = Of(place.Class);
 
-        File.GiveBack(kept => kept == entry, ex => CouldNotGiveBack(entry, "its heavy-leg slot", ex));
-
-        if (place.Claimed)
-        {
-            Claims.GiveBack(kept => kept.Holder == entry, ex => CouldNotGiveBack(entry, "the room it claimed", ex));
-        }
-
-        if (held is { } ran)
-        {
-            Durations.Record(place.Repository, entry.Command, entry.Leg, ran, _clock.GetUtcNow());
-        }
+        // Each whatever another raises - a line saying one could not be given back, untellable - so none stays held for it.
+        EachPart.Done(
+            () => GiveBack(asked, entry),
+            () =>
+            {
+                if (place.Claimed)
+                {
+                    Claims.GiveBack(kept => kept.Holder == entry, ex => CouldNotGiveBack(entry, "the room it claimed", ex));
+                }
+            },
+            () =>
+            {
+                if (held is { } ran)
+                {
+                    asked.Durations.Record(place.Repository, entry.Command, entry.Leg, ran, _clock.GetUtcNow());
+                }
+            });
     }
+
+    /// <summary>Gives <paramref name="entry"/>'s slot of the class <paramref name="asked"/>, or its place in line, back; one that cannot be is said.</summary>
+    private void GiveBack(ClassLine asked, SlotEntry entry)
+        => asked.File.GiveBack(kept => kept == entry, ex => CouldNotGiveBack(entry, $"its {asked.Words.Slot}", ex));
 
     private void CouldNotGiveBack(SlotEntry entry, string what, HarnessException ex)
         => _output.Warn(
@@ -784,95 +1228,72 @@ public sealed class MachineDispatchQueue(
             + "leaves the record with the next change this process makes to it, or once this process has ended.");
 
     /// <summary>
-    /// The entries still standing in the queue's one order - the holders first, in the order they asked, then the units
+    /// The heavy legs still standing in their class's one order - the holders first, in the order they asked, then the units
     /// waiting, in the order the queue serves them (<see cref="DispatchOrder.Read"/>) - each with whether it holds a slot,
     /// with nothing reclaimed, granted or written: what a dry run reads to say where a holder's leg stands, and how many
     /// are ahead of it. An entry whose process has ended is passed over without a word, and stays until a leg asks or looks
-    /// again.
+    /// again. Each read of the answer is a step of the work (<see cref="Work.Looked"/>), so whoever searches it for each of
+    /// something else counts that search as the work it is.
     /// </summary>
     /// <exception cref="HarnessException">The record could not be named, read or written, or this machine's settings file could not be read.</exception>
     public IReadOnlyList<SlotInLine> Line()
     {
-        var reading = Standing(MachineSlots(place: null));
+        var reading = Standing(_heavy, MachineSlots(_heavy, place: null));
 
-        return [.. reading.Holders.Select(entry => new SlotInLine(entry, true)), .. reading.Waiting.Select(entry => new SlotInLine(entry, false))];
+        return Work.Looked([.. reading.Holders.Select(entry => new SlotInLine(entry, true)), .. reading.Waiting.Select(entry => new SlotInLine(entry, false))]);
     }
 
     /// <summary>
     /// The queue as it stands, changing nothing: each class's capacity, its holders and its waiting units, by tenant, the
-    /// waiting ones in the order the queue serves them, each with what the fair order weighs it by. The heavy class's
-    /// capacity is the machine's own count where its settings file declares one, else the fewest any holder or the next
-    /// unit served allows, and with no unit in line the count <paramref name="inForce"/> declares; the process and agent
-    /// classes are <paramref name="inForce"/>'s, shown, and asked by nothing yet.
+    /// waiting ones in the order the queue serves them, each with what the fair order weighs it by. The capacity of a class
+    /// units ask is the machine's own count where its settings file declares one, else the fewest any holder or the next
+    /// unit served allows, and with no unit in line the count <paramref name="inForce"/> declares - of the process class,
+    /// the built-in rule's where there is none; the agent class is <paramref name="inForce"/>'s, shown, and asked by nothing
+    /// yet.
     /// </summary>
     /// <param name="inForce">
-    /// The rule a heavy leg of the tree the command was typed in would be admitted by, read through
+    /// The rule the units of the tree the command was typed in would be admitted by, read through
     /// <see cref="AdmissionSettings.InForce"/>; <see langword="null"/> where no section declares admission.
     /// </param>
     /// <exception cref="HarnessException">The record could not be named, read or written, or this machine's settings file could not be read.</exception>
     public IReadOnlyList<DispatchClass> Queue(AdmissionRule? inForce)
     {
-        var machine = MachineSlots(place: null);
-        var reading = Standing(machine);
-        var now = _clock.GetUtcNow();
-        var next = reading.Holders.Concat(reading.Waiting.Take(1)).ToList();
-
         return
         [
-            new DispatchClass(
-                DispatchClassName.Heavy,
-                machine ?? (next.Count > 0 ? next.Min(entry => entry.Slots) : inForce?.HeavyLegs),
+            Standing(_heavy, inForce?.HeavyLegs),
+            Standing(Process, (inForce ?? AdmissionSettings.BuiltInRule).ProcessesAtOnce),
+            new DispatchClass(DispatchClassName.Agent, inForce?.Agents, [], [], Asked: false),
+        ];
+
+        DispatchClass Standing(ClassLine line, int? declared)
+        {
+            var machine = MachineSlots(line, place: null);
+            var reading = this.Standing(line, machine);
+            var now = _clock.GetUtcNow();
+            var next = reading.Holders.Concat(reading.Waiting.Take(1)).ToList();
+
+            return new DispatchClass(
+                line.Words.Class,
+                machine ?? (next.Count > 0 ? next.Min(entry => entry.Slots) : declared),
                 [.. reading.Holders.Select(entry => new DispatchUnit(entry, reading.Rows.GetValueOrDefault(entry), null, null, null))],
                 [.. reading.Waiting.Select(entry => reading.Rows.GetValueOrDefault(entry) is { } row
                     ? new DispatchUnit(entry, row, now - entry.AskedUtc, DispatchOrder.ShareOf(row, now), reading.DeficitOf(row.Tenant))
                     : new DispatchUnit(entry, null, now - entry.AskedUtc, null, null))],
-                Asked: true),
-            new DispatchClass(DispatchClassName.Process, inForce is null ? null : inForce.Processes ?? Environment.ProcessorCount, [], [], Asked: false),
-            new DispatchClass(DispatchClassName.Agent, inForce?.Agents, [], [], Asked: false),
-        ];
-    }
-
-    /// <summary>The queue as it stands, read under the slots' record's lock with nothing reclaimed, granted or written.</summary>
-    private DispatchOrder.Reading Standing(int? machine)
-        => File.Update((entries, _) =>
-        {
-            var live = Live(entries, entry => entry, "a heavy-leg slot", afterwards: null);
-            var kept = Queued();
-
-            return ((IReadOnlyList<SlotEntry>?)null, DispatchOrder.Read(live, RowsOf(kept, live), kept.Tenants, machine, _clock.GetUtcNow(), _tenants, grant: false));
-        });
-
-    /// <summary>
-    /// What the queue keeps beside the slots' record, read as it stands - nothing where no unit has asked of this build -
-    /// or a refusal naming it: never read as empty, which is the reading that would let units start beside its holders.
-    /// Read only while the slots' record is held.
-    /// </summary>
-    private DispatchRecord Queued()
-        => MachineWideFile.Read<DispatchRecord>(
-            _fileSystem,
-            QueuePath,
-            ex => ex is System.Text.Json.JsonException
-                ? $"{QueueSubject} '{QueuePath}' is not readable as JSON: {ex.Message.TrimEnd('.')}. Remove it once no heavy leg runs or waits on this machine."
-                : $"{QueueSubject} '{QueuePath}' could not be read: {ex.Message.TrimEnd('.')}. {Consequence}")
-            ?? DispatchRecord.Empty;
-
-    /// <summary>
-    /// Writes <paramref name="record"/> beside the slots' record where it is not what <paramref name="kept"/> holds - only
-    /// while the slots' record is held, so the two change as one - and refuses, naming it, where it cannot be written.
-    /// </summary>
-    private void Keep(DispatchRecord kept, DispatchRecord record)
-    {
-        if (kept.Units.SequenceEqual(record.Units) && kept.Tenants.SequenceEqual(record.Tenants))
-        {
-            return;
+                Asked: true);
         }
-
-        MachineWideFile.Written($"{QueueSubject} '{QueuePath}'", Consequence, () =>
-        {
-            _fileSystem.CreateDirectory(Path.GetDirectoryName(QueuePath)!);
-            JsonStateFile.Write(_fileSystem, QueuePath, record);
-        });
     }
+
+    /// <summary><paramref name="line"/> as it stands, read under its record's lock with nothing reclaimed, granted or written.</summary>
+    private DispatchOrder.Reading Standing(ClassLine line, int? machine)
+        => line.File.Update(entries =>
+        {
+            var live = Live(entries, entry => entry, line.Words.ASlot, afterwards: null);
+            var kept = line.Queued();
+
+            var starts = line.Words.Class == DispatchClassName.Heavy ? StartsOf(live) : [];
+
+            return ((IReadOnlyList<SlotEntry>?)null, Ordered(live, RowsOf(kept, live), kept.Tenants, starts, machine, grant: false));
+        });
 
     /// <summary>The rows <paramref name="kept"/> holds of the entries of <paramref name="line"/>, by entry: a row whose entry has gone counts for nothing.</summary>
     private static Dictionary<SlotEntry, QueuedUnit> RowsOf(DispatchRecord kept, IReadOnlyList<SlotEntry> line)
@@ -921,7 +1342,7 @@ public sealed class MachineDispatchQueue(
     }
 
     /// <summary>The record <paramref name="path"/> names, or a refusal saying it has nowhere to be kept.</summary>
-    private static MachineWideList<T> Record<T>(IFileSystem fileSystem, Func<string> path, string subject, string consequence)
+    private static MachineWideList<T> Record<T>(IFileSystem fileSystem, Func<string> path, string subject, string consequence, string unit)
     {
         string named;
 
@@ -931,14 +1352,100 @@ public sealed class MachineDispatchQueue(
         }
         catch (DirectoryNotFoundException ex)
         {
-            throw new HarnessException(HarnessExit.Refused, $"{subject} has nowhere to be kept: {ex.Message.TrimEnd('.')}. {consequence}", ex);
+            throw new HarnessException(HarnessExit.Refused, $"{subject} has nowhere to be kept: {ReportText.Sentence(ex.Message)} {consequence}", ex);
         }
 
-        return new(fileSystem, named, subject, consequence, "Remove it once no heavy leg runs or waits on this machine.");
+        return new(fileSystem, named, subject, consequence, $"Remove it once no {unit} runs or waits on this machine.");
+    }
+
+    /// <summary>What a class's units are called, wherever the queue says something of them.</summary>
+    /// <param name="Class">The class.</param>
+    /// <param name="Unit">One of its units: <c>heavy leg</c>.</param>
+    /// <param name="Slot">What one holds: <c>heavy-leg slot</c>.</param>
+    /// <param name="UnitsOfWork">Its units that ask once their leg's work has begun.</param>
+    private sealed record ClassWords(DispatchClassName Class, string Unit, string Slot, string UnitsOfWork)
+    {
+        /// <summary>What one holds, as a line says it: <c>a heavy-leg slot</c>.</summary>
+        public string ASlot => $"a {Slot}";
+    }
+
+    /// <summary>
+    /// The line of one class's units: its slots' record, with what the queue keeps of each unit and how long each ran in
+    /// records beside it, and how many of the class this machine's settings file declares. Every class is read, granted and
+    /// given back by the same rules.
+    /// </summary>
+    /// <param name="fileSystem">Reads and writes the records.</param>
+    /// <param name="output">Says what of the durations could not be kept.</param>
+    /// <param name="path">Names the slots' record, asked once.</param>
+    /// <param name="machine">The count this machine's settings file declares, read at each look.</param>
+    /// <param name="words">What its units are called.</param>
+    /// <param name="declared">The count a section declares.</param>
+    private sealed class ClassLine(
+        IFileSystem fileSystem,
+        IHarnessOutput output,
+        Func<string> path,
+        Func<int?> machine,
+        ClassWords words,
+        Func<AdmissionSettings, int?> declared)
+    {
+        private readonly string _subject = $"The record of what the dispatch queue keeps of the {words.Unit}s admitted onto this machine";
+        private readonly string _consequence = ConsequenceOf(words);
+        private readonly Lazy<MachineWideList<SlotEntry>> _record = new(
+            () => Record<SlotEntry>(fileSystem, path, $"The record of the {words.Unit}s admitted onto this machine", ConsequenceOf(words), words.Unit));
+        private UnitDurations? _durations;
+
+        public ClassWords Words { get; } = words;
+
+        public Func<int?> Machine { get; } = machine;
+
+        public Func<AdmissionSettings, int?> Declared { get; } = declared;
+
+        public MachineWideList<SlotEntry> File => _record.Value;
+
+        /// <summary>How long each unit held its slot, kept beside the slots' record.</summary>
+        public UnitDurations Durations => _durations ??= new UnitDurations(fileSystem, output, DurationsPathFor(File.Path));
+
+        /// <summary>The record of what the queue keeps of each unit beyond its entry, beside the slots'.</summary>
+        private string QueuePath => QueuePathFor(File.Path);
+
+        /// <summary>
+        /// What the queue keeps beside the slots' record, read as it stands - nothing where no unit has asked of this build -
+        /// or a refusal naming it: never read as empty, which is the reading that would let units start beside its holders.
+        /// Read only while the slots' record is held.
+        /// </summary>
+        public DispatchRecord Queued()
+            => MachineWideFile.Read<DispatchRecord>(
+                fileSystem,
+                QueuePath,
+                ex => ex is System.Text.Json.JsonException
+                    ? $"{_subject} '{QueuePath}' is not readable as JSON: {ReportText.Sentence(ex.Message)}"
+                    : $"{_subject} '{QueuePath}' could not be read: {ReportText.Sentence(ex.Message)} {_consequence}",
+                $"Remove it once no {Words.Unit} runs or waits on this machine.")
+                ?? DispatchRecord.Empty;
+
+        /// <summary>
+        /// Writes <paramref name="record"/> beside the slots' record where it is not what <paramref name="kept"/> holds - only
+        /// while the slots' record is held, so the two change as one - and refuses, naming it, where it cannot be written.
+        /// </summary>
+        public void Keep(DispatchRecord kept, DispatchRecord record)
+        {
+            if (kept.Units.SequenceEqual(record.Units) && kept.Tenants.SequenceEqual(record.Tenants))
+            {
+                return;
+            }
+
+            MachineWideFile.Written($"{_subject} '{QueuePath}'", _consequence, () =>
+            {
+                fileSystem.CreateDirectory(Path.GetDirectoryName(QueuePath)!);
+                JsonStateFile.Write(fileSystem, QueuePath, record, CancellationToken.None);
+            });
+        }
+
+        private static string ConsequenceOf(ClassWords words) => $"Until it can be, no {words.Unit} is admitted onto this machine.";
     }
 }
 
-/// <summary>A leg's place among the heavy legs asking its machine for a slot, given back - with any room it claimed - when disposed.</summary>
+/// <summary>A unit's place among those asking its machine for a slot of its class, given back - with any room it claimed - when disposed.</summary>
 public sealed class SlotPlace : IDisposable
 {
     private readonly MachineDispatchQueue _slots;
@@ -952,7 +1459,16 @@ public sealed class SlotPlace : IDisposable
         WorkBegunBy = workBegunBy;
     }
 
-    /// <summary>What the record holds for the leg.</summary>
+    /// <summary>The class it asked.</summary>
+    internal DispatchClassName Class { get; init; }
+
+    /// <summary>The heavy leg whose work started its command (<see cref="HeavyLegTold"/>), which waits for it; <see langword="null"/> where none did.</summary>
+    internal SlotEntry? Under { get; init; }
+
+    /// <summary>What work the unit runs, as the history of its memory names it (<see cref="PeakName.Work"/>).</summary>
+    internal string Work { get; init; } = string.Empty;
+
+    /// <summary>What the record holds for the unit.</summary>
     public SlotEntry Entry { get; }
 
     /// <summary>What the queue keeps of the unit beside its entry, as it asked: holding nothing.</summary>

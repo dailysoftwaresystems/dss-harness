@@ -1,23 +1,22 @@
-using System.Runtime.ExceptionServices;
 using DssHarness.Core.Anchors;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// Holds the lock on a pair of anchor registries from a thread of its own, as another process would, until disposed. A
-/// failure on that thread - the lock not opening, say - is raised to the test, never left on a thread nothing watches,
-/// where it would end the test host.
+/// Holds the lock on a pair of anchor registries from a thread of its own (<see cref="TestThread"/>), as another process
+/// would, until disposed. A failure on that thread - the lock not opening, say - is raised to the test, never left on a
+/// thread nothing watches, where it would end the test host.
 /// </summary>
 internal sealed class RegistryLockHolder : IDisposable
 {
     private readonly ManualResetEventSlim _held = new();
     private readonly ManualResetEventSlim _release = new();
-    private readonly Thread _thread;
-    private Exception? _failure;
+    private readonly TestThread _thread;
+    private int _failed;
 
     private RegistryLockHolder(IAnchorRegistryLock registryLock, AnchorRegistries registries)
     {
-        _thread = new Thread(() =>
+        _thread = TestThread.Start(() =>
         {
             try
             {
@@ -33,10 +32,12 @@ internal sealed class RegistryLockHolder : IDisposable
                     .GetAwaiter()
                     .GetResult();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                _failure = ex;
+                // Said to the taker at once, which raises the failure itself as it disposes.
+                Volatile.Write(ref _failed, 1);
                 _held.Set();
+                throw;
             }
         });
     }
@@ -45,9 +46,8 @@ internal sealed class RegistryLockHolder : IDisposable
     public static RegistryLockHolder Take(IAnchorRegistryLock registryLock, AnchorRegistries registries, CancellationToken cancellationToken)
     {
         var holder = new RegistryLockHolder(registryLock, registries);
-        holder._thread.Start();
 
-        if (!holder._held.Wait(TimeSpan.FromSeconds(60), cancellationToken) || holder._failure is not null)
+        if (!holder._held.Wait(TimeSpan.FromSeconds(60), cancellationToken) || Volatile.Read(ref holder._failed) == 1)
         {
             holder.Dispose();
             Assert.Fail("The holder never took the lock.");
@@ -60,14 +60,15 @@ internal sealed class RegistryLockHolder : IDisposable
     public void Dispose()
     {
         _release.Set();
-        _thread.Join();
-        _held.Dispose();
-        _release.Dispose();
 
-        if (_failure is { } failure)
+        try
         {
-            _failure = null;
-            ExceptionDispatchInfo.Capture(failure).Throw();
+            _thread.Join();
+        }
+        finally
+        {
+            _held.Dispose();
+            _release.Dispose();
         }
     }
 }

@@ -36,7 +36,8 @@ disagree, it wins and this file is fixed.
 
 Both pipelines verify a package through one composite action,
 [`.github/actions/verify-tool-package`](../../../../.github/actions/verify-tool-package/action.yml): it installs the
-tool from the local package alone and checks the version it reports. Versions are read and bumped by one file-based
+tool from the local package alone and checks the version it reports, that it lists the exit codes, and that it lists the
+C# language (`help graph-languages`), whose assembly sits beside the core's. Versions are read and bumped by one file-based
 program, [`.github/scripts/version.cs`](../../../../.github/scripts/version.cs) (`read`, `bump`, `suffix`).
 
 ## 3. The test matrix
@@ -46,13 +47,19 @@ emulation is unsupported, so no leg is emulated. Each leg restores, builds the s
 errors and the NuGet audit is on, from [`Directory.Build.props`](../../../../Directory.Build.props)), installs `ninja`
 if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
-skipping green.
+skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
+each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
+`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing.
 
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner
 has), and fails the run where a class would go undealt or be dealt twice; each shard runs the classes it was handed,
 and the `times` job after them keeps what each class took for the next run's deal. A shard that nears its limit is
 met by more shards, never a longer limit.
+
+macOS on Intel is `macos-15-intel`: GitHub loses contact with `macos-26-intel` machines in the middle of a job. macOS 26
+is tested on arm64. `docs/releasing.md` "How the suite is dealt" says why and until when. A runner's label names its
+file in `.github/test-times`, so the two change together.
 
 A change that passes on one operating system can fail on another: the file system folds case on Windows and macOS
 and not on Linux, macOS keeps a file's old spelling on a rename where Windows takes the new one, and test doubles that
@@ -113,9 +120,11 @@ released. Never add a suite back to either; a slow runner is met by more shards 
    `StepRunning`). Find the tests a step is pinned by with `git grep -n "WorkflowFiles\." tests`, and change them in the
    same commit: `PackagePipelineTests` pins that neither Deploy nor the package pipeline runs a suite and that
    what Deploy starts publishes the commit it pinned and promoted; `BuildToolsTests` pins the build-tools variable on the step that runs the suite;
-   `TestMatrixTests` pins the one deal a run's shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
+   `TestMatrixTests` pins the runners the suite is dealt to, each with its file of times, the one deal a run's
+   shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
 2. A workflow that newly runs the suite sets `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"` on that step, among its
-   variables, and joins the `BuildToolsTests` theory with the job that runs it.
+   variables, and joins the `BuildToolsTests` theory with the job that runs it. A test that needs a tool no runner holds
+   yet comes with the step that installs it on one, at least.
 3. Pin any new action to a full commit SHA with `# v<version>` beside it.
 4. Move the workflow's header comment, the "Pipelines" table and any prose in `docs/releasing.md` with the change.
 5. A workflow edit is proven only by CI on the pull request; nothing here runs a workflow locally.

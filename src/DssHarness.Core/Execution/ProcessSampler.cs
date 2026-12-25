@@ -5,6 +5,7 @@ using System.Text;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Execution;
@@ -38,8 +39,8 @@ public sealed record ContentionRequest
     public IReadOnlyList<OwnedBuildDirectory> Owned { get; init; } = [];
 
     /// <summary>
-    /// Why the repository's other trees on this machine could not be listed, where they could not: a process no listed
-    /// directory accounts for may be working in one of theirs.
+    /// Why not every other tree of the repository on this machine could be listed, where not every one could: a process no
+    /// listed directory accounts for may be working in one unlisted.
     /// </summary>
     public string? OthersUnlisted { get; init; }
 }
@@ -133,11 +134,11 @@ public sealed class ProcessSampler(IProcessTable processTable, IHostPlatform pla
 
             return new ProcessSample(index, elapsed, reading.Processes, reading.Degraded);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex) when (KnownCauses.Stop(ex))
         {
             throw;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is InvalidOperationException
                                        or Win32Exception or NotSupportedException or ProgramStartException)
         {
             _output.Detail("sample", $"the process table could not be read: {ex.Message}");

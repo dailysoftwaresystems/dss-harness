@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -128,6 +130,15 @@ public sealed record LegPaths
     public string? ResultsDirectory { get; init; }
 
     /// <summary>
+    /// What the leg's build is given, for a test invocation's <c>args</c> to name (<see cref="LegPathNames.ExpandArguments"/>);
+    /// <see langword="null"/> where its tests can be given none, which <see cref="BuildProblem"/> then says.
+    /// </summary>
+    public LegBuild? Build { get; init; }
+
+    /// <summary>Why a test invocation's <see cref="Build"/> is null, for a refusal that can say which case it is.</summary>
+    public string? BuildProblem { get; init; }
+
+    /// <summary>
     /// Where this run of the action writes while it runs, or <see langword="null"/> outside an
     /// action.
     /// </summary>
@@ -155,7 +166,25 @@ public sealed record LegPaths
     /// built on one machine runs on another, so the consumer has to be able to name the producer.
     /// </remarks>
     public string? RunArtifacts { get; init; }
+
+    /// <summary>
+    /// Where a test invocation run in the tree for a leg tool's call reads the tree's <see cref="Repository.HarnessLayout.DirectoryName"/>
+    /// from - the commit the tree's HEAD named as a leg tool's call began, before its check, as its copy in the run's own
+    /// place holds it (<see cref="Testing.TestRequest.Committed"/>) - so its
+    /// runner, the directory it starts in and each word of its line are read as a runner's step is
+    /// (<see cref="Repository.CommittedHarness.Started"/>); <see langword="null"/> where the tree's own files are read.
+    /// </summary>
+    public Repository.CommittedHarness? Committed { get; init; }
 }
+
+/// <summary>What a leg's build is given: what its tests are to be given to run on that build, and on no other.</summary>
+/// <param name="Project">The file it builds, whole.</param>
+/// <param name="Arguments">What chooses the build: its directory, its configuration and its properties.</param>
+/// <param name="Environment">
+/// The environment the variant builds in, which a build system may read where the build is from - as MSBuild reads every
+/// variable as a property.
+/// </param>
+public sealed record LegBuild(string Project, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>
 /// What a compiler's name is filled in with for one language: the program the leg's build identified, or why no program
@@ -321,6 +350,17 @@ public static class LegPathNames
     /// </summary>
     public const string ResultsDirectory = "resultsDir";
 
+    /// <summary>
+    /// Names the file the leg's build builds, whole, in a test invocation's <c>args</c> alone: one of <see cref="Given"/>.
+    /// </summary>
+    public const string BuildProject = "buildProject";
+
+    /// <summary>
+    /// Names every argument that chooses the leg's build - its directory, its configuration and its properties - in a test
+    /// invocation's <c>args</c> alone, as an argument of its own, for it stands for several: one of <see cref="Given"/>.
+    /// </summary>
+    public const string BuildArgs = "buildArgs";
+
     /// <summary>Names the leg, as <c>legs</c> declares it.</summary>
     public const string Leg = "leg";
 
@@ -435,6 +475,17 @@ public static class LegPathNames
     ];
 
     /// <summary>
+    /// The names whose value is what the leg's build is given: a test invocation's <c>args</c> alone know them, as its
+    /// <c>coresArgs</c> alone know <c>{cores}</c>. None is in <see cref="All"/>, so an input, a value or a line of a
+    /// repository's own that spells one means what it did before they were names.
+    /// </summary>
+    public static IReadOnlyList<string> Given { get; } = [BuildProject, BuildArgs];
+
+    /// <summary>Whether <paramref name="argument"/> is <see cref="BuildArgs"/> in its braces and nothing beside it.</summary>
+    /// <param name="argument">An argument, as written.</param>
+    public static bool IsBuildArgs(string? argument) => string.Equals(argument, $"{{{BuildArgs}}}", StringComparison.Ordinal);
+
+    /// <summary>
     /// The names whose value the leg's build makes: its build directory, the one file it is declared to make, and the
     /// compilers it identifies. A step or a runner's phase naming any reads what the build left there, so a run that
     /// runs it builds the leg first: see <see cref="BuiltNamesIn"/>.
@@ -462,7 +513,7 @@ public static class LegPathNames
     {
         ArgumentNullException.ThrowIfNull(names);
 
-        return string.Join(" and ", names.Select(name => $"{{{name}}}"));
+        return ReportText.Listed(names.Select(name => $"{{{name}}}"), "and");
     }
 
     /// <summary>
@@ -580,6 +631,44 @@ public static class LegPathNames
         string setting,
         PlaceholderPolicy policy = PlaceholderPolicy.Refuse,
         IReadOnlyDictionary<string, string>? extra = null)
+        => Filled(value, paths, setting, policy, extra, null);
+
+    /// <summary>
+    /// <paramref name="value"/>, a configured word, filled in as <see cref="Expand"/> fills it, with where in what it is
+    /// filled in to each path a directory's name begins: the place the value of <see cref="BuildDirectory"/> or of any of
+    /// <see cref="Directories"/> starts, in order - a path that runs from there to the word's end, which a run that reads
+    /// some places elsewhere reads from there (<see cref="Repository.CommittedHarness.Handed"/>), never the text before it.
+    /// </summary>
+    /// <param name="value">The configured string: one word of a line.</param>
+    /// <param name="paths">The leg's directories, identity and product.</param>
+    /// <param name="setting">What to call the setting in a refusal.</param>
+    /// <param name="policy">What to do with a brace group this vocabulary does not own.</param>
+    /// <param name="extra">Names this caller supplies beyond the built-in ones, matched exactly, as <see cref="Expand"/> takes them.</param>
+    /// <exception cref="HarnessException">A placeholder names nothing this caller can fill in.</exception>
+    public static LineWord ExpandWord(
+        string value,
+        LegPaths paths,
+        string setting,
+        PlaceholderPolicy policy = PlaceholderPolicy.Refuse,
+        IReadOnlyDictionary<string, string>? extra = null)
+    {
+        var starts = new List<int>();
+
+        return LineWord.Filled(Filled(value, paths, setting, policy, extra, starts), value, starts);
+    }
+
+    /// <summary>
+    /// The one filling of a configured string by this vocabulary (<see cref="Expand"/>), each match read once, left to
+    /// right: where <paramref name="starts"/> is given, each place in the filled text a directory's value begins is added to
+    /// it (<see cref="ExpandWord"/>).
+    /// </summary>
+    private static string Filled(
+        string? value,
+        LegPaths paths,
+        string setting,
+        PlaceholderPolicy policy,
+        IReadOnlyDictionary<string, string>? extra,
+        List<int>? starts)
     {
         ArgumentNullException.ThrowIfNull(paths);
 
@@ -589,18 +678,26 @@ public static class LegPathNames
             return value ?? string.Empty;
         }
 
-        return Placeholder.Replace(value, match =>
+        var filled = new StringBuilder(value.Length);
+        var from = 0;
+
+        for (var match = Placeholder.Match(value); match.Success; match = match.NextMatch())
         {
+            filled.Append(value, from, match.Index - from);
+            from = match.Index + match.Length;
+
             if (match.Groups["doubled"].Success)
             {
                 // '{{' is how a run line writes a brace it means literally, so awk '{{print}}'
                 // reaches awk as '{print}' and this vocabulary never guesses at it.
-                return match.Value[..1];
+                filled.Append(match.Value[..1]);
+                continue;
             }
 
             if (match.Groups["other"].Success)
             {
-                return match.Value;
+                filled.Append(match.Value);
+                continue;
             }
 
             var name = match.Groups["name"].Value;
@@ -609,26 +706,96 @@ public static class LegPathNames
             {
                 // Null ahead of the leg's build, which is what identifies it: the name stands as written for the
                 // check made then, and is filled in - or refused - by the one made once the leg is built.
-                return Compiler(setting, name, language, paths) ?? match.Value;
+                filled.Append(Compiler(setting, name, language, paths) ?? match.Value);
+                continue;
             }
 
             if (Value(name, paths) is { } resolved)
             {
-                return resolved;
+                if (starts is not null && (name == BuildDirectory || Directories.Contains(name, StringComparer.Ordinal)))
+                {
+                    starts.Add(filled.Length);
+                }
+
+                filled.Append(resolved);
+                continue;
             }
 
             if (extra is not null && extra.TryGetValue(name, out var supplied))
             {
-                return supplied;
+                filled.Append(supplied);
+                continue;
             }
 
             RefuseKnownButAbsent(setting, name, paths);
             Refuse(setting, name, policy, extra?.Keys);
 
             // Left exactly as written, braces and all, for whoever does own it.
-            return match.Value;
-        });
+            filled.Append(match.Value);
+        }
+
+        return filled.Append(value, from, value.Length - from).ToString();
     }
+
+    /// <summary>
+    /// A test invocation's <paramref name="arguments"/>, each expanded as <see cref="ExpandWord"/> does - with where in it each
+    /// path a directory's name begins - where the names of <see cref="Given"/> are filled in too: <see cref="BuildArgs"/> by
+    /// every argument it stands for, each a value handed as it is given (<see cref="LineWord.Given"/>). Those are whole
+    /// already: a brace in one is its path's or its value's, never a name, and no directory's name begins a path in one.
+    /// </summary>
+    /// <param name="arguments">The arguments, as configured.</param>
+    /// <param name="paths">The leg's directories, identity, product and build.</param>
+    /// <param name="setting">What to call the setting in a refusal.</param>
+    /// <exception cref="HarnessException">
+    /// A placeholder names nothing this caller can fill in: among them one of <see cref="Given"/> on a leg whose tests are
+    /// given no build, and <see cref="BuildArgs"/> beside other text.
+    /// </exception>
+    public static IReadOnlyList<LineWord> ExpandArguments(IEnumerable<string> arguments, LegPaths paths, string setting)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var expanded = new List<LineWord>();
+
+        foreach (var argument in arguments)
+        {
+            if (BesideBuildArgs(argument) is { } beside)
+            {
+                throw new HarnessException(HarnessExit.ConfigInvalid, $"{setting} {beside}.");
+            }
+
+            if (NamesIn(argument).FirstOrDefault(name => Given.Contains(name, StringComparer.Ordinal)) is not { } name)
+            {
+                expanded.Add(ExpandWord(argument, paths, setting));
+            }
+            else if (paths.Build is not { } build)
+            {
+                throw Absent(name, paths.BuildProblem ?? "nothing says what the leg's build is given");
+            }
+            else if (name == BuildProject)
+            {
+                expanded.Add(ExpandWord(argument, paths, setting, extra: new Dictionary<string, string>(StringComparer.Ordinal) { [name] = build.Project }));
+            }
+            else
+            {
+                expanded.AddRange(build.Arguments.Select(LineWord.Given));
+            }
+        }
+
+        return expanded;
+
+        HarnessException Absent(string name, string why) => new(HarnessExit.ConfigInvalid, $"{setting} names '{{{name}}}', and {why}.");
+    }
+
+    /// <summary>
+    /// What is wrong with <paramref name="argument"/> where it names <see cref="BuildArgs"/> beside other text, or
+    /// <see langword="null"/> where it does not.
+    /// </summary>
+    /// <param name="argument">An argument, as written.</param>
+    public static string? BesideBuildArgs(string argument)
+        => !IsBuildArgs(argument) && NamesIn(argument).Contains(BuildArgs, StringComparer.Ordinal)
+            ? $"holds '{argument}', and '{{{BuildArgs}}}' stands for several arguments; write it as an argument of its own"
+            : null;
 
     /// <summary>
     /// <paramref name="value"/> filled in from <paramref name="names"/> alone, by the grammar every
@@ -665,6 +832,27 @@ public static class LegPathNames
                     + (names.Count == 0
                         ? "it can hold no name in braces, and a brace it means is written twice."
                         : $"it can hold only {string.Join(", ", names.Keys.Select(name => $"{{{name}}}"))}."));
+        });
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> with each name <paramref name="given"/> holds filled in as <see cref="Expand"/> fills it,
+    /// and everything else as written: a name this vocabulary owns, which <see cref="Expand"/> fills before any given one
+    /// and so never from a giver, a doubled brace and a name nothing gives. What the values a person or an agent gives make
+    /// of a setting, apart from what the tool's own names add.
+    /// </summary>
+    /// <param name="value">The configured string.</param>
+    /// <param name="given">The values given for names beyond this vocabulary's, such as an action's inputs.</param>
+    public static string FillGiven(string value, IReadOnlyDictionary<string, string> given)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentNullException.ThrowIfNull(given);
+
+        return Placeholder.Replace(value, match =>
+        {
+            var name = match.Groups["name"];
+
+            return name.Success && !IsOwned(name.Value) && given.TryGetValue(name.Value, out var filled) ? filled : match.Value;
         });
     }
 
@@ -811,6 +999,17 @@ public static class LegPathNames
                     : $"The names are {names}."));
         }
     }
+
+    /// <summary>
+    /// The name <paramref name="value"/> is when it is that name's placeholder alone, <c>{name}</c> - a run line's word a
+    /// value fills whole - or null where it is anything else: text beside a name, two names, or none.
+    /// </summary>
+    /// <param name="value">The configured string.</param>
+    public static string? NameAlone(string? value)
+        => value is { Length: > 2 } && value[0] == '{' && value[^1] == '}'
+            && NamesIn(value).Take(2).ToList() is [var name] && value.Length == name.Length + 2
+            ? name
+            : null;
 
     /// <summary>
     /// Every name <paramref name="value"/> asks to have filled in, in the order it names them: a

@@ -16,12 +16,26 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        if (!_fileSystem.FileExists(path))
+        if (!_fileSystem.IsFileOrUnlooked(path))
         {
             throw new ConfigException($"No configuration at '{path}'. Run '{ToolPackage.Command} init' first.");
         }
 
-        var json = _fileSystem.ReadAllText(path);
+        return Parse(_fileSystem.ReadAllText(path), path);
+    }
+
+    /// <summary>
+    /// The configuration <paramref name="json"/> says, read by the rules every config.json is read by: the one reader of the
+    /// file's text, whether a tree's own file (<see cref="Load"/>) or the file a commit holds, which a leg tool's run reads
+    /// (<see cref="Repository.CommittedHarness.MaterializeAsync"/>).
+    /// </summary>
+    /// <param name="json">The file's text.</param>
+    /// <param name="path">The file, as a refusal names it.</param>
+    /// <exception cref="ConfigException">The text cannot be read as a configuration.</exception>
+    public static HarnessConfig Parse(string json, string path)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         // Before anything reads a string out of it. A key or a value spelling half a character stopped
         // the command as a defect in this tool where a check read the key, and was reported as a value
@@ -35,7 +49,7 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
         // phase, merely unknown: this says where each belongs.
         if (MisplacedKeys.In(json) is [_, ..] misplaced)
         {
-            throw new ConfigException($"'{path}' could not be read: {string.Join(" ", misplaced)}");
+            throw new ConfigException($"'{path}' could not be read{HarnessConfigValidator.Said(misplaced)}");
         }
 
         HarnessConfig? config;
@@ -48,7 +62,7 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
             // A missing required member and an unknown key are reported by the same
             // exception type as a stray brace. Saying "is not valid JSON" for those
             // sends the reader looking for a syntax error that is not there.
-            throw new ConfigException($"'{path}' could not be read: {Describe(ex)}", ex);
+            throw new ConfigException($"'{path}' could not be read: {Json.JsonRefusal.Said(ex, Options, json)}", ex);
         }
 
         if (config is null)
@@ -69,7 +83,7 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
             .. config.AgentContext?.Compaction?.Problems() ?? [],
         ] is [_, ..] refused)
         {
-            throw new ConfigException($"'{path}' could not be read: {string.Join(" ", refused)}");
+            throw new ConfigException($"'{path}' could not be read{HarnessConfigValidator.Said(refused)}");
         }
 
         HarnessConfigValidator.ThrowIfInvalid(config, path);
@@ -81,7 +95,7 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(config);
 
-        _fileSystem.WriteAllTextAtomic(path, Serialize(config));
+        _fileSystem.WriteAllTextAtomic(path, Serialize(config), CancellationToken.None);
     }
 
     public string Serialize(HarnessConfig config)
@@ -92,29 +106,13 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
 
     /// <summary>
     /// The first key or value in <paramref name="json"/> that spells half a character, said with its
-    /// line (<see cref="Json.JsonHalfCharacter"/>); <see langword="null"/> when every one is text, or the
+    /// line (<see cref="Json.JsonDepth.NoUnicodeIn"/>); <see langword="null"/> when every one is text, or the
     /// file is not JSON at all, which the serializer then reports as it reports any file it cannot read.
     /// </summary>
     private static string? HalfCharacter(string json)
     {
-        return Json.JsonHalfCharacter.Find(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) is var (line, spelt)
+        return Json.JsonDepth.NoUnicodeIn(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) is var (line, spelt)
             ? $"line {line}: '{spelt}' spells half a character, an escape of a lone surrogate that no text can hold. Write the whole character, or both of its escapes."
             : null;
-    }
-
-    /// <summary>
-    /// The parser's message, with the line it concerns. The serializer's own messages carry
-    /// their location already; a message raised by one of the configuration's converters,
-    /// such as a list holding null, does not, and is of little use without it.
-    /// </summary>
-    private static string Describe(JsonException exception)
-    {
-        if (exception.LineNumber is not { } line
-            || exception.Message.Contains("LineNumber", StringComparison.Ordinal))
-        {
-            return exception.Message;
-        }
-
-        return $"{exception.Message} (line {line + 1})";
     }
 }

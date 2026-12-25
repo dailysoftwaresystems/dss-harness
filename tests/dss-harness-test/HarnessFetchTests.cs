@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 using DssHarness.Core.Web;
 
 namespace DssHarness.Tests;
@@ -113,6 +115,52 @@ public sealed class HarnessFetchTests
         var fetched = await fetch.FetchAsync("https://example.com/a", gate, TestContext.Current.CancellationToken);
 
         Assert.Equal(("paced", (string?)null), (fetched.Text, fetched.Failure));
+    }
+
+    /// <summary>
+    /// A fetch the caller stopped is stopped, though letting its turn go met a place the harness cannot look into: the two
+    /// raised by the one rule of an end and what was met on its way out, the stop's code kept and the place named - never
+    /// as a defect that hides both.
+    /// </summary>
+    [Fact]
+    public async Task AFetchStopped_WhoseTurnCouldNotBeLetGo_IsAStop_ThePlaceNamed()
+    {
+        using var fetch = Fetch(new WebEndpoint(_ => WebEndpoint.Page("never", "text/plain")));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var untold = new UntoldPathException("/tree/locked/x", "/tree/locked", "is a directory this process may not look in");
+        var gate = new WebFetchGate(_ => Task.FromResult(AgentPolicyAnswer.Allow), _ => Task.CompletedTask)
+        {
+            Pace = async token =>
+            {
+                await stop.CancelAsync();
+                token.ThrowIfCancellationRequested();
+                return null;
+            },
+            Ended = () => Task.FromException(untold),
+        };
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => fetch.FetchAsync("https://example.com/a", gate, stop.Token));
+        var meaning = KnownCauses.Meaning(raised);
+
+        Assert.Equal((true, HarnessExit.Cancelled, false), (KnownCauses.Stopped(raised), meaning.ExitCode, meaning.Defect));
+        Assert.Same(untold, meaning.Untold);
+    }
+
+    /// <summary>
+    /// A defect met asking an address, whose recording failed too, is raised as the end it is with what failed beside it
+    /// (KnownCauses.BesideFailure), so whoever reads the two reads the defect first and hides neither.
+    /// </summary>
+    [Fact]
+    public async Task ADefectAskingAnAddress_WhoseAnswerWasNotRecorded_IsTheEnd_TheRecordingBesideIt()
+    {
+        var defect = new InvalidCastException("a defect");
+        var unrecorded = new IOException("the disk is full");
+        using var fetch = Fetch(new WebEndpoint(_ => throw defect));
+        var gate = new WebFetchGate(_ => Task.FromResult(AgentPolicyAnswer.Allow), _ => Task.FromException(unrecorded));
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => fetch.FetchAsync("https://example.com/a", gate, TestContext.Current.CancellationToken));
+
+        Assert.Equal(new KnownCauses.EndBeside(defect, unrecorded), KnownCauses.KeptBeside(raised));
     }
 
     /// <summary>
@@ -443,12 +491,17 @@ public sealed class HarnessFetchTests
 
     /// <summary>
     /// An answer that falls silent - nothing of its head or its body coming - for as long as the step's stall bound is given
-    /// up, said so; one whose head came keeps its status and headers, so the pause a 429 asks for holds.
+    /// up, said so, with what giving it up left after it where it left something; one whose head came keeps its status and
+    /// headers, so the pause a 429 asks for holds.
     /// </summary>
+    /// <param name="headCame">Whether the answer's head came, its body never.</param>
+    /// <param name="left">What giving the answer up leaves, or <see langword="null"/>.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ASilentServer_EndsAtTheStepsStallBound(bool headCame)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "'page.part-1', the temporary copy made for 'page', could not be removed: it is held")]
+    [InlineData(true, "'page.part-1', the temporary copy made for 'page', could not be removed: it is held")]
+    public async Task ASilentServer_EndsAtTheStepsStallBound(bool headCame, string? left)
     {
         var clock = new TimerClock();
         using var fetch = new HarnessFetch(
@@ -458,11 +511,11 @@ public sealed class HarnessFetchTests
                 ? (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
                 {
                     Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30)) },
-                    Content = new StreamContent(new Stalled()) { Headers = { ContentType = new MediaTypeHeaderValue("application/json") } },
+                    Content = new StreamContent(new Stalled(left)) { Headers = { ContentType = new MediaTypeHeaderValue("application/json") } },
                 })
                 : async (_, cancellationToken) =>
                 {
-                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                    await GivenUpAsync(left, cancellationToken);
                     throw new InvalidOperationException("never answered");
                 }),
             clock);
@@ -490,12 +543,58 @@ public sealed class HarnessFetchTests
             }
         }
 
-        var fetched = await fetching.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var fetched = await fetching.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
-        Assert.Equal("nothing came from it for 30 s, the step's stall bound", fetched.Failure);
+        Assert.Equal("nothing came from it for 30 s, the step's stall bound" + (left is null ? string.Empty : $". Then, met beside it: {left}."), fetched.Failure);
         Assert.Equal(fetched.Failure, Assert.Single(hops).Failure);
         Assert.Equal(headCame ? 429 : null, fetched.Status);
         Assert.Equal(headCame ? "30" : null, fetched.Headers.GetValueOrDefault("Retry-After"));
+    }
+
+    /// <summary>
+    /// What an ask left as the caller's stop ended it goes on with the stop the fetch raises: the wait on the address's
+    /// silence answers the stop, never in place of what it left. Red where the fetch raises a bare stop for the wait's end
+    /// (HarnessFetch.AskWatchedAsync).
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAskTheCallersStopEndedLeft_IsRaisedOnWithTheStop()
+    {
+        const string Left = "'page.part-1', the temporary copy made for 'page', could not be removed: it is held";
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var fetch = new HarnessFetch(
+            new RunningToolDouble("1.2.3"),
+            WebNamesDouble.AllPublic,
+            new Answering(async (_, cancellationToken) =>
+            {
+                await stop.CancelAsync();
+
+                await GivenUpAsync(Left, cancellationToken);
+                throw new InvalidOperationException("never answered");
+            }),
+            new TimerClock());
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => fetch.FetchAsync("https://example.com/stopped", WebFetchAsk.Page, WebFetchGate.Open, stop.Token));
+
+        Assert.Equal((Left, stop.Token), (raised.Said, raised.CancellationToken));
+    }
+
+    /// <summary>
+    /// What the asker's writer left as the caller's stop ended a page's text being written into it - the temporary copy a
+    /// file written whole was to be put in place from - goes on with the stop the fetch raises: the wait on the page's
+    /// reading answers the stop, never in place of what the writer left. Red where the fetch raises a bare stop for that
+    /// wait's end (HarnessFetch's reading of a page into the ask's writer, WaitEnd.Stopped).
+    /// </summary>
+    [Fact]
+    public async Task WhatTheAsksWriterLeftAsTheCallersStopEndedIt_IsRaisedOnWithTheStop()
+    {
+        const string Left = "'page.part-1', the temporary copy made for 'page', could not be removed: it is held";
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var fetch = Fetch(new WebEndpoint(_ => WebEndpoint.Page("<html><body><p>Hello</p></body></html>", "text/html")));
+        await using var into = new StoppingWriter(stop, Left);
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => fetch.FetchAsync("https://example.com/page", WebFetchAsk.Page with { Into = into }, WebFetchGate.Open, stop.Token));
+
+        Assert.Equal((Left, (string?)null, stop.Token), (raised.Left, raised.Undone, raised.CancellationToken));
     }
 
     /// <summary>
@@ -923,6 +1022,64 @@ public sealed class HarnessFetchTests
         Assert.Equal("GET", endpoint.Asked[^1].Method);
     }
 
+    /// <summary>
+    /// An answer's body is let go once by the fetch that read it, however many read it one over another - the count of its
+    /// bytes, a gzip's first two read ahead. Red where each lets it go as it is disposed, the awaited way and the other
+    /// alike (HarnessFetch.FetchStream).
+    /// </summary>
+    /// <param name="gzip">Whether the body is asked about as one that may be a gzip.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABodyRead_IsLetGoOnce(bool gzip)
+    {
+        var body = new CountedBody(Encoding.UTF8.GetBytes("ok"));
+        using var fetch = Fetch(new WebEndpoint(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = body }));
+
+        var read = await fetch.FetchAsync("https://example.com/a.txt", new WebFetchAsk { Gzip = gzip, AnyType = true }, WebFetchGate.Open, TestContext.Current.CancellationToken);
+
+        Assert.Equal((null, "ok"), (read.Failure, read.Text));
+        Assert.Equal(1, body.LetGo);
+    }
+
+    /// <summary>A body of <paramref name="bytes"/> whose stream counts how often whoever read it let it go: not the answer it came in, which lets it go as it is disposed itself.</summary>
+    private sealed class CountedBody(byte[] bytes) : HttpContent
+    {
+        private bool _byItsAnswer;
+
+        /// <summary>How often the stream was disposed before its answer was.</summary>
+        public int LetGo { get; private set; }
+
+        protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult<Stream>(new Counted(bytes, this));
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => stream.WriteAsync(bytes).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = bytes.Length;
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            _byItsAnswer = true;
+            base.Dispose(disposing);
+        }
+
+        private sealed class Counted(byte[] bytes, CountedBody body) : MemoryStream(bytes)
+        {
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && !body._byItsAnswer)
+                {
+                    body.LetGo++;
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
     private static HttpResponseMessage Gzipped(byte[] bytes, string type)
     {
         using var held = new MemoryStream();
@@ -990,8 +1147,40 @@ public sealed class HarnessFetchTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    /// <summary>A body never sent: each read waits until it is given up.</summary>
-    private sealed class Stalled : Stream
+    /// <summary>
+    /// A writer the caller's stop ends at its first write, leaving <paramref name="left"/> on its way out, as a writer into a
+    /// file put in place whole leaves the temporary it could not take back.
+    /// </summary>
+    private sealed class StoppingWriter(CancellationTokenSource stop, string left) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value) => Stopped();
+
+        public override void Write(string? value) => Stopped();
+
+        private void Stopped()
+        {
+            stop.Cancel();
+            throw new StoppedLeavingException(left, stop.Token);
+        }
+    }
+
+    /// <summary>Waits until it is given up, leaving <paramref name="left"/> on its way out where it leaves something.</summary>
+    private static async Task GivenUpAsync(string? left, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+        catch (OperationCanceledException stopped) when (left is not null)
+        {
+            throw new StoppedLeavingException(left, cancellationToken, stopped);
+        }
+    }
+
+    /// <summary>A body never sent: each read waits until it is given up, leaving <paramref name="left"/> then where it leaves something.</summary>
+    private sealed class Stalled(string? left) : Stream
     {
         public override bool CanRead => true;
 
@@ -1007,7 +1196,7 @@ public sealed class HarnessFetchTests
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
+            await GivenUpAsync(left, cancellationToken);
             return 0;
         }
 

@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doctest binary="D:\a\app\app\build\units" version="2.5.3">
+  <Options order_by="file" rand_seed="0" first="0" last="4294967295" abort_after="0" subcase_filter_levels="2147483647" case_sensitive="false" no_throw="false" no_skip="false"/>
+  <TestSuite>
+    <TestCase name="adds" filename="units.cpp" line="27">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="  Scenario: a cart empties" filename="units.cpp" line="32">
+      <SubCase name="   Given: a cart" filename="units.cpp" line="34">
+        <SubCase name="    When: it is cleared" filename="units.cpp" line="37">
+        </SubCase>
+      </SubCase>
+      <SubCase name="   Given: a cart" filename="units.cpp" line="34">
+        <SubCase name="    Then: it holds nothing" filename="units.cpp" line="38">
+        </SubCase>
+      </SubCase>
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="math">
+    <TestCase name="in a suite" filename="units.cpp" line="44">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="decorated" filename="units.cpp" line="46" timeout="5">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="deep">
+    <TestCase name="  Scenario: nested scenario" filename="units.cpp" line="50">
+      <SubCase name="once" filename="units.cpp" line="52">
+      </SubCase>
+      <SubCase name="twice" filename="units.cpp" line="53">
+      </SubCase>
+      <OverallResultsAsserts successes="2" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="begun">
+    <TestCase name="in a begun suite" filename="units.cpp" line="59" description="a begun suite">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="said by a decorator">
+    <TestCase name="in a decorated suite" filename="units.cpp" line="62">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite>
+    <TestCase name="holds a fixture" filename="units.cpp" line="64">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="sizes&lt;int>" filename="units.cpp" line="69">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="sizes&lt;double>" filename="units.cpp" line="69">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="shapes&lt;char>" filename="units.cpp" line="80">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="shapes&lt;long>" filename="units.cpp" line="80">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="shapes&lt;float>" filename="units.cpp" line="81">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="shapes&lt;short>" filename="units.cpp" line="81">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="skips" filename="units.cpp" line="83" skipped="true"/>
+    <TestCase name="expected failure" filename="units.cpp" line="85">
+      <Expression success="false" type="CHECK" filename="units.cpp" line="85">
+        <Original>
+          1 == 2
+        </Original>
+        <Expanded>
+          1 == 2
+        </Expanded>
+      </Expression>
+      <OverallResultsAsserts successes="0" failures="1" test_case_success="true" expected_failures="1"/>
+    </TestCase>
+    <TestCase name="fails" filename="units.cpp" line="87">
+      <Expression success="false" type="CHECK" filename="units.cpp" line="87">
+        <Original>
+          1 == 2
+        </Original>
+        <Expanded>
+          1 == 2
+        </Expanded>
+      </Expression>
+      <OverallResultsAsserts successes="0" failures="1" test_case_success="false"/>
+    </TestCase>
+    <TestCase name="with a, comma and \ backslash" filename="units.cpp" line="90">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="with * stars? and" filename="units.cpp" line="91">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="Adds" filename="units.cpp" line="92">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="a &quot;quoted&quot; name" filename="units.cpp" line="93">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="with : colons and / slashes" filename="units.cpp" line="94">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="over
+two lines" filename="units.cpp" line="98">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+    <TestCase name="café ✓" filename="units.cpp" line="99">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="same">
+    <TestCase name="twice" filename="units.cpp" line="103">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <TestSuite name="other">
+    <TestCase name="twice" filename="units.cpp" line="107">
+      <OverallResultsAsserts successes="1" failures="0" test_case_success="true"/>
+    </TestCase>
+  </TestSuite>
+  <OverallResultsAsserts successes="24" failures="2"/>
+  <OverallResultsTestCases successes="24" failures="1" skipped="1"/>
+</doctest>

@@ -4,20 +4,19 @@ using System.Runtime.ExceptionServices;
 namespace DssHarness.Core.Walks;
 
 /// <summary>
-/// Calls that recurse as deep as their input nests, given the stack they need: no depth is refused and none is cut short,
-/// and memory is the only bound. A stack overflow cannot be caught in .NET - it ends the process - so a recursion whose
-/// depth the input decides runs through here, never on whatever stack its caller happens to have.
+/// A library's call that recurses as deep as its input nests, given the stack it needs: no depth is refused and none is cut
+/// short, and memory is the only bound. A stack overflow cannot be caught in .NET - it ends the process - so a library's
+/// recursion whose depth the input decides runs through here (<see cref="RunSized"/>), on one thread whose stack holds the
+/// depth the input nests to, measured before the call, never on whatever stack its caller happens to have.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Two kinds of recursion. Our own (<see cref="Run{T}(Func{T})"/>) calls through here at each level: the call runs where
-/// it stands while the stack holds an ordinary call chain, and goes on, on a new thread of
-/// <see cref="ThreadStackBytes"/>, where it does not - and a deeper call hops again, so the depth is bounded by memory
-/// alone. A library's, which we cannot make call through here (<see cref="RunSized"/>), is given one thread whose stack
-/// holds the depth the input nests to, measured before the call.
+/// For a recursion we cannot make anything else of. Our own walks keep what they have open on stacks of their own
+/// (<see cref="Memo{TKey, TAnswer}"/>, <see cref="AskedOnce{TKey, TAnswer}"/>, <see cref="Frame{T}"/>): every collection the
+/// runtime makes goes through a thread's whole stack, so a recursion that deep takes time that grows faster than its depth.
 /// </para>
 /// <para>
-/// A hop's thread is a background one, started with the caller's execution context, so what flows with it - an
+/// The call's thread is a background one, started with the caller's execution context, so what flows with it - an
 /// <see cref="AsyncLocal{T}"/>, the culture - flows to the call; the caller waits for it, and what the call throws is
 /// thrown on in the caller through <see cref="ExceptionDispatchInfo"/>, its type, its message and its stack trace kept.
 /// A thread's stack is reserved address space, its pages committed only as the call reaches them. Nothing here asks the
@@ -26,12 +25,6 @@ namespace DssHarness.Core.Walks;
 /// </remarks>
 public static class DeepCalls
 {
-    /// <summary>
-    /// The stack of a thread our own recursion hops to: the size of one hop, not a limit - a call deeper than it holds
-    /// hops again.
-    /// </summary>
-    public const int ThreadStackBytes = 256 * 1024 * 1024;
-
     /// <summary>
     /// What a sized call's thread holds beyond its depth's frames (<see cref="RunSized"/>): the thread's own start, the
     /// call's way down to its recursion, the work at the deepest level - a parser's own calls, an exception thrown and
@@ -45,40 +38,6 @@ public static class DeepCalls
     /// Small enough to take where the runtime's check of an ordinary call chain has just passed, on a 32-bit system too.
     /// </summary>
     public const int InlineBytes = 32 * 1024;
-
-    /// <summary>
-    /// <paramref name="call"/>'s answer, run where it stands while the stack holds an ordinary call chain and on a thread of
-    /// <see cref="ThreadStackBytes"/> where it does not: what each level of our own recursion calls through.
-    /// </summary>
-    /// <typeparam name="T">The answer.</typeparam>
-    /// <param name="call">One level of the recursion.</param>
-    public static T Run<T>(Func<T> call)
-    {
-        ArgumentNullException.ThrowIfNull(call);
-
-        return RuntimeHelpers.TryEnsureSufficientExecutionStack() ? call() : OnThread(call, ThreadStackBytes);
-    }
-
-    /// <summary><paramref name="call"/>, run as <see cref="Run{T}(Func{T})"/> runs one: for a level that answers nothing.</summary>
-    /// <param name="call">One level of the recursion.</param>
-    public static void Run(Action call)
-    {
-        ArgumentNullException.ThrowIfNull(call);
-
-        if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
-        {
-            call();
-            return;
-        }
-
-        OnThread(
-            () =>
-            {
-                call();
-                return true;
-            },
-            ThreadStackBytes);
-    }
 
     /// <summary>
     /// <paramref name="call"/>'s answer, run on a stack that holds <paramref name="depth"/> frames of

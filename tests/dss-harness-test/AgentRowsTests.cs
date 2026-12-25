@@ -628,7 +628,7 @@ public sealed class AgentRowsTests
     /// the agent's verdict whole, the row closed again and moved to the done registry as set-anchor would move it.
     /// </summary>
     [Fact]
-    public async Task ARowTheMainTreeReopened_ThatTheLaneClosesAgain_IsOneVerdict_WrittenWhereAcceptOverNamesItsStatusAndTrigger()
+    public async Task ARowTheMainTreeReopened_ThatTheAgentClosesAgain_IsOneVerdict_WrittenWhereAcceptOverNamesItsStatusAndTrigger()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
@@ -938,7 +938,7 @@ public sealed class AgentRowsTests
 
         var failed = await agents.FoldAsync(kit.Main, "o1", "ag", OrchestrationKit.Making(Id), apply: true, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.StartsWith("Agent 'ag' of 'o1' was not folded: its rows, or the registries they go in, cannot be read - ", failed.Message);
         Assert.Equal("two\n", OrchestrationKit.Read(kit.Main, "b.txt"));
     }
@@ -960,12 +960,12 @@ public sealed class AgentRowsTests
         var folding = await agents.FoldAsync(kit.Main, "o1", "ag", OrchestrationKit.Making(Id), apply: false, Token, json: true);
         var deleting = await agents.DeleteAsync(kit.Main, "o1", "ag", OrchestrationKit.Making(Id), apply: false, discardUncommitted: false, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, folding.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, folding.ExitCode);
         Assert.StartsWith("Agent 'ag' of 'o1' was not folded: its rows, or the registries they go in, cannot be read - ", folding.Message);
         Assert.Null(Assert.IsType<AgentVerbFacts>(folding.Facts).Standing);
         Assert.Empty(Assert.IsType<AgentVerbFacts>(folding.Facts).Needs);
         Assert.Null(System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(folding.Data))!["request"]);
-        Assert.Equal(HarnessExit.CommandFailed, deleting.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, deleting.ExitCode);
         Assert.StartsWith("Agent 'ag' of 'o1' was not deleted: its rows, or the registries they go in, cannot be read - ", deleting.Message);
         Assert.Null(Assert.IsType<AgentVerbFacts>(deleting.Facts).Standing);
     }
@@ -979,7 +979,7 @@ public sealed class AgentRowsTests
         => Assert.Single(Assert.Single((await kit.Harness.AnchorRegistryService.ReadAsync(kit.Main, [Id], AnchorScope.All, Token)).Results).Matches).Row.Status;
 
     /// <summary>The anchor service, except that every batch fails to read the registries, as one held by another program would.</summary>
-    private sealed class UnreadableRegistries(IAnchorRegistryService inner) : IAnchorRegistryService
+    internal sealed class UnreadableRegistries(IAnchorRegistryService inner) : IAnchorRegistryService
     {
         public Task<AnchorChange> WriteAsync(string startDirectory, AnchorWriteRequest request, bool dryRun, CancellationToken cancellationToken = default)
             => inner.WriteAsync(startDirectory, request, dryRun, cancellationToken);
@@ -998,6 +998,12 @@ public sealed class AgentRowsTests
 
         public Task<IReadOnlyList<AnchorFinding>> LintAsync(string startDirectory, CancellationToken cancellationToken = default)
             => inner.LintAsync(startDirectory, cancellationToken);
+
+        public Task<AnchorRegistriesHeld> HoldAsync(string startDirectory, AnchorRegistriesHeld? before, CancellationToken cancellationToken = default)
+            => inner.HoldAsync(startDirectory, before, cancellationToken);
+
+        public IReadOnlyList<AnchorDoorProblem> Check(AnchorRegistriesHeld held, AnchorComposedRow row, Func<string, bool> beside, IReadOnlyCollection<string> roots)
+            => inner.Check(held, row, beside, roots);
 
         public string? CellText(AnchorCellInput input) => inner.CellText(input);
     }
@@ -1022,6 +1028,12 @@ public sealed class AgentRowsTests
 
         public Task<IReadOnlyList<AnchorFinding>> LintAsync(string startDirectory, CancellationToken cancellationToken = default)
             => inner.LintAsync(startDirectory, cancellationToken);
+
+        public Task<AnchorRegistriesHeld> HoldAsync(string startDirectory, AnchorRegistriesHeld? before, CancellationToken cancellationToken = default)
+            => inner.HoldAsync(startDirectory, before, cancellationToken);
+
+        public IReadOnlyList<AnchorDoorProblem> Check(AnchorRegistriesHeld held, AnchorComposedRow row, Func<string, bool> beside, IReadOnlyCollection<string> roots)
+            => inner.Check(held, row, beside, roots);
 
         public string? CellText(AnchorCellInput input) => inner.CellText(input);
     }
@@ -1058,6 +1070,12 @@ public sealed class AgentRowsTests
 
         public Task<IReadOnlyList<AnchorFinding>> LintAsync(string startDirectory, CancellationToken cancellationToken = default)
             => inner.LintAsync(startDirectory, cancellationToken);
+
+        public Task<AnchorRegistriesHeld> HoldAsync(string startDirectory, AnchorRegistriesHeld? before, CancellationToken cancellationToken = default)
+            => inner.HoldAsync(startDirectory, before, cancellationToken);
+
+        public IReadOnlyList<AnchorDoorProblem> Check(AnchorRegistriesHeld held, AnchorComposedRow row, Func<string, bool> beside, IReadOnlyCollection<string> roots)
+            => inner.Check(held, row, beside, roots);
 
         public string? CellText(AnchorCellInput input) => inner.CellText(input);
     }

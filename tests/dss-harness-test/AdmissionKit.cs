@@ -18,6 +18,12 @@ internal sealed class ScriptedGauge(params double?[] percents) : IMemoryGauge
     private readonly Lock _reading = new();
     private double? _last;
 
+    /// <summary>All the machine could give, in bytes, where the test says: what a leg's own memory is a share of.</summary>
+    public long? Whole { get; init; }
+
+    /// <summary>Done as the memory is read, before the reading is answered.</summary>
+    public Action? OnRead { get; init; }
+
     /// <summary>How many times the memory was read.</summary>
     public int Reads { get; private set; }
 
@@ -27,6 +33,7 @@ internal sealed class ScriptedGauge(params double?[] percents) : IMemoryGauge
         lock (_reading)
         {
             Reads++;
+            OnRead?.Invoke();
 
             if (_readings.Count > 0)
             {
@@ -34,7 +41,7 @@ internal sealed class ScriptedGauge(params double?[] percents) : IMemoryGauge
             }
 
             return _last is { } percent
-                ? (new MemoryReading(percent, string.Create(CultureInfo.InvariantCulture, $"{percent} of 100 by the test")), null)
+                ? (new MemoryReading(percent, string.Create(CultureInfo.InvariantCulture, $"{percent} of 100 by the test")) { Whole = Whole }, null)
                 : (null, "the test gave no reading");
         }
     }
@@ -65,6 +72,7 @@ internal sealed class QueueNotingGauge(string record) : IMemoryGauge
     public (MemoryReading? Reading, string? Unmeasured) Read()
     {
         var kept = MachineWideFile.Update(
+            TestFiles.Here,
             Path.GetFullPath(record),
             MachineWideFile.Window,
             () => JsonSerializer.Deserialize<DispatchRecord>(File.ReadAllText(MachineDispatchQueue.QueuePathFor(record)), JsonStateFile.Options)!);
@@ -154,24 +162,32 @@ internal static class AdmissionKit
 {
     /// <summary>
     /// An admission over the slots kept at <paramref name="record"/>, on <paramref name="fileSystem"/> or the real one;
-    /// see <see cref="Admission(MachineDispatchQueue, IMemoryGauge, ManualClock, TimeSpan?, Action?)"/>.
+    /// see <see cref="Admission(MachineDispatchQueue, IMemoryGauge, ManualClock, Action?, string?, string?)"/>.
     /// </summary>
     public static LegAdmission Admission(
         HarnessFactory harness,
         string record,
         IMemoryGauge gauge,
         ManualClock clock,
-        TimeSpan? settle = null,
         Action? onWait = null,
-        IFileSystem? fileSystem = null)
-        => Admission(Slots(harness, record, fileSystem), gauge, clock, settle, onWait);
+        IFileSystem? fileSystem = null,
+        string? under = null,
+        string? within = null)
+        => Admission(Slots(harness, record, fileSystem), gauge, clock, onWait, under, within);
 
     /// <summary>
     /// An admission over <paramref name="slots"/>, whose every wait moves <paramref name="clock"/> by what it waits and
-    /// then does <paramref name="onWait"/>, and whose every settle lasts <paramref name="settle"/>, or its least where
-    /// none is given. A wait that runs past any a machine allows, or turns without end, fails the test rather than hang it.
+    /// then does <paramref name="onWait"/>. A wait that runs past any a machine allows, or turns without end, fails the test rather than hang it.
+    /// Its process runs under the process slot kept in the record <paramref name="under"/> names, and within the heavy leg
+    /// <paramref name="within"/> tells of (<see cref="HeavyLegTold"/>), or under and within none.
     /// </summary>
-    public static LegAdmission Admission(MachineDispatchQueue slots, IMemoryGauge gauge, ManualClock clock, TimeSpan? settle = null, Action? onWait = null)
+    public static LegAdmission Admission(
+        MachineDispatchQueue slots,
+        IMemoryGauge gauge,
+        ManualClock clock,
+        Action? onWait = null,
+        string? under = null,
+        string? within = null)
     {
         var turns = 0;
 
@@ -192,7 +208,7 @@ internal static class AdmissionKit
                 onWait?.Invoke();
                 return Task.CompletedTask;
             },
-            (least, _) => settle ?? least);
+            name => name == LegAdmission.ProcessSlotVariable ? under : name == LegAdmission.HeavyLegVariable ? within : null);
     }
 
     /// <summary>Longer than any machine lets a leg wait: a test's wait past it would never have ended.</summary>
@@ -205,11 +221,17 @@ internal static class AdmissionKit
     public static MachineDispatchQueue Slots(HarnessFactory harness, string record, IFileSystem? fileSystem = null)
         => new(fileSystem ?? harness.FileSystem, harness.Output, harness.Identity, record);
 
+    /// <summary>
+    /// What takes a process slot for a program this tool starts outside any leg's work - a typed up or down's line - over the
+    /// slots kept at <paramref name="record"/>, by the built-in values, its every wait passing at once; charged to no repository.
+    /// </summary>
+    public static CommandSlots ForCommands(HarnessFactory harness, string record)
+        => new(Admission(harness, record, new ScriptedGauge(10), new ManualClock()), (_, _) => Task.FromResult((Rule(), (string?)null)), harness.FileSystem, harness.Platform);
+
     /// <summary>A rule with the numbers a test gives, the rest the built-in values a section left out takes.</summary>
     public static AdmissionRule Rule(
         int heavyLegs = AdmissionSettings.DefaultHeavyLegs,
         double maxMemoryPercent = AdmissionSettings.DefaultMaxMemoryPercent,
-        int settleLeast = AdmissionSettings.DefaultSettleLeastSeconds,
         int settleMost = AdmissionSettings.DefaultSettleMostSeconds,
         int pollSeconds = AdmissionSettings.DefaultPollSeconds,
         double maxWaitMinutes = AdmissionSettings.DefaultMaxWaitMinutes,
@@ -217,7 +239,6 @@ internal static class AdmissionKit
         => new(
             heavyLegs,
             maxMemoryPercent,
-            TimeSpan.FromSeconds(settleLeast),
             TimeSpan.FromSeconds(settleMost),
             TimeSpan.FromSeconds(pollSeconds),
             TimeSpan.FromMinutes(maxWaitMinutes),
@@ -279,6 +300,12 @@ internal static class AdmissionKit
         File.WriteAllText(record, JsonSerializer.Serialize(entries, JsonStateFile.Options));
     }
 
+    /// <summary>
+    /// Dates the slots' record a second on: a test changes it within the tick of the file system's clock it was looked at in,
+    /// where two changes are seconds apart on a machine.
+    /// </summary>
+    public static void Dated(string record) => File.SetLastWriteTimeUtc(record, File.GetLastWriteTimeUtc(record).AddSeconds(1));
+
     /// <summary>What the slots' record holds now.</summary>
     public static IReadOnlyList<SlotEntry> Read(string record)
         => File.Exists(record) ? JsonSerializer.Deserialize<List<SlotEntry>>(File.ReadAllText(record), JsonStateFile.Options) ?? [] : [];
@@ -289,6 +316,6 @@ internal static class AdmissionKit
     /// given back fails - or fails that write.
     /// </summary>
     public static (IReadOnlyList<SlotEntry> Slots, IReadOnlyList<RoomClaim> Claims) ReadWhileAsked(string record)
-        => (MachineWideFile.Update(Path.GetFullPath(record), MachineWideFile.Window, () => Read(record)),
-            MachineWideFile.Update(Path.GetFullPath(MachineDispatchQueue.RoomPathFor(record)), MachineWideFile.Window, () => ReadClaims(record)));
+        => (MachineWideFile.Update(TestFiles.Here, Path.GetFullPath(record), MachineWideFile.Window, () => Read(record)),
+            MachineWideFile.Update(TestFiles.Here, Path.GetFullPath(MachineDispatchQueue.RoomPathFor(record)), MachineWideFile.Window, () => ReadClaims(record)));
 }

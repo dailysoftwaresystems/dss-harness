@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Waiting;
 
@@ -36,6 +37,11 @@ public sealed record WaitTold(string Subject, TimeSpan Waited, string? Holder, s
     /// </summary>
     public string Line()
     {
+        if (Did is { } did)
+        {
+            return $"{did} {Subject}: {Progress}";
+        }
+
         var said = LedgerReport.FormatDuration(Waited);
         var lead = said is "" or "0s" ? "waits for" : $"has waited {said} for";
         var held = Holder is null ? string.Empty : $", held by {Holder}";
@@ -43,6 +49,29 @@ public sealed record WaitTold(string Subject, TimeSpan Waited, string? Holder, s
 
         return $"{lead} {Subject}{held}{progress}";
     }
+
+    /// <summary>
+    /// What was done, as the line names it, where this tells something done once (<see cref="Removed"/>, <see cref="Left"/>)
+    /// rather than a wait; <see langword="null"/> for a wait.
+    /// </summary>
+    private string? Did { get; init; }
+
+    /// <summary>
+    /// <paramref name="subject"/>, which stood in a wait's way and held nothing - a claim its maker left behind - removed
+    /// before any wait for it, told once in its own form: <c>removes the claim '...' on '...': it was left by pid 300, which
+    /// has ended</c> (<see cref="Line"/>). Never told as a wait, nor as another program's hold: nothing was waited on.
+    /// </summary>
+    /// <param name="subject">What was removed, as the line names it after <c>removes</c>.</param>
+    /// <param name="why">Why it held nothing, as the line says it after a colon.</param>
+    public static WaitTold Removed(string subject, string why) => new(subject, TimeSpan.Zero, null, why) { Did = "removes" };
+
+    /// <summary>
+    /// <paramref name="subject"/>, found where a file of this process's own was to be removed and not that file, left as it
+    /// stands, told once: <c>leaves the file at '...': it is not the one this process made there: it names ...</c> (<see cref="Line"/>).
+    /// </summary>
+    /// <param name="subject">What was left, as the line names it after <c>leaves</c>.</param>
+    /// <param name="why">Why it was left, as the line says it after a colon.</param>
+    public static WaitTold Left(string subject, string why) => new(subject, TimeSpan.Zero, null, why) { Did = "leaves" };
 }
 
 /// <summary>Where a work a wait watches for silence stands (<see cref="Waits.WhileMovingAsync"/>): when it last moved, and what it has to add.</summary>
@@ -67,7 +96,34 @@ public sealed record WaitHolder(int ProcessId, string? Stamp, string Name);
 /// holder was found ended (<see cref="Waits.WhileHeldAsync"/>). The type's default where it ended otherwise.
 /// </param>
 /// <param name="Waited">How long it lasted.</param>
-public sealed record WaitEnd<T>(WaitEndKind Kind, T? Value, TimeSpan Waited);
+public sealed record WaitEnd<T>(WaitEndKind Kind, T? Value, TimeSpan Waited)
+{
+    /// <summary>
+    /// What the work a stop ended - the user's bound's or the caller's - said it left made on its way out
+    /// (<see cref="StoppedLeavingException.PartsOf"/>); <see langword="null"/> where it left nothing made, or ended otherwise.
+    /// </summary>
+    public string? Left { get; init; }
+
+    /// <summary>
+    /// What the work a stop ended said it left undone, as it waited to make it (<see cref="StoppedLeavingException.Undone"/>);
+    /// <see langword="null"/> where it left nothing undone, or ended otherwise.
+    /// </summary>
+    public string? Undone { get; init; }
+
+    /// <summary>
+    /// Everything the work said it left, undone then made, as one clause; <see langword="null"/> where it said nothing.
+    /// Who answers the wait's end in words of its own says it after them (<see cref="StoppedLeavingException.Told(string, string?)"/>).
+    /// </summary>
+    public string? Said => StoppedLeavingException.Joined(Undone, Left);
+
+    /// <summary>
+    /// The stop a wait that <paramref name="token"/> ended is raised as: one that carries what the work left made
+    /// (<see cref="Left"/>) and undone (<see cref="Undone"/>), each as it said it, so nothing it left is lost by the wait
+    /// having answered, and nothing undone is read as something made.
+    /// </summary>
+    /// <param name="token">The caller's token that ended the wait.</param>
+    public OperationCanceledException Stopped(CancellationToken token) => StoppedLeavingException.Raised(Left, Undone, token);
+}
 
 /// <summary>How a wait ended.</summary>
 public enum WaitEndKind

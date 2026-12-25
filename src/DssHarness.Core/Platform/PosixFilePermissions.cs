@@ -16,6 +16,9 @@ public sealed class PosixFilePermissions : IFilePermissions
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
         | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
+    /// <summary>Write access for anyone at all: what a file no one writes has none of.</summary>
+    private const UnixFileMode AnyWrite = UnixFileMode.UserWrite | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
+
     /// <summary>Write access for the group or for others: what lets another user rewrite a configuration file.</summary>
     private const UnixFileMode GroupOrOtherWrite = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
 
@@ -25,6 +28,8 @@ public sealed class PosixFilePermissions : IFilePermissions
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
+    public bool KeepsExecutable => true;
+
     public bool IsExecutable(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -32,8 +37,23 @@ public sealed class PosixFilePermissions : IFilePermissions
         // Without this, a non-executable file that happens to be called "git" earlier on
         // PATH would be reported as git being installed, and every later invocation would
         // fail with a permission error that points nowhere near the cause.
-        return File.Exists(path) && (File.GetUnixFileMode(path) & AnyExecute) != 0;
+        return File.Exists(path) && IsExecutable(File.GetUnixFileMode(path));
     }
+
+    /// <summary>Whether <paramref name="mode"/> is one a file that can be run has: the one rule of it, whether a file is reached by its path or its handle.</summary>
+    /// <param name="mode">The file's mode.</param>
+    public static bool IsExecutable(UnixFileMode mode) => (mode & AnyExecute) != 0;
+
+    public bool IsRecordedExecutable(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return File.Exists(path) && IsRecordedExecutable(File.GetUnixFileMode(path));
+    }
+
+    /// <summary>Whether <paramref name="mode"/> is one git records as a file that can be run: its owner may. The one rule of it, by path or by handle.</summary>
+    /// <param name="mode">The file's mode.</param>
+    public static bool IsRecordedExecutable(UnixFileMode mode) => (mode & UnixFileMode.UserExecute) != 0;
 
     public void SetExecutable(string path, bool executable)
     {
@@ -62,6 +82,13 @@ public sealed class PosixFilePermissions : IFilePermissions
                 | ((mode & UnixFileMode.GroupRead) != 0 ? UnixFileMode.GroupExecute : UnixFileMode.None)
                 | ((mode & UnixFileMode.OtherRead) != 0 ? UnixFileMode.OtherExecute : UnixFileMode.None)
             : mode & ~AnyExecute;
+
+    public void SetReadOnly(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        File.SetUnixFileMode(path, File.GetUnixFileMode(path) & ~AnyWrite);
+    }
 
     public void CopyMode(string from, string to)
     {

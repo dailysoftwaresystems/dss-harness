@@ -1,0 +1,5 @@
+{
+  "name": "vue-fixture",
+  "private": true,
+  "description": "A Vue component and the vitest tests that reach it. vitest is run by path from the tools; nothing is installed here."
+}

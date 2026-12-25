@@ -11,8 +11,9 @@ namespace DssHarness.Core.Configuration;
 /// <remarks>
 /// <para>
 /// One owner for the shape, so every value that takes it is read, compared, chosen for a platform and written back the
-/// same way: a build output (<see cref="BuildOutput"/>) and a set-up's command line (<see cref="SetUpLine"/>) are two
-/// meanings of one shape, and a second copy of the reader would drift from the first in what it refuses.
+/// same way: a build output (<see cref="BuildOutput"/>) is one meaning of it, and a second copy of the reader would drift
+/// from the first in what it refuses. A set-up's commands are lists, never one string (<see cref="SetUpLine"/>), and
+/// share only the choosing for a platform (<see cref="PlatformScope"/>).
 /// </para>
 /// <para>
 /// Written as a bare string it applies everywhere. Written as a map it is keyed by platform, or by
@@ -68,7 +69,7 @@ public abstract class PerPlatformText : IEquatable<PerPlatformText>
     /// <remarks>
     /// Compared by what it declares rather than by reference, so a configuration saved and read back equals the one it
     /// came from. Platform names compare ignoring case, as they do everywhere else; the strings do not. Two meanings of
-    /// the shape are never equal, whatever they hold: a build output is not a command line.
+    /// the shape are never equal, whatever they hold.
     /// </remarks>
     /// <param name="other">The value to compare with.</param>
     public bool Equals(PerPlatformText? other)
@@ -135,10 +136,9 @@ public sealed record PerPlatformWords(string Entry, string Value, string Names, 
 /// it back in the shape it was read.
 /// </summary>
 /// <remarks>
-/// Read with the caller's reader rather than through <c>JsonSerializer.Deserialize</c>, for the reason
-/// <see cref="NonNullListConverter{TList, TItem}"/> and <see cref="CaseInsensitiveDictionaryConverter{TValue}"/> give: a copy
-/// scoped to the value reports a problem at a line counted from the value's own start instead of from the top of the
-/// file.
+/// Read with the caller's reader rather than through <c>JsonSerializer.Deserialize</c>: a copy scoped to the value reports
+/// a problem at a line counted from the value's own start instead of from the top of the file. Its values are strings
+/// this reads itself, so a problem in one is said here, at the map's place.
 /// </remarks>
 /// <typeparam name="TText">The meaning of the shape this reads.</typeparam>
 public abstract class PerPlatformTextConverter<TText> : JsonConverter<TText>

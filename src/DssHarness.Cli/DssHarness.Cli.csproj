@@ -3,10 +3,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>DssHarness.Cli</RootNamespace>
-    <!-- The command the package installs, not the product's name. System.CommandLine builds the usage
-         line of every command's own help from the executable's name, so an assembly called DssHarness
-         had each one tell the reader to type a spelling that runs nothing on a case-sensitive
-         filesystem. The product keeps its name in PackageId and Product below. -->
+    <!-- The command the package installs, not the product's name, which a case-sensitive filesystem would
+         not run: the executable is what a reader types. The usage line of every command's own help is
+         System.CommandLine's, which takes the command's name from ToolCommandName below, the same word.
+         The product keeps its name in PackageId and Product below. -->
     <AssemblyName>dssharness</AssemblyName>
 
     <PackAsTool>true</PackAsTool>
@@ -52,11 +52,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.CommandLine" Version="2.0.13" />
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../DssHarness.Core/DssHarness.Core.csproj" />
+
+    <!-- The codebase graph's C# language, which the core finds by the one scan of its parts (CoreParts): referenced so
+         the tool carries it, never named by the command line. -->
+    <ProjectReference Include="../DssHarness.CSharp/DssHarness.CSharp.csproj" />
   </ItemGroup>
 
 </Project>

@@ -223,8 +223,8 @@ public sealed class EmulatorProbeTests
 
     /// <summary>
     /// The program a witness starts, named by name, is read from the search as a requirement is: one
-    /// nobody could look for everywhere is unknown, and one looked for everywhere and not found is
-    /// missing. Neither is started: started anyway, one nobody could look for everywhere would be
+    /// nobody could look for everywhere, or nobody asked about, is unknown, and one looked for everywhere
+    /// and not found is missing (<see cref="ProgramLocation.Unstarted"/>). Neither is started: started anyway, one nobody could look for everywhere would be
     /// reported as not found.
     /// </summary>
     [Theory]
@@ -298,7 +298,7 @@ public sealed class EmulatorProbeTests
             HostProcessor = emulator.HostProcessor,
             Processor = emulator.Processor,
             Requires = emulator.Requires,
-            Env = new(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "/opt/qemu/bin" },
+            Env = new() { ["PATH"] = "/opt/qemu/bin" },
             Witness = emulator.Witness,
         }));
     }

@@ -80,5 +80,29 @@ public sealed class PathContainmentTests
         Assert.ThrowsAny<ArgumentException>(() => PathContainment.IsStrictlyInside(Root, blank, Comparison));
     }
 
+    /// <summary>
+    /// What is below a root is told by what the two say alone: not the root, nor what only begins with its name, and with
+    /// no separator after the root or one, as that of a file system has.
+    /// </summary>
+    [Fact]
+    public void WhatIsBelowARoot_IsToldByWhatTheTwoSay()
+    {
+        var top = Path.GetPathRoot(Root)!;
+        var below = Path.Combine(Root, "a~1");
+
+        Assert.Equal(
+            (true, false, false, false, true, false),
+            (
+                PathContainment.IsBelow(Root, below, StringComparison.Ordinal),
+                PathContainment.IsBelow(Root, Root, StringComparison.Ordinal),
+                PathContainment.IsBelow(Root, Root + "s", StringComparison.Ordinal),
+                PathContainment.IsBelow(below, Root, StringComparison.Ordinal),
+                PathContainment.IsBelow(top, Root, StringComparison.Ordinal),
+                PathContainment.IsBelow(top, top, StringComparison.Ordinal)));
+        Assert.Equal(
+            (false, true),
+            (PathContainment.IsBelow(Root.ToUpperInvariant(), below, StringComparison.Ordinal), PathContainment.IsBelow(Root.ToUpperInvariant(), below, StringComparison.OrdinalIgnoreCase)));
+    }
+
     private static bool IsInside(string candidate) => PathContainment.IsStrictlyInside(Root, candidate, Comparison);
 }

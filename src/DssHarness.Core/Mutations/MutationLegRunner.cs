@@ -99,9 +99,6 @@ internal sealed record MutationSubject
 
     /// <summary>What said so, as a line says it.</summary>
     public string ExpectedBuildSource { get; init; } = string.Empty;
-
-    /// <summary>Whether to take a worker a live sweep holds, as <c>--force-lock</c> takes a lock.</summary>
-    public bool Force { get; init; }
 }
 
 /// <summary>
@@ -146,6 +143,7 @@ internal sealed class MutationLegRunner(
     ICtestDescription ctests,
     IPathBudget pathBudget,
     IFileSystem fileSystem,
+    IHostPlatform platform,
     IHarnessOutput output,
     TimeProvider clock,
     string commandName)
@@ -165,7 +163,7 @@ internal sealed class MutationLegRunner(
     private readonly string _commandName = commandName;
 
     /// <summary>Reads which compilers a worker's build identified, for a test invocation that names one.</summary>
-    private readonly CMakeToolchainReader _toolchains = new(fileSystem);
+    private readonly CMakeToolchainReader _toolchains = new(fileSystem, platform);
 
     /// <summary>Sweeps <paramref name="subject"/> on <paramref name="work"/>'s leg, and returns the leg's line.</summary>
     /// <param name="subject">What the leg sweeps.</param>
@@ -395,13 +393,16 @@ internal sealed class MutationLegRunner(
             // the arms, and the leg says the sweep ran with fewer.
             own.AddRange(_own);
 
-            // What ended the sweep from outside any arm's or worker's own handling: a refusal of the run, which the line
-            // carries to be raised once it is recorded; or a failure nobody named, which is the leg's own.
-            var refusal = _escaped is HarnessException raised && HarnessExit.RefusesTheRun(raised.ExitCode) ? raised : null;
+            // What ended the sweep from outside any arm's or worker's own handling, read by the end it began as, as a leg's
+            // executor reads a leg's (KnownCauses.RefusalBegun): a refusal of the run, which the line carries to be raised
+            // once it is recorded; or a failure, named or not, which is the leg's own - a refusal of the run met beside it
+            // ending the run once the line is recorded (KnownCauses.RefusalAfterTheLine), never lost with it.
+            var refusal = _escaped is { } raised ? KnownCauses.RefusalBegun(raised) : null;
 
             if (_escaped is { } escaped && refusal is null)
             {
                 own.Add(Failure(escaped, "the sweep ended in a failure nobody named"));
+                refusal = KnownCauses.RefusalAfterTheLine(null, escaped);
             }
 
             if (_unmade.Count == ran.Count)
@@ -700,7 +701,7 @@ internal sealed class MutationLegRunner(
                     WorkerPath.Told(compiler.Program, worker),
                     [.. compiler.Arguments.Select(word => WorkerPath.Told(word, worker))])),
             ];
-            var compilersUnread = unidentified.Count == 0 ? null : $"the compilers its build identified: {string.Join("; ", unidentified)}";
+            var compilersUnread = unidentified.Count == 0 ? null : $"the compilers its build identified: {ReportText.Apart(unidentified)}";
 
             var causes = new JudgedCauses(reader.OfTheTree(graph.GeneratedFrom), JudgedCauses.GenerationOf(_config, _leg.Variant, _subject.Project));
             var runReads = new RunReadsOf(_subject.Settings, tree);
@@ -829,17 +830,86 @@ internal sealed class MutationLegRunner(
                 : FetchedSources.KeptIn(worker, source.Name);
 
         /// <summary>
-        /// Removes each worker an earlier sweep left beyond <c>mutations.workers</c>, before the sweep plans its own, so
-        /// lowering it frees the room they held.
+        /// Finishes each removal of a worker that stopped part way (<see cref="FinishRemovalsAsync"/>), then removes each
+        /// worker an earlier sweep left beyond <c>mutations.workers</c>, before the sweep plans its own, so
+        /// lowering it frees the room they held. Each removal done, the sweep looks at its stop, the one owner of whether it
+        /// was stopped: a stop met beside a failure a removal said as a worker left ends the sweep there, before another
+        /// worker is removed or any planned.
         /// </summary>
         private async Task RemoveBeyondCapAsync(CancellationToken cancellationToken)
         {
             var cap = WorkerRoom.Wanted(_subject.Settings.Workers, int.MaxValue);
 
+            await FinishRemovalsAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
             foreach (var beyond in (await _runner._copies.ListAsync(_subject.Workers, cancellationToken).ConfigureAwait(false))
                 .Where(copy => copy.Number > cap))
             {
                 await RemoveBeyondAsync(beyond, cap, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        /// <summary>
+        /// Removes what a removal of one of the family's workers that stopped part way left aside - a sweep's, or a clean's:
+        /// no listing of workers finds it, so nothing else a sweep does would free its room. Each gone is said, and each that
+        /// could not be removed is said and left, the sweep going on; a place the walk could not see past refuses the run,
+        /// once what went is said.
+        /// </summary>
+        private async Task FinishRemovalsAsync(CancellationToken cancellationToken)
+        {
+            WorkersRemoval finished;
+
+            try
+            {
+                finished = await _runner._copies.FinishRemovalsAsync(_subject.Workers, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (LeavesAWorker(ex))
+            {
+                SayLeft($"{_leg.Name}: what removals of its workers left aside", ex);
+                return;
+            }
+
+            foreach (var gone in finished.Removed)
+            {
+                _runner._output.Info(_runner._commandName, $"{_leg.Name}: removed '{gone.Path}', {DiskSpace.Size(gone.Bytes)}, which a removal of a worker left aside");
+            }
+
+            foreach (var left in finished.Left)
+            {
+                _runner._output.Warn(_runner._commandName, $"{_leg.Name}: '{left.Path}' was left: {ReportText.Sentence(left.Why)}");
+            }
+
+            if (finished.Untold is { } place)
+            {
+                throw KnownCauses.Refusal(place.Raised());
+            }
+        }
+
+        /// <summary>
+        /// Whether what a removal of a worker raised leaves that worker, said, and the sweep goes on: a failure of a file, or a
+        /// refusal that is neither a defect nor a stop - read by the one reader of an end
+        /// (<see cref="KnownCauses.MeaningAmong"/>), so a stop the removal began as, or a defect among what it raised (130, 70),
+        /// passes by to end the sweep as it ends any, never said as a worker left. A stop met beside a failure the removal
+        /// began as is said with that failure, and ends the sweep at its look at the stop once the removal is done
+        /// (<see cref="RemoveBeyondCapAsync"/>).
+        /// </summary>
+        private static bool LeavesAWorker(Exception ex)
+            => (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+                && KnownCauses.RefusalBegun(ex) is null
+                && KnownCauses.MeaningAmong(ex) is { Defect: false, ExitCode: not HarnessExit.Cancelled };
+
+        /// <summary>Says what could not be removed, and why; a refusal of the run met beside the failure is then raised.</summary>
+        /// <param name="named">What was not removed, as the line begins.</param>
+        /// <param name="ex">What its removal raised.</param>
+        private void SayLeft(string named, Exception ex)
+        {
+            _runner._output.Warn(_runner._commandName, $"{named}, and could not be removed: {ReportText.Sentence(ex.Message)}");
+
+            if (KnownCauses.RefusalAfterTheLine(null, ex) is { } refusal)
+            {
+                throw refusal;
             }
         }
 
@@ -858,7 +928,7 @@ internal sealed class MutationLegRunner(
 
             if (fit == 0)
             {
-                return (WorkerRoom.Plan([], wanted, tooLong, room: null, unmeasured: null, source: null), []);
+                return (WorkerRoom.Plan([], wanted, tooLong, room: null, source: null), []);
             }
 
             // A worker's copy is the tree and the dependency sources it is given, as the sweep's readings count them, and
@@ -883,10 +953,10 @@ internal sealed class MutationLegRunner(
                         BuildRecord.BytesIn(_runner._fileSystem, build));
                 })
                 .ToList();
-            var (room, unmeasured) = DiskSpace.Measure(_runner._fileSystem, Worker(1));
+            var room = DiskSpace.Measure(_runner._fileSystem, Worker(1));
 
             // Worded by the one owner of the plan, against the workers the sweep wanted: the room and the path limit both.
-            return (WorkerRoom.Plan(needs, wanted, tooLong, room, unmeasured, _subject.ExpectedBuildBytes is null ? null : _subject.ExpectedBuildSource), needs);
+            return (WorkerRoom.Plan(needs, wanted, tooLong, room, _subject.ExpectedBuildBytes is null ? null : _subject.ExpectedBuildSource), needs);
         }
 
         /// <summary>
@@ -896,11 +966,14 @@ internal sealed class MutationLegRunner(
         /// dependency sources it is given are within the limit too, and reckon it where the longest path among them is the
         /// longer.
         /// </summary>
-        private PathBudgetResult Budget(int number)
+        private PathBudgetResult Budget(int number) => Budget(number, Reserve);
+
+        /// <summary><see cref="Budget(int)"/>, were the longest path a build makes below its build directory <paramref name="reserve"/>.</summary>
+        private PathBudgetResult Budget(int number, int reserve)
         {
             var worker = Worker(number);
 
-            return CopyPathBudget.Check(_runner._pathBudget, _config.Worktrees, worker, WorkerBuild(number), Reserve, GivenBelow(worker));
+            return CopyPathBudget.Check(_runner._pathBudget, _config.Worktrees, worker, WorkerBuild(number), reserve, GivenBelow(worker));
         }
 
         /// <summary>The longest path a build of the subject's project makes below its build directory: the subject's own, or <c>worktrees.pathBudgetReserve</c>.</summary>
@@ -940,12 +1013,22 @@ internal sealed class MutationLegRunner(
             return $"worker {number} would be kept at '{Worker(number)}', in the tree's {HarnessLayout.MutationsDirectoryName}, "
                 + $"and build {_leg.Variant.DirectoryName} in '{WorkerBuild(number)}', where its build needs paths of {budget.RequiredLength} "
                 + $"characters, {reckoned}, and every path must stay under {budget.Limit}: keep the tree at a shorter path, or set "
-                + "worktrees.pathLimit where every tool its build runs takes longer ones";
+                + "worktrees.pathLimit where every tool its build runs takes longer ones"
+                + (_subject.PathReserve is null && PathReserve.Fits(_config.Worktrees, budget, reserve => Budget(number, reserve)) is { } fits
+                    ? $", or worktrees.pathBudgetReserve, {_config.Worktrees.PathBudgetReserve} now, to {fits} where no build of yours makes a "
+                        + "longer path below its build directory"
+                    : string.Empty);
         }
 
         /// <summary>
-        /// Removes a worker an earlier sweep left beyond the cap, where a sync made it and no live sweep holds it; a worker
-        /// that cannot be removed is said and left, and the sweep goes on without it.
+        /// Removes a worker an earlier sweep left beyond the cap, where a sync made it and neither a live sweep nor a run
+        /// working in it holds it; one held, or that cannot be told held or not - by its claim or by its own run lock - and one
+        /// that cannot be removed - a failure of a file, or a refusal of this tool's that refuses nothing more - is said and
+        /// left, and the sweep goes on without it. What the removal raised is read by the end it began as, as every unit of the
+        /// sweep is (<see cref="EndsTheRun"/>, <see cref="KnownCauses.RefusalBegun"/>): one that began as a refusal of the run -
+        /// a place held made once that was removed among them - ends the sweep and the run, never said as a worker left; and a
+        /// refusal of the run met beside a failure of the removal ends them once the failure is said
+        /// (<see cref="KnownCauses.RefusalAfterTheLine"/>), never lost in a warning.
         /// </summary>
         private async Task RemoveBeyondAsync(WorkerCopy beyond, int cap, CancellationToken cancellationToken)
         {
@@ -959,9 +1042,11 @@ internal sealed class MutationLegRunner(
 
             _runner._copies.ReleaseAbandoned(beyond.Path);
 
-            if (_runner._copies.HeldBy(beyond.Path) is { } holder)
+            if (_runner._copies.Keeping(beyond) is { } keeping)
             {
-                _runner._output.Warn(_runner._commandName, $"{named}, and was left: {holder}");
+                // A sweep holds it, whether one does cannot be told, or its files could not be counted: left, as every removal
+                // of copies kept in a tree leaves one (WorkerLeft.Keeping), said, and the sweep goes on without it.
+                _runner._output.Warn(_runner._commandName, $"{named}, and was left: {ReportText.Sentence(keeping.Why)}");
                 return;
             }
 
@@ -971,10 +1056,19 @@ internal sealed class MutationLegRunner(
             {
                 removal = await _runner._copies.RemoveAsync(beyond.Path, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                || (ex is HarnessException harness && !HarnessExit.RefusesTheRun(harness.ExitCode)))
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.KeptBy is { } kept)
             {
-                _runner._output.Warn(_runner._commandName, $"{named}, and could not be removed: {ex.Message}");
+                // A run works in it, or in a leg copy of it, or that lock does not say, or somebody's directory is where it
+                // would be moved first: this worker's own fact, whatever its code, so it is left as one a sweep's claim keeps
+                // is, and the sweep goes on without it.
+                var why = string.Equals(kept.Path, beyond.Path, StringComparison.Ordinal) ? kept.Why : kept.Told();
+
+                _runner._output.Warn(_runner._commandName, $"{named}, and was left: {ReportText.Sentence(why)}");
+                return;
+            }
+            catch (Exception ex) when (LeavesAWorker(ex))
+            {
+                SayLeft(named, ex);
                 return;
             }
 
@@ -982,7 +1076,7 @@ internal sealed class MutationLegRunner(
             {
                 _runner._output.Info(
                     _runner._commandName,
-                    $"{_leg.Name}: removed worker {beyond.Number}, '{beyond.Path}', {DiskSpace.Size(beyond.Bytes)}, beyond the {ReportText.Counted(cap, "worker")} a sweep runs");
+                    $"{_leg.Name}: removed worker {beyond.Number}, '{beyond.Path}', {WorktreeReports.Held(beyond.Found)}, beyond the {ReportText.Counted(cap, "worker")} a sweep runs");
             }
             else if (removal != CopyRemoval.Absent)
             {
@@ -1044,7 +1138,7 @@ internal sealed class MutationLegRunner(
 
             _runner._copies.ReleaseAbandoned(worker);
 
-            var claim = _runner._copies.Claim(worker, _work.RunId, _subject.Force);
+            var claim = _runner._copies.Claim(worker, _work.RunId);
 
             if (!claim.Taken)
             {
@@ -1144,6 +1238,8 @@ internal sealed class MutationLegRunner(
                     return null;
                 }
 
+                using var told = admitted?.Tells();
+
                 _work.Progress($"worker {number}: making '{worker}' the tree as it was read, for {_leg.Variant.DirectoryName}");
                 await _runner._copies.SyncAsync(_reading, worker, cancellationToken).ConfigureAwait(false);
 
@@ -1157,12 +1253,20 @@ internal sealed class MutationLegRunner(
                 await _runner._copies.SyncFetchedAsync(_fetched, worker, cancellationToken).ConfigureAwait(false);
 
                 _work.Progress($"worker {number}: building {_leg.Variant.DirectoryName} whole, in '{WorkerBuild(number)}'");
-                var request = Request(number, worker, _records.Named(MutationRecords.WorkersDirectory, $"{number}"), _subject.Project);
+                var request = Request(number, worker, _records.Named(MutationRecords.WorkersDirectory, $"{number}"), _subject.Project, arm: null);
                 var baseline = Noted($"worker {number}'s build of the unmutated tree", await _runner._builder.BuildAsync(_config, request, cancellationToken).ConfigureAwait(false));
 
+                // A phase of it not let start leaves the worker unmade, not admitted, as its own unit's refusal does; a place met
+                // beside the floor's stop of it refuses the run once the worker's line is kept (BuildResult.EndsTheRun).
                 if (baseline.Verdict.Verdict != LegVerdict.Passed)
                 {
                     Unmade(number, baseline.Verdict.Verdict, $"its build of the unmutated tree: {baseline.Verdict.Detail}");
+
+                    if (baseline.EndsTheRun is { } place)
+                    {
+                        throw place;
+                    }
+
                     return null;
                 }
 
@@ -1175,6 +1279,14 @@ internal sealed class MutationLegRunner(
                 var failure = Failure(ex, "it could not be made");
 
                 Unmade(number, failure.Verdict, failure.Detail);
+
+                // A refusal of the run met beside what kept it ends the sweep once the worker's line is kept, as a place met
+                // beside the floor's stop of its build does.
+                if (KnownCauses.RefusalAfterTheLine(null, ex) is { } refusal)
+                {
+                    throw refusal;
+                }
+
                 return null;
             }
             finally
@@ -1212,7 +1324,7 @@ internal sealed class MutationLegRunner(
             {
                 admitted = await _work.AdmitUnit(unit, asking.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_refused is { } meanwhile)
+            catch (OperationCanceledException) when (_unasked.IsCancellationRequested && _refused is { } meanwhile)
             {
                 return (null, Unasked(meanwhile));
             }
@@ -1233,6 +1345,28 @@ internal sealed class MutationLegRunner(
         /// <summary>Why a unit is not admitted once the sweep's machine has refused <paramref name="refused"/>.</summary>
         private static string Unasked(RefusedArm refused)
             => $"the sweep stopped asking its machine once arm '{refused.Arm}' was not admitted: {refused.Refusal}";
+
+        /// <summary>
+        /// Takes one of the sweep's machine's process slots for <paramref name="unit"/>, a phase of a worker's build or a run of
+        /// its binary - asked as every unit of the sweep is (<see cref="AskAsync"/>), so a refusal of one of
+        /// <paramref name="arm"/>'s stops the sweep asking - or the refusal, as the phase runner raises it
+        /// (<see cref="PhaseRequest.ProcessSlot"/>).
+        /// </summary>
+        private async Task<Admission?> SlotAsync(MutationArm? arm, string unit, CancellationToken cancellationToken)
+        {
+            var (taken, refusal) = await AskAsync(UnitAdmission.HeavyProgram(unit), arm, cancellationToken).ConfigureAwait(false);
+
+            return refusal is null ? taken : Admission.Refused(new AdmissionFact(false, 0), refusal);
+        }
+
+        /// <summary>The unit <paramref name="phase"/> of what goes by <paramref name="named"/> (<see cref="LegRecords.Named"/>) asks under: its name below the leg's.</summary>
+        private string UnitOf(string named, string phase) => $"{named[(_work.Leg.Name.Length + 1)..]}/{phase}";
+
+        /// <summary>
+        /// <paramref name="build"/>, unless a phase of it was not let start (<see cref="BuildResult.NotLetStart"/>): raised then,
+        /// so the arm, or the binary, it was built for ends not admitted rather than judged on a build that never ran.
+        /// </summary>
+        private static BuildResult LetStart(BuildResult build) => build.NotLetStart is { } refused ? throw refused : build;
 
         /// <summary>
         /// Drives <paramref name="arm"/> in worker <paramref name="number"/>, under a unit of admission of its own: its
@@ -1258,6 +1392,8 @@ internal sealed class MutationLegRunner(
                         // Nothing of it was observed: what the record holds of it stands.
                         return new Driven(Record(arm, ReachedVerdict.Of(LegVerdict.NotAdmitted, refusal), number, started, null, records, await JudgingAsync(arm).ConfigureAwait(false), observed: false));
                     }
+
+                    using var told = admitted?.Tells();
 
                     _work.Progress($"arm {arm.Id}, on worker {number}" + (_why.TryGetValue(arm.Id, out var why) ? $": pending, {why.Said}" : string.Empty));
 
@@ -1293,7 +1429,11 @@ internal sealed class MutationLegRunner(
             {
                 var failure = Failure(ex, "the sweep could not drive this arm");
 
-                return new Driven(Record(arm, failure, number, started, null, records, await JudgingAsync(arm).ConfigureAwait(false), observed: true), Defect(arm, failure));
+                // A refusal of the run met beside it ends the sweep once the arm's line is kept.
+                return new Driven(
+                    Record(arm, failure, number, started, null, records, await JudgingAsync(arm).ConfigureAwait(false), observed: true),
+                    Defect(arm, failure),
+                    KnownCauses.RefusalAfterTheLine(null, ex));
             }
         }
 
@@ -1328,12 +1468,15 @@ internal sealed class MutationLegRunner(
                 ];
                 flight = Preflight(arm, worker, sites, graph);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.Unplaced(ex))
             {
-                // Before anything was built or written: the arm alone is lost, and its worker's copy is as it was.
-                return new Observed(ReachedVerdict.Of(
-                    LegVerdict.Poisoned,
-                    $"a file its pre-flight reads could not be read, so nothing of the arm was built or written: {ex.Message.TrimEnd('.')}"));
+                // Before anything was built or written: the arm alone is lost, and its worker's copy is as it was - the verdict
+                // what its sites raised comes to, read as a leg's is (the worker's copy a leg's place: a link the arm failed,
+                // 20, any other file-failed, 16, through KnownCauses.InALegsPlace), never poisoned, so the worker, which only
+                // a defect retires, drives the next arm.
+                return new Observed(Failure(
+                    KnownCauses.InOtherWords(ex, why => $"a file its pre-flight reads could not be read, so nothing of the arm was built or written: {why.TrimEnd('.')}"),
+                    "a file its pre-flight reads could not be read"));
             }
 
             var (preflight, control, diagnostic, builds, outputs) = flight;
@@ -1357,13 +1500,16 @@ internal sealed class MutationLegRunner(
 
                 await WriteAsync([.. sites.Select(state => (state, state.Mutated!))], buildDirectory, cancellationToken).ConfigureAwait(false);
 
-                var build = Noted(
+                var build = LetStart(Noted(
                     $"the build of arm '{arm.Id}'",
                     await _runner._builder
-                        .BuildAsync(_config, Request(number, worker, named, project), cancellationToken)
-                        .ConfigureAwait(false));
+                        .BuildAsync(_config, Request(number, worker, named, project, arm), cancellationToken)
+                        .ConfigureAwait(false)));
 
                 observation = observation with { Build = Observe(build, before, buildDirectory, preflight.Dependents, graph) };
+
+                // A place met beside the floor's stop of the build ends the sweep once the arm's line is kept (BuildResult.EndsTheRun).
+                refusal = build.EndsTheRun;
 
                 if (ArmJudge.Judge(arm, observation) is null && ArmJudge.Next(arm, observation) == ArmStep.Control)
                 {
@@ -1372,13 +1518,14 @@ internal sealed class MutationLegRunner(
 
                     await WriteAsync([(sites[0], control!)], buildDirectory, cancellationToken).ConfigureAwait(false);
 
-                    var controlBuild = Noted(
+                    var controlBuild = LetStart(Noted(
                         $"the build of the paired control of arm '{arm.Id}'",
                         await _runner._builder
-                            .BuildAsync(_config, Request(number, worker, _records.Named(MutationRecords.ArmsDirectory, arm.Id, MutationRecords.PairedControlDirectory), project), cancellationToken)
-                            .ConfigureAwait(false));
+                            .BuildAsync(_config, Request(number, worker, _records.Named(MutationRecords.ArmsDirectory, arm.Id, MutationRecords.PairedControlDirectory), project, arm), cancellationToken)
+                            .ConfigureAwait(false)));
 
                     observation = observation with { Control = Observe(controlBuild, controlBefore, buildDirectory, preflight.Dependents, graph) };
+                    refusal ??= controlBuild.EndsTheRun;
                 }
                 else if (ArmJudge.Judge(arm, observation) is null)
                 {
@@ -1392,11 +1539,14 @@ internal sealed class MutationLegRunner(
                         $"the run of arm '{arm.Id}'",
                         "which its bound is held against",
                         await _runner._tests
-                            .RunAsync(RunRequest(named, worker, buildDirectory, graph.ProgramOf(arm.Runner).Path!, records, within, diagnostic), cancellationToken)
+                            .RunAsync(RunRequest(named, worker, buildDirectory, graph.ProgramOf(arm.Runner).Path!, records, within, diagnostic, arm), cancellationToken)
                             .ConfigureAwait(false));
 
                     report = run.Run.Report.Read;
                     observation = observation with { Run = run.Run };
+
+                    // A refusal of the run met beside the stop at its bound ends the sweep once the arm's line is kept.
+                    refusal ??= run.EndsTheRun;
                 }
             }
             catch (Exception ex) when (Stops(ex, cancellationToken))
@@ -1404,20 +1554,34 @@ internal sealed class MutationLegRunner(
                 ended = true;
                 failure = ReachedVerdict.Of(LegVerdict.Stopped, "the sweep was stopped while it was driven, and each site was put back as it was");
             }
-            catch (HarnessException ex) when (EndsTheRun(ex))
+            catch (Exception ex) when (KnownCauses.RefusalBegun(ex) is { } ending)
             {
-                // Ends the sweep, as it ends the run, once the arm's sites are back and its line is kept.
+                // Ends the sweep, as it ends the run, once the arm's sites are back and its line is kept: decided by the end
+                // the arm raised (KnownCauses.RefusalBegun), never by the type it was raised together as with what was met -
+                // a failure, a not-admitted or an unmeasured kept beside a place is that end's line, read below, the place
+                // ending the sweep after it.
                 ended = true;
-                refusal = ex;
+                refusal = ending;
                 failure = ReachedVerdict.Of(
                     LegVerdict.Stopped,
-                    $"a refusal of the run ended the sweep while it was driven, and each site was put back as it was: {ex.Message.TrimEnd('.')}");
+                    $"a refusal of the run ended the sweep while it was driven, and each site was put back as it was: {ending.Message.TrimEnd('.')}");
+            }
+            catch (Exception ex) when (KnownCauses.FirstEnd(ex) is ProcessSlotRefusedException)
+            {
+                // A build or the run of it its machine did not let start in the time its rule allows - by itself, or kept
+                // beside what was met on the way out of it: not admitted, nothing of it judged, and its record stands; a
+                // refusal of the run met beside it ends the sweep once the arm's line is kept.
+                ended = true;
+                failure = Failure(ex, "the sweep could not judge this arm");
+                refusal = KnownCauses.RefusalAfterTheLine(refusal, ex);
             }
             catch (Exception ex)
             {
-                // The arm's own: the verdict a refusal that ends nothing names, failed where its cause can be named, and
-                // otherwise poisoned - with its worker, whose copy nothing then vouches for, driving no other.
+                // The arm's own: the verdict that failure comes to (Failure, Verdicts.ForFailure) - a refusal's, file-failed
+                // for a file met, failed where its cause can be named, and otherwise poisoned - with its worker, whose copy nothing then vouches for, driving no other. A refusal of
+                // the run met beside it ends the sweep once the arm's line is kept, after any its build or run carried.
                 failure = Failure(ex, "the sweep could not judge this arm");
+                refusal = KnownCauses.RefusalAfterTheLine(refusal, ex);
             }
             finally
             {
@@ -1442,7 +1606,8 @@ internal sealed class MutationLegRunner(
 
             return new Observed(
                 ArmJudge.Judge(arm, observation) is { } judged ? Held(arm, judged) : ReachedVerdict.OrPoisoned(null, $"{_leg.Name}/{arm.Id}"),
-                report);
+                report,
+                Refusal: refusal);
         }
 
         /// <summary>
@@ -1610,11 +1775,11 @@ internal sealed class MutationLegRunner(
 
             try
             {
-                var build = Noted(
+                var build = LetStart(Noted(
                     $"the build of the unmutated {runner}",
                     await _runner._builder
-                        .BuildAsync(_config, Request(number, worker, named, _subject.Project.Retargeted([runner], graph.OutputsOf(runner))), cancellationToken)
-                        .ConfigureAwait(false));
+                        .BuildAsync(_config, Request(number, worker, named, _subject.Project.Retargeted([runner], graph.OutputsOf(runner)), arm: null), cancellationToken)
+                        .ConfigureAwait(false)));
                 var observed = new ArmBuild(build.Verdict, [], []);
 
                 if (build.Verdict.Verdict != LegVerdict.Passed)
@@ -1623,6 +1788,12 @@ internal sealed class MutationLegRunner(
 
                     Control(unbuilt, records, asked: null);
 
+                    // A place met beside the floor's stop of the build refuses the run once the control is kept (BuildResult.EndsTheRun).
+                    if (build.EndsTheRun is { } place)
+                    {
+                        throw place;
+                    }
+
                     return unbuilt;
                 }
 
@@ -1630,7 +1801,7 @@ internal sealed class MutationLegRunner(
                     $"the run of the unmutated {runner}",
                     "which bounds the run of each of its arms",
                     await _runner._tests
-                        .RunAsync(RunRequest(named, worker, buildDirectory, path, records, null, null), cancellationToken)
+                        .RunAsync(RunRequest(named, worker, buildDirectory, path, records, null, null, arm: null), cancellationToken)
                         .ConfigureAwait(false));
 
                 var judged = PristineJudge.Judge(runner, observed, run.Run, run.Duration, _subject.Settings.RunTimeFactor);
@@ -1660,6 +1831,13 @@ internal sealed class MutationLegRunner(
                     $"{could}, so nothing could tell what a mutation of it changed"));
 
                 Control(outcome, records, asked: null);
+
+                // A refusal of the run met beside what kept it refuses the run once the control is kept, as a place met beside
+                // the floor's stop of its build does.
+                if (KnownCauses.RefusalAfterTheLine(null, ex) is { } refusal)
+                {
+                    throw refusal;
+                }
 
                 return outcome;
             }
@@ -1799,7 +1977,7 @@ internal sealed class MutationLegRunner(
                     {
                         await _runner._site.WriteAsync(state.Worker, state.Path, state.Pristine!, stamp, CancellationToken.None).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
                     {
                         problems.Add($"writing '{state.Declared.Site}' back failed: {ex.Message.TrimEnd('.')}");
                     }
@@ -1814,7 +1992,7 @@ internal sealed class MutationLegRunner(
                 {
                     held = _runner._site.Read(state.Worker, state.Path);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.Unplaced(ex))
                 {
                     problems.Add($"'{state.Declared.Site}' could not be read back: {ex.Message.TrimEnd('.')}");
                     continue;
@@ -1830,12 +2008,14 @@ internal sealed class MutationLegRunner(
                 }
             }
 
-            return problems.Count == 0 ? null : string.Join("; ", problems);
+            return problems.Count == 0 ? null : ReportText.Apart(problems);
         }
 
         /// <summary>
         /// A build in worker <paramref name="number"/>, which goes by <paramref name="named"/> - the leg's name and where
-        /// below the leg's records its logs are kept (<see cref="LegRecords.Named"/>).
+        /// below the leg's records its logs are kept (<see cref="LegRecords.Named"/>) - each phase of which holds one of the
+        /// machine's process slots for its run, asked as every unit of the sweep is: for <paramref name="arm"/>, where it is
+        /// one's (<see cref="SlotAsync"/>).
         /// </summary>
         /// <remarks>
         /// Configured with the dependency sources the worker has, beneath what the project sets itself: never those in the
@@ -1843,7 +2023,7 @@ internal sealed class MutationLegRunner(
         /// earlier sweep's configure gave the worker's build directory is removed from its cache first, so it holds
         /// nothing a sweep no longer gives.
         /// </remarks>
-        private BuildRequest Request(int number, string worker, string named, ProjectConfig project)
+        private BuildRequest Request(int number, string worker, string named, ProjectConfig project, MutationArm? arm)
             => _leg.BuildRequestFor(
                 _config,
                 _work.RunDirectory,
@@ -1854,13 +2034,16 @@ internal sealed class MutationLegRunner(
                 TreeRoot = worker,
                 BuildDirectory = WorkerBuild(number),
                 UnsetFirst = FetchedSources.Unset,
+                ProcessSlot = (phase, token) => SlotAsync(arm, UnitOf(named, phase), token),
             };
 
         /// <summary>
         /// A whole run of <paramref name="program"/>, built in <paramref name="buildDirectory"/>, as the subject's tests start:
-        /// the leg's, or where the subject has none, in the worker with what the leg's host gives it.
+        /// the leg's, or where the subject has none, in the worker with what the leg's host gives it - holding one of the
+        /// machine's process slots for its run, asked as every unit of the sweep is: for <paramref name="arm"/>, where it is
+        /// one's (<see cref="SlotAsync"/>).
         /// </summary>
-        private ArmRunRequest RunRequest(string named, string worker, string buildDirectory, string program, string records, RunBound? bound, string? diagnostic)
+        private ArmRunRequest RunRequest(string named, string worker, string buildDirectory, string program, string records, RunBound? bound, string? diagnostic, MutationArm? arm)
         {
             var invocation = _subject.Tests is { } settings ? TestInvocationResolver.InvocationFor(settings, _leg.Os) : null;
 
@@ -1875,10 +2058,11 @@ internal sealed class MutationLegRunner(
             {
                 Leg = named,
                 Program = Path.Combine(buildDirectory, program),
+                ProcessSlot = token => SlotAsync(arm, UnitOf(named, ArmTestRunner.PhaseName), token),
                 ReportArgs = _subject.Settings.ReportArgs ?? [],
                 RecordDirectory = records,
                 WorkingDirectory = TestInvocationResolver.StartDirectory(invocation is null ? null : TestInvocationResolver.WorkingDirectoryFor(invocation, paths), worker),
-                Environment = TestInvocationResolver.EnvironmentFor(_leg.Environment, invocation?.Env ?? new Dictionary<string, string>()),
+                Environment = TestInvocationResolver.EnvironmentFor(_leg.Environment, invocation?.Env ?? new EnvironmentVariables()),
                 ProgramDirectories = _leg.Host.ProgramDirectories,
                 StallSeconds = _config.Defaults.StallSeconds,
                 ClockStepToleranceMilliseconds = _config.Defaults.ClockStepToleranceMilliseconds,
@@ -1934,11 +2118,11 @@ internal sealed class MutationLegRunner(
             try
             {
                 _runner._fileSystem.CreateDirectory(records);
-                _runner._fileSystem.WriteAllTextAtomic(Path.Combine(records, MutationRecords.ArmRecordFileName), LedgerReport.ArmJson(entry) + "\n");
+                _runner._fileSystem.WriteAllTextAtomic(Path.Combine(records, MutationRecords.ArmRecordFileName), LedgerReport.ArmJson(entry) + "\n", CancellationToken.None);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                _runner._output.Warn(_runner._commandName, $"{_leg.Name}: the record of arm '{arm.Id}' could not be written to '{records}': {ex.Message}");
+                _runner._output.Warn(_runner._commandName, $"{_leg.Name}: the record of arm '{arm.Id}' could not be written to '{records}': {ReportText.Sentence(ex.Message)}");
             }
 
             return entry;
@@ -2008,7 +2192,7 @@ internal sealed class MutationLegRunner(
             detail.AddRange(notes);
 
             // Beside the verdict and never in it, as a build's and a test's are; in one order, whichever worker met each.
-            return _leg.Entry(verdict, string.Join("; ", detail)) with
+            return _leg.Entry(verdict, ReportText.Apart(detail)) with
             {
                 // Every item the leg's own verdicts' details stand for, whole, in their order (ReachedVerdict.Named).
                 Named = [.. own.SelectMany(reached => reached.Named)],
@@ -2063,21 +2247,27 @@ internal sealed class MutationLegRunner(
     private static bool Stops(Exception exception, CancellationToken cancellationToken)
         => exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
 
-    /// <summary>Whether <paramref name="exception"/> is a refusal of the run, which ends the sweep as it ends any leg's work.</summary>
-    private static bool EndsTheRun(Exception exception)
-        => exception is HarnessException refusal && HarnessExit.RefusesTheRun(refusal.ExitCode);
+    /// <summary>
+    /// Whether <paramref name="exception"/> began as a refusal of the run, which ends the sweep as it ends any leg's work - a
+    /// path whose destination could not be told among them - read as a leg's executor reads a leg's end, by the end it began
+    /// as (<see cref="KnownCauses.RefusalBegun"/>): one that began as anything else is the unit's own, a refusal of the run
+    /// met beside it ending the sweep once the unit's line is kept (<see cref="KnownCauses.RefusalAfterTheLine"/>).
+    /// </summary>
+    private static bool EndsTheRun(Exception exception) => KnownCauses.RefusalBegun(exception) is not null;
 
     /// <summary>
     /// The verdict a failure that neither stops the sweep nor refuses the run comes to, read where a leg whose own work
     /// ends in it reads it (<see cref="Verdicts.ForFailure"/>): the verdict its refusal names, <c>unmeasured</c> where a
-    /// phase's output could not be read back, <c>failed</c> where its cause is one this build can name; and otherwise
-    /// <c>poisoned</c> - nobody named it - saying <paramref name="unnamed"/>, then its type and what it said.
+    /// phase's output could not be read back, <c>file-failed</c> for a failure of a file the harness met - a full disk, a
+    /// denied path, the system's abort of a call - <c>failed</c> where its cause is one this build can name; and otherwise
+    /// <c>poisoned</c> - nobody named it - saying <paramref name="unnamed"/>, then its type and what it said, as a leg's line
+    /// says it (<see cref="Verdicts.Unnamed"/>: an end kept beside what was met said by its own type).
     /// </summary>
     /// <param name="exception">What was raised.</param>
     /// <param name="unnamed">What the sweep could not do, as a line begins where nothing named why.</param>
     private static ReachedVerdict Failure(Exception exception, string unnamed)
         => Verdicts.ForFailure(exception)
-            ?? ReachedVerdict.Of(LegVerdict.Poisoned, $"{unnamed}, {exception.GetType().Name}: {exception.Message.TrimEnd('.')}");
+            ?? ReachedVerdict.Of(LegVerdict.Poisoned, $"{unnamed}, {Verdicts.Unnamed(exception).TrimEnd('.')}");
 
     /// <summary>Where <paramref name="cited"/>, as a row spells it, is in <paramref name="worker"/>'s copy.</summary>
     private static string InWorker(string worker, string cited) => Path.Combine(worker, cited.Replace('/', Path.DirectorySeparatorChar));

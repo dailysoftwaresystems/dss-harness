@@ -43,6 +43,41 @@ public static class AgentEndings
         return new(status, Error: mask.Redact(error));
     }
 
+    /// <summary>
+    /// How a run ends where it took every turn its step may - its turns counted over the run, on whichever client - null
+    /// where the step's limits leave it another: the one owner of whether the step's <c>maxTurns</c> is met.
+    /// </summary>
+    /// <param name="turns">The turns the run took.</param>
+    /// <param name="limits">The step's limits.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult? TurnsTaken(int turns, AgentLimits limits, ILineMask mask)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+
+        return limits.MaxTurns is { } most && turns >= most ? Ended(AgentRunStatus.MaxTurns, $"the step took the {most} turns it may", mask) : null;
+    }
+
+    /// <summary>
+    /// How a run ends where what it cost reached its step's budget, null where it did not or the step has none: the one
+    /// owner of whether the budget is spent, on whichever client.
+    /// </summary>
+    /// <param name="cost">What it cost, in <see cref="AgentPrices.BudgetCurrency"/>.</param>
+    /// <param name="limits">The step's limits.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult? BudgetSpent(decimal cost, AgentLimits limits, ILineMask mask)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+
+        return limits.MaxBudgetUsd is { } budget && cost >= budget
+            ? Ended(AgentRunStatus.BudgetSpent, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the step spent {cost:0.######} of its {budget} {AgentPrices.BudgetCurrency} budget"), mask)
+            : null;
+    }
+
+    /// <summary>A run past its step's time.</summary>
+    /// <param name="duration">The step's time.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult PastItsTime(TimeSpan? duration, ILineMask mask) => Ended(AgentRunStatus.TimedOut, $"the step ran past its {duration}", mask);
+
     /// <summary>A run ended by a message of a model the engine did not ask for.</summary>
     /// <param name="asked">The model the step asked for.</param>
     /// <param name="named">The model the message names.</param>
@@ -133,7 +168,8 @@ public sealed class AgentUsageTally
     /// <param name="turn">The turn it was of, from one: the first model counted serves from it.</param>
     /// <param name="key">The key it was signed with, by its name; null for a login, or where the client names none.</param>
     /// <param name="cost">What it cost; null where nothing said or counted it.</param>
-    public void Add(string model, AgentUsage usage, int turn, string? key = null, AgentCost? cost = null)
+    /// <param name="beside">Whether the client's program asked it beside its agent, so the model served nothing of the run's.</param>
+    public void Add(string model, AgentUsage usage, int turn, string? key = null, AgentCost? cost = null, bool beside = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(usage);
@@ -148,12 +184,12 @@ public sealed class AgentUsageTally
         }
         else
         {
-            _perModel[at] = _perModel[at] with { Usage = _perModel[at].Usage.Plus(usage), Cost = AgentCost.Sum(_perModel[at].Cost, priced) };
+            _perModel[at] = _perModel[at] with { Usage = _perModel[at].Usage.Plus(usage), Cost = AgentCost.Sum(_perModel[at].Cost, priced, () => AgentPrices.PricedAt(null, model, [])) };
         }
 
         // The model that served the run from its first turn, and that turn: the first counted, and each later model
         // that took over from the turn it began at - one entry per model that served, in order.
-        if (_served.Count == 0 || !string.Equals(_served[^1].Model, model, StringComparison.Ordinal))
+        if (!beside && (_served.Count == 0 || !string.Equals(_served[^1].Model, model, StringComparison.Ordinal)))
         {
             _served.Add(new AgentServedModel(model, turn));
         }

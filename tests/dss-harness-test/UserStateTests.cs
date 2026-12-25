@@ -1,4 +1,9 @@
+using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Application;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -76,6 +81,36 @@ public sealed class UserStateTests
     }
 
     /// <summary>
+    /// The account's isolation directory - where the lock of every mirror's place and the records of what each launch's
+    /// work writes are kept, which every process of the account shares - is in the cache directory each system keeps by
+    /// default below the account's home as the system keeps it, on every system, whatever home the process was given: no
+    /// variable reaches it, so a process given its own state, cache or home finds the same one. Where the system keeps no
+    /// home for the account, or names one no fully qualified path, there is none.
+    /// </summary>
+    [Fact]
+    public void TheAccountsIsolationDirectory_IsBelowTheAccountsOwnHome_WhateverHomeTheProcessWasGiven()
+    {
+        using var temp = new TempDirectory();
+        var account = temp.Combine("account");
+        var given = temp.Combine("given");
+        var none = Substitute.For<IHostPlatform>();
+        var relative = Substitute.For<IHostPlatform>();
+        none.AccountHome.Returns((string?)null);
+        relative.AccountHome.Returns("account");
+
+        Assert.Equal(
+            [
+                Path.Combine(account, "AppData", "Local", UserState.IsolationDirectoryName),
+                Path.Combine(account, ".cache", UserState.IsolationDirectoryName),
+                Path.Combine(account, "Library", "Caches", UserState.IsolationDirectoryName),
+                null,
+                null,
+            ],
+            Systems.Select(system => UserState.AccountIsolationDirectory(HostDoubles.Platform(system, home: given, account: account)))
+                .Concat([UserState.AccountIsolationDirectory(none), UserState.AccountIsolationDirectory(relative)]));
+    }
+
+    /// <summary>
     /// A variable naming no fully qualified path names no directory, and is refused, naming what it holds - never read as
     /// the system's default, the very place it was set to leave - by the state's directory and the isolation's alike, as
     /// the variable's own refusal, which the settings file tells apart from a process given no home.
@@ -100,8 +135,9 @@ public sealed class UserStateTests
     /// <summary>
     /// The test process keeps this tool's per-user state in its own, below the suite's temporary root, never in the
     /// machine user's: the state's directory, and the isolation's own directory as the registrations name it from this
-    /// process's environment and the machine's own home - so no test reads or writes the settings file, the records or
-    /// the caches the machine's user keeps.
+    /// process's environment and the machine's own home - so no test reads or writes the settings file or the caches the
+    /// machine's user keeps; and the account's isolation directory, as the suite's machines give the account's home -
+    /// so no test keeps a place's lock or a launch's record in the machine user's, which no variable moves.
     /// </summary>
     [Fact]
     public void TheTestProcess_KeepsTheToolsStateInItsOwn_NeverTheMachineUsers()
@@ -114,5 +150,60 @@ public sealed class UserStateTests
             (UserState.Directory, isolation));
         TestHost.IsKeptInTheProcesssOwnState(UserState.Directory);
         TestHost.IsKeptInTheProcesssOwnState(isolation);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(Elevation.User)!);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(new SaidPlatform(platform.Current))!);
+        TestHost.IsKeptInTheProcesssOwnState(UserState.AccountIsolationDirectory(HostDoubles.Platform(platform.Current))!);
+    }
+
+    /// <summary>
+    /// Nothing a test runs finds the machine's Claude Code, which is paid for: npm, asked by this process or a child of it, names
+    /// a global place of this process's own, the services a command resolves refuse what stands there by the words that name the
+    /// test's fault - asked to find one, and asked to install one, which they never do - and a CLI given no directory starts in
+    /// no repository, so its keys are no developer's.
+    /// </summary>
+    [Fact]
+    public async Task NothingATestRuns_FindsTheMachinesClaudeCode_NorTheCheckoutsKeys()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var manifest = Assert.Single(Directory.EnumerateFiles(TestHost.NpmGlobal, "*", SearchOption.AllDirectories));
+
+        TestHost.IsKeptInTheProcesssOwnState(TestHost.NpmGlobal);
+        Assert.Equal(TestHost.NpmGlobal, System.Environment.GetEnvironmentVariable(TestHost.NpmPrefixVariable));
+        Assert.False(CliRunner.Request(["--version"]).Environment!.ContainsKey(TestHost.NpmPrefixVariable));
+        Assert.Equal(TestHost.TemporaryRoot, CliRunner.Request(["--version"]).WorkingDirectory);
+        Assert.NotEqual(0, (await new HarnessFactory().GitClient.RunAsync(TestHost.TemporaryRoot, ["rev-parse", "--show-toplevel"], cancellationToken: token)).ExitCode);
+
+        await using var provider = TestRegistrations.Of(new SessionOptions { Command = "test" }, OperationId.New()).BuildServiceProvider();
+        var service = provider.GetRequiredService<ClaudeCodeUpdateService>();
+        var asker = ClaudeCodeAsker.Run();
+
+        foreach (var answer in new[] { await service.FoundAsync(null, [], null, asker, token), await service.ReadyAsync(null, [], null, asker, token) })
+        {
+            Assert.False(answer.Ready);
+            Assert.True(
+                answer.Message.Contains(TestHost.NoClaude, StringComparison.Ordinal) || answer.Message.Contains("no npm is on the PATH", StringComparison.Ordinal),
+                answer.Message);
+        }
+
+        Assert.Equal([manifest], Directory.EnumerateFiles(TestHost.NpmGlobal, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>
+    /// Every CLI a test starts keeps npm's cache - where npm writes a log of each of its runs - in the test process's own
+    /// state, never in the machine user's, by its own environment and not this process's; and a test that names a cache of
+    /// its own to a CLI has that one.
+    /// </summary>
+    [Fact]
+    public void EveryCliATestStarts_KeepsNpmsCacheInTheProcesssOwnState_NeverTheMachineUsers()
+    {
+        var given = CliRunner.Request(["--version"]).Environment!;
+
+        Assert.Equal(CliRunner.NpmCache, given.GetValueOrDefault(CliRunner.NpmCacheVariable));
+        TestHost.IsKeptInTheProcesssOwnState(CliRunner.NpmCache);
+        Assert.NotEqual(CliRunner.NpmCache, System.Environment.GetEnvironmentVariable(CliRunner.NpmCacheVariable));
+
+        var own = Path.Combine(TestHost.UserStateDirectory, "own-npm-cache");
+
+        Assert.Equal(own, CliRunner.Request(["--version"], environment: new Dictionary<string, string?> { [CliRunner.NpmCacheVariable] = own }).Environment!.GetValueOrDefault(CliRunner.NpmCacheVariable));
     }
 }

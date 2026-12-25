@@ -83,9 +83,15 @@ public sealed record GitHeadMoved(string? From, string? Branch, bool Moved)
 {
     /// <summary>
     /// Why the pack kept aside for the take could not be removed afterwards, naming where it is; <see langword="null"/>
-    /// where it was, or none was kept. The next pack sent clears it, or says why it cannot.
+    /// where it was, or none was kept. It ends <see cref="ClearedNext"/>.
     /// </summary>
     public string? LeftAside { get; init; }
+
+    /// <summary>
+    /// What becomes of a pack kept aside that could not be removed, as <see cref="LeftAside"/> ends: the next pack sent
+    /// clears it, or says why it cannot - as it does where the copy's <c>.git</c> is a link, which no clearing follows.
+    /// </summary>
+    public const string ClearedNext = "The next pack sent there clears it, or says why it cannot.";
 
     /// <summary>
     /// That the repository held every commit behind those it holds and now holds one without, as a line says it, naming
@@ -98,10 +104,24 @@ public sealed record GitHeadMoved(string? From, string? Branch, bool Moved)
 /// <summary>The name git gives an object, as it crosses between two machines.</summary>
 public static class GitObjectId
 {
-    /// <summary>Whether <paramref name="text"/> is a whole object name: 40 or 64 lowercase hexadecimal digits.</summary>
+    /// <summary>How many hexadecimal digits a whole object name is in a SHA-1 repository: SHA-1's 20 bytes, two digits each.</summary>
+    public const int Sha1Length = 40;
+
+    /// <summary>How many hexadecimal digits a whole object name is in a SHA-256 repository: SHA-256's 32 bytes, two digits each.</summary>
+    public const int Sha256Length = 64;
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is a whole object name: <see cref="Sha1Length"/> lowercase hexadecimal digits, a
+    /// SHA-1's, or <see cref="Sha256Length"/>, a SHA-256's - the lengths git's two hashes are, which every length of git's
+    /// object names is read from (a commit's id or its start, <see cref="Agents.Runtime.AgentCommit.Longest"/>; a forge's
+    /// commit, <see cref="Orchestration.Flow.WorkflowRemoteSource.IsCommit"/>). The one place git's whole object name is told, for every reader of
+    /// one (a record's commit or a graph's blob, <see cref="Orchestration.OrchestrationRules.IsObjectId"/>; an object git
+    /// lists by the start of its id, <see cref="IGitClient.ListCommitsStartingAsync"/>; the id heading each of git's batch
+    /// answers, <see cref="GitBatchAnswers.NextAsync"/>) to ask.
+    /// </summary>
     /// <param name="text">What claims to be one.</param>
     public static bool IsWhole(string? text)
-        => text is { Length: 40 or 64 } && text.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+        => text is { Length: Sha1Length or Sha256Length } && text.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     /// <summary><paramref name="text"/>, where it is a whole object name.</summary>
     /// <param name="text">What claims to be one.</param>
@@ -114,7 +134,5 @@ public static class GitObjectId
     public static string Require(string? text, string what)
         => IsWhole(text)
             ? text!
-            : throw new HarnessException(
-                HarnessExit.UsageError,
-                $"'{text}' is not the whole name of a git object, so it cannot be {what}. The two ends are different builds.");
+            : throw Sync.SyncServe.DifferentBuilds($"'{text}' is not the whole name of a git object, so it cannot be {what}. The two ends are different builds.");
 }

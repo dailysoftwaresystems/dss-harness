@@ -305,18 +305,44 @@ public sealed class MachineDispatchQueueTests
     }
 
     /// <summary>
-    /// A tenant is a local command's repository spelt one way on every machine - its separators forward and none at its
-    /// ends, under <c>local</c>, a Windows checkout's drive and a share's server kept - and <c>local</c> alone where no
-    /// repository was said.
+    /// A tenant is a local command's repository spelt one way - its separators forward and none at its ends, under
+    /// <c>local</c> - and <c>local</c> alone where no repository was said. On Windows a checkout's drive and a share's
+    /// server are kept (<see cref="OnWindows_ATenantsCheckout_IsWrittenForward_ItsDriveOrServerKept"/>); on Linux and
+    /// macOS a backslash is a character of a name (<see cref="OnLinuxAndMacOs_TwoCheckoutsSpeltApartByABackslash_AreTwoTenants"/>).
     /// </summary>
     [Theory]
-    [InlineData(@"C:\src\mine", "local/C:/src/mine")]
     [InlineData("/src/mine/", "local/src/mine")]
-    [InlineData(@"\\server\share\repo", "local/server/share/repo")]
     [InlineData(null, "local")]
     [InlineData(" ", "local")]
     public void ATenant_IsTheRepositorySpeltOneWay(string? repository, string tenant)
         => Assert.Equal(tenant, MachineDispatchQueue.TenantOf(repository));
+
+    /// <summary>
+    /// On Windows a checkout's path is written forward as Windows parts it, its drive or its share's server kept. On Linux
+    /// and macOS, where a backslash is a character of a name, see <see cref="OnLinuxAndMacOs_TwoCheckoutsSpeltApartByABackslash_AreTwoTenants"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\src\mine", "local/C:/src/mine")]
+    [InlineData(@"\\server\share\repo", "local/server/share/repo")]
+    public void OnWindows_ATenantsCheckout_IsWrittenForward_ItsDriveOrServerKept(string repository, string tenant)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "A backslash parts a path's names on Windows alone.");
+
+        Assert.Equal(tenant, MachineDispatchQueue.TenantOf(repository));
+    }
+
+    /// <summary>
+    /// On Linux and macOS a checkout's path is this machine's, a backslash in it a character of a name: checkouts
+    /// <c>/r/a\b</c> and <c>/r/a/b</c> are two repositories, so two tenants, each charged its own slots - never one
+    /// tenant both are counted against. On Windows, see <see cref="OnWindows_ATenantsCheckout_IsWrittenForward_ItsDriveOrServerKept"/>.
+    /// </summary>
+    [Fact]
+    public void OnLinuxAndMacOs_TwoCheckoutsSpeltApartByABackslash_AreTwoTenants()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A backslash parts a path's names on Windows.");
+
+        Assert.Equal((@"local/r/a\b", "local/r/a/b"), (MachineDispatchQueue.TenantOf(@"/r/a\b"), MachineDispatchQueue.TenantOf("/r/a/b")));
+    }
 
     /// <summary>
     /// Where a unit waits names who stands ahead of it, as a wait on the queue is told: each unit ahead's tenant, once
@@ -450,20 +476,21 @@ public sealed class MachineDispatchQueueTests
         var waits = 0;
 
         // The holder ends at the first wait, and the leg is granted at the look after it.
-        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock, settle: TimeSpan.Zero, onWait: () =>
+        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock, onWait: () =>
         {
             if (++waits == 1)
             {
                 holding.Dispose();
+                AdmissionKit.Dated(machine.Record);
             }
         });
 
         using var admitted = await admission.AdmitAsync(
-            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleLeast: 0, settleMost: 0), said, leg: "b-1", repository: "/src/b"),
+            AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1, settleMost: 0), said, leg: "b-1", repository: "/src/b"),
             TestContext.Current.CancellationToken);
 
         Assert.True(admitted.Fact.Admitted);
-        Assert.Equal(AdmissionSettings.DefaultPollSeconds, admitted.Fact.WaitedSeconds);
+        Assert.Equal(1, admitted.Fact.WaitedSeconds);
         Assert.StartsWith(
             $"waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/b', 1 leg(s) ahead; held by {holding.Entry.Describe()}",
             said[0],
@@ -480,8 +507,8 @@ public sealed class MachineDispatchQueueTests
     public async Task ALegsUnit_IsWeighedByItsRulesAgingBound_ItsRunsPriority_AndItsRepository()
     {
         using var machine = new Machine(slots: 2);
-        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock, settle: TimeSpan.Zero);
-        var rule = AdmissionKit.Rule(settleLeast: 0, settleMost: 0) with { AgeAfter = TimeSpan.FromMinutes(5) };
+        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock);
+        var rule = AdmissionKit.Rule(settleMost: 0) with { AgeAfter = TimeSpan.FromMinutes(5) };
 
         using var admitted = await admission.AdmitAsync(
             AdmissionKit.Request(rule, [], leg: "b-1", repository: "/src/b", priority: 4),
@@ -637,10 +664,41 @@ public sealed class MachineDispatchQueueTests
     }
 
     /// <summary>
+    /// What this process takes of a machine's records, its line about a holder that has ended untellable - the output
+    /// failing - is given back as that failure is raised, for its leg never learns it has it and this process runs on: a
+    /// place in line, and the making of room on a filesystem. Red where the failure alone is raised: the place stands before
+    /// every later unit, and the filesystem's room is being made by nobody, until this process ends.
+    /// </summary>
+    [Fact]
+    public void WhatIsTakenWhoseReclaimCannotBeTold_IsGivenBack_AndTheFailureRaised()
+    {
+        using var machine = new Machine(slots: 1);
+        var processes = new Processes(machine.Harness.Identity);
+        var unwritable = new IOException("There is not enough space on the disk.");
+        var output = new UntellableOutput(machine.Harness.Output, line => line.StartsWith("Reclaimed ", StringComparison.Ordinal), unwritable);
+        var other = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, processes.As(4242), machine.Record, () => 1, clock: machine.Clock);
+        var here = new MachineDispatchQueue(machine.Harness.FileSystem, output, processes.As(machine.Harness.Identity.CurrentId), machine.Record, () => 1, clock: machine.Clock);
+        var told = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, processes.As(machine.Harness.Identity.CurrentId), machine.Record, () => 1, clock: machine.Clock);
+
+        other.Ask("run-theirs", "build", "theirs", "local", "/src/theirs", null, 2, repository: "/src/theirs");
+        Assert.True(other.MakeRoomOn("run-theirs", "leg 'theirs'", "/data").Held);
+        processes.End(4242);
+
+        Assert.Same(unwritable, Assert.Throws<IOException>(() => here.Ask("run-mine", "build", "mine", "local", "/src/mine", null, 2, repository: "/src/mine")));
+        Assert.Empty(AdmissionKit.Read(machine.Record));
+        Assert.Same(unwritable, Assert.Throws<IOException>(() => here.MakeRoomOn("run-mine", "leg 'mine'", "/data")));
+        Assert.Equal(2, output.Untold.Count);
+
+        using var next = told.MakeRoomOn("run-next", "leg 'next'", "/data");
+
+        Assert.Null(next.By);
+    }
+
+    /// <summary>
     /// The queue as the command reads it: each class with its capacity - the heavy class's the machine's own count - its
     /// holders in the order they asked and its waiting units in the order served, each with its tenant, cost, share and its
-    /// tenant's deficit, an older build's entry said as that build's; the process and agent classes the rule's, asked by no
-    /// unit yet.
+    /// tenant's deficit, an older build's entry said as that build's; the process class its own, asked by none
+    /// here, and the agent class the rule's, asked by no unit yet.
     /// </summary>
     [Fact]
     public void TheQueue_AnswersEachClass_WithWhatItsOrderRestsOn()
@@ -661,7 +719,7 @@ public sealed class MachineDispatchQueueTests
         var heavy = classes[0];
 
         Assert.Equal(
-            [(DispatchClassName.Heavy, 2, true), (DispatchClassName.Process, 12, false), (DispatchClassName.Agent, 3, false)],
+            [(DispatchClassName.Heavy, 2, true), (DispatchClassName.Process, 12, true), (DispatchClassName.Agent, 3, false)],
             classes.Select(@class => (@class.Class, @class.Capacity ?? -1, @class.Asked)));
         Assert.Equal(
             [("older", (string?)null), ("a-1", "local/src/a")],
@@ -858,6 +916,8 @@ public sealed class MachineDispatchQueueTests
             public int CurrentId => processId;
 
             public string CurrentMachine => real.CurrentMachine;
+
+            public string CurrentSystem => real.CurrentSystem;
 
             public string? Current => processId == real.CurrentId ? real.Current : null;
 

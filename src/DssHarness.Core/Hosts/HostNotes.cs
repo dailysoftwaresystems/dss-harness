@@ -11,8 +11,9 @@ namespace DssHarness.Core.Hosts;
 /// </summary>
 /// <remarks>
 /// The first thing a host writes that its dispatcher reads mid-run: a transport that split or merged the lines would lose
-/// a note, and the record of what that run judged is then missing an arm, which is pending - never a wrong verdict. Says
-/// nothing where no machine asked, which is a command typed on the host by hand.
+/// a note, and the record of what that run judged is then missing an arm, which is pending - never a wrong verdict. One
+/// that asks for an answer is told again until it has it (<see cref="HostAsks"/>). Says nothing where no machine asked,
+/// which is a command typed on the host by hand.
 /// </remarks>
 /// <param name="origin">Who the command runs for: what the machine that asked said of it beside the command line.</param>
 /// <param name="output">Where the lines are written, raw.</param>

@@ -28,15 +28,14 @@ internal static class PolicyGrounds
         bool worktreeRules = true,
         bool protectedPaths = true,
         IReadOnlyList<string>? stateDirectories = null,
-        IReadOnlyList<HiddenPlace>? credentialPlaces = null,
+        IReadOnlyList<ReadPlace>? credentialPlaces = null,
         TreeDirectories? writesTree = null)
         => new(
             workingDirectory,
             readRoots,
             writableRoots,
             slotDirectories,
-            claudeCodeDirectories,
-            credentialPlaces ?? [],
+            new HiddenGround(claudeCodeDirectories, [.. (credentialPlaces ?? []).OfType<HiddenPlace>()], [.. (credentialPlaces ?? []).OfType<UnplacedPlace>()]),
             restrictions,
             capabilities ?? AgentPolicyGround.EveryCapability,
             webDomains,

@@ -1,15 +1,14 @@
 using System.Text;
-using AngleSharp.Dom;
-using AngleSharp.Html.Dom;
-using AngleSharp.Html.Parser;
+using DssHarness.Core.Web.Html;
 
 namespace DssHarness.Core.Web;
 
 /// <summary>
 /// A page's HTML reduced to the text a reader of it sees: its title, then its body's text, a block a line of its own, a
 /// preformatted block as it stands, what no reader sees - scripts, styles, templates, what is hidden - left out, nothing
-/// of it run. Read by AngleSharp, which reads HTML as a browser does, malformed markup included, and fetches nothing it
-/// names.
+/// of it run. Its markup is read by AngleSharp's tokenizer and stood as a browser stands it, malformed markup included, by
+/// <see cref="PageTree"/>, in work linear in the page however deep it nests or whatever it leaves open; nothing it names is
+/// fetched.
 /// </summary>
 public static class WebPageText
 {
@@ -18,8 +17,8 @@ public static class WebPageText
         ["script", "style", "noscript", "template", "svg", "canvas", "iframe", "object", "embed", "head"],
         StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>How many of a page's nodes are walked between two looks at the reading's token.</summary>
-    private const int NodesBetweenLooks = 1024;
+    /// <summary>How many of a page's marks are walked between two looks at the reading's token.</summary>
+    private const int MarksBetweenLooks = 1024;
 
     /// <summary>The headings of a page.</summary>
     private static readonly HashSet<string> Headings = new(["h1", "h2", "h3", "h4", "h5", "h6"], StringComparer.OrdinalIgnoreCase);
@@ -32,25 +31,37 @@ public static class WebPageText
         StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Whether an element of <paramref name="name"/> says anything of a page's text by itself: one whose content no reader
+    /// sees, a block, a cell, a heading, a preformatted block or a title.
+    /// </summary>
+    internal static bool Tells(string name) => Unseen.Contains(name) || Blocks.Contains(name) || name is "td" or "th" or "pre" or "title";
+
+    /// <summary>
     /// The text of the page <paramref name="html"/> holds: its title on the first line where it has one, then its text.
-    /// Its reading is stopped by <paramref name="cancellationToken"/>: markup nested deep takes the parser long.
+    /// Its reading is stopped by <paramref name="cancellationToken"/>.
     /// </summary>
     /// <param name="html">The page's markup, decoded.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
-    public static async Task<string> OfAsync(string html, CancellationToken cancellationToken)
+    public static Task<string> OfAsync(string html, CancellationToken cancellationToken)
+        => ReadAsync(html, page => Of(page, cancellationToken), cancellationToken);
+
+    /// <summary>The text of <paramref name="page"/>, as <see cref="OfAsync"/> gives it; its walk stopped by <paramref name="cancellationToken"/>.</summary>
+    internal static string Of(PageTree page, CancellationToken cancellationToken)
+    {
+        using var text = new StringWriter();
+        Write(page, text, cancellationToken);
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// What <paramref name="told"/> tells of the page <paramref name="html"/> holds; a stop, or a failure, the task's. Read on
+    /// a thread of the pool's, for reading waits on nothing: whoever waits for a long page is told so meanwhile.
+    /// </summary>
+    private static Task<T> ReadAsync<T>(string html, Func<PageTree, T> told, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(html);
 
-        var document = await new HtmlParser(new HtmlParserOptions { IsScripting = false }).ParseDocumentAsync(html, cancellationToken).ConfigureAwait(false);
-        return Of(document, cancellationToken);
-    }
-
-    /// <summary>The text of <paramref name="document"/>, as <see cref="OfAsync"/> gives it; its walk stopped by <paramref name="cancellationToken"/>.</summary>
-    internal static string Of(IHtmlDocument document, CancellationToken cancellationToken)
-    {
-        using var text = new StringWriter();
-        Write(document, text, cancellationToken);
-        return text.ToString();
+        return Task.Run(() => told(PageTree.Read(html, cancellationToken)), cancellationToken);
     }
 
     /// <summary>
@@ -62,22 +73,20 @@ public static class WebPageText
     /// <param name="into">Where its text is written.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <returns>How many characters were written.</returns>
-    public static async Task<long> WriteAsync(string html, TextWriter into, CancellationToken cancellationToken)
+    public static Task<long> WriteAsync(string html, TextWriter into, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(html);
         ArgumentNullException.ThrowIfNull(into);
 
-        var document = await new HtmlParser(new HtmlParserOptions { IsScripting = false }).ParseDocumentAsync(html, cancellationToken).ConfigureAwait(false);
-        return Write(document, into, cancellationToken);
+        return ReadAsync(html, page => Write(page, into, cancellationToken), cancellationToken);
     }
 
     /// <summary>
-    /// Writes the text of <paramref name="document"/>: its title on the first line where it has one, a blank line, then its
+    /// Writes the text of <paramref name="page"/>: its title on the first line where it has one, a blank line, then its
     /// body's text, a block a line, each line written as it is made. How many characters were written.
     /// </summary>
-    private static long Write(IHtmlDocument document, TextWriter into, CancellationToken cancellationToken)
+    private static long Write(PageTree page, TextWriter into, CancellationToken cancellationToken)
     {
-        var title = Collapsed(document.Title ?? string.Empty);
+        var title = Collapsed(TitleOf(page, cancellationToken));
         var written = 0L;
 
         if (title.Length > 0)
@@ -89,7 +98,7 @@ public static class WebPageText
 
         var first = true;
 
-        foreach (var line in BodyLines(document, null, cancellationToken))
+        foreach (var line in BodyLines(page, null, cancellationToken))
         {
             if (!first)
             {
@@ -108,20 +117,18 @@ public static class WebPageText
     /// <summary>
     /// The parts of the page <paramref name="html"/> holds that the harness's index of a site keeps: its title, the text a
     /// reader sees of each heading - one inside another a part of the outer's - and its body's text as
-    /// <see cref="OfAsync"/> gives it, all read in the one walk of the page.
+    /// <see cref="OfAsync"/> gives it, the headings and the text told by one walk of it.
     /// </summary>
     /// <param name="html">The page's markup, decoded.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
-    public static async Task<WebPageParts> PartsAsync(string html, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(html);
+    public static Task<WebPageParts> PartsAsync(string html, CancellationToken cancellationToken)
+        => ReadAsync(html, page =>
+        {
+            var headings = new List<string>();
+            var text = BodyText(page, headings, cancellationToken);
 
-        var document = await new HtmlParser(new HtmlParserOptions { IsScripting = false }).ParseDocumentAsync(html, cancellationToken).ConfigureAwait(false);
-        var headings = new List<string>();
-        var text = BodyText(document, headings, cancellationToken);
-
-        return new WebPageParts(Collapsed(document.Title ?? string.Empty), headings, text);
-    }
+            return new WebPageParts(Collapsed(TitleOf(page, cancellationToken)), headings, text);
+        }, cancellationToken);
 
     /// <summary>
     /// A field that is markup - an excerpt's highlights, an entity, an element of its author's own - reduced to the text a
@@ -138,10 +145,10 @@ public static class WebPageText
             return Collapsed(field);
         }
 
-        var document = new HtmlParser(new HtmlParserOptions { IsScripting = false }).ParseDocument($"<body>{field}</body>");
+        var page = PageTree.Read($"<body>{field}</body>", CancellationToken.None);
 
         // On one line: a preformatted block's own breaks among them.
-        return string.Join(" ", BodyText(document, null, CancellationToken.None).Split('\n'));
+        return string.Join(" ", BodyText(page, null, CancellationToken.None).Split('\n'));
     }
 
     /// <summary>
@@ -156,15 +163,15 @@ public static class WebPageText
     }
 
     /// <summary>
-    /// The text of <paramref name="document"/>'s body, a block a line - each line that says anything, in the page's order -
+    /// The text of <paramref name="page"/>'s body, a block a line - each line that says anything, in the page's order -
     /// as <see cref="Of"/> gives it after the title; each heading's text added to <paramref name="headings"/>, where it is
     /// given.
     /// </summary>
-    private static IEnumerable<string> BodyLines(IHtmlDocument document, List<string>? headings, CancellationToken cancellationToken)
+    private static IEnumerable<string> BodyLines(PageTree page, List<string>? headings, CancellationToken cancellationToken)
     {
         var pieces = new List<Piece> { new(new StringBuilder(), Preformatted: false) };
 
-        if (document.Body is { } body)
+        if (page.Body is { } body)
         {
             Write(body, pieces, headings, cancellationToken);
         }
@@ -173,21 +180,69 @@ public static class WebPageText
             .Where(line => line.Length > 0);
     }
 
-    /// <summary>The text of <paramref name="document"/>'s body, a block a line, as <see cref="BodyLines"/> gives it, joined.</summary>
-    private static string BodyText(IHtmlDocument document, List<string>? headings, CancellationToken cancellationToken)
-        => string.Join("\n", BodyLines(document, headings, cancellationToken));
+    /// <summary>The text of <paramref name="page"/>'s body, a block a line, as <see cref="BodyLines"/> gives it, joined.</summary>
+    private static string BodyText(PageTree page, List<string>? headings, CancellationToken cancellationToken)
+        => string.Join("\n", BodyLines(page, headings, cancellationToken));
 
     /// <summary>
-    /// Writes the text under <paramref name="root"/> into <paramref name="pieces"/>: a block a piece of its own, a
-    /// preformatted block one as it stands, its own markup's text joined as it comes; what no reader sees passed by
-    /// whole. Walked with a stack of its own, for a page nests as deep as its author likes and no thread's stack holds
-    /// that, each node once, for a page holds as many as its author likes; the token looked at as it goes. Each
-    /// outermost heading's text a reader sees is added to <paramref name="headings"/>, where it is given.
+    /// The text of the page's title, its first <c>title</c> of HTML's in the page's order - none a template holds, which is no
+    /// part of the page; empty where it has none.
     /// </summary>
-    private static void Write(INode root, List<Piece> pieces, List<string>? headings, CancellationToken cancellationToken)
+    private static string TitleOf(PageTree page, CancellationToken cancellationToken)
     {
-        var waiting = new Stack<(INode Node, bool Closing)>();
+        var templates = 0;
+        StringBuilder? title = null;
+
+        foreach (var mark in Marks(page.First, null, cancellationToken))
+        {
+            if (mark.Text is { } text)
+            {
+                title?.Append(text);
+            }
+            else if (mark.Element is { Foreign: false, Name: "template" })
+            {
+                templates += mark.Closes ? -1 : 1;
+            }
+            else if (templates == 0 && mark.Element is { Foreign: false, Name: "title" })
+            {
+                if (mark.Closes)
+                {
+                    break;
+                }
+
+                title = new StringBuilder();
+            }
+        }
+
+        return title?.ToString() ?? string.Empty;
+    }
+
+    /// <summary>The marks from <paramref name="first"/> on, to the one before <paramref name="end"/>, or to the last; the token looked at as they go.</summary>
+    private static IEnumerable<PageMark> Marks(PageMark first, PageMark? end, CancellationToken cancellationToken)
+    {
         var walked = 0;
+
+        for (var mark = first; mark is not null && !ReferenceEquals(mark, end); mark = mark.After)
+        {
+            if (++walked % MarksBetweenLooks == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            yield return mark;
+        }
+    }
+
+    /// <summary>
+    /// Writes the text <paramref name="body"/> holds into <paramref name="pieces"/>: a block a piece of its own, a
+    /// preformatted block one as it stands, its own markup's text joined as it comes; what no reader sees passed by whole.
+    /// Its marks are walked once, in the page's order. Each outermost heading's text a reader sees is added to
+    /// <paramref name="headings"/>, where it is given.
+    /// </summary>
+    private static void Write(PageElement body, List<Piece> pieces, List<string>? headings, CancellationToken cancellationToken)
+    {
+        // How many elements no reader sees the walk is inside: there, nothing is said.
+        var unread = 0;
 
         // How many preformatted blocks the walk is inside: there, every text is the block's as it stands.
         var preformatted = 0;
@@ -195,106 +250,77 @@ public static class WebPageText
         // The text of the outermost heading the walk is inside, and how many headings it is inside.
         StringBuilder? heading = null;
         var inHeadings = 0;
-        Push(root.ChildNodes);
 
-        while (waiting.TryPop(out var at))
+        foreach (var mark in Marks(body.Open.After!, body.Close, cancellationToken))
         {
-            if (++walked % NodesBetweenLooks == 0)
+            if (mark.Text is { } text)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-            }
+                if (unread == 0)
+                {
+                    pieces[^1].Text.Append(text);
+                    heading?.Append(text);
+                }
 
-            if (at.Node is IText text)
-            {
-                pieces[^1].Text.Append(text.Data);
-                heading?.Append(text.Data);
                 continue;
             }
 
-            if (at.Node is not IElement element || (!at.Closing && Unread(element)))
+            var element = mark.Element!;
+            var closes = mark.Closes;
+
+            if (element.Hidden || Unseen.Contains(element.Name))
+            {
+                unread += closes ? -1 : 1;
+                continue;
+            }
+
+            if (unread > 0)
             {
                 continue;
             }
 
-            var pre = element.LocalName.Equals("pre", StringComparison.OrdinalIgnoreCase);
+            var pre = element.Name == "pre";
+            var block = Blocks.Contains(element.Name);
+            var cell = element.Name is "td" or "th";
 
             // A reader sees a break between blocks and between cells: a heading's words are kept apart there too.
-            if (heading is not null && (Blocks.Contains(element.LocalName) || element.LocalName is "td" or "th"))
+            if (heading is not null && (block || cell))
             {
                 heading.Append(' ');
             }
 
-            if (at.Closing)
+            if (closes && heading is not null && Headings.Contains(element.Name) && --inHeadings == 0)
             {
-                if (heading is not null && Headings.Contains(element.LocalName) && --inHeadings == 0)
+                if (Collapsed(heading.ToString()) is { Length: > 0 } said)
                 {
-                    if (Collapsed(heading.ToString()) is { Length: > 0 } said)
-                    {
-                        headings!.Add(said);
-                    }
-
-                    heading = null;
+                    headings!.Add(said);
                 }
 
-                if (pre)
-                {
-                    if (--preformatted == 0)
-                    {
-                        pieces.Add(new Piece(new StringBuilder(), Preformatted: false));
-                    }
-                }
-                else if (preformatted > 0)
-                {
-                    // Markup inside a preformatted block adds nothing but its text.
-                }
-                else if (Blocks.Contains(element.LocalName))
-                {
-                    pieces.Add(new Piece(new StringBuilder(), Preformatted: false));
-                }
-                else if (element.LocalName is "td" or "th")
-                {
-                    pieces[^1].Text.Append('\t');
-                }
-
-                continue;
+                heading = null;
             }
 
             if (pre)
             {
-                if (preformatted++ == 0)
+                // The outermost alone begins a piece and ends one; what is inside it adds nothing but its text.
+                if (closes ? --preformatted == 0 : preformatted++ == 0)
                 {
-                    pieces.Add(new Piece(new StringBuilder(), Preformatted: true));
+                    pieces.Add(new Piece(new StringBuilder(), Preformatted: !closes));
                 }
             }
-            else if (preformatted == 0 && Blocks.Contains(element.LocalName))
+            else if (preformatted == 0 && block)
             {
                 pieces.Add(new Piece(new StringBuilder(), Preformatted: false));
             }
+            else if (preformatted == 0 && cell && closes)
+            {
+                pieces[^1].Text.Append('\t');
+            }
 
-            if (headings is not null && Headings.Contains(element.LocalName) && inHeadings++ == 0)
+            if (!closes && headings is not null && Headings.Contains(element.Name) && inHeadings++ == 0)
             {
                 heading = new StringBuilder();
             }
-
-            waiting.Push((element, true));
-            Push(element.ChildNodes);
-        }
-
-        // Pushed last child first, so each is taken in the page's order.
-        void Push(INodeList children)
-        {
-            for (var at = children.Length - 1; at >= 0; at--)
-            {
-                waiting.Push((children[at], false));
-            }
         }
     }
-
-    /// <summary>Whether <paramref name="element"/> is one no reader of the page sees: an unseen kind, or one marked hidden.</summary>
-    private static bool Unread(IElement element) =>
-        Unseen.Contains(element.LocalName)
-        || element.HasAttribute("hidden")
-        || string.Equals(element.GetAttribute("aria-hidden"), "true", StringComparison.Ordinal);
 
     /// <summary>A line with its runs of white space made one space, trimmed.</summary>
     private static string Collapsed(string line)

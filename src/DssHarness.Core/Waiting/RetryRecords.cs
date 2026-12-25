@@ -5,9 +5,9 @@ namespace DssHarness.Core.Waiting;
 /// that may change, or one no retry changes.
 /// </summary>
 /// <remarks>
-/// The four kinds are the only ones: no constructor but a private one makes a try, so a kind declared elsewhere could
+/// The five kinds are the only ones: no constructor but a private one makes a try, so a kind declared elsewhere could
 /// stand only on the copy constructor C# keeps open to a record derived anywhere, and <see cref="Retrying.RunAsync"/>
-/// refuses such a try rather than read it as one of the four.
+/// refuses such a try rather than read it as one of the five.
 /// </remarks>
 /// <typeparam name="T">What a try answers.</typeparam>
 public abstract record RetryTry<T>
@@ -32,6 +32,14 @@ public abstract record RetryTry<T>
     /// (<see cref="RetryWatch.FirstWait"/>).
     /// </param>
     public sealed record Passing(string Cause, TimeSpan? After) : RetryTry<T>;
+
+    /// <summary>
+    /// The try moved the work on - found it going on, or ended, and took it up - before it met a cause that passes: a
+    /// new cause, so the waits start over, the schedule's first (<see cref="RetryWatch.Schedule"/>) or the first doubling
+    /// wait (<see cref="RetryWatch.FirstWait"/>).
+    /// </summary>
+    /// <param name="Cause">The cause it met after moving the work on, as a line says it.</param>
+    public sealed record Moved(string Cause) : RetryTry<T>;
 
     /// <summary>
     /// The try failed in a way that may change, and is tried again after the doubling wait only while
@@ -64,7 +72,14 @@ public abstract record RetryTry<T>
 /// bound waits through <see cref="Waits.ForAsync"/>.
 /// </param>
 /// <param name="Clock">Measures the run and times its waits.</param>
-public sealed record RetryWatch(string Subject, Action<WaitTold> Tell, TimeSpan FirstWait, TimeSpan? Bound, TimeProvider Clock);
+/// <param name="Schedule">
+/// The waits a run of tries is held to, in order - the ones a lost host is given
+/// (<see cref="Hosts.HostOutages.Schedule"/>) - or <see langword="null"/> for the doubling wait. With one, each wait no
+/// cause names the length of is the schedule's next, and a try that fails once the last was waited ends the run
+/// <see cref="RetryEndKind.Spent"/>: the schedule is the run's bound. A cause that names its own wait is waited as given,
+/// and takes no place in the schedule.
+/// </param>
+public sealed record RetryWatch(string Subject, Action<WaitTold> Tell, TimeSpan FirstWait, TimeSpan? Bound, TimeProvider Clock, IReadOnlyList<TimeSpan>? Schedule = null);
 
 /// <summary>How a run of tries ended, what it gave, how many tries it made, and the last failure or cause it met.</summary>
 /// <typeparam name="T">What a try answers.</typeparam>
@@ -91,6 +106,9 @@ public enum RetryEndKind
 
     /// <summary>The bound the user configured came before the next try.</summary>
     Bound,
+
+    /// <summary>A try failed once the schedule's last wait was waited (<see cref="RetryWatch.Schedule"/>).</summary>
+    Spent,
 
     /// <summary>The caller's token ended it.</summary>
     Cancelled,

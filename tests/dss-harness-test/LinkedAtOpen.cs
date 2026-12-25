@@ -27,7 +27,7 @@ internal sealed class LinkedAtOpen(IFileSystem inner, string directory, string t
 
     private void Link(string path)
     {
-        if (path.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !IsLink(directory))
+        if (Path.GetFullPath(path).StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !IsLink(directory))
         {
             Directory.Move(directory, directory + "-was");
             TestLinks.DirectoryLink(directory, target);

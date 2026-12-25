@@ -69,6 +69,20 @@ public sealed partial class HelpTests
             "registry the lane's worktree holds. A run's own folds are held to no closure.json:",
             result.StandardOutput,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "Nor is an issue an agent closed with close_issue, whoever folds it: it brings its own",
+            result.StandardOutput,
+            StringComparison.Ordinal);
+
+        // A record's problems are said whole: a count that does not read is one of the list, never a refusal in its place.
+        Assert.Contains(
+            "The fold says every problem a record holds in one list - a count of a class that is",
+            result.StandardOutput,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "no whole number of none or more among them, said once - and refuses with the list.",
+            result.StandardOutput,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -142,5 +156,42 @@ public sealed partial class HelpTests
         }
 
         Assert.DoesNotContain("seconds writes nothing", topic, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The anchors topic says a registry, or a file git lists, that cannot be read, and top directories that cannot be
+    /// listed, exit in the code of a file failure the harness met - apart from a registry that is malformed or a directory,
+    /// and git's own answers, which are the work's failing.
+    /// </summary>
+    [Fact]
+    public void AnchorsTopic_SaysAFileItCannotReadExitsAsAFileFailure_ApartFromTheWorksFailing()
+    {
+        var topic = Prose.Words(HelpText.Of("anchors").StandardOutput);
+
+        Assert.Contains(
+            $"{HarnessExit.FileFailed} a registry, or a file git lists, cannot be read, the directories at the top of the tree cannot be listed, "
+            + "or the machine-wide lock on the registries could not be opened, each a file failure of the harness's own; or git cannot say what the "
+            + $"command asks of the tree, or of the arms registry's history {HarnessExit.CommandFailed} a registry is malformed or is a directory, the base names no commit or "
+            + "shares no history with HEAD, a shallow clone's history may stop before where the two part",
+            topic,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Architecture says a registry's file that cannot be read - held by another program, denied to this user - ends every
+    /// command in the code of a file failure the harness met (16), where a directory where the file belongs is refused (20).
+    /// </summary>
+    [Fact]
+    public void Architecture_SaysARegistrysFileThatCannotBeReadEndsInAFileFailuresCode()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "A directory where a registry's file belongs is refused by every command, `init` included (exit 20): "
+                + "taken for no registry, a directory sent its reader to `init`, which then failed to write over it; and a "
+                + "file that cannot be read - held by another program, denied to this user - by every command too, in the "
+                + "code of a file failure the harness met (exit 16).",
+            architecture,
+            StringComparison.Ordinal);
     }
 }

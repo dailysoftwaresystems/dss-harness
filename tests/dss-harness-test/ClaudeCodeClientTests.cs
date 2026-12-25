@@ -9,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 
 namespace DssHarness.Tests;
@@ -131,6 +132,36 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal("user", read[1]["type"]?.GetValue<string>());
         Assert.Equal("do the work", read[1]["message"]?["content"]?.GetValue<string>());
     }
+
+    /// <summary>
+    /// A launch's settings leave a deny rule out for a root only as names compare beneath that root on its own volume,
+    /// whatever the machine's rule: a rule spelt in another case than the work directory it would cover is left out for
+    /// the root above it where that root's volume finds a name in any case, and written where it tells cases apart, for
+    /// there it names another place. The rule's pattern, anchored nowhere, is written beneath each root as it means there to
+    /// the engine, its name at any depth (<c>**/</c>).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALaunchsDenyRules_AreLeftOutAsEachRootsVolumeComparesNames(bool folds)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        kit.FileSystem = new CaseOf(kit.Harness.FileSystem, kit.Temp.Path, folds);
+        var run = kit.Run(new AgentOutput("o", Schema)) with { Ground = kit.Ground() with { Restrictions = [new("Write(WORK)", AgentPolicySource.Config)] } };
+
+        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
+        Assert.Equal(
+            new[] { kit.Worktree, kit.WorkDirectory }.Concat(folds ? [] : new[] { kit.Temp.Path }).Select(root => $"Edit({ClaudeForm(root)}/**/WORK)"),
+            settings["permissions"]!["deny"]!.AsArray().Select(rule => rule!.GetValue<string>()));
+    }
+
+    /// <summary>A directory as Claude Code spells it in a rule: a Windows drive a lowercase segment of its own, its colon gone.</summary>
+    private static string ClaudeForm(string directory)
+        => directory.Length > 1 && directory[1] == ':' ? $"//{char.ToLowerInvariant(directory[0])}{directory[2..].Replace('\\', '/')}" : "/" + directory;
 
     /// <summary>
     /// How long a launch's requests are cached is its client's entry's <c>cacheTtl</c>, in the launch's settings' env and
@@ -334,7 +365,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Own["MCP_GITHUB_TOKEN"] = "mcp-1";
         kit.Own["CLAUDE_CODE_MESSAGING_TOKEN"] = "session-1";
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Commands = AgentCommandSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Child = AgentChildSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
 
@@ -429,15 +460,39 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A Claude Code launch serves commands and reads through the harness: <c>--tools</c> names none of Claude Code's own -
-    /// no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the runtime's command tool and
-    /// file tools, each with an ask rule; a served <c>run_command</c> runs through the tool runtime - its answer the
-    /// runtime's, its output kept where the runtime keeps every command's - and a served read and write go through it too.
-    /// Red where a launch keeps Claude Code's own shell or file tools: <c>--tools</c> names them, the init offers them, and
-    /// the served list holds no <c>run_command</c>.
+    /// A write of a path Claude Code guards is refused on Claude Code's client by this tool's own policy, as on every other:
+    /// the engine's tool server denies it by the rule that names it, and nothing is written.
     /// </summary>
     [Fact]
-    public async Task AClaudeCodeLaunch_ServesCommandsAndReadsThroughTheHarness()
+    public async Task AWriteOfAPathClaudeCodeGuards_IsRefusedByThePolicy()
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject
+            {
+                ["calls"] = new JsonArray(
+                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "app/.envrc", ["content"] = "x" } }),
+            },
+        ]);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token);
+
+        Assert.Equal((AgentRunStatus.Completed, 1), (result.Status, result.Denials));
+        Assert.Equal(("create_file", "Write(.envrc)"), sink.Of<PermissionDenied>().Select(denial => (denial.Tool, denial.Rule)).Single());
+        Assert.False(Path.Exists(Path.Combine(kit.Worktree, "app")));
+    }
+
+    /// <summary>
+    /// A Claude Code launch serves reads and writes through the harness, and no command: <c>--tools</c> names none of
+    /// Claude Code's own - no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the
+    /// runtime's file tools, each with an ask rule, and no tool that runs a command, <c>run_command</c> retired; a served
+    /// read and write go through the tool runtime. Red where a launch keeps Claude Code's own shell or file tools:
+    /// <c>--tools</c> names them, or the init offers them.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeCodeLaunch_ServesReadsAndWritesThroughTheHarness_AndNoCommand()
     {
         using var kit = new Kit();
         kit.Script(
@@ -446,8 +501,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             {
                 ["calls"] = new JsonArray(
                     new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__run_command", ["input"] = new JsonObject { ["program"] = "git", ["args"] = new JsonArray("--version") } }),
+                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } }),
             },
         ]);
         var sink = new Sink();
@@ -462,22 +516,49 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(Given, settings["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
 
         var offered = Assert.Single(sink.Of<SessionStarted>()).Tools;
-        Assert.Contains("mcp__dssharness__run_command", offered);
+        Assert.DoesNotContain("mcp__dssharness__run_command", offered);
         Assert.Contains(ViewFile, offered);
         Assert.Contains("mcp__dssharness__create_file", offered);
         Assert.DoesNotContain(offered, tool => tool is "Bash" or "Read" or "Edit" or "Write" or "Grep" or "Glob" or "NotebookEdit");
 
-        // Each call ran through the runtime: the read its lines, the write its file, the command its answer and its log.
+        // Each call ran through the runtime: the read its lines, the write its file - each named by the run's result, the
+        // file read never among those written, as on an API client.
         Assert.Equal(0, result.Denials);
         Assert.Equal(1, result.FilesWritten);
+        Assert.Equal(["a.txt", "made.txt"], result.Files.Select(Path.GetFileName));
+        Assert.Equal(["made.txt"], result.Written.Select(Path.GetFileName));
         Assert.Equal("made\n", File.ReadAllText(Path.Combine(kit.Worktree, "made.txt")));
 
         var finished = sink.Of<ToolCallFinished>();
-        Assert.Equal([true, true, true], finished.Select(call => call.Ok));
+        Assert.Equal([true, true], finished.Select(call => call.Ok));
         Assert.All(finished, call => Assert.True(call.Ran));
         Assert.Contains("1\talpha", finished[0].Result, StringComparison.Ordinal);
-        Assert.Matches(@"^exit 0, after \d+[.,]\d s:\ngit version", finished[2].Result);
-        Assert.True(File.Exists(AgentCallRecords.ResultFile(kit.StepDirectory, finished[2].Id)), "the command's output was not kept where the runtime keeps every command's");
+    }
+
+    /// <summary>
+    /// A stream an earlier release's Claude Code launch stored holds its calls of <c>run_command</c> by the name the
+    /// engine's tool server served it by, <c>mcp__dssharness__run_command</c>: each is read as the runtime's tool it was -
+    /// paired with its answer, its input as written - by the one reading of a stream's calls, so the account and
+    /// class-closure read it as they read an API client's. No launch is served it now.
+    /// </summary>
+    [Fact]
+    public void AStoredCallOfRunCommand_IsReadAsTheRuntimesTool()
+    {
+        var served = ClaudeCodeTools.ServedName("run_command");
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new AssistantMessage("checking", [new AgentToolCall("toolu_1", served)]),
+            new ToolCallFinished("toolu_1", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
+        ];
+
+        Assert.Equal("mcp__dssharness__run_command", served);
+        Assert.Equal("run_command", AgentStreamCalls.ToolOf(served));
+
+        var call = Assert.Single(AgentStreamCalls.Answered(stream));
+
+        Assert.Equal(("toolu_1", "run_command", "git"), (call.Id, call.Tool, call.Input["program"]!.GetValue<string>()));
+        Assert.DoesNotContain(served, Given);
     }
 
     /// <summary>
@@ -611,7 +692,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// A launch of a step that has a codebase graph (<c>graph: tools</c>) is served the graph tool by the engine's own
     /// MCP server, from the same owner the API clients' tool comes from: the tool beside <c>--tools</c> with an ask rule
     /// in the launch's settings, taken by <c>system/init</c> (so its listing ends no launch), each call asked of the
-    /// engine and answered by the tool runtime, its lines recorded where the run's graph lines are kept.
+    /// engine and answered by the tool runtime, its lines recorded where the run's graph lines are kept - a page past the
+    /// first said in its call's end as the graph tool kept it, as on the API clients, so the run's account counts it.
     /// </summary>
     [Fact]
     public async Task AStepThatHasAGraph_IsServedItsToolByTheEngineServer_EachCallAskedAndRecorded()
@@ -620,14 +702,20 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var big = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the big file")]) + "\n";
         Directory.CreateDirectory(Path.Combine(kit.Worktree, "src"));
         File.WriteAllText(Path.Combine(kit.Worktree, "src", "Big.cs"), big);
-        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Big.cs", big));
+        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Big.cs", big), ("src/Hub.cs", CodebaseGraphToolTests.HubFile(220)));
         var tool = CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree));
         var lines = new List<DssHarness.Core.Agents.Runtime.GraphStepLine>();
-        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject
-        {
-            ["tool"] = "mcp__dssharness__graph",
-            ["input"] = new JsonObject { ["op"] = "outline", ["path"] = "src/Big.cs" },
-        }) }]);
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(
+            new JsonObject
+            {
+                ["tool"] = "mcp__dssharness__graph",
+                ["input"] = new JsonObject { ["op"] = "outline", ["path"] = "src/Big.cs" },
+            },
+            new JsonObject
+            {
+                ["tool"] = "mcp__dssharness__graph",
+                ["input"] = new JsonObject { ["op"] = "related", ["symbol"] = "Center", ["relation"] = "callers", ["depth"] = 2, ["page"] = 2 },
+            }) }]);
         var sink = new Sink();
 
         var result = await kit.Client().RunAsync(kit.Run() with
@@ -649,11 +737,15 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var started = Assert.Single(sink.Of<SessionStarted>());
         Assert.Contains("mcp__dssharness__graph", started.Tools);
 
-        // The call was asked of the engine and answered by the server, its line recorded.
-        Assert.Equal(1, result.ToolCalls);
+        // Each call was asked of the engine and answered by the server, its line recorded; the page past the first is said
+        // in its end as the graph tool kept it - the ask it resolved - and the first page says none.
+        Assert.Equal(2, result.ToolCalls);
         Assert.DoesNotContain(sink.Of<PermissionDenied>(), denial => denial.Tool == "mcp__dssharness__graph");
-        var call = Assert.IsType<DssHarness.Core.Agents.Runtime.GraphCallLine>(Assert.Single(lines));
-        Assert.Equal("outline", call.Op);
+        Assert.Equal(["outline", "related"], lines.OfType<DssHarness.Core.Agents.Runtime.GraphCallLine>().Select(call => call.Op));
+        var center = Assert.IsType<DssHarness.Core.Codebase.GraphResolve.Found>(tool.Queries.Resolve("Center")).Card.Id;
+        Assert.Equal(
+            [null, new GraphPageAsk("related", DssHarness.Core.Codebase.GraphPageStore.KeyOf("related", new JsonObject { ["symbol"] = center, ["relation"] = "callers", ["depth"] = 2 }), 2)],
+            sink.Of<ToolCallFinished>().Select(end => end.GraphPage));
 
         // The tool's answer reached the model: the outline of the file it asked for.
         var served = File.ReadAllLines(Path.Combine(kit.StepDirectory, ClaudeLaunch.ControlFileName))
@@ -690,23 +782,26 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         using var kit = new Kit();
         var asked = new List<AgentMeasureCall>();
-        var measure = new AgentMeasureSupport((call, _) =>
+        var measure = new AgentLegs
         {
-            asked.Add(call);
-            return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
-        });
+            Measure = (call, _) =>
+            {
+                asked.Add(call);
+                return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
+            },
+        };
 
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject
         {
             ["tool"] = "mcp__dssharness__measure",
-            ["input"] = new JsonObject { ["leg"] = "windows", ["variant"] = "debug", ["filter"] = "Shape", ["cell"] = "windows / the plain form" },
+            ["input"] = new JsonObject { ["leg"] = "windows", ["tests"] = new JsonArray("Shape"), ["cell"] = "windows / the plain form" },
         }) }]);
         var sink = new Sink();
 
         var result = await kit.Client().RunAsync(kit.Run() with
         {
             Ground = kit.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run] },
-            Measure = measure,
+            Legs = measure,
         }, sink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
@@ -721,7 +816,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         Assert.Equal("mcp__dssharness__measure", started.Tool);
         Assert.Equal(started.Id, call.Id);
-        Assert.Equal(("windows", "debug", "Shape", "windows / the plain form"), (call.Leg, call.Variant, call.Filter, call.Cell));
+        Assert.Equal(("windows", "windows / the plain form"), (call.Leg, call.Cell));
+        Assert.Equal(["Shape"], call.Tests);
         Assert.Equal(AgentMeasureSupport.RecordsOf(kit.StepDirectory, started.Id), call.Records);
         Assert.Equal("passed", AgentMeasureSupport.RecordOf(kit.Harness.FileSystem, kit.StepDirectory, started.Id)!["result"]!.GetValue<string>());
         Assert.True(Assert.Single(sink.Of<ToolCallFinished>(), finished => finished.Id == started.Id).Ok);
@@ -734,12 +830,51 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var reviewed = await readOnly.Client().RunAsync(readOnly.Run() with
         {
             Ground = readOnly.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Web] },
-            Measure = measure,
+            Legs = measure,
         }, readOnlySink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, reviewed.Status);
         Assert.DoesNotContain("mcp__dssharness__measure", Assert.Single(readOnlySink.Of<SessionStarted>()).Tools);
         Assert.Single(asked);
+    }
+
+    /// <summary>
+    /// Calls sent to the engine's server together run in the order they were sent: a measure sent right after an edit runs on
+    /// the edited tree, and an edit sent after the measure lands once it ended. Red where a call takes its place as a thread
+    /// begins it.
+    /// </summary>
+    [Fact]
+    public async Task CallsSentTogether_RunInTheOrderTheyWereSent()
+    {
+        using var kit = new Kit();
+        var seen = new List<string>();
+        var legs = new AgentLegs
+        {
+            Measure = async (_, token) =>
+            {
+                seen.AddRange(Directory.EnumerateFiles(kit.Worktree, "*.made").Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal));
+                await Task.Delay(50, token);
+                seen.AddRange(Directory.EnumerateFiles(kit.Worktree, "*.made").Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal));
+                return new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, Reason: null);
+            },
+        };
+
+        static JsonObject Make(string path, bool more) => new() { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = path, ["content"] = "x\n" }, ["sentWithNext"] = more };
+
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(
+            Make("a.made", more: true),
+            new JsonObject { ["tool"] = "mcp__dssharness__measure", ["input"] = new JsonObject { ["leg"] = "windows", ["cell"] = "x" }, ["sentWithNext"] = true },
+            Make("b.made", more: false)) }]);
+
+        var result = await kit.Client().RunAsync(kit.Run() with
+        {
+            Ground = kit.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run] },
+            Legs = legs,
+        }, new Sink(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal(["a.made", "a.made"], seen);
+        Assert.True(File.Exists(Path.Combine(kit.Worktree, "b.made")));
     }
 
     /// <summary>
@@ -826,7 +961,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             "Your answer does not read against the schema it was asked for:\n"
                 + "- $.output: 'answer' is required and missing\n"
                 + "- $.output.answers: is said by no property of the schema\n"
-                + "Answer again, whole, as the schema says.",
+                + "Answer again, as the schema says. Under output, give only the members that change, each whole: one you leave out keeps its last value.",
             sent[1].Text);
 
         // Each of the two exchanges is two of the model's answers - its text, then its answer's own block.
@@ -968,7 +1103,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(AgentRunStatus.HandedOff, result.Status);
         Assert.Equal("Done: read a.txt.", result.Handoff?.Answer);
         Assert.Single(sink.Of<HandoffAsked>());
-        Assert.Equal(new HandoffAnswered(true), Assert.Single(sink.Of<HandoffAnswered>()));
+        Assert.Equal(new HandoffAnswered(true, Answer: result.Handoff!.Answer), Assert.Single(sink.Of<HandoffAnswered>()));
 
         var question = sink.Of<MessageSent>().Single(message => message.Which == AgentMessageKind.HandoffQuestion);
         Assert.Equal($"The plan changed.\n\n{AgentHandoffSignal.Prompt}", question.Text);
@@ -1107,8 +1242,275 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
 
+        // The words every client ends a step past its time in (AgentEndings.PastItsTime), as an answer past the time ends it.
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
-        Assert.Equal("the launch ran past its 00:00:03", result.Error);
+        Assert.Equal("the step ran past its 00:00:03", result.Error);
+    }
+
+    /// <summary>
+    /// A launch cut for a bound - an answer begun past the step's turns - whose process is ended at the step's time before
+    /// the cut turn's result, Claude Code ignoring the interrupt, ends on the bound it was cut for, never on the time: one
+    /// decision of what ends a launch cut for a bound. Red where the process's time ends it on its own words
+    /// (ClaudeCodeClient's OnEnded, the bound kept over the time).
+    /// </summary>
+    [Fact]
+    public async Task ALaunchCutForABound_WhoseProcessIsEndedAtTheStepsTimeBeforeTheResult_EndsOnTheBound()
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject { ["text"] = "first" },
+            new JsonObject
+            {
+                ["calls"] = new JsonArray(
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["cutWhileAsked"] = true }),
+                ["ignoreInterrupt"] = true,
+            },
+        ]);
+        var run = kit.Run() with { Limits = new AgentLimits(2, 2.5m, TimeSpan.FromMinutes(10), null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("The plan changed.", "u1");
+            }
+        });
+
+        // The second call's ask is the answer begun past the step's two turns: once it is read, the process ends at its time.
+        var result = await kit.Client(new TimedOutAt(kit.Runner, "\"can_use_tool\"", 2)).RunAsync(run, sink, Token);
+
+        Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 2 turns it may", 2), (result.Status, result.Error, result.Turns));
+    }
+
+    /// <summary>
+    /// An answer begun past the step's turns is held to the bound where it begins - its message_start - so no piece of it
+    /// is told or counted: a call it makes is never started nor counted, its ask is denied with the bound's words and it
+    /// never runs, and the launch ends on the bound at the cut turn's result. Red where the bound is asked only at the
+    /// answer's first line, after its call's pieces were told (ClaudeCodeClient's OnPieceAsync), or where the cut answer's
+    /// ask is decided as any other (OnControlRequestAsync's denial).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerBegunPastTheStepsTurns_IsNeitherToldNorCounted_AndItsCallIsDeniedAndNeverRun()
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject { ["text"] = "first" },
+            new JsonObject
+            {
+                ["calls"] = new JsonArray(
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
+                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "w.txt", ["content"] = "written" }, ["cutWhileAsked"] = true }),
+            },
+        ]);
+        var run = kit.Run() with { Limits = new AgentLimits(2, 2.5m, null, null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("The plan changed.", "u1");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 2 turns it may", 2, 1), (result.Status, result.Error, result.Turns, result.ToolCalls));
+        Assert.Equal(ViewFile, Assert.Single(sink.Of<ToolCallStarted>()).Tool);
+        Assert.False(File.Exists(Path.Combine(kit.Worktree, "w.txt")));
+
+        // The cut answer's ask was denied with the bound's words.
+        var denied = Assert.Single(kit.Launches()[0].Read, line => line["response"]?["response"]?["behavior"]?.GetValue<string>() == "deny");
+        Assert.Equal("the step took the 2 turns it may", denied["response"]?["response"]?["message"]?.GetValue<string>());
+    }
+
+    /// <summary>
+    /// An interrupt Claude Code refuses as it is asked to cut an answer begun past the step's turns ends the launch on that
+    /// bound at once, for the turn it would have cut goes on and no result of a cut turn is to come: its process is
+    /// killed, never left to end once its input closes. Red where the refused cut is waited past (ClaudeCodeClient's
+    /// interrupt receipt, the bound's ending), where its launch is not killed (KillNow), or where the cut's interrupt is
+    /// sent under no id the receipt is matched by (CutTheTurnAsync): the stall bound then ends the step.
+    /// </summary>
+    [Fact]
+    public async Task AnInterruptRefusedAtTheStepsBound_EndsTheLaunchOnTheBoundAtOnce()
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject { ["text"] = "first" },
+            new JsonObject
+            {
+                ["calls"] = new JsonArray(
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["cutWhileAsked"] = true }),
+                ["refuseInterrupt"] = true,
+            },
+        ]);
+        var run = kit.Run() with { Limits = new AgentLimits(2, 2.5m, null, StallSeconds: 1) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("The plan changed.", "u1");
+            }
+        });
+
+        var processes = new KillSeen(kit.Runner);
+        var result = await kit.Client(processes).RunAsync(run, sink, Token);
+
+        Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 2 turns it may", 2), (result.Status, result.Error, result.Turns));
+        Assert.Contains(sink.Of<Notice>(), notice => notice.Text == "Claude Code refused the turn's interrupt: no interrupt is taken here");
+        Assert.True(processes.Killed);
+    }
+
+    /// <summary>
+    /// An answer a written message's turn follows is set aside until that turn answers: where the step's time ends the
+    /// launch before then - the turn's first answer begun past it and cut, at the cut turn's result or at once where Claude
+    /// Code refuses the cut, or the process ended at the step's time - the answer stands as the step's, as on the tool
+    /// loop, and the message, echoed as its turn began though the answer never saw it, is reached no longer: given back,
+    /// and untaken once the run's messages close. Red where the answer is never set aside (ClaudeCodeClient's
+    /// OnTurnEndedAsync), where any of those ends is the bound over it, or where a standing answer leaves a message echoed
+    /// after it reached (AgentAnswerAside.StandingAsync).
+    /// </summary>
+    /// <param name="ending">How the launch ends: at the cut turn's <c>result</c>, at a <c>refused</c> cut, or the <c>process</c> ended.</param>
+    [Theory]
+    [InlineData("result")]
+    [InlineData("refused")]
+    [InlineData("process")]
+    public async Task AnAnswerAMessagesTurnFollows_StandsWhereTheStepsTimeEndsTheLaunchBeforeThatTurnAnswers(string ending)
+    {
+        using var kit = new Kit();
+        var clock = new ManualClock();
+        kit.Clock = clock;
+        JsonObject second = ending switch
+        {
+            "refused" => new JsonObject
+            {
+                ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["cutWhileAsked"] = true }),
+                ["refuseInterrupt"] = true,
+            },
+            "process" => new JsonObject { ["hang"] = true },
+            _ => new JsonObject { ["text"] = "second" },
+        };
+        kit.Script([new JsonObject { ["text"] = "first" }, second]);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, TimeSpan.FromHours(1), null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.", "u1");
+            }
+
+            // The message's turn begins once the step's time has passed: its first answer begins past it - or, where the
+            // process is ended at the step's time, ends with it.
+            if (@event is TurnStarted { Turn: 2 } && ending != "process")
+            {
+                clock.Advance(TimeSpan.FromHours(2));
+            }
+        });
+
+        // The process is ended at the step's time as the message's turn begins: at its echo, the step's prompt's the first.
+        // Where Claude Code refuses the cut, the launch is killed at once.
+        IProcessRunner? processes = ending switch
+        {
+            "process" => new TimedOutAt(kit.Runner, "\"isReplay\"", 2),
+            "refused" => new KillSeen(kit.Runner),
+            _ => null,
+        };
+        var result = await kit.Client(processes).RunAsync(run, sink, Token);
+        Assert.Equal(ending == "refused", processes is KillSeen { Killed: true });
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+        Assert.Empty(result.Reached);
+        run.Messages.Close();
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A one shot's answer set aside for a message written and waiting stands where the person's interrupt then finds no turn
+    /// under way: the interrupt drops the waiting message, nothing is left to come, and the launch ends on the answer set
+    /// aside - never on the cut, which cut no turn. The interrupt is raised once the launch went on past the turn's end to
+    /// watch the waiting message (its stall bound armed, after the answer was set aside), never by a wait on the clock.
+    /// Red where the end of an interrupt that found no turn passes over the answer set aside (ClaudeCodeClient's interrupt
+    /// receipt, its unturned end).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerSetAside_StandsWhereThePersonsInterruptFindsNoTurn()
+    {
+        using var kit = new Kit();
+        var stall = TimeSpan.FromHours(1);
+        var watched = new StallWatched(stall);
+        kit.Clock = watched;
+
+        // The turn ends only once it has read the message, which it holds for a turn that never comes: the message is
+        // written, and waits, as the turn's result is read.
+        kit.Script([new JsonObject { ["slowUntilHeld"] = true, ["text"] = "first" }, new JsonObject { ["untaken"] = true }]);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: (int)stall.TotalSeconds), Interrupt = new AgentTurnInterrupt() };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.", "u1");
+            }
+
+            // The turn has ended: the stall bound armed from here is the one armed as the answer is set aside.
+            if (@event is TurnFinished)
+            {
+                watched.Watching = true;
+            }
+        });
+        _ = watched.Armed.ContinueWith(_ => run.Interrupt!.Interrupt(), TaskScheduler.Default);
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+        Assert.Equal([(1, 0)], sink.Events.OfType<MessagesDropped>().Select(dropped => (dropped.Count, dropped.Waiting)));
+        Assert.Equal([1], sink.Of<TurnStarted>().Select(started => started.Turn));
+    }
+
+    /// <summary>
+    /// A handoff asked between a bound's cut of an answer and the cut turn's result is answered there: what the bound cut
+    /// ends at that result, and the handoff turn - the engine's own, never cut - has its answer told and counted, and ends
+    /// the launch handed off with it, as the tool loop answers its pause before its bounds. Red where the bound's cut holds
+    /// past the cut turn's result, swallowing the handoff's answer (ClaudeCodeClient's OnTurnEndedAsync).
+    /// </summary>
+    [Fact]
+    public async Task AHandoffAskedBetweenABoundsCutAndItsResult_IsAnswered_ItsAnswerToldAndCounted()
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject { ["text"] = "first" },
+            new JsonObject
+            {
+                ["calls"] = new JsonArray(
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
+                    new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["cutWhileAsked"] = true }),
+            },
+            new JsonObject { ["text"] = "Nothing done yet." },
+        ]);
+        var run = kit.Run() with { Limits = new AgentLimits(2, 2.5m, null, null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("The plan changed.", "u1");
+            }
+
+            // The handoff is asked as the bound cuts the answer, before the cut turn's result can arrive.
+            if (@event is Notice { Text: var said } && said.StartsWith("the turn was cut where it stands", StringComparison.Ordinal))
+            {
+                run.Handoff.Ask();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.HandedOff, $"{result.Status}: {result.Error}");
+        Assert.Equal(("Nothing done yet.", 3), (result.Handoff?.Answer, result.Turns));
+        Assert.Equal("Nothing done yet.", sink.Of<AssistantMessage>().Last().Text);
     }
 
     /// <summary>
@@ -1450,7 +1852,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
-        Assert.Equal("the launch ran past its 00:00:03", result.Error);
+        Assert.Equal("the step ran past its 00:00:03", result.Error);
     }
 
     /// <summary>
@@ -1887,6 +2289,205 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.True(slow.Ended.Task.IsCompleted, "the step ended while its call of the server still ran");
     }
 
+    /// <summary>What a call of the server's left as its stop ended it, in these rows: a copy it made and could not take away.</summary>
+    private const string CallLeft = "'page.part-1', the temporary copy made for 'page', could not be removed: it is held";
+
+    /// <summary>
+    /// A call of the server's the launch's hard stop ends, having left something on its way out, is said by the stop the
+    /// client raises - the reply that said it read by nothing, for the loop that reads replies has ended - never dropped
+    /// with the reply - and by it alone, the run's stream saying nothing of it beside the stop. Red where the client raises
+    /// its stop as it came (ClaudeCodeClient.RunAsync's hard stop), where the runtime keeps nothing of a stopped call
+    /// (AgentToolRuntime.ServeAsync), and where the stream says it too, the hard stop read as a fault of the loop.
+    /// </summary>
+    [Fact]
+    public async Task ACallOfTheServerTheHardStopEndsHavingLeftSomething_IsSaidByTheClientsStop()
+    {
+        using var kit = new Kit();
+        var leaving = new LeavingEndpoint(CallLeft);
+        kit.Endpoint = leaving;
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" } }), ["ignoreEof"] = true }]);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        _ = leaving.Asked.Task.ContinueWith(_ => stop.CancelAsync(), TaskScheduler.Default);
+        var sink = new Sink();
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+
+        Assert.Equal((CallLeft, $"Interrupted before completion. Then, met beside it: {CallLeft}."), (raised.Left, KnownCauses.Meaning(raised).Message));
+        Assert.DoesNotContain(sink.Of<Notice>(), notice => notice.Text.Contains(CallLeft, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A call of the server's its client cancels, the launch going on, whose stop left something is said in the run's
+    /// stream - the reply that says it is one Claude Code ignores - once. The client cancels it only once the call asked
+    /// the web (LeavingEndpoint.AskedFile, the fake's cancelOnceFile), so the stop meets the call where it leaves something,
+    /// never before its first hop. Red where the client says nothing of a cancelled call's leftover
+    /// (ClaudeCodeClient.OnServedAsync).
+    /// </summary>
+    [Fact]
+    public async Task ACallOfTheServerItsClientCancelsHavingLeftSomething_IsSaidInTheStream()
+    {
+        using var kit = new Kit();
+        var asked = kit.Temp.Combine("asked");
+        kit.Endpoint = new LeavingEndpoint(CallLeft) { AskedFile = asked };
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" }, ["cancelCall"] = true, ["cancelOnceFile"] = asked }) }]);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var said = Assert.Single(sink.Of<Notice>(), notice => notice.Text.StartsWith("the call of ", StringComparison.Ordinal));
+        Assert.Equal(($"the call of 'web_fetch' Claude Code cancelled was stopped, and {CallLeft}", true), (said.Text, said.SaysLeft));
+    }
+
+    /// <summary>What the launch says of the calls of the server's its own end stopped, in these rows, where they left <see cref="CallLeft"/>.</summary>
+    private const string LeftByTheEnd = $"the launch's end stopped the calls of the engine's tool server still running, and {CallLeft}";
+
+    /// <summary>
+    /// A call of the server's still running when the launch ends by its own outcome - a one shot's turn its interrupt cut, a
+    /// chat the person left - whose stop left something is said once with how the launch ended: after the error its ending
+    /// says, and where it says none, the run completed, in the run's stream. Red where the client takes what the calls left
+    /// only at its hard stop (ClaudeCodeClient's launch, its outcome returned before the calls' leftover is taken).
+    /// </summary>
+    /// <param name="chat">Whether the run is a chat the person leaves, which completes; else a one shot its interrupt cuts.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACallOfTheServerTheLaunchsOwnEndStopsHavingLeftSomething_IsSaidOnceWithHowTheLaunchEnded(bool chat)
+    {
+        using var kit = new Kit();
+        var leaving = new LeavingEndpoint(CallLeft);
+        kit.Endpoint = leaving;
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" } }) }]);
+        var run = kit.Run() with { Chat = chat, Interrupt = chat ? null : new AgentTurnInterrupt() };
+        var sink = new Sink();
+
+        // The launch ends once the call has reached its address, never before: a chat as the person leaves it, a one shot
+        // as its interrupt cuts its turn - the call still running either way, stopped by the launch's own end.
+        _ = leaving.Asked.Task.ContinueWith(
+            _ =>
+            {
+                if (chat)
+                {
+                    run.Messages.Complete();
+                }
+                else
+                {
+                    run.Interrupt!.Interrupt();
+                }
+            },
+            TaskScheduler.Default);
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        var notices = sink.Of<Notice>().Where(notice => notice.Text.StartsWith("the launch's end ", StringComparison.Ordinal)).Select(notice => (notice.Text, notice.SaysLeft)).ToList();
+
+        if (chat)
+        {
+            Assert.Equal((AgentRunStatus.Completed, (string?)null, (string?)null), (result.Status, result.Error, result.StopLeft));
+            Assert.Equal([(LeftByTheEnd, true)], notices);
+        }
+        else
+        {
+            Assert.Equal((AgentRunStatus.Cancelled, $"{ClaudeCodeClient.TurnCut}. Then, met beside it: {LeftByTheEnd}.", LeftByTheEnd), (result.Status, result.Error, result.StopLeft));
+            Assert.Empty(notices);
+        }
+    }
+
+    /// <summary>
+    /// A call of the server's still running when a fault of the launch's loop ends it, whose stop left something, is said
+    /// once in the run's stream beside the fault, which goes on as it came. Red where the client takes what the calls left
+    /// only at its hard stop (ClaudeCodeClient's launch, the fault raised through before the calls' leftover is taken).
+    /// </summary>
+    [Fact]
+    public async Task ACallOfTheServerAFaultOfTheLaunchStopsHavingLeftSomething_IsSaidBesideTheFault()
+    {
+        using var kit = new Kit();
+        var leaving = new LeavingEndpoint(CallLeft);
+        kit.Endpoint = leaving;
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" } }) }]);
+        var run = kit.Run() with { Interrupt = new AgentTurnInterrupt() };
+        var fault = new InvalidOperationException("the listener broke");
+
+        // The cut turn's end is the first a listener is told of: it faults there, the call still running.
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnFinished)
+            {
+                throw fault;
+            }
+        });
+        _ = leaving.Asked.Task.ContinueWith(_ => run.Interrupt!.Interrupt(), TaskScheduler.Default);
+
+        var raised = await Assert.ThrowsAsync<InvalidOperationException>(() => kit.Client().RunAsync(run, sink, Token));
+
+        Assert.Same(fault, raised);
+        Assert.Equal(
+            [(LeftByTheEnd, true)],
+            sink.Of<Notice>().Where(notice => notice.Text.StartsWith("the launch's end ", StringComparison.Ordinal)).Select(notice => (notice.Text, notice.SaysLeft)));
+    }
+
+    /// <summary>
+    /// A run stopped as the notice that says what the calls its end stopped left waits for room in its record - a chat the
+    /// person left, which says no error - raises a stop that carries what they left on, said where every stop's leftover is,
+    /// never a bare stop that drops it with the notice it could not write. Red where the client raises the stop as it came
+    /// (ClaudeCodeClient's SaidWithAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunStoppedAsTheNoticeOfWhatItsEndLeftWaits_RaisesAStopCarryingIt()
+    {
+        using var kit = new Kit();
+        var leaving = new LeavingEndpoint(CallLeft);
+        kit.Endpoint = leaving;
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" } }) }]);
+        var run = kit.Run() with { Chat = true };
+        using var full = new CancellationTokenSource();
+        full.Cancel();
+
+        // The record has no room left by the time the notice comes: writing it ends in the stop that waited for room.
+        var sink = new Sink(@event =>
+        {
+            if (@event is Notice { Text: LeftByTheEnd })
+            {
+                throw new OperationCanceledException(full.Token);
+            }
+        });
+        _ = leaving.Asked.Task.ContinueWith(_ => run.Messages.Complete(), TaskScheduler.Default);
+
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => kit.Client().RunAsync(run, sink, Token));
+
+        Assert.Equal((LeftByTheEnd, full.Token), (raised.Said, raised.CancellationToken));
+    }
+
+    /// <summary>An address that answers nothing until its asker gives up, its stop leaving <paramref name="left"/> on its way out.</summary>
+    private sealed class LeavingEndpoint(string left) : HttpMessageHandler
+    {
+        public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>A file made once it is asked, for a launch's fake to read the call as reaching it; none where none is made.</summary>
+        public string? AskedFile { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Asked.TrySetResult();
+
+            if (AskedFile is { } file)
+            {
+                await File.WriteAllTextAsync(file, string.Empty, TestContext.Current.CancellationToken);
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException stopped)
+            {
+                throw new StoppedLeavingException(left, cancellationToken, stopped);
+            }
+
+            throw new InvalidOperationException("an address that answers nothing answered");
+        }
+    }
+
     /// <summary>
     /// A call of the server's and one the engine refuses itself are denials of the one step: each a line of the one
     /// denials file the launch's records keep, the server's runtime writing to them rather than beside them.
@@ -1936,6 +2537,32 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A served write whose graph sync meets a place the walk could not see past stands, its call answered as an error, and
+    /// the place is raised past the launch - as on every client, the place named - never a failed run the step goes on past,
+    /// what the launch did told before the raise goes on. Red where the client raises saying nothing of it
+    /// (ClaudeCodeClient.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AServedWriteWhoseGraphSyncMeetsAnUntoldPlace_RaisesThePlace_TheWriteStanding()
+    {
+        using var kit = new Kit();
+        var untold = new UntoldPathException(Path.Combine(kit.Worktree, "w.txt"), kit.Worktree, "is a directory this process may not look in");
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "w.txt", ["content"] = "written" } }) }]);
+
+        AgentRunResult? told = null;
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => kit.Client().RunAsync(kit.Run() with { Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => throw untold), Raised = ended => told = ended }, new Sink(), Token));
+
+        Assert.Same(untold, raised);
+        Assert.Equal((AgentRunStatus.Failed, 1), (told!.Status, told.FilesWritten));
+        Assert.Equal(["w.txt"], told.Written.Select(Path.GetFileName));
+        Assert.Equal("written", File.ReadAllText(Path.Combine(kit.Worktree, "w.txt")));
+        Assert.Equal(
+            $"the engine's tool server failed on 'mcp__dssharness__create_file': {untold.Message.TrimEnd('.')}",
+            Assert.Single(Control(kit), line => line["response"]?["subtype"]?.GetValue<string>() == "error")["response"]!["error"]!.GetValue<string>());
+    }
+
+    /// <summary>
     /// A served call whose whole answer the runtime kept, for it is too large for its event, is told by that file: the
     /// result the model was given is the runtime's cut, and the file holds the whole.
     /// </summary>
@@ -1963,9 +2590,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// or that connects another server never started, naming what it showed.
     /// </summary>
     [Theory]
-    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch web_fetch, given to Claude Code through it alone")]
-    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch web_fetch, given to Claude Code through it alone")]
-    [InlineData("""{ "initTools": [] }""", "did not take 'mcp__dssharness__web_fetch' from the engine's tool server, which serves it this launch")]
+    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "initTools": [] }""", "did not take 'mcp__dssharness__read_result' from the engine's tool server, which serves it this launch")]
     [InlineData("""{ "initMcpServers": [{ "name": "dssharness", "status": "connected" }, { "name": "other", "status": "connected" }] }""", "connected the MCP server 'other', which this launch was not given: --strict-mcp-config names none but the engine's own")]
     public async Task AnInitNotHoldingTheEnginesToolServer_EndsItNeverStarted(string turn, string why)
     {
@@ -1979,53 +2606,45 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A step given no tool takes no server: no tool of Claude Code's own, no <c>--mcp-config</c>, no file naming one,
-    /// nothing connected - and a launch that connects the engine's all the same never started.
+    /// A step given no capability takes the engine's tool server for read_result alone - every step reads its own
+    /// conversation's records by their ids, a compaction's or a continuation's among them: no tool of Claude Code's own, the
+    /// server named by <c>--mcp-config</c>, and a call of any other tool refused naming read_result as the one it was given.
+    /// Red where read_result is offered by its capability, and the launch takes no server.
     /// </summary>
     [Fact]
-    public async Task AStepGivenNoTool_TakesNoServer()
+    public async Task AStepGivenNoCapability_TakesTheEnginesServer_ForReadResultAlone()
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject()]);
-        var run = kit.Run() with { Ground = kit.Ground() with { Capabilities = [] } };
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "Bash", ["input"] = new JsonObject { ["command"] = "echo hi" } }) }]);
+        var step = kit.Step() with { Ground = kit.Ground() with { Capabilities = [] } };
+        var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+        var result = await kit.StepRunner().RunAsync(step, sink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         var launch = Assert.Single(kit.Launches());
         Assert.Equal(string.Empty, Value(launch.Arguments, "--tools"));
-        Assert.DoesNotContain("--mcp-config", launch.Arguments);
-        Assert.False(File.Exists(Path.Combine(kit.StepDirectory, ClaudeLaunch.McpFileName)));
-        Assert.DoesNotContain(launch.Read, line => line["response"]?["response"]?["mcp_response"] is not null);
+        Assert.Contains("--mcp-config", launch.Arguments);
 
-        kit.Script([new JsonObject { ["initMcpServers"] = new JsonArray(new JsonObject { ["name"] = "dssharness", ["status"] = "connected" }) }]);
-        var connected = await kit.Client().RunAsync(run, new Sink(), Token);
-
-        Assert.Equal(AgentRunStatus.NotStarted, connected.Status);
-        Assert.Equal("client 'claude-code' was not started: claude fake connected the MCP server 'dssharness', which this launch was not given: --strict-mcp-config names none but the engine's own", connected.Error);
+        var denied = Assert.Single(sink.Of<PermissionDenied>());
+        Assert.Equal(
+            ("Bash", ClaudeToolDecider.ToolsRule, "'Bash' is no tool this agent was given; it was given: mcp__dssharness__read_result"),
+            (denied.Tool, denied.Rule, denied.Reason));
     }
 
     /// <summary>
-    /// A launch given a tool on a client given no tool runtime never starts: nothing would serve its file tools, its
-    /// command tool or its web, and no tool of Claude Code's own stands in for them.
+    /// A client given no tool runtime is refused as it is made - every launch is given read_result at the least, from the
+    /// engine's tool server: nothing would serve its file tools, its read_result or its web, and no tool of Claude Code's
+    /// own stands in for them, so no client without one is ever there to be asked for a launch.
     /// </summary>
     [Fact]
-    public async Task ALaunch_OnAClientWithNoToolRuntime_NeverStarts()
+    public void AClientWithNoToolRuntime_IsRefusedAsItIsMade()
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject()]);
-        var client = new ClaudeCodeClient(kit.Runner, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.ChildSessions, kit.Clock, () => kit.Own);
 
-        var result = await client.RunAsync(kit.Run(), new Sink(), Token);
-        var reading = await client.RunAsync(kit.Run() with { Ground = kit.Ground() with { Capabilities = [AgentCapability.Read] } }, new Sink(), Token);
-
-        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong), (result.Status, result.NotStartedBecause));
         Assert.Equal(
-            $"client 'claude-code' was not started: the launch takes {string.Join(", ", Given.Select(tool => tool["mcp__dssharness__".Length..]))} from the engine's tool server, and this client was given no tool runtime to serve them with",
-            result.Error);
-        Assert.Equal(
-            "client 'claude-code' was not started: the launch takes find_files, read_result, search_files, view_file from the engine's tool server, and this client was given no tool runtime to serve them with",
-            reading.Error);
+            "tools",
+            Assert.Throws<ArgumentNullException>(() => new ClaudeCodeClient(kit.Runner, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.ChildSessions, kit.Clock, null!, () => kit.Own)).ParamName);
         Assert.Empty(kit.Launches());
     }
 
@@ -2058,7 +2677,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ProgramMissing), (result.Status, result.NotStartedBecause));
         Assert.Equal(
-            $"client 'claude-code' was not started: Claude Code refused '{ViewFile}' without asking the engine, which allows it (claude fake): Claude requested permissions to use this tool, but you haven't granted it yet.; this tool runs Claude Code only as its host",
+            $"client 'claude-code' was not started: Claude Code refused '{ViewFile}' without asking the engine, which allows it (claude fake): Claude requested permissions to use this tool, but you haven't granted it yet; this tool runs Claude Code only as its host",
             result.Error);
 
         var outside = kit.Temp.Combine("elsewhere", "x.txt");
@@ -2078,13 +2697,12 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A call Claude Code's own deny rules refused - a file tool's, told by its result alone, stamped or bare, or by a
+    /// A call Claude Code's own deny rules refused - a file tool's, told by its result alone, or by a
     /// permission_denied line and its result both - is one refusal of Claude Code's: counted once, recorded once, and the
     /// step goes on where the engine refuses the call too.
     /// </summary>
     [Theory]
     [InlineData("deniedByRule")]
-    [InlineData("deniedByRuleBare")]
     [InlineData("deniedByRuleTold")]
     public async Task ACallClaudeCodesOwnDenyRulesRefused_IsOneDenialOfItsOwn_HoweverItIsTold(string how)
     {
@@ -2373,9 +2991,332 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A message posted as the launch's turn ends - after the turn took every message there was, before the launch decides
+    /// its answer is the step's - is answered by a turn of its own: the run's messages end only where none waits, so the
+    /// first answer is not the step's, and a message posted once the step's answer stands is refused, never taken by
+    /// nobody; one the agent took is never given back. Red where the launch ends on the first answer, the message left
+    /// untaken (ClaudeCodeClient's end through AgentMessages.EndUnlessWaiting), or gives back what its echo said taken.
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAsTheTurnEnds_IsAnsweredByItsOwnTurn()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run();
+        var posted = new List<bool>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnFinished && posted.Count == 0)
+            {
+                posted.Add(run.Messages.Post("Also say second."));
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("second", 2), (result.FinalText, result.Turns));
+        Assert.Equal([true], posted);
+        Assert.False(run.Messages.Post("too late"));
+
+        // Each message reached the agent, its turn's echo said so: none is given back.
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message posted as the turn ends where the launch may take no other turn - the step's turns answered, which the
+    /// harness holds over every message for Claude Code counts its <c>--max-turns</c> afresh for each, or its
+    /// <c>--max-budget-usd</c> reached - is never taken past the answer: the answer stands as the step's, and the message is
+    /// handed back for the run's end to name, never a turn begun that the step's bound leaves no room for, the answer thrown away. Red where
+    /// the launch goes on past its answer regardless of its bounds (ClaudeCodeClient's NoTurnLeft).
+    /// </summary>
+    /// <param name="byBudget">Whether the budget is the bound met; else the turns are.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessagePostedAsTheLastTurnEnds_LeavesTheAnswerStanding(bool byBudget)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run() with { Limits = byBudget ? new AgentLimits(30, 0.01m, null, null) : new AgentLimits(1, 2.5m, null, null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnFinished)
+            {
+                _ = run.Messages.Post("Also say second.");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+        Assert.DoesNotContain(sink.Of<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        run.Messages.Close();
+        Assert.Equal(["Also say second."], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message posted as the turn ends where the launch may take no other turn for the person's interrupt, raised with
+    /// it, or for its duration, passed as the turn ended, is never taken past the answer: the answer stands as the step's
+    /// and the message is handed back for the run's end to name - never a turn begun that the interrupt would cut or the
+    /// duration end. Red where the launch's one owner of whether a turn may follow leaves out the interrupt or the duration
+    /// (ClaudeCodeClient's NoTurnLeft).
+    /// </summary>
+    /// <param name="byInterrupt">Whether the person's interrupt is the bound met; else the launch's duration is.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMessagePostedAsTheTurnEndsPastTheInterruptOrTheDuration_LeavesTheAnswerStanding(bool byInterrupt)
+    {
+        using var kit = new Kit();
+        var clock = new ManualClock();
+        kit.Clock = clock;
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run() with
+        {
+            Limits = new AgentLimits(30, 2.5m, byInterrupt ? null : TimeSpan.FromHours(1), null),
+            Interrupt = byInterrupt ? new AgentTurnInterrupt() : null,
+        };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnFinished)
+            {
+                _ = run.Messages.Post("Also say second.", "u1");
+
+                if (byInterrupt)
+                {
+                    run.Interrupt!.Interrupt();
+                }
+                else
+                {
+                    clock.Advance(TimeSpan.FromHours(2));
+                }
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+        Assert.DoesNotContain(sink.Of<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        run.Messages.Close();
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message the launch took and handed to its loop as the turn ended, which the loop has not read yet when the answer is
+    /// checked, begins a turn of its own: the answer is not the step's, the message's turn's is - never the message taken
+    /// by the launch and left with no turn. Deterministic: the turn's end waits until the launch took the message. Red where
+    /// a message handed to the loop and unread is not counted as waiting (ClaudeCodeClient's GoesOnPastTheAnswer, its
+    /// first branch).
+    /// </summary>
+    [Fact]
+    public async Task AMessageHandedToTheLoopAndUnreadAsTheAnswerIsChecked_IsAnsweredByItsOwnTurn()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run();
+        var posted = false;
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnFinished && !posted)
+            {
+                posted = run.Messages.Post("Also say second.", "u1");
+
+                // The launch takes what is posted as it is posted: once nothing waits, it took this message, and its loop -
+                // which is here, telling this turn's end - has not read it.
+                while (run.Messages.WaitToReadAsync(Token) is { IsCompleted: true })
+                {
+                    Token.ThrowIfCancellationRequested();
+                    Thread.Sleep(1);
+                }
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("second", 2), (result.FinalText, result.Turns));
+        Assert.True(posted);
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message posted as the turn runs that the launch has not taken when the answer is checked - its pump held from it -
+    /// is taken there and begins a turn of its own: the answer is not the step's, the message's turn's is - never the
+    /// launch ended on the answer with the message posted and no turn for it. Deterministic: the pump is held
+    /// (<c>ClaudeCodeClient.PumpHeld</c>) until the message's turn begins. Red where a message taken as the answer is
+    /// checked begins no turn (ClaudeCodeClient's GoesOnPastTheAnswer, its second branch).
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAndUntakenAsTheAnswerIsChecked_IsTakenThere_AndAnsweredByItsOwnTurn()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                Assert.True(run.Messages.Post("Also say second.", "u1"));
+            }
+
+            if (@event is TurnStarted { Turn: 2 })
+            {
+                held.TrySetResult();
+            }
+        });
+
+        var result = await kit.Client(pumpHeld: () => held.Task).RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("second", 2), (result.FinalText, result.Turns));
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], result.Reached);
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message posted while the launch's last turn runs - written to Claude Code at once, and waiting for a turn of its own
+    /// as that turn ends - leaves the turn's answer standing where the launch may take no other turn: the step's turns
+    /// answered, which the harness holds over every message for Claude Code counts its <c>--max-turns</c> afresh for each,
+    /// or its <c>--max-budget-usd</c> reached. The launch never waits for the turn Claude Code would begin for the message,
+    /// which the step's bound leaves no room for, the answer thrown away; the message no turn took is given back for the
+    /// run's end to name. Red where the
+    /// launch waits for the written message's turn before it asks whether one may follow (ClaudeCodeClient's result, the
+    /// stall bound then ending the step).
+    /// </summary>
+    /// <param name="byBudget">Whether the budget is the bound met; else the turns are.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessagePostedWhileTheLastTurnRuns_LeavesTheAnswerStanding_AndIsGivenBack(bool byBudget)
+    {
+        using var kit = new Kit();
+
+        // The turn ends only once it has read the message, which it holds for a turn that never comes: the message is
+        // written, and waits, as the turn's result is read.
+        kit.Script([new JsonObject { ["slowUntilHeld"] = true, ["text"] = "first" }, new JsonObject { ["untaken"] = true }]);
+        var run = kit.Run() with { Limits = byBudget ? new AgentLimits(30, 0.01m, null, StallSeconds: 1) : new AgentLimits(1, 2.5m, null, StallSeconds: 1) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.", "u1");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+
+        // The message was written to the launch once: no turn took it, and none was begun for it.
+        Assert.Single(sink.Of<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        Assert.Equal([1], sink.Of<TurnStarted>().Select(started => started.Turn));
+
+        run.Messages.Close();
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A launch whose answer stands at the step's last turn with a message written and waiting is ended at once: its
+    /// process is killed while it still runs, never left to end by itself once its input is closed - the turn Claude Code
+    /// would begin for the message never runs. Seen through the process runner, which says whether the launch's end was
+    /// asked while the process ran; the fake ends by itself at its input's close, so no end waits on the row. Red where
+    /// that answer's end leaves the process to end by itself (ClaudeCodeClient's result, KillNow).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerStandingAtTheLastTurnWithAMessageWaiting_EndsTheLaunchAtOnce()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["slowUntilHeld"] = true, ["text"] = "first" }, new JsonObject { ["untaken"] = true }]);
+        var run = kit.Run() with { Limits = new AgentLimits(1, 2.5m, null, null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.", "u1");
+            }
+        });
+        var processes = new KillSeen(kit.Runner);
+
+        var result = await kit.Client(processes).RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal(("first", 1), (result.FinalText, result.Turns));
+        Assert.True(processes.Killed);
+        run.Messages.Close();
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A step's turns are held over every message its launch takes: Claude Code counts its <c>--max-turns</c> afresh for
+    /// each message, so a plan update's turn after a prompt that took 20 of the step's 30 would take 30 more of its own.
+    /// The harness cuts the answer begun past the step's 30 where it stands, never counting it, and the step ends
+    /// <see cref="AgentRunStatus.MaxTurns"/> at 30. Red where the launch's bounds are asked only at a turn's result
+    /// (ClaudeCodeClient's OnAssistantAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStepsTurns_AreHeldOverEveryMessage_APlanUpdatesTurnEndingAtTheStepsBound()
+    {
+        using var kit = new Kit();
+        static JsonArray Answers(string turn, int count) => [.. Enumerable.Range(1, count).Select(at => (JsonNode)$"{turn} {at}")];
+        kit.Script([new JsonObject { ["answers"] = Answers("first", 19), ["text"] = "first" }, new JsonObject { ["answers"] = Answers("second", 29), ["text"] = "second" }]);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("The plan changed.", "u1");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 30 turns it may", 30), (result.Status, result.Error, result.Turns));
+        Assert.Single(sink.Of<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        Assert.Equal([1, 2], sink.Of<TurnStarted>().Select(started => started.Turn));
+        Assert.Equal("second 10", sink.Of<AssistantMessage>().Last().Text);
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A chat's launch that raises in its second turn tells, as it raises, how many of the person's messages it answered: the
+    /// first, never the one whose turn raised - so only that one is sent again to the launch the chat goes on with. Red
+    /// where the raise tells no count of its own (ClaudeCodeClient.RunAsync, the totals' settled count).
+    /// </summary>
+    [Fact]
+    public async Task AChatsLaunchThatRaisesInItsSecondTurn_TellsTheMessagesItAnswered()
+    {
+        using var kit = new Kit();
+        var untold = new UntoldPathException(Path.Combine(kit.Worktree, "w.txt"), kit.Worktree, "is a directory this process may not look in");
+        kit.Script([new JsonObject { ["text"] = "first said" }, new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "w.txt", ["content"] = "written" } }) }]);
+        AgentRunResult? told = null;
+        var run = kit.Run() with { Chat = true, Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => throw untold), Raised = ended => told = ended };
+        var sink = new Sink(@event =>
+        {
+            if (@event is AssistantMessage { Text: "first said" })
+            {
+                run.Messages.Post("write it");
+            }
+        });
+
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => kit.Client().RunAsync(run, sink, Token));
+
+        Assert.Same(untold, raised);
+        Assert.Equal((AgentRunStatus.Failed, 1, 1), (told!.Status, told.MessagesAnswered, told.FilesWritten));
+    }
+
+    /// <summary>
     /// A side-task's chat holds its launch open between the person's messages: the first turn's end is not the run's -
     /// a message the engine posts after it is answered by the same launch - and the run ends, Completed with its last
-    /// text, only when the chat's messages end.
+    /// text, only when the chat's messages end, naming none of its lines as reached, for they are its own to count. Red
+    /// where a chat's result hands on its lines as reached (ClaudeCodeClient's result, AgentRunResult.Reached).
     /// </summary>
     [Fact]
     public async Task AChatsLaunch_StaysOpenBetweenThePersonsMessages_AndEndsWithItsLastTextWhenTheyLeave()
@@ -2401,6 +3342,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal("second said", result.FinalText);
         Assert.Equal(2, result.Turns);
         Assert.Equal(2, result.MessagesAnswered);
+        Assert.Empty(result.Reached);
         Assert.Single(kit.Launches());
     }
 
@@ -2590,6 +3532,287 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         Assert.Equal(AgentRunStatus.Stalled, result.Status);
         Assert.IsType<TurnFinished>(sink.Events.Last(@event => @event is TurnFinished or MessageSent));
+
+        // The message was written and never taken: the launch gave it back as it ended, so the run's end names it untaken.
+        run.Messages.Close();
+        Assert.Equal(["Also say second."], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message of the engine's a launch took and wrote, still waiting for a turn when the launch ran past its duration, is
+    /// given back to the run's messages as the launch ends: no turn took it, so the run's end names it untaken, never held.
+    /// Red where the launch keeps what it took (ClaudeCodeClient's GiveBackUnsaid).
+    /// </summary>
+    [Fact]
+    public async Task AMessageWrittenAndWaitingAsTheLaunchRunsPastItsDuration_IsGivenBack()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["hang"] = true }]);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, TimeSpan.FromSeconds(3), null) };
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        Assert.Equal(AgentRunStatus.TimedOut, result.Status);
+        Assert.Equal(["Also say second."], sink.Of<MessageSent>().Where(sent => sent.Which == AgentMessageKind.PlanUpdate).Select(sent => sent.Text));
+        run.Messages.Close();
+        Assert.Equal(["Also say second."], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message of the engine's a launch took and wrote, still waiting for a turn as the run's stop is raised, is given
+    /// back at once, on the thread that raises the stop: the engine's closing of the run's messages right after it names
+    /// the message untaken, whether the launch ever ends or not. Red where the launch gives back only as it ends
+    /// (ClaudeCodeClient's GiveBackUnsaid, registered on the run's stop).
+    /// </summary>
+    [Fact]
+    public async Task AMessageWrittenAndWaitingAsTheRunIsStopped_IsGivenBackAtTheStop()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["hang"] = true, ["ignoreEof"] = true }]);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var run = kit.Run();
+        IReadOnlyList<AgentMessage>? atTheStop = null;
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("Also say second.", "u1");
+            }
+            else if (@event is MessageSent { Which: AgentMessageKind.PlanUpdate })
+            {
+                // Read on the launch's own reader, which waits for this sink: the launch's end cannot come between the
+                // stop and the engine's close.
+                stop.Cancel();
+                run.Messages.Close();
+                atTheStop = run.Messages.Untaken;
+            }
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => kit.Client().RunAsync(run, sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], atTheStop);
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message of the engine's a launch took and never gave the agent because its handoff was asked is given back as the
+    /// launch ends: one read while the agent was asked, never written, and one written and dropped by the interrupt's
+    /// receipt. The handoff is the run's answer, and the run's end names the message untaken, so its poster records it as
+    /// told in a later prompt. Red where the launch keeps what it took (ClaudeCodeClient's GiveBackUnsaid).
+    /// </summary>
+    /// <param name="writtenFirst">Whether the message was written before the handoff was asked, the interrupt then dropping it; else it is read once the agent is asked.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessageTheHandoffKeptFromTheAgent_IsGivenBack(bool writtenFirst)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["hang"] = true }, new JsonObject { ["text"] = "Nothing done yet." }]);
+        var run = kit.Run();
+        var sink = new Sink(@event =>
+        {
+            // Read once the agent is asked: posted as the handoff's ask is told, before the launch reads anything after it.
+            if (@event is TurnStarted { Turn: 1 } && writtenFirst)
+            {
+                run.Messages.Post("Also say second.");
+            }
+            else if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Handoff.Ask();
+            }
+            else if (!writtenFirst && @event is HandoffAsked)
+            {
+                run.Messages.Post("Also say second.");
+            }
+            else if (writtenFirst && @event is MessageSent { Which: AgentMessageKind.PlanUpdate })
+            {
+                run.Handoff.Ask();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.HandedOff, $"{result.Status}: {result.Error}");
+        Assert.Equal("Nothing done yet.", result.Handoff?.Answer);
+        string[] written = writtenFirst ? ["Also say second."] : [];
+        Assert.Equal(written, sink.Of<MessageSent>().Where(sent => sent.Which == AgentMessageKind.PlanUpdate).Select(sent => sent.Text));
+        run.Messages.Close();
+        Assert.Equal(["Also say second."], run.Messages.Untaken.Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// A message posted as a launch's handoff is answered - after the launch had its outcome and gave back what it took,
+    /// before its end - is never taken by that launch: it waits for the run's next launch, and the run's end names it
+    /// untaken. Red where the launch takes past giving back (AgentMessageTaking.TryTake), the message passed by.
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAsTheHandoffIsAnswered_IsNeverTakenByTheEndedLaunch()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["hang"] = true }, new JsonObject { ["text"] = "Nothing done yet." }]);
+        var run = kit.Run();
+        var posted = new List<bool>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Handoff.Ask();
+            }
+            else if (@event is HandoffAnswered)
+            {
+                posted.Add(run.Messages.Post("Also say second.", "u1"));
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.HandedOff, $"{result.Status}: {result.Error}");
+        Assert.Equal([true], posted);
+        Assert.DoesNotContain(sink.Of<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate);
+        run.Messages.Close();
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message posted while a launch's turn runs on a key Claude Code then reports invalid - written at once, and waiting
+    /// for a turn of its own as that turn's result is read - is never waited for in the refused launch: the key's refusal
+    /// ends the launch at that result, and what it took is given back, so the next key's launch, begun again with the step's
+    /// prompt, takes the message first and its own turn answers it - one the failing turn took into itself too, for nothing
+    /// of that launch's conversation goes on. Red where the launch waits for the written message's turn before it reads the
+    /// refusal (ClaudeCodeClient's result, the stall bound then ending the step), or the walk of the keys begins the next
+    /// key's launch without giving back what reached the refused one's agent (AgentRunResult.Reached, given back through
+    /// AgentMessages.GiveBack).
+    /// </summary>
+    /// <param name="takenIn">Whether the failing turn takes the message into itself; else it holds it for a turn that never comes.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessagePostedMidAFailingTurn_ReachesTheNextKeysLaunch(bool takenIn)
+    {
+        using var kit = new Kit();
+
+        // The failing turn ends only once it has read the message: taken into it, or held for a turn that never comes, so
+        // the message is written, and waits, as the refused key's result is read.
+        var failing = takenIn
+            ? new JsonArray(new JsonObject { ["waitForMessage"] = true, ["error"] = "authentication_failed" })
+            : new JsonArray(new JsonObject { ["slowUntilHeld"] = true, ["error"] = "authentication_failed" }, new JsonObject { ["untaken"] = true });
+        kit.Script(new JsonObject
+        {
+            ["byKey"] = new JsonObject
+            {
+                ["sk-one"] = failing,
+                ["sk-two"] = new JsonArray(new JsonObject { ["text"] = "served" }, new JsonObject { ["text"] = "second" }),
+            },
+        });
+        var credential = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("KEY_ONE", "sk-one"), new AgentKey("KEY_TWO", "sk-two")], "https://api.example");
+        var run = kit.Run(credential: credential) with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: 1) };
+        var posted = new List<bool>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted && posted.Count == 0)
+            {
+                posted.Add(run.Messages.Post("Also say second.", "u1"));
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal([true], posted);
+        Assert.Equal(("second", "KEY_ONE"), (result.FinalText, Assert.Single(result.KeysRefused)));
+        Assert.Equal("Also say second.", kit.Launches()[1].Read[2]["message"]?["content"]?.GetValue<string>());
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message that reached the agent of a launch whose key is then refused, after the launch did work, is neither given
+    /// back by the launch nor named untaken: no launch of another key follows inside the client, so the run ends on the
+    /// refused key and hands on, on its result, what reached its agent, for the runner's walk to give back as the next
+    /// entry's new conversation begins. Red where the launch's result leaves out what reached its agent
+    /// (ClaudeCodeClient's outcome, AgentRunResult.Reached from AgentMessageTaking.Reached).
+    /// </summary>
+    [Fact]
+    public async Task AMessageThatReachedTheAgentOfALaunchWhoseKeyIsRefusedAfterWork_IsHandedOnByTheResult_NeverUntaken()
+    {
+        using var kit = new Kit();
+        kit.Script(new JsonObject
+        {
+            ["byKey"] = new JsonObject
+            {
+                ["sk-one"] = new JsonArray(new JsonObject { ["text"] = "working" }, new JsonObject { ["error"] = "authentication_failed" }),
+                ["sk-two"] = new JsonArray(new JsonObject { ["text"] = "served" }),
+            },
+        });
+        var credential = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("KEY_ONE", "sk-one"), new AgentKey("KEY_TWO", "sk-two")], "https://api.example");
+        var run = kit.Run(credential: credential);
+        var posted = new List<bool>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted && posted.Count == 0)
+            {
+                posted.Add(run.Messages.Post("Also say second.", "u1"));
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.Equal(
+            (AgentRunStatus.Failed, "Claude Code reported the key KEY_ONE invalid: Invalid API key · Fix external API key"),
+            (result.Status, result.Error));
+        Assert.Equal([true], posted);
+        Assert.Equal("KEY_ONE", Assert.Single(result.KeysRefused));
+        _ = Assert.Single(kit.Launches());
+        Assert.Equal([new AgentMessage("Also say second.", "u1")], result.Reached);
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message posted as a launch's key is refused - after its turn's end was read - is never taken by that launch's end:
+    /// the launch takes none once it has its outcome and gives back what it took unread, so the next key's launch takes it
+    /// first and its own turn answers it. Red where the launch's pump goes on taking as it ends, the message passed by
+    /// (ClaudeCodeClient's GiveBackUnsaid).
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAsALaunchsKeyIsRefused_IsTakenByTheNextKeysLaunch()
+    {
+        using var kit = new Kit();
+        kit.Script(new JsonObject
+        {
+            ["byKey"] = new JsonObject
+            {
+                ["sk-one"] = new JsonArray(new JsonObject { ["error"] = "authentication_failed" }),
+                ["sk-two"] = new JsonArray(new JsonObject { ["text"] = "served" }, new JsonObject { ["text"] = "second" }),
+            },
+        });
+        var credential = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("KEY_ONE", "sk-one"), new AgentKey("KEY_TWO", "sk-two")], "https://api.example");
+        var run = kit.Run(credential: credential);
+        var posted = new List<bool>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is UsageReported && posted.Count == 0)
+            {
+                posted.Add(run.Messages.Post("Also say second."));
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal([true], posted);
+        Assert.Equal(("second", "KEY_ONE"), (result.FinalText, Assert.Single(result.KeysRefused)));
+        Assert.Equal("Also say second.", kit.Launches()[1].Read[2]["message"]?["content"]?.GetValue<string>());
+        run.Messages.Close();
+        Assert.Empty(run.Messages.Untaken);
     }
 
     /// <summary>
@@ -2871,8 +4094,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
             if (@event is TurnStarted { Turn: 1 })
             {
                 // Read while the launch runs: the record is taken back once it has ended.
-                whileItRan = Directory.GetFiles(children);
-                recorded = whileItRan.Length == 1 ? File.ReadAllText(whileItRan[0]) : string.Empty;
+                whileItRan = [.. Directory.GetFiles(children).Order(StringComparer.Ordinal)];
+                recorded = whileItRan.Length > 0 ? File.ReadAllText(whileItRan[0]) : string.Empty;
                 run.Handoff.Ask();
             }
         });
@@ -2880,33 +4103,34 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client().RunAsync(run, sink, Token);
 
         Assert.Equal(AgentRunStatus.HandedOff, result.Status);
-        Assert.Single(whileItRan);
+        Assert.NotEmpty(whileItRan);
 
         var record = JsonNode.Parse(recorded)!;
         var session = record["session"]!.GetValue<int>();
-        Assert.Equal(OrchestratorLayout.ChildFile(kit.StepDirectory, session), whileItRan[0]);
+
+        // The record, and its owner's system in the file beside it.
+        var placed = OrchestratorLayout.ChildFile(kit.StepDirectory, session);
+        Assert.Equal([placed, DssHarness.Core.Execution.RecordedSystems.FileOf(placed)], whileItRan);
         Assert.Equal((TestHost.AssemblyProgram, Environment.ProcessId), (record["program"]!.GetValue<string>(), record["owner"]!["processId"]!.GetValue<int>()));
         Assert.Empty(Directory.GetFiles(children));
     }
 
     /// <summary>
-    /// A launch whose run was given an isolation that starts none inside a layer of its own - macOS's sandbox - starts Claude
-    /// Code's own process outside it, where it reads its login and key, and hands it no command: no shell of Claude Code's
-    /// own and no file tool is given (<c>--tools ""</c>), every command and file of the agent's the runtime's, served by the
-    /// engine's tool server and run under the isolation of the agent's commands. Nothing hands a command over - no shell
-    /// prefix, no isolation file, no receipts, no temporary directory of the launch's - nothing is said of a command run
-    /// outside, and Claude Code's own sandbox is left to the user's settings, for it has no shell to hold.
+    /// A launch whose run was given no isolation for Claude Code's own process - on a machine with none - starts that process
+    /// with none, where it reads its login and key: no shell of Claude Code's own and no file tool is given
+    /// (<c>--tools ""</c>), every file the agent reads or writes the runtime's, served by the engine's tool server, and no
+    /// agent runs a command. Nothing hands a command over - no shell prefix, no isolation file, no receipts, no temporary
+    /// directory of the launch's - the client says nothing, the launch's own notice said where it started, and Claude
+    /// Code's own sandbox is left to the user's settings, for it has no shell to hold.
     /// </summary>
     [Fact]
-    public async Task UnderAMechanismThatStartsNoneInside_ClaudeCodeRunsOutside_GivenNoShellOrFileOfItsOwn()
+    public async Task ALaunchGivenNoIsolation_StartsClaudeCodeWithNone_GivenNoShellOrFileOfItsOwn()
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { Unnested = DssHarness.Core.Processes.SandboxExec.NoSandboxInside };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []) { Temp = "/home/me/.cache/dssharness-isolation/tmp/abc" };
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null).Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", null, "this machine has none", "install one").ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
@@ -2928,38 +4152,41 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-receipts")));
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-tmp")));
         Assert.Empty(sink.Of<Notice>());
-        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch outside makes nothing of Claude Code's own");
+        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch with no isolation makes nothing of Claude Code's own");
     }
 
     /// <summary>
-    /// Under a mechanism that holds a layer around a program of its own - bubblewrap - a launch runs Claude Code's own
-    /// process in its outer layer, its own sandbox off, saying nothing of running outside and handing it no command; where
-    /// Claude Code never ran, its own directory and the file it keeps its state in are made first - the file holding no
-    /// state, and its own temporary directory, which the profile names in the run's temp, with them - for inside the outer
-    /// layer it could make none of them.
+    /// Under every mechanism - bubblewrap's layer, macOS's sandbox, and MXC's container, which gives the child a temporary
+    /// directory of its own - a launch runs Claude Code's own process inside its one profile, its own sandbox off, saying
+    /// nothing and handing it no command: no prefix, no isolation file, the files the agent reads and writes the runtime's
+    /// as on every machine. Where Claude Code never ran, its own directory and the file it keeps its state in are made
+    /// first - the file holding no state - and its own temporary directory, which the profile names in the run's temp,
+    /// with them, for inside it could make none of them.
     /// </summary>
-    [Fact]
-    public async Task UnderAMechanismThatHoldsALayerOfItsOwn_ALaunchRunsClaudeCodeInItsOuterLayer_MakingWhatItCannotMakeInside()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnderEveryMechanism_ALaunchRunsClaudeCodeInsideItsProfile_MakingWhatItCannotMakeInside(bool ownTemp)
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism();
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath(kit.ClaudeDirectory, Directory: true)], []);
+        var mechanism = new PassThroughMechanism { OwnTemp = ownTemp };
         var claudeTemp = Path.Combine(kit.Temp.Path, "the-run", DssHarness.Core.Repository.HarnessLayout.OrchestratorTempDirectoryName, "a1b2c3d4e5f6-" + DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory);
-        var outer = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Outer = true, Temp = claudeTemp };
+        var profile = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Temp = claudeTemp };
         Directory.Delete(kit.ClaudeDirectory);
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = outer }.Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null) { ClaudeCode = profile }.ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
-        Assert.Equal((mechanism, outer), (request.Isolation!.Mechanism, request.Isolation.Profile));
+        Assert.Equal((mechanism, profile), (request.Isolation!.Mechanism, request.Isolation.Profile));
         Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
         Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
         Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
+        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
         Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
         Assert.Equal("{}\n", File.ReadAllText(Path.Combine(kit.ClaudeDirectory, ".claude.json")));
         Assert.True(Directory.Exists(claudeTemp), "Claude Code's own temporary directory is made where its profile names it, in the run's temp");
@@ -2968,35 +4195,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// Under a mechanism that takes no command handed to it one by one - MXC's on Windows - a launch runs Claude Code's whole
-    /// process inside, with the profile that reads its directories, its own sandbox turned off, and no tool of its own: no
-    /// prefix, no isolation file, its commands and files the runtime's as on every machine.
-    /// </summary>
-    [Fact]
-    public async Task UnderAMechanismTakingNoHandedCommand_ALaunchRunsWholeInside_HandingNothingOver()
-    {
-        using var kit = new Kit();
-        kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { TakesHandedCommands = false, OwnTemp = true };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []);
-        var whole = new DssHarness.Core.Processes.IsolationProfile([], []);
-
-        await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = whole }.Processes }, new Sink(), Token);
-
-        var request = Assert.Single(kit.Runner.Requests);
-        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
-
-        Assert.Equal((mechanism, whole), (request.Isolation!.Mechanism, request.Isolation.Profile));
-        Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
-        Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
-        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
-        Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
-        Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
-    }
-
-    /// <summary>
     /// A launch asks, on every system, to be contained with its session recorded under its own step: the record its request
-    /// carries, once placed, is the step's own, and is taken back at the launch's end. Where the runner writes one - Linux
+    /// carries, once placed, is the step's own - its owner's system in the file beside it (RecordedSystems), never in it -
+    /// and both are taken back at the launch's end. Where the runner writes one - Linux
     /// and macOS, not Windows - ALaunch_IsContained_AndRecordsItsSessionUnderItsStep holds it for a launch that runs.
     /// </summary>
     [Fact]
@@ -3014,7 +4215,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var record = request.SessionRecord!;
         record.Placed(Environment.ProcessId, started: null, TestHost.AssemblyProgram, group: false);
 
-        Assert.Equal([OrchestratorLayout.ChildFile(kit.StepDirectory, Environment.ProcessId)], Directory.GetFiles(children));
+        var placed = OrchestratorLayout.ChildFile(kit.StepDirectory, Environment.ProcessId);
+
+        Assert.Equal([placed, DssHarness.Core.Execution.RecordedSystems.FileOf(placed)], Directory.GetFiles(children).Order(StringComparer.Ordinal));
 
         record.Ended();
 
@@ -3102,8 +4305,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The run's reporter is given the engine's tool server's tools that read and no other, whatever capabilities its ground
-    /// names, and none of Claude Code's own.
+    /// The run's reporter is given the engine's tool server's tools that read inside its one root and no other, whatever
+    /// capabilities its ground names, and none of Claude Code's own.
     /// </summary>
     [Fact]
     public async Task TheRunsReporter_IsGivenTheToolsThatReadAlone()
@@ -3149,7 +4352,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         var denied = Assert.Single(sink.Of<PermissionDenied>());
         Assert.Equal(
-            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
+            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__git_history, mcp__dssharness__harness_read, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
             (denied.Tool, denied.Rule, denied.Reason));
 
         Assert.Equal("sk-work", launch.Environment["ANTHROPIC_API_KEY"]);
@@ -3192,7 +4395,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
                 ["exitAfter"] = 5,
             },
         ]);
-        var mask = new ActionValues(new Dictionary<string, string>(), new Dictionary<string, string> { ["WORK_KEY"] = Key });
+        var mask = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["WORK_KEY"] = Key });
 
         var echoed = await kit.StepRunner().RunAsync(kit.Step() with { Mask = mask, Credential = credential, Withheld = ["WORK_KEY"] }, null, Token);
 
@@ -3207,6 +4410,25 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Contains($"The key is {ActionValues.Mask}.", File.ReadAllText(Path.Combine(kit.StepDirectory, StoredStream.FileName)), StringComparison.Ordinal);
         Assert.Contains($"{ActionValues.Mask}.txt", File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.ControlFileName)), StringComparison.Ordinal);
         Assert.Empty(Holding(kit.StepDirectory, Key));
+    }
+
+    /// <summary>
+    /// What a launch says on its standard error is kept a line to a line of <c>claude-stderr.log</c>, whatever the program
+    /// wrote: a NUL in it, which no line of a log holds, is kept as a space, and a lone carriage return ends a line as a line
+    /// feed does.
+    /// </summary>
+    [Theory]
+    [InlineData("half a\0 line", "half a  line\n")]
+    [InlineData("one\rtwo\0", "one\ntwo \n")]
+    public async Task ANulOnALaunchsStandardError_IsKeptAsASpace(string said, string kept)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["stderr"] = said }]);
+
+        var result = await kit.StepRunner().RunAsync(kit.Step(), null, Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal(kept, File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.ErrorFileName)));
     }
 
     /// <summary>
@@ -3466,6 +4688,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// <summary>
     /// A launch that works before its init says what it runs as never started, and is ended at once - one that would not
     /// end by itself included: its tools and its credential were never held to the launch's, so nothing it did is taken.
+    /// Its process ran all the same, and the client tells that it started, once.
     /// </summary>
     [Fact]
     public async Task ALaunchThatWorksBeforeItsInit_NeverStarted_AndIsEndedAtOnce()
@@ -3473,8 +4696,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var kit = new Kit();
         kit.Script([new JsonObject { ["noInit"] = true, ["ignoreEof"] = true }]);
         var sink = new Sink();
+        var started = 0;
 
-        var result = await kit.Client().RunAsync(kit.Run(), sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { ProcessStarted = () => Interlocked.Increment(ref started) }, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
 
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ProgramMissing), (result.Status, result.NotStartedBecause));
         Assert.Equal(
@@ -3482,6 +4706,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             result.Error);
         Assert.Empty(sink.Of<SessionStarted>());
         Assert.Empty(sink.Of<TurnStarted>());
+        Assert.Equal(1, Volatile.Read(ref started));
     }
 
     /// <summary>
@@ -3509,7 +4734,47 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var session = Value(Assert.Single(kit.Launches()).Arguments, "--session-id");
         var file = Path.Combine(config, "projects", "proj", session + ".jsonl");
         Assert.False(File.Exists(file), "the session file the launch kept is still there");
-        Assert.Equal($"Claude Code kept a session file though told to keep none, and it was removed: '{file}'", Assert.Single(sink.Of<Notice>()).Text);
+        var said = Assert.Single(sink.Of<Notice>());
+        Assert.Equal(($"Claude Code kept a session file though told to keep none, and it was removed: '{file}'", false), (said.Text, said.SaysLeft));
+    }
+
+    /// <summary>
+    /// A session file a launch kept that cannot be removed is said so, as something the launch left
+    /// (<see cref="Notice.SaysLeft"/>), the launch's work standing.
+    /// </summary>
+    [Fact]
+    public async Task ASessionFileTheLaunchLeftThatCannotBeRemoved_IsSaidAsLeft()
+    {
+        using var kit = new Kit();
+        var config = kit.Temp.Combine("claude-config");
+        kit.Script([new JsonObject { ["sessionFile"] = "proj" }]);
+        kit.FileSystem = new UnremovableUnder(kit.Harness.FileSystem, config);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(credential: new AgentCredential(AgentAuth.Login, [], ConfigDirectory: config)), sink, Token);
+
+        var file = Path.Combine(config, "projects", "proj", Value(Assert.Single(kit.Launches()).Arguments, "--session-id") + ".jsonl");
+        var said = Assert.Single(sink.Of<Notice>());
+        Assert.Equal(
+            (AgentRunStatus.Completed, $"Claude Code kept a session file though told to keep none, and it could not be removed: '{file}': {UnremovableUnder.Held}", true),
+            (result.Status, said.Text, said.SaysLeft));
+        Assert.Empty(result.SessionFilesRemoved);
+    }
+
+    /// <summary>The real file system, except that no file under <paramref name="root"/> can be deleted, as while another program holds each open.</summary>
+    private sealed class UnremovableUnder(DssHarness.Core.FileSystem.IFileSystem inner, string root) : PassThroughFileSystem(inner)
+    {
+        public const string Held = "another program holds it open";
+
+        public override void DeleteFile(string path)
+        {
+            if (Path.GetFullPath(path).StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            {
+                throw new IOException(Held);
+            }
+
+            base.DeleteFile(path);
+        }
     }
 
     /// <summary>
@@ -3548,8 +4813,44 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client(new Unreaching(kit.Runner, Unreached)).RunAsync(kit.Run(), sink, Token);
 
         const string Said = $"Claude Code's launch ended, and {Unreached}";
+        var notice = Assert.Single(sink.Of<Notice>());
         Assert.Equal((AgentRunStatus.Completed, Said), (result.Status, Assert.Single(result.Uncontained)));
-        Assert.Equal(Said, Assert.Single(sink.Of<Notice>()).Text);
+        Assert.Equal((Said, true), (notice.Text, notice.SaysLeft));
+    }
+
+    /// <summary>
+    /// A launch whose process the system aborts - a cancellation nobody gave, raised on no token - is a launch that failed,
+    /// said in its words, never the run stopped: only a stop on its own token, cancelled, is that.
+    /// </summary>
+    [Fact]
+    public async Task ALaunchTheSystemAborts_IsALaunchThatFailed_NeverTheRunStopped()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        var sink = new Sink();
+
+        var result = await kit.Client(new Aborting(kit.Runner)).RunAsync(kit.Run(), sink, Token);
+
+        Assert.Equal((AgentRunStatus.Failed, "Claude Code could not be run: the system ended the read."), (result.Status, result.Error));
+    }
+
+    /// <summary>
+    /// What the end of a verb's child could not reach, the verb run for a call of the engine's tool server, is said in the
+    /// launch's stream as what it left and kept in its result, as on the clients whose loop the harness runs. Red where the
+    /// client takes the runtime's counts without it (ClaudeCodeClient's launch, its tally read as it ends).
+    /// </summary>
+    [Fact]
+    public async Task WhatAVerbOfTheServersLeftRunning_IsSaid_AndKeptInTheResult()
+    {
+        using var kit = new Kit { Verbs = UnreachingRunner.InResult() };
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__harness_read", ["input"] = new JsonObject { ["verb"] = "queue" } }) }]);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token);
+
+        const string Said = $"queue --json: {UnreachingRunner.Unreached}";
+        Assert.Equal((AgentRunStatus.Completed, Said), (result.Status, Assert.Single(result.Uncontained)));
+        Assert.Equal([(Said, true)], sink.Of<Notice>().Select(notice => (notice.Text, notice.SaysLeft)));
     }
 
     /// <summary>
@@ -3575,6 +4876,49 @@ public sealed class ClaudeCodeClientTests : IDisposable
             () => kit.Client(new StoppedUnreaching(kit.Runner, Unreached)).RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
 
         Assert.Equal($"Claude Code's launch ended, and {Unreached}", Assert.Single(sink.Of<Notice>()).Text);
+    }
+
+    /// <summary>
+    /// A launch whose process was stopped beside a place this tool could not look past - a line handler's, raised together
+    /// with the stop - ends as the stop it began as, never as a launch that could not be run, and the place is said after
+    /// the stop in the step's stream, never dropped with it. Red where the launch's end reads the stop by the type it was
+    /// raised together as (Launch.OnEnded), or where its way out takes the stop and passes the place by (Launch.EndedAsync).
+    /// </summary>
+    [Fact]
+    public async Task ALaunchStoppedBesideAPlace_EndsAsTheStop_AndSaysThePlace()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        var place = new UntoldPathException(Path.Combine(kit.Worktree, "w.txt"), kit.Worktree, "is a directory this process may not look in");
+        var sink = new Sink();
+
+        var stopped = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => kit.Client(new StoppedBesideAPlace(kit.Runner, place)).RunAsync(kit.Run(), sink, Token));
+
+        Assert.Equal(AgentRunner.StoppedError, stopped.Message);
+        Assert.Equal(
+            [$"Claude Code's launch was stopped. Then, met beside it: {KnownCauses.Refusal(place).Message}"],
+            sink.Of<Notice>().Select(notice => notice.Text));
+    }
+
+    /// <summary>
+    /// A launch whose stop was raised beside a defect of this tool's ends as the defect, raised as it came - read by the one
+    /// reader of what was raised together as the defect it is (70) - never as the stop, nor as a launch that could not be
+    /// run with the defect in its words, nor said after a stop in the step's stream. Red where the launch's end reads a stop
+    /// beside a defect as the stop or as a failure of the launch (ClaudeCodeClient's OnEnded and EndedAsync).
+    /// </summary>
+    [Fact]
+    public async Task ALaunchStoppedBesideADefect_EndsAsTheDefect()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        var defect = new InvalidOperationException("the runner said something no one expected.");
+        var sink = new Sink();
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => kit.Client(new StoppedBeside(kit.Runner, defect)).RunAsync(kit.Run(), sink, Token));
+
+        Assert.Equal((true, HarnessExit.InternalError), (KnownCauses.MeaningAmong(raised).Defect, KnownCauses.MeaningAmong(raised).ExitCode));
+        Assert.Same(defect, KnownCauses.EachKept(raised).Last());
+        Assert.Empty(sink.Of<Notice>());
     }
 
     /// <summary>The files under <paramref name="directory"/> that hold <paramref name="text"/>, read beside any writer.</summary>
@@ -3784,6 +5128,160 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// What each answer of the model's used is told as it stops, one request a report, and a launch stopped in the middle of its
+    /// turn keeps it: an answer cut then is told as far as it said, with more used than that, and so is a request nothing came
+    /// of; a stop while a call of the agent's works leaves nothing unknown, for no request is at work. Red where usage is read of
+    /// the turn's result alone, which a launch that is stopped never writes: the run's total then says nothing of what is missing.
+    /// </summary>
+    /// <param name="cut">Where it is stopped: in the <c>answer</c> after the call's, or in the <c>call</c>.</param>
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("call")]
+    public async Task ALaunchStoppedInsideItsTurn_KeepsWhatItsAnswersUsed_AndSaysWhereMoreWas(string cut)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["saysUsage"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["hang"] = true }]);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var sink = new Sink(@event =>
+        {
+            if (cut == "answer" ? @event is TextDelta { Text: "half" } : @event is UsageReported)
+            {
+                stop.Cancel();
+            }
+        });
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var begun = new AgentUsage(2, 1, 40, 0, 3, 0);
+        List<UsageReported> told = [new(call, call), .. cut == "answer" ? [new UsageReported(begun, call.Plus(begun), "an answer of 'claude-sonnet-5-5' was cut before Claude Code said all it used")] : Array.Empty<UsageReported>()];
+        Assert.Equal(told, sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid)));
+    }
+
+    /// <summary>
+    /// A turn's result, which sums its answers, is told past what they told: nothing twice, and nothing of it lost. One cut on its
+    /// budget says it used nothing, and what its answers told stands. Red where the result is told whole beside them, or alone; and
+    /// where an answer's cache writes, whose lifetimes its beginning alone says, are read of its stop.
+    /// </summary>
+    /// <param name="budget">Whether the turn ends on its budget.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATurnsResult_IsToldPastWhatItsAnswersTold(bool budget)
+    {
+        using var kit = new Kit();
+        var turn = new JsonObject { ["saysUsage"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }) };
+
+        if (budget)
+        {
+            turn["subtype"] = "error_max_budget_usd";
+        }
+
+        kit.Script([turn]);
+        var sink = new Sink();
+
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var whole = budget ? call : new AgentUsage(6, 40, 100, 0, 3, 0);
+        List<UsageReported> told = [new(call, call), .. budget ? Array.Empty<UsageReported>() : [new UsageReported(new AgentUsage(4, 25, 60, 0, 0, 0), whole)]];
+        Assert.Equal(budget ? AgentRunStatus.BudgetSpent : AgentRunStatus.Completed, result.Status);
+        Assert.Equal(told, sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid)));
+        Assert.Equal((whole, whole), (result.Usage!.Total, Assert.Single(sink.Of<TurnFinished>()).Usage));
+    }
+
+    /// <summary>
+    /// A turn a handoff cuts in the middle of an answer, or before one begins, ends at a result that says it used nothing: what the
+    /// answer used is read of Claude Code's own account of the model, past what was told; where it gives none, the answer is told as
+    /// far as its beginning said, and that more was used than that. Red where the cut turn is told as if all of it were known.
+    /// </summary>
+    /// <param name="begun">Whether the answer had begun.</param>
+    /// <param name="accounted">Whether the cut turn's end gives that account.</param>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AnAnswerAHandoffCuts_IsCountedByTheModelsAccount_ElseSaidToBeMore(bool begun, bool accounted)
+    {
+        static JsonObject Account(int input, int output, int read, int written)
+            => new() { ["claude-sonnet-5-5"] = new JsonObject { ["inputTokens"] = input, ["outputTokens"] = output, ["cacheReadInputTokens"] = read, ["cacheCreationInputTokens"] = written, ["webSearchRequests"] = 0, ["costUSD"] = 0.01 } };
+        using var kit = new Kit();
+        var cut = new JsonObject { ["saysUsage"] = true, ["beginsNone"] = !begun, ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["hang"] = true };
+        var answers = new JsonObject { ["text"] = "Done: read a.txt." };
+
+        if (accounted)
+        {
+            cut["modelUsage"] = Account(4, 846, 80, 6);
+            answers["modelUsage"] = Account(10, 886, 180, 6);
+        }
+
+        kit.Script([cut, answers]);
+        var run = kit.Run();
+        var sink = new Sink(@event =>
+        {
+            if (begun ? @event is TextDelta { Text: "half" } : @event is ToolCallFinished)
+            {
+                run.Handoff.Ask("the run is pausing", "The plan changed.");
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        const string Unsaid = "an answer of 'claude-sonnet-5-5' was cut before Claude Code said all it used";
+        var call = new AgentUsage(2, 15, 40, 0, 3, 0);
+        var cutAnswer = accounted ? new AgentUsage(2, 831, 40, 0, 3, 0) : begun ? new AgentUsage(2, 1, 40, 0, 3, 0) : AgentUsage.None;
+        var answer = new AgentUsage(6, 40, 100, 0, 0, 0);
+        var atTheCut = call.Plus(cutAnswer);
+        Assert.Equal(AgentRunStatus.HandedOff, result.Status);
+        Assert.Equal(
+            [new(call, call), new(cutAnswer, atTheCut, accounted ? null : Unsaid), new(answer, atTheCut.Plus(answer))],
+            sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid, one.Model)));
+        Assert.Equal(atTheCut.Plus(answer), result.Usage!.Total);
+    }
+
+    /// <summary>
+    /// What Claude Code asked of another model beside its agent is told as that model's, once, its cost its own, and that model is
+    /// none that served the run. Red where it is told as nobody's, or again at each turn's end.
+    /// </summary>
+    [Fact]
+    public async Task WhatClaudeCodeAskedBesideItsAgent_IsToldAsThatModels_Once()
+    {
+        static JsonObject Account(int turns)
+            => new()
+            {
+                ["claude-sonnet-5-5"] = new JsonObject { ["inputTokens"] = 6 * turns, ["outputTokens"] = 40 * turns, ["cacheReadInputTokens"] = 100 * turns, ["cacheCreationInputTokens"] = 0, ["webSearchRequests"] = 0, ["costUSD"] = 0.008 * turns },
+                ["claude-haiku-5-5"] = new JsonObject { ["inputTokens"] = 1234, ["outputTokens"] = 25, ["cacheReadInputTokens"] = 0, ["cacheCreationInputTokens"] = 0, ["webSearchRequests"] = 0, ["costUSD"] = 0.002 },
+            };
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first said", ["modelUsage"] = Account(1) }, new JsonObject { ["text"] = "then said", ["modelUsage"] = Account(2) }]);
+        var run = kit.Run() with { Chat = true, Interrupt = new AgentTurnInterrupt() };
+        var sink = new Sink(@event =>
+        {
+            if (@event is AssistantMessage { Text: "first said" })
+            {
+                run.Messages.Post("and now?");
+            }
+            else if (@event is TurnFinished { Turn: 2 })
+            {
+                run.Messages.Close();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+
+        var turn = new AgentUsage(6, 40, 100, 0, 0, 0);
+        var beside = new AgentUsage(1234, 25, 0, 0, 0, 0);
+        Assert.Equal(
+            [new(turn, turn), new(beside, turn.Plus(beside), Model: "claude-haiku-5-5"), new(turn, turn.Plus(beside).Plus(turn))],
+            sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid, one.Model)));
+        Assert.Equal(["claude-sonnet-5-5"], result.Served.Select(served => served.Model));
+        Assert.Equal(
+            [("claude-sonnet-5-5", turn.Plus(turn), 0.018m), ("claude-haiku-5-5", beside, 0.002m)],
+            result.Usage!.PerModel.Select(part => (part.Model, part.Usage, part.Cost!.Reported!.Value)));
+    }
+
+    /// <summary>
     /// A sink that keeps every event a launch emitted, in the order taken, from any number of writers - a call of the
     /// engine's tool server's among them - and hands each to a test's own reaction as it comes.
     /// </summary>
@@ -3844,8 +5342,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     [
         .. new[]
         {
-            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "insert_in_file", "move_path",
-            "read_result", "replace_in_file", "run_command", "search_files", "view_file", "web_fetch",
+            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
+            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];
 
@@ -3914,7 +5412,64 @@ public sealed class ClaudeCodeClientTests : IDisposable
             return _inner.RunAsync(request with { Environment = environment }, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => _inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => _inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => _inner.Locate(command, startsIn);
+    }
+
+    /// <summary>
+    /// The kit's runner, but a launch's process is ended as past its time - as the runner ends one at its request's timeout,
+    /// its result saying it timed out - once the child has written the <paramref name="count"/>th line holding
+    /// <paramref name="marker"/>: each line it wrote is handed on first, so the client reads them before the end, and no
+    /// test waits the machine's time for it.
+    /// </summary>
+    /// <param name="inner">The runner the launch runs on until then.</param>
+    /// <param name="marker">What the line that ends it holds.</param>
+    /// <param name="count">Which such line ends it.</param>
+    private sealed class TimedOutAt(IProcessRunner inner, string marker, int count) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var seen = 0;
+            var past = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var ending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var running = inner.RunAsync(
+                request with
+                {
+                    OnOutputLine = line =>
+                    {
+                        request.OnOutputLine?.Invoke(line);
+
+                        if (line.Contains(marker, StringComparison.Ordinal) && Interlocked.Increment(ref seen) == count)
+                        {
+                            past.TrySetResult();
+                        }
+                    },
+                },
+                ending.Token);
+
+            if (await Task.WhenAny(running, past.Task) == running)
+            {
+                return await running;
+            }
+
+            await ending.CancelAsync();
+
+            try
+            {
+                _ = await running;
+            }
+            catch (OperationCanceledException)
+            {
+                // Ended here, as the runner ends a process at its timeout: what it answered on the way is no answer.
+            }
+
+            return new ProcessResult(-1, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: true);
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>
@@ -3955,7 +5510,65 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>
+    /// A process runner whose launch is stopped on a token of its own, cancelled, before anything is read of it, with a
+    /// place this tool could not look past raised beside the stop, as the process runner raises a line handler's failure
+    /// beside its stop.
+    /// </summary>
+    private sealed class StoppedBesideAPlace(IProcessRunner inner, UntoldPathException place) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            using var own = new CancellationTokenSource();
+            await own.CancelAsync();
+
+            throw KnownCauses.Beside(new ProcessStoppedException(own.Token), place);
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>The kit's process runner, but for a launch stopped as it starts with <paramref name="met"/> raised beside the stop.</summary>
+    private sealed class StoppedBeside(IProcessRunner inner, Exception met) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            using var own = new CancellationTokenSource();
+            await own.CancelAsync();
+
+            throw KnownCauses.BesideFailure(new ProcessStoppedException(own.Token), met)!;
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>
+    /// The kit's process runner, but for a launch the system aborts as it starts: its run ends cancelled, on no token, as
+    /// the runtime raises the system's abort of a call.
+    /// </summary>
+    private sealed class Aborting(IProcessRunner inner) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+
+            throw new OperationCanceledException("the system ended the read.");
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>
@@ -3967,7 +5580,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => await inner.RunAsync(request, cancellationToken) with { Uncontained = unreached };
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>
@@ -3990,6 +5605,74 @@ public sealed class ClaudeCodeClientTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// The machine's clock, but a wait of the stall bound given is armed and never fires: <see cref="Armed"/> completes as it
+    /// is first armed once <see cref="Watching"/> is set, so a test acts once the launch went on to watch a message waiting,
+    /// with no wait on the clock.
+    /// </summary>
+    private sealed class StallWatched(TimeSpan stall) : TimeProvider
+    {
+        private readonly TaskCompletionSource _armed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _watching;
+
+        /// <summary>Completes once the stall bound was first armed after <see cref="Watching"/> was set.</summary>
+        public Task Armed => _armed.Task;
+
+        /// <summary>Whether the stall bound armed from now on completes <see cref="Armed"/>.</summary>
+        public bool Watching
+        {
+            get => _watching;
+            set => _watching = value;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime != stall)
+            {
+                return TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+            }
+
+            if (_watching)
+            {
+                _armed.TrySetResult();
+            }
+
+            return TimeProvider.System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>
+    /// The kit's process runner, saying whether a launch's end was asked while its process still ran - the process killed
+    /// - rather than after it ended by itself.
+    /// </summary>
+    private sealed class KillSeen(IProcessRunner inner) : IProcessRunner
+    {
+        private int _killed;
+
+        /// <summary>Whether a process's end was asked while it ran.</summary>
+        public bool Killed => Volatile.Read(ref _killed) == 1;
+
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var running = inner.RunAsync(request, cancellationToken);
+
+            using (cancellationToken.Register(() =>
+            {
+                if (!running.IsCompleted)
+                {
+                    Volatile.Write(ref _killed, 1);
+                }
+            }))
+            {
+                return await running;
+            }
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
     /// <summary>A mask that masks nothing.</summary>
     private sealed class NoMask : ILineMask
     {
@@ -4005,7 +5688,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         {
             Worktree = Directory.CreateDirectory(Temp.Combine("tree")).FullName;
             WorkDirectory = Directory.CreateDirectory(Temp.Combine("work")).FullName;
-            StepDirectory = Path.Combine(Temp.Path, ".orchestrators", "r1", "agents", "a1", "steps", "s1");
+            StepDirectory = OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(Temp.Path, Temp.Path), "r1").AgentStepDirectory("a1", "s1");
             ScriptFile = Temp.Combine("script.json");
             RecordFile = Temp.Combine("record.jsonl");
             File.WriteAllText(Path.Combine(Worktree, "a.txt"), "alpha\n");
@@ -4038,6 +5721,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         public string WorkDirectory { get; }
 
+        /// <summary>Where the records of the step are kept, as the one owner of a step's place names it: where a run made with no directory of its own keeps them too.</summary>
         public string StepDirectory { get; }
 
         public string ScriptFile { get; }
@@ -4054,11 +5738,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
         /// The client under test, starting its launches through <paramref name="processes"/> - the kit's own runner where
         /// none is given - and every result it answers held together as the runner holds it.
         /// </summary>
-        public IAgentClient Client(IProcessRunner? processes = null)
-            => new HeldTogether(new ClaudeCodeClient(processes ?? Runner, FileSystem ?? Harness.FileSystem, Harness.Platform, Harness.ChildSessions, Clock, () => Own, Tools()));
+        public IAgentClient Client(IProcessRunner? processes = null, Func<Task>? pumpHeld = null)
+            => new HeldTogether(new ClaudeCodeClient(processes ?? Runner, FileSystem ?? Harness.FileSystem, Harness.Platform, Harness.ChildSessions, Clock, Tools(), () => Own) { PumpHeld = pumpHeld });
 
         /// <summary>What the web answers the harness's own fetch with: one page of text, unless a test gives another.</summary>
         public HttpMessageHandler Endpoint { get; set; } = new WebEndpoint(_ => WebEndpoint.Page("the page's text", "text/plain"));
+
+        /// <summary>What runs the verbs of the server's <c>harness_read</c>: the machine's own processes, unless a test gives another.</summary>
+        public IProcessRunner? Verbs { get; init; }
 
         /// <summary>The host of the tool runtime the engine's tool server answers from, its fetch the kit's endpoint.</summary>
         public DssHarness.Core.Agents.Runtime.AgentToolHost Tools()
@@ -4068,7 +5755,10 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
             var files = FileSystem ?? Harness.FileSystem;
 
-            return new(files, Harness.Platform, Harness.GitClient, new PhaseRunner(Harness.ProcessRunner, files, Harness.Output), Harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System);
+            return new(files, Harness.Platform, Harness.GitClient, new PhaseRunner(Verbs ?? Harness.ProcessRunner, files, Harness.Output), Harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System)
+            {
+                Self = () => ("dssharness", []),
+            };
         }
 
         private readonly List<IDisposable> _opened = [];

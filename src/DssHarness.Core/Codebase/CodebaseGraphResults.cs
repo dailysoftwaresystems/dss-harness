@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Codebase;
@@ -15,11 +16,11 @@ namespace DssHarness.Core.Codebase;
 /// <param name="Start">Its first line, from 1.</param>
 /// <param name="End">Its last line, inclusive.</param>
 /// <param name="BodyStart">The line its body begins on, after its signature, where it has a body; null otherwise.</param>
-/// <param name="Hash">The first eight characters of its digest, where it has one; null for a file node.</param>
+/// <param name="Hash">Its hash - the first <see cref="CodeGraphIds.HashLength"/> characters of its digest (<see cref="CodeGraphIds.HashOf"/>) - where it has one; null for a file node.</param>
 /// <param name="Summary">The first sentence of its documentation, where the code says one.</param>
 /// <param name="Generated">Whether its file is generated code.</param>
 /// <param name="Dynamic">Whether its file holds a place its implementation could not bind.</param>
-/// <param name="Callers">How many distinct members call it.</param>
+/// <param name="Callers">How many distinct members call or make it, itself or through a member it answers (<see cref="GraphRelations.ReachesThroughAnswered"/>) or, of a type, one it declares.</param>
 /// <param name="Callees">How many distinct members it calls.</param>
 public sealed record GraphCard(
     string Id,
@@ -81,24 +82,24 @@ public sealed record GraphMatches(IReadOnlyList<GraphCard> Cards, int Total);
 public sealed record GraphEdge(GraphCard Card, string Confidence)
 {
     /// <summary>
-    /// Whether the edge is recall, never a doubt (<see cref="CodeEdgeKinds.Recall"/>): neither how sure it is nor the node
-    /// it reaches says how sure an answer that gives it is.
+    /// The member the edge reaches the node through, where it reaches it so: one the node answers - overrides, or answers
+    /// for its type as an interface member dispatches to it (<see cref="GraphRelations.Answers"/>) - which the node at the
+    /// edge's other end calls, uses, names or tests; null where that node reaches the node itself.
     /// </summary>
-    public bool Recall { get; init; }
+    public GraphCard? Through { get; init; }
 }
 
 /// <summary>A node's edges, grouped by kind as the <c>node</c> operation gives them.</summary>
-/// <param name="Callers">The members that call it.</param>
+/// <param name="Callers">The members that call or make it, itself or through a member it answers or, of a type, one it declares (<see cref="GraphEdge.Through"/>).</param>
 /// <param name="Callees">The members it calls.</param>
 /// <param name="Bases">The types it is built on - inherited, implemented or mixed in.</param>
 /// <param name="Derived">The types built on it.</param>
 /// <param name="Implementations">The types that implement it, and the members that answer it for a type.</param>
 /// <param name="Overrides">The members it overrides, and those that override it.</param>
-/// <param name="References">The types it names or makes, and what names or makes it.</param>
-/// <param name="Users">The members that read or write it without calling it.</param>
+/// <param name="References">The types it names or makes.</param>
 /// <param name="Uses">The members it reads or writes without calling them.</param>
-/// <param name="Tests">The tests that exercise it.</param>
-/// <param name="Includes">What it imports or names as a project, and what imports or names it.</param>
+/// <param name="Reads">The files it reads, each file of a folder or a pattern among them.</param>
+/// <param name="Includes">What it imports, names as a project or takes in.</param>
 /// <param name="Parts">The other parts of its declaration: a view and the type its <c>x:Class</c> names, a component and its code-behind.</param>
 public sealed record GraphEdges(
     IReadOnlyList<GraphEdge> Callers,
@@ -108,28 +109,22 @@ public sealed record GraphEdges(
     IReadOnlyList<GraphEdge> Implementations,
     IReadOnlyList<GraphEdge> Overrides,
     IReadOnlyList<GraphEdge> References,
-    IReadOnlyList<GraphEdge> Users,
     IReadOnlyList<GraphEdge> Uses,
-    IReadOnlyList<GraphEdge> Tests,
+    IReadOnlyList<GraphEdge> Reads,
     IReadOnlyList<GraphEdge> Includes,
     IReadOnlyList<GraphEdge> Parts)
 {
-    /// <summary>
-    /// Each group with the name the <c>node</c> operation prints it under, in that order. Whether an edge of it is a doubt
-    /// is the edge's own (<see cref="GraphEdge.Recall"/>, read by <see cref="CodebaseGraphQueries.Doubts(GraphEdge)"/>).
-    /// </summary>
+    /// <summary>Each group but its callers with the name the <c>node</c> operation prints it under, in that order: what names the node is given at its lines (<see cref="CodebaseGraphQueries.ReferencesTo"/>).</summary>
     public IReadOnlyList<(string Name, IReadOnlyList<GraphEdge> Edges)> Groups =>
     [
-        ("callers", Callers),
         ("callees", Callees),
         ("bases", Bases),
         ("derived", Derived),
         ("implementations", Implementations),
         ("overrides", Overrides),
         ("references", References),
-        ("users", Users),
         ("uses", Uses),
-        ("tests", Tests),
+        ("reads", Reads),
         ("includes", Includes),
         ("parts", Parts),
     ];
@@ -140,14 +135,18 @@ public sealed record GraphEdges(
 /// <param name="Distance">How many hops from the node asked about, from 1.</param>
 public sealed record GraphReached(GraphCard Card, int Distance)
 {
-    /// <summary>Whether an edge it was reached by is of <c>candidates</c>, and no use: the walk is not sure it goes there.</summary>
+    /// <summary>
+    /// Whether every way it was reached by is of <c>candidates</c> - the surest of them so - and not every one a use: the walk
+    /// is not sure it goes there. A node an edge sure of it reaches is sure, however many sets of candidates reach it too.
+    /// </summary>
     public bool Candidates { get; init; }
 
     /// <summary>
-    /// Whether every edge it was reached by is recall, never a doubt (<see cref="CodeEdgeKinds.Recall"/>): neither how sure
-    /// they are nor the node itself says how sure the walk's answer is.
+    /// The member the walk reached the node through, where every way it reached it is so: one the node it came from answers
+    /// (<see cref="GraphRelations.Answers"/>), which this node calls, uses, names or tests; null where it reached it from the
+    /// node itself.
     /// </summary>
-    public bool Recall { get; init; }
+    public GraphCard? Through { get; init; }
 }
 
 /// <summary>
@@ -269,7 +268,7 @@ public enum GraphSide
 /// <summary>The relations a <c>related</c> walk may follow, each the edge kind and direction it means.</summary>
 public static class GraphRelations
 {
-    /// <summary>The members that call the node.</summary>
+    /// <summary>The members that call the node or, of a type, make a value of it: what runs it by its name.</summary>
     public const string Callers = "callers";
 
     /// <summary>The members the node calls.</summary>
@@ -314,6 +313,12 @@ public static class GraphRelations
     /// <summary>What the node reads or writes, or names, without calling it.</summary>
     public const string Uses = "uses";
 
+    /// <summary>What reads the file the node is: the code that names it by a path, by a folder or a pattern it is in, or by the name a project embeds it by.</summary>
+    public const string Readers = "readers";
+
+    /// <summary>The files the node reads, each file of a folder or a pattern it names among them.</summary>
+    public const string Reads = "reads";
+
     /// <summary>
     /// The other parts of the node's declaration - a view and the type its <c>x:Class</c> names, a component and its
     /// code-behind - which every other relation walks as the node itself.
@@ -326,21 +331,23 @@ public static class GraphRelations
     /// <summary>Every relation a <c>related</c> walk may follow, with what it reaches from a node, as the tool and its help say it: the one list of both.</summary>
     public static IReadOnlyList<(string Name, string Meaning)> Described { get; } =
     [
-        (Callers, "what calls it"),
+        (Callers, "what calls or makes it, a member a type declares, or a member it overrides or answers"),
         (Callees, "what it calls"),
         (Derived, "the types built on it"),
         (Implementations, "what implements it or answers it for a type"),
-        (References, "what names or makes it"),
-        (Tests, "the tests that exercise it"),
-        (IncludedBy, "what imports it"),
+        (References, "what names or makes it, or a member it overrides or answers"),
+        (Tests, "the tests that exercise it, a member a type declares, or a member it overrides or answers"),
+        (IncludedBy, "what imports it or takes it in"),
         (StyledBy, "the rules that style it"),
         (Styles, "what a rule styles"),
         (Bases, "the types it is built on"),
         (Overrides, "what it overrides"),
         (OverriddenBy, "what overrides it"),
         (Dispatchers, "the interface members it answers"),
-        (Users, "what reads or writes it"),
+        (Users, "what reads or writes it, a member a type declares, or a member it overrides or answers"),
         (Uses, "what it reads or writes"),
+        (Readers, "what reads the file"),
+        (Reads, "the files it reads"),
         (Parts, "the other parts of its declaration"),
         (Tested, "what a test exercises"),
     ];
@@ -350,24 +357,63 @@ public static class GraphRelations
 
     /// <summary>
     /// The relations a change of a node reaches what it reaches by, in the order its walk follows them
-    /// (<see cref="CodebaseContextPack.Impact"/>): its tests, its callers, what it overrides and what overrides it, its
-    /// implementations, the interface members that dispatch to it and the types derived from it - each from every node
-    /// reached, to the end of the walk.
+    /// (<see cref="CodebaseContextPack.Impact"/>): its tests, what calls or makes it, what reads or writes it, what names it, what it overrides
+    /// and what overrides it, its implementations, the interface members that dispatch to it, the types derived from it, what reads the file it is
+    /// and what imports it or takes it in - each from every node reached, to the end of the walk. The one owner of what reaches a node, a type as a member.
     /// </summary>
-    public static IReadOnlyList<string> Impact { get; } = [Tests, Callers, Overrides, OverriddenBy, Implementations, Dispatchers, Derived];
+    public static IReadOnlyList<string> Impact { get; } = [Tests, Callers, Users, References, Overrides, OverriddenBy, Implementations, Dispatchers, Derived, Readers, IncludedBy];
+
+    /// <summary>
+    /// The relations the tests a change affects are reached by (<see cref="CodebaseAffected"/>): those its impact is, with
+    /// the other parts of its declaration. Which of them a node is gone on from by is told by how it was reached.
+    /// </summary>
+    public static IReadOnlyList<string> Affected { get; } = [.. Impact, Parts];
+
+    /// <summary>
+    /// Whether <paramref name="relation"/> reaches a type through each member it declares too: what calls, tests, reads or writes a member of a type
+    /// calls, tests, reads or writes the type - a static class is reached by nothing else. Not <see cref="References"/>: what names a type is what
+    /// names it, not what names a member.
+    /// </summary>
+    /// <param name="relation">One of <see cref="All"/>.</param>
+    public static bool ReachesThroughHeld(string relation) => relation is Callers or Tests or Users;
+
+    /// <summary>
+    /// The edges a member answers another by, followed from it: the member it overrides, and the interface member that
+    /// dispatches to it for its type - so a call, a use, a name or a test of that one reaches it where the code runs.
+    /// </summary>
+    public static IReadOnlyList<(GraphSide Side, string Kind)> Answers { get; } = [.. Edges(Overrides), .. Edges(Dispatchers)];
+
+    /// <summary>
+    /// Whether <paramref name="edge"/>, followed into a member from what names it at a site - a call, a use, a reference, a
+    /// test - reaches it through each member it answers too (<see cref="Answers"/>, and each one those answer in turn): what
+    /// calls an interface member or a member it overrides calls it where the code runs. The one rule of it, every answer's
+    /// that lists what reaches a member so (<see cref="CodebaseGraphQueries.Related"/>, <see cref="CodebaseGraphQueries.Edges"/>
+    /// and a card's count of its callers).
+    /// </summary>
+    /// <param name="edge">An edge a walk follows: its side and kind.</param>
+    public static bool ReachesThroughAnswered((GraphSide Side, string Kind) edge)
+        => edge.Side == GraphSide.In && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses or CodeEdgeKinds.Spells or CodeEdgeKinds.References or CodeEdgeKinds.Tests;
+
+    /// <summary>
+    /// Whether <paramref name="edge"/>, followed from a member, reaches one that answers it: an edge of <see cref="Answers"/>
+    /// followed from its other end - an override of the member, a member it dispatches to.
+    /// </summary>
+    /// <param name="edge">An edge a walk follows: its side and kind.</param>
+    public static bool ReachesAnswering((GraphSide Side, string Kind) edge)
+        => Answers.Any(answers => answers.Side != edge.Side && string.Equals(answers.Kind, edge.Kind, StringComparison.Ordinal));
 
     /// <summary>The edges <paramref name="relation"/> follows: each kind, and which way from the node.</summary>
     /// <param name="relation">One of <see cref="All"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="relation"/> is none of <see cref="All"/>.</exception>
     public static IReadOnlyList<(GraphSide Side, string Kind)> Edges(string relation) => relation switch
     {
-        Callers => [(GraphSide.In, CodeEdgeKinds.Calls)],
+        Callers => [(GraphSide.In, CodeEdgeKinds.Calls), (GraphSide.In, CodeEdgeKinds.Instantiates)],
         Callees => [(GraphSide.Out, CodeEdgeKinds.Calls)],
         Derived => [(GraphSide.In, CodeEdgeKinds.Inherits), (GraphSide.In, CodeEdgeKinds.MixesIn)],
         Implementations => [(GraphSide.In, CodeEdgeKinds.Implements), (GraphSide.Out, CodeEdgeKinds.Dispatches)],
-        References => [(GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Instantiates)],
+        References => [(GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Instantiates), (GraphSide.In, CodeEdgeKinds.Spells)],
         Tests => [(GraphSide.In, CodeEdgeKinds.Tests)],
-        IncludedBy => [(GraphSide.In, CodeEdgeKinds.Imports), (GraphSide.In, CodeEdgeKinds.ProjectReference)],
+        IncludedBy => [(GraphSide.In, CodeEdgeKinds.Imports), (GraphSide.In, CodeEdgeKinds.ProjectReference), (GraphSide.In, CodeEdgeKinds.Includes)],
         StyledBy => [(GraphSide.Out, CodeEdgeKinds.Uses)],
         Styles => [(GraphSide.In, CodeEdgeKinds.Uses)],
         Bases => [(GraphSide.Out, CodeEdgeKinds.Inherits), (GraphSide.Out, CodeEdgeKinds.Implements), (GraphSide.Out, CodeEdgeKinds.MixesIn)],
@@ -376,10 +422,19 @@ public static class GraphRelations
         Dispatchers => [(GraphSide.In, CodeEdgeKinds.Dispatches)],
         Users => [(GraphSide.In, CodeEdgeKinds.Uses)],
         Uses => [(GraphSide.Out, CodeEdgeKinds.Uses)],
+        Readers => [(GraphSide.In, CodeEdgeKinds.Reads)],
+        Reads => [(GraphSide.Out, CodeEdgeKinds.Reads)],
         Parts => [(GraphSide.Out, CodeEdgeKinds.PartOf), (GraphSide.In, CodeEdgeKinds.PartOf)],
         Tested => [(GraphSide.Out, CodeEdgeKinds.Tests)],
         _ => throw new ArgumentOutOfRangeException(nameof(relation), relation, "Not a relation a related walk follows."),
     };
+
+    /// <summary>Whether a node <paramref name="relation"/> reaches one hop off is one whose code names the node, at a line of its own: what calls, uses, references, tests, reads, includes or styles by it.</summary>
+    /// <param name="relation">One of <see cref="All"/>.</param>
+    public static bool Names(string relation) => relation is Callers or References or Tests or IncludedBy or Styles or Users or Readers;
+
+    /// <summary>Every kind of edge by which code names a node, each into it: those of each relation that does (<see cref="Names"/>).</summary>
+    public static IReadOnlyList<(GraphSide Side, string Kind)> Naming { get; } = [.. All.Where(Names).SelectMany(Edges).Distinct()];
 
     /// <summary>
     /// Whether a walk of <paramref name="relation"/> takes every other part of a node's declaration as the node itself, as
@@ -407,6 +462,15 @@ public sealed record GraphStep(string To, GraphSide Side, string Kind, string Co
 {
     /// <summary>Where the walk named this kind and side among those it follows, from 0.</summary>
     public int Order { get; init; }
+
+    /// <summary>The line of each edge that reaches the node so, in the file of the node that makes it - none where the walk was not asked them (<see cref="CodebaseGraphQueries.ReferencesTo"/>).</summary>
+    public IReadOnlyList<int> Lines { get; init; } = [];
+
+    /// <summary>
+    /// The member the step reached the node through, by id, where it did so: one the node it was followed from answers
+    /// (<see cref="GraphRelations.Answers"/>), whose edge of this kind and side it is; null for the node's own edge.
+    /// </summary>
+    public string? Through { get; init; }
 }
 
 /// <summary>
@@ -439,7 +503,7 @@ public sealed record GraphWalked(string Id, double Score, int Order, int Hop)
 public sealed record GraphTopDeclaration(GraphCard Card, IReadOnlyList<GraphCard> Tests);
 
 /// <summary>
-/// How near a node is to a step's own work, which breaks a tie between nodes <c>find</c> scores alike (part 08): a node of
+/// How near a node is to a step's own work, which breaks a tie between nodes <c>find</c> scores alike: a node of
 /// its context pack or of a working set it was given, then one in a file its <c>writes</c> covers, then one in a file its
 /// agent changed, then one in a path or with a name its prompt holds - each nearer than the next, and every other node
 /// <see cref="Far"/>.
@@ -481,22 +545,34 @@ public sealed class GraphNearness
     public int Of(GraphCard card)
     {
         ArgumentNullException.ThrowIfNull(card);
-
-        return _ids.Contains(card.Id) ? 0
-            : _written(card.Path) ? 1
-            : _changed.Contains(card.Path) ? 2
-            : _paths.Contains(card.Path) || _names.Contains(card.Name) ? 3
-            : Far;
+        return Of(card.Id, card.Path, card.Name);
     }
+
+    /// <summary>How near the node <paramref name="id"/> is, named <paramref name="name"/> in the file at <paramref name="path"/>.</summary>
+    internal int Of(string id, string path, string name)
+        => _ids.Contains(id) ? 0
+            : _written(path) ? 1
+            : _changed.Contains(path) ? 2
+            : _paths.Contains(path) || _names.Contains(name) ? 3
+            : Far;
 }
 
 /// <summary>How a node is written in the lines the <c>graph</c> tool and the context pack give, and read back.</summary>
 public static partial class GraphLines
 {
     /// <summary>
+    /// What a line of a node an edge or a walk reached says after it where it reached it through a member the node it came
+    /// from answers (<see cref="GraphEdge.Through"/>, <see cref="GraphReached.Through"/>): <c> | through </c> and that
+    /// member's qualified name, printable; nothing where it reached it from the node itself.
+    /// </summary>
+    /// <param name="through">The member it reached it through; null for none.</param>
+    public static string Through(GraphCard? through)
+        => through is null ? string.Empty : $" | through {ReportText.Printable(through.Qualified)}";
+
+    /// <summary>
     /// The one line a node is named by in every answer and in the context pack: its handle, kind and signature (its
     /// qualified name where it has none), <c>path:start-end #hash</c>, its summary, and its callers and callees and
-    /// whether its file is generated or dynamic where they say anything - each text of the node's own and its path
+    /// whether its file is generated or dynamic where they say anything, and no place where it stands in no file - each text of the node's own and its path
     /// printable (<see cref="ReportText.Printable"/>), so the line is one line whatever a file's name holds.
     /// </summary>
     /// <param name="card">The node.</param>
@@ -508,7 +584,7 @@ public static partial class GraphLines
         var where = card.Hash is { } hash
             ? $"{path}:{card.Start.ToString(CultureInfo.InvariantCulture)}-{card.End.ToString(CultureInfo.InvariantCulture)} #{hash}"
             : $"{path}:{card.Start.ToString(CultureInfo.InvariantCulture)}-{card.End.ToString(CultureInfo.InvariantCulture)}";
-        var line = $"{card.Handle} {card.Kind} {ReportText.Printable(card.Signature.Length > 0 ? card.Signature : card.Qualified)} | {where}";
+        var line = $"{card.Handle} {card.Kind} {ReportText.Printable(card.Signature.Length > 0 ? card.Signature : card.Qualified)}{(path.Length > 0 ? Part + where : string.Empty)}";
 
         if (card.Summary is { } summary)
         {
@@ -519,7 +595,13 @@ public static partial class GraphLines
 
         if (card.Callers > 0 || card.Callees > 0)
         {
-            marks.Add($"{ReportText.Counted(card.Callers, "caller")}, {ReportText.Counted(card.Callees, "callee")}");
+            marks.Add(ReportText.Counted(card.Callers, "caller"));
+
+            // It is the members of a type that call, so a type's callees are said only where it has any.
+            if (card.Callees > 0 || !string.Equals(card.Kind, CodeNodeKinds.Type, StringComparison.Ordinal))
+            {
+                marks.Add(ReportText.Counted(card.Callees, "callee"));
+            }
         }
 
         if (card.Generated)
@@ -574,10 +656,14 @@ public static partial class GraphLines
         return null;
     }
 
-    /// <summary>A place as <see cref="Of"/> writes one: <c>path:start-end</c>, then <c>#hash</c> where the node has one - matched by the one linear engine.</summary>
+    /// <summary>
+    /// A place as <see cref="Of"/> writes one: <c>path:start-end</c>, then <c>#hash</c> where the node has one - a digest's
+    /// first digits, found by their owner's pattern (<see cref="FileContentHash.PrefixPattern"/>) - matched by the one linear
+    /// engine.
+    /// </summary>
     private static System.Text.RegularExpressions.Regex PlaceForm() => Place.Value;
 
-    private static readonly Lazy<System.Text.RegularExpressions.Regex> Place = new(() => Text.LinearRegex.Compile(@"^(?<path>[^ ].*):(?<start>\d+)-(?<end>\d+)(?: #(?<hash>[0-9a-fA-F]+))?$"));
+    private static readonly Lazy<System.Text.RegularExpressions.Regex> Place = new(() => Text.LinearRegex.Compile($@"^(?<path>[^ ].*):(?<start>\d+)-(?<end>\d+)(?: #(?<hash>{FileContentHash.PrefixPattern}))?$"));
 }
 
 /// <summary>Where a node line says its node stands (<see cref="GraphLines.Placed"/>).</summary>

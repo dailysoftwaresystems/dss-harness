@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Runners;
@@ -27,12 +28,36 @@ public sealed record ResolvedInputs
 
     /// <summary>Each value its input's declaration refuses, as a refusal says it: the input, where the value came from, and why.</summary>
     public IReadOnlyList<string> Refused { get; init; } = [];
+
+    /// <summary>
+    /// Each value its input's declaration takes - the action's, then each step's own - asked of the declaration once, as it
+    /// was given: what is left to ask of the machine the steps run on, where a value names a place its tree must hold.
+    /// </summary>
+    public IReadOnlyList<TakenInput> Taken { get; init; } = [];
+}
+
+/// <summary>A value its input's declaration takes (<see cref="ResolvedInputs.Taken"/>).</summary>
+/// <param name="Input">The input.</param>
+/// <param name="Value">Its value.</param>
+/// <param name="Step">The step whose own it is; none for the action's.</param>
+public sealed record TakenInput(ActionInput Input, string Value, string? Step)
+{
+    /// <summary>The input as a refusal names it: with its step, where it is one of a step's own - made from them, never kept beside them.</summary>
+    public string Named => ActionInputs.Named(Input.Name, Step);
 }
 
 /// <summary>
 /// The one rule an action's inputs are given their values by - what <c>run --input</c> gave, else what the runner's
 /// <c>.env</c> directory supplies under that name, else the input's own default - and held to what each declares: a
-/// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts.
+/// value when it is <c>required</c>, its kind, its <c>pattern</c>, and the items its <c>separator</c> parts. What an
+/// agent's call gives (<see cref="InputsGiven.Agent"/>) is held to more: it goes only to an input that declares a kind,
+/// each path it names asked of the agent's own policy, and it never overrides a value the runner's <c>.env</c> or
+/// secrets supply - the runner's own values, which may name where its work is sent. So is each value a workflow's
+/// <c>run</c> step reads from what an agent produced (<see cref="InputsGiven.Step"/>), each path it names held to the
+/// place tables an agent's own call's is (<c>AgentValuePlaces</c>), for inside the tree is not enough. Where a value may stand in the steps'
+/// lines is the action file's to say, as it is read (<see cref="ActionFileParser"/>): a value of any kind but a choice
+/// stands only as a word of its own after a program that runs none of its words as code, and its kind holds what it is -
+/// none of them begins with <c>-</c> - so nothing here reads the lines it lands in.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -54,29 +79,58 @@ public sealed record ResolvedInputs
 /// </remarks>
 public static class ActionInputs
 {
+    /// <summary>What an input's variable begins with, following the convention action files borrow (<see cref="VariableOf"/>).</summary>
+    private const string VariablePrefix = "INPUT_";
+
+    /// <summary>
+    /// The variable an input's value is given to every step as, where the action reads its inputs
+    /// (<c>harness/read-inputs</c>): <c>INPUT_</c> and its name upper-cased, a <c>-</c> or <c>.</c> of it kept - the one
+    /// spelling of it, for the runner that sets it (<see cref="PredefinedActionRunner"/>) and the refusals that name it to
+    /// the user (<see cref="ActionFileParser"/>).
+    /// </summary>
+    /// <param name="name">The input's name, as declared.</param>
+    public static string VariableOf(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return VariablePrefix + name.ToUpperInvariant();
+    }
+
     /// <summary>
     /// The value of every input <paramref name="file"/> declares - the action's and each of its steps' own - with each
     /// required one that has none, and each value its declaration refuses.
     /// </summary>
     /// <param name="file">The action, holding only the steps one run runs on one machine.</param>
-    /// <param name="given">What <c>run --input</c> gave, every name one the run's steps read.</param>
+    /// <param name="given">
+    /// What the run was given, every name one the run's steps read, with who gave it, which of its values an agent produced
+    /// and the place tables each path those name is judged by (<see cref="InputsGiven"/>): asked of each path an agent's
+    /// <see cref="InputKind.Path"/> value names, where the run is started and again as each leg here starts.
+    /// </param>
     /// <param name="values">
     /// What the runner's <c>.env</c> directory holds on the machine the steps run on, or <see langword="null"/> where they
     /// run on another machine, whose values are its own and not read here: then only what was given is resolved and held
     /// to its declaration - it is the value every machine uses - and an input given nothing is that machine's to resolve,
     /// a required one with none its to refuse.
     /// </param>
+    /// <param name="secretNames">
+    /// The names the runner's secrets hold on the machine the steps run on, where <paramref name="values"/> is that
+    /// machine's: an agent's value never gives an input so named. None where left out.
+    /// </param>
     public static ResolvedInputs Resolve(
         ActionFile file,
-        IReadOnlyDictionary<string, string> given,
-        IReadOnlyDictionary<string, string>? values)
+        InputsGiven given,
+        IReadOnlyDictionary<string, string>? values,
+        IReadOnlyCollection<string>? secretNames = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(given);
 
         var missing = new List<string>();
         var refused = new List<string>();
-        var action = Resolve(file.Inputs, given, values, missing, refused, step: null);
+        var taken = new List<TakenInput>();
+        // Read once, here, so what each given input asks of it is one lookup, never a walk of the list.
+        var secrets = (secretNames ?? []).ToHashSet(EnvironmentVariables.ConfiguredNames);
+        var action = Resolve(file.Inputs, given, values, secrets, missing, refused, taken, step: null);
 
         // Each step's own, by the same rule - only the steps this run runs are in the file by now, so a step left out
         // never refuses a run over an input nothing gave it.
@@ -84,10 +138,10 @@ public static class ActionInputs
             .Where(step => step.Inputs.Count > 0)
             .ToDictionary(
                 step => step.Name,
-                step => Resolve(step.Inputs, given, values, missing, refused, step.Name),
+                step => Resolve(step.Inputs, given, values, secrets, missing, refused, taken, step.Name),
                 StringComparer.Ordinal);
 
-        return new ResolvedInputs { Action = action, Steps = steps, Missing = missing, Refused = refused };
+        return new ResolvedInputs { Action = action, Steps = steps, Missing = missing, Refused = refused, Taken = taken };
     }
 
     /// <summary>Refuses a run in which an input is <see cref="ResolvedInputs.Missing"/> or <see cref="ResolvedInputs.Refused"/>.</summary>
@@ -96,6 +150,10 @@ public static class ActionInputs
     /// <param name="missing">Each required input with no value.</param>
     /// <param name="refused">Each value its input refuses.</param>
     /// <param name="redact">Masks any secret a value quoted in the refusal holds.</param>
+    /// <param name="given">
+    /// What the run was given, whose giver says how a missing one is given: a person with <c>--input</c>, an agent's call
+    /// in its <c>run_runner</c> call's inputs, a run step in its own (<see cref="InputsGiven.Way"/>).
+    /// </param>
     /// <exception cref="HarnessException">
     /// An input is missing or refused (<see cref="HarnessExit.UsageError"/>, as every value a run is given that the
     /// action cannot take is): every such input named in one refusal.
@@ -105,11 +163,13 @@ public static class ActionInputs
         string valuesDirectory,
         IReadOnlyList<string> missing,
         IReadOnlyList<string> refused,
-        Func<string, string> redact)
+        Func<string, string> redact,
+        InputsGiven given)
     {
         ArgumentNullException.ThrowIfNull(missing);
         ArgumentNullException.ThrowIfNull(refused);
         ArgumentNullException.ThrowIfNull(redact);
+        ArgumentNullException.ThrowIfNull(given);
 
         if (missing.Count == 0 && refused.Count == 0)
         {
@@ -120,8 +180,8 @@ public static class ActionInputs
 
         if (missing.Count > 0)
         {
-            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given with "
-                + $"{CommandLineInputs.Option}, found in {valuesDirectory} or declared as a default, so its "
+            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given "
+                + $"{given.Way}, found in {valuesDirectory} or declared as a default, so its "
                 + "steps would run with nothing where a value belongs.");
         }
 
@@ -142,7 +202,11 @@ public static class ActionInputs
     /// <param name="fillable">The names each step's lines can have filled in (<see cref="SuppliedTo"/>).</param>
     /// <param name="values">What the runner value directories hold, for what the refusal says of them.</param>
     /// <param name="valuesDirectory">Where the runner's plain values were read, as the refusal names it.</param>
-    /// <param name="namedOnCommandLine">Whether the command line names the runner, and so reaches it with <c>--input</c>.</param>
+    /// <param name="namedOnCommandLine">
+    /// Whether the run names the runner - the command line, or an agent's <c>run_runner</c> call - and so reaches it with
+    /// the values its giver gives.
+    /// </param>
+    /// <param name="given">What the run was given, whose giver says how one is given: a person with <c>--input</c>, an agent's call in its <c>run_runner</c> call's inputs, a run step in its own.</param>
     /// <exception cref="HarnessException">
     /// A step names a declared input this run gave no value (<see cref="HarnessExit.ConfigInvalid"/>: the file names, where
     /// it runs a program, an input it lets go without a value - neither required nor given a default).
@@ -160,11 +224,13 @@ public static class ActionInputs
         Func<ActionStep, IEnumerable<string>> fillable,
         ActionValues values,
         string valuesDirectory,
-        bool namedOnCommandLine)
+        bool namedOnCommandLine,
+        InputsGiven given)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(fillable);
         ArgumentNullException.ThrowIfNull(values);
+        ArgumentNullException.ThrowIfNull(given);
 
         foreach (var step in file.Steps)
         {
@@ -178,7 +244,7 @@ public static class ActionInputs
 
                     throw new HarnessException(
                         HarnessExit.ConfigInvalid,
-                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine)}");
+                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine, given)}");
                 }
             }
         }
@@ -204,7 +270,7 @@ public static class ActionInputs
     /// step's own over them, as <paramref name="resolved"/> gave them their values.
     /// </summary>
     /// <param name="values">What the runner value directories hold.</param>
-    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, IReadOnlyDictionary{string, string}, IReadOnlyDictionary{string, string})"/>.</param>
+    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, InputsGiven, IReadOnlyDictionary{string, string}, IReadOnlyCollection{string})"/>.</param>
     /// <param name="step">The step.</param>
     public static IReadOnlyDictionary<string, string> SuppliedTo(ActionValues values, ResolvedInputs resolved, ActionStep step)
     {
@@ -279,46 +345,53 @@ public static class ActionInputs
     /// Said from what the run read rather than as one sentence for every run, since that sentence was wrong in each of
     /// these: a secret was offered the command line, where it would leak, and the plain values, which refuse a name the
     /// secrets hold; a runner a run check starts was offered <c>--input</c>, which reaches only the runner the command line
-    /// names; a value written under another spelling was asked for where it already was; and "the runner value
-    /// directories" said neither which of the two, nor on which machine.
+    /// names; a value written under another spelling was asked for where it already was; "the runner value directories"
+    /// said neither which of the two, nor on which machine; and an agent's call was offered <c>--input</c>, which it never
+    /// types - its giver says how it gives one (<see cref="InputsGiven.Offer"/>).
     /// </remarks>
-    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine)
+    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine, InputsGiven given)
     {
-        if (values.SecretNames.FirstOrDefault(secret => string.Equals(secret, name, StringComparison.OrdinalIgnoreCase)) is { } secret)
+        if (values.SecretNames.FirstOrDefault(secret => EnvironmentVariables.ConfiguredNames.Equals(secret, name)) is { } secret)
         {
             return $"'{secret}' is one of the runner's secrets, and a secret never fills a run line, where the "
                 + $"process table shows it to anything on the machine. Its step reads it from its environment, as {secret}.";
         }
 
         var ways = namedOnCommandLine
-            ? $"give it one with {CommandLineInputs.Option} {name}=<value> or in {directory}, or declare a default for it."
-            : $"give it one in {directory}, or declare a default for it. A run check started this runner, "
-                + $"and {CommandLineInputs.Option} reaches only the runner the command line names.";
+            ? $"give it one {given.Offer(name)} or in {directory}, or declare a default for it."
+            : $"give it one in {directory}, or declare a default for it. A run check started this runner, and {given.ReachesOnly}.";
 
         // Matched exactly, as a run line's names are, so a value written under another spelling is there and not read.
-        return values.Values.Keys.FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) is { } spelled
+        return values.Values.Keys.FirstOrDefault(key => EnvironmentVariables.ConfiguredNames.Equals(key, name)) is { } spelled
             ? $"{ways} That directory holds '{spelled}', which is not '{name}' as written."
             : ways;
     }
 
     /// <summary>
     /// The value of every input in <paramref name="declared"/> that has one here, each value its declaration refuses added
-    /// to <paramref name="refused"/>, and each required one with none to <paramref name="missing"/> - named with its step,
-    /// where it is one of a step's.
+    /// to <paramref name="refused"/> - and each an agent's value its giver may not give (<see cref="InputsGiven.Refusal"/>) -
+    /// each it takes to <paramref name="taken"/>, and each required one with none to <paramref name="missing"/> - named with
+    /// its step, where it is one of a step's. Each value is asked of its declaration once (<see cref="ActionInput.Refusal"/>),
+    /// before its giver is asked what it may give.
     /// </summary>
     private static IReadOnlyDictionary<string, string> Resolve(
         IEnumerable<ActionInput> declared,
-        IReadOnlyDictionary<string, string> given,
+        InputsGiven given,
         IReadOnlyDictionary<string, string>? values,
+        IReadOnlySet<string> secretNames,
         List<string> missing,
         List<string> refused,
+        List<TakenInput> taken,
         string? step)
     {
         var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var input in declared)
         {
-            var (value, from) = given.TryGetValue(input.Name, out var typed) ? (typed, $"given with {CommandLineInputs.Option}")
+            var named = Named(input.Name, step);
+            var isGiven = given.Values.TryGetValue(input.Name, out var typed);
+
+            var (value, from) = isGiven ? (typed, given.Said(input.Name))
                 : values is null ? (null, null)
                 : values.TryGetValue(input.Name, out var supplied) ? (supplied, "from the runner's .env")
                 : input.Default is { } fallback ? (fallback, "its default")
@@ -335,14 +408,29 @@ public static class ActionInputs
                 continue;
             }
 
+            var refusal = input.Refusal(value);
+
+            if (isGiven && given.Refusal(input, value, values, secretNames, ofItsKind: refusal is null) is { } kept)
+            {
+                refused.Add($"{named}, {from}, {kept}");
+                continue;
+            }
+
             resolved[input.Name] = value;
 
-            if (input.Refusal(value) is { } refusal)
+            if (refusal is not null)
             {
-                refused.Add($"input '{input.Name}'{(step is null ? string.Empty : $" of step '{step}'")}, {from}, {refusal}");
+                refused.Add($"{named}, {from}, {refusal}");
+            }
+            else
+            {
+                taken.Add(new TakenInput(input, value, step));
             }
         }
 
         return resolved;
     }
+
+    /// <summary>An input as a refusal names it: with its step, where it is one of a step's own.</summary>
+    internal static string Named(string input, string? step) => $"input '{input}'{(step is null ? string.Empty : $" of step '{step}'")}";
 }

@@ -1,0 +1,96 @@
+digraph G {rankdir=LR;
+tu1[shape=ellipse,peripheries=2,fontname=Helvetica,color=green,label="Master Test Suite"];
+{
+tu2[shape=Mrecord,fontname=Helvetica,color=green,label="shop|units.cpp(68)|labels: @slow"];
+tu1 -> tu2;
+{
+tu65536[shape=Mrecord,fontname=Helvetica,color=green,label="adds|units.cpp(70)"];
+tu2 -> tu65536;
+tu3[shape=Mrecord,fontname=Helvetica,color=green,label="cart|units.cpp(72)"];
+tu2 -> tu3;
+{
+tu65537[shape=Mrecord,fontname=Helvetica,color=green,label="holds|units.cpp(75)"];
+tu3 -> tu65537;
+tu65537 -> tu65536[color=red,style=dotted,constraint=false];
+tu65538[shape=Mrecord,fontname=Helvetica,color=yellow,label="sells|units.cpp(77)"];
+tu3 -> tu65538;
+tu65539[shape=Mrecord,fontname=Helvetica,color=green,label="decorated|units.cpp(79)|labels: @fast"];
+tu3 -> tu65539;
+}
+}
+tu65540[shape=Mrecord,fontname=Helvetica,color=green,label="sizes<int>|units.cpp(84)"];
+tu1 -> tu65540;
+tu65541[shape=Mrecord,fontname=Helvetica,color=green,label="sizes<char>|units.cpp(84)"];
+tu1 -> tu65541;
+tu65542[shape=Mrecord,fontname=Helvetica,color=green,label="fills<int>|units.cpp(90)"];
+tu1 -> tu65542;
+tu65543[shape=Mrecord,fontname=Helvetica,color=green,label="fills<char>|units.cpp(90)"];
+tu1 -> tu65543;
+tu4[shape=Mrecord,fontname=Helvetica,color=green,label="prices|units.cpp(92)"];
+tu1 -> tu4;
+{
+tu65556[shape=Mrecord,fontname=Helvetica,color=green,label="_0|units.cpp(92)"];
+tu4 -> tu65556;
+tu65557[shape=Mrecord,fontname=Helvetica,color=green,label="_1|units.cpp(92)"];
+tu4 -> tu65557;
+tu65558[shape=Mrecord,fontname=Helvetica,color=green,label="_2|units.cpp(92)"];
+tu4 -> tu65558;
+}
+tu5[shape=Mrecord,fontname=Helvetica,color=green,label="pairs|units.cpp(94)"];
+tu1 -> tu5;
+{
+tu65559[shape=Mrecord,fontname=Helvetica,color=green,label="_0|units.cpp(94)"];
+tu5 -> tu65559;
+tu65560[shape=Mrecord,fontname=Helvetica,color=green,label="_1|units.cpp(94)"];
+tu5 -> tu65560;
+}
+tu6[shape=Mrecord,fontname=Helvetica,color=green,label="totals|units.cpp(96)"];
+tu1 -> tu6;
+{
+tu65561[shape=Mrecord,fontname=Helvetica,color=green,label="_0|units.cpp(96)"];
+tu6 -> tu65561;
+tu65562[shape=Mrecord,fontname=Helvetica,color=green,label="_1|units.cpp(96)"];
+tu6 -> tu65562;
+}
+tu7[shape=Mrecord,fontname=Helvetica,color=green,label="named|units.cpp(98)"];
+tu1 -> tu7;
+{
+tu65563[shape=Mrecord,fontname=Helvetica,color=green,label="_0|units.cpp(98)"];
+tu7 -> tu65563;
+tu65564[shape=Mrecord,fontname=Helvetica,color=green,label="_1|units.cpp(98)"];
+tu7 -> tu65564;
+}
+tu65544[shape=Mrecord,fontname=Helvetica,color=green,label="expected|units.cpp(101)|expected failures=1"];
+tu1 -> tu65544;
+tu65545[shape=Mrecord,fontname=Helvetica,color=green,label="fails|units.cpp(103)"];
+tu1 -> tu65545;
+tu65546[shape=Mrecord,fontname=Helvetica,color=green,label="outside_every_suite|units.cpp(105)"];
+tu1 -> tu65546;
+tu8[shape=Mrecord,fontname=Helvetica,color=green,label="outer|units.cpp(107)"];
+tu1 -> tu8;
+{
+tu9[shape=Mrecord,fontname=Helvetica,color=green,label="inner|units.cpp(109)"];
+tu8 -> tu9;
+{
+tu65547[shape=Mrecord,fontname=Helvetica,color=green,label="deep|units.cpp(111)"];
+tu9 -> tu65547;
+}
+}
+tu65548[shape=Mrecord,fontname=Helvetica,color=green,label="registered|units.cpp(122)"];
+tu1 -> tu65548;
+tu65549[shape=Mrecord,fontname=Helvetica,color=green,label="adds two|units.cpp(123)"];
+tu1 -> tu65549;
+tu65550[shape=Mrecord,fontname=Helvetica,color=green,label="Shop__sell|units.cpp(124)"];
+tu1 -> tu65550;
+tu65551[shape=Mrecord,fontname=Helvetica,color=green,label="with_value_0|units.cpp(125)"];
+tu1 -> tu65551;
+tu65552[shape=Mrecord,fontname=Helvetica,color=green,label="with_value_1|units.cpp(125)"];
+tu1 -> tu65552;
+tu65553[shape=Mrecord,fontname=Helvetica,color=green,label="grows<int>|units.cpp(126)"];
+tu1 -> tu65553;
+tu65554[shape=Mrecord,fontname=Helvetica,color=green,label="grows<long>|units.cpp(126)"];
+tu1 -> tu65554;
+tu65555[shape=Mrecord,fontname=Helvetica,color=green,label="a_ b _ c _ d _ e _ f _ g_ h|units.cpp(127)"];
+tu1 -> tu65555;
+}
+}

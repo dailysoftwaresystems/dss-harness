@@ -62,6 +62,49 @@ public sealed class AgentFoldMergeTests
     }
 
     /// <summary>
+    /// Asked only what the agent changed itself, a dry run tells just what any other does of it, for no merge changes
+    /// that - a file both trees changed, and one the agent alone did - and measures no merge. It offers none, and is never
+    /// applied.
+    /// </summary>
+    [Fact]
+    public async Task AskedOnlyWhatTheAgentChanged_ADryRunTellsTheSame_MeasuresNoMerge_AndIsNeverApplied()
+    {
+        using var temp = new TempDirectory();
+        CountingProcesses? processes = null;
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => processes = new CountingProcesses(inner));
+        OrchestrationKit.Write(kit.Main, Both, Text());
+        await kit.Harness.CommitAllAsync(kit.Main, "a file two will change", Token);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        OrchestrationKit.Write(worktree, Both, Text((2, "AGENT 2")));
+        OrchestrationKit.Write(kit.Main, Both, Text((9, "MAIN 9")));
+        OrchestrationKit.Write(worktree, "a.txt", "the agent's alone\n");
+
+        async Task<(AgentPlanned Planned, bool Merges)> WeighedAsync(bool ownOnly)
+        {
+            var before = processes!.Started.Count;
+            var weighed = await kit.Harness.AgentService.FoldAsync(Asked(ownOnly, apply: false), Token);
+
+            return (weighed.Facts!.Planned!, processes.Started.Skip(before).Select(CountingProcesses.Named).Contains("git merge-file"));
+        }
+
+        FoldAgentRequest Asked(bool ownOnly, bool apply)
+            => new(kit.Main, OrchestrationKit.Orchestrator, Agent, new FoldAllowances(), apply) { ByRun = true, OwnOnly = ownOnly };
+
+        var (whole, merged) = await WeighedAsync(ownOnly: false);
+        var (own, none) = await WeighedAsync(ownOnly: true);
+
+        Assert.Equal((true, false), (merged, none));
+        Assert.Equal(["a.txt", Both], whole.Own!.Select(path => path.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(whole.Own, own.Own);
+        Assert.Equal(whole.Written, own.Written);
+        Assert.Equal([Both], whole.Mergeable);
+        Assert.Empty(own.Mergeable);
+        Assert.Equal(
+            "A fold that measures no merge is never applied.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => kit.Harness.AgentService.FoldAsync(Asked(ownOnly: true, apply: true), Token))).Message);
+    }
+
+    /// <summary>
     /// A file committed with carriage returns in a repository that converts line endings keeps them as git stores it - git
     /// leaves a file its index holds so as it is - so two changes of different lines merge clean, as git merges them, and
     /// the merge keeps them. (One conflict over the whole file at 0.6.13: each side read converted, what both held not.)
@@ -585,7 +628,9 @@ public sealed class AgentFoldMergeTests
 
         // The blob the history holds the version in: checked out, it is what the seed recorded.
         var stored = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", $"HEAD:{Dos}"], Token)).StandardOutput.Trim();
-        const string Failed = "Could not write 'src/h.dos' as git would check it out: error: external filter 'smudge' failed";
+        // git's failure ends its sentence; said inside the path's line, it ends with no stop of its own.
+        const string Said = "Could not write 'src/h.dos' as git would check it out: error: external filter 'smudge' failed";
+        const string Failed = Said + ".";
         var git = new InterceptingGitClient(kit.Harness.GitClient)
         {
             CheckedOutFailure = (_, blob) => blob == stored ? new HarnessException(HarnessExit.CommandFailed, Failed) : null,
@@ -597,7 +642,7 @@ public sealed class AgentFoldMergeTests
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith($"  '{Dos}': ", StringComparison.Ordinal) && line.EndsWith(
             $"; no three-way merge is offered: the bytes both trees shared (SHA-256 {recorded}) were recorded by a build that kept no copy of them, and none of the "
-            + $"1 version(s) of the path in the main tree's history is those bytes - 1 of them could not be checked out to compare: {Failed}",
+            + $"1 version(s) of the path in the main tree's history is those bytes - 1 of them could not be checked out to compare: {Said}",
             StringComparison.Ordinal));
         Assert.Contains(refused.Details!, line => line.StartsWith("  'b.txt': the main tree changed it after the agent's base", StringComparison.Ordinal));
         Assert.Equal(Ended(Text((5, "AS HANDED"), (9, "MAIN 9"))), OrchestrationKit.Read(kit.Main, Dos));
@@ -900,7 +945,7 @@ public sealed class AgentFoldMergeTests
         await kit.Harness.CommitAllAsync(kit.Main, "what the agent was handed", Token);
         OrchestrationKit.Write(worktree, Both, Text((2, "AGENT 2"), (5, "AS HANDED")));
         OrchestrationKit.Write(kit.Main, Both, Text((5, "AS HANDED"), (9, "MAIN 9")));
-        var agents = kit.Harness.Agents(new UnreadableFile(kit.Harness.FileSystem, transcript), kit.Harness.AnchorRegistryService);
+        var agents = kit.Harness.Agents(new UnreadableFileSystem(kit.Harness.FileSystem, transcript), kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.DeleteAsync(kit.Main, OrchestrationKit.Orchestrator, Agent, Merging(Both), apply: true, discardUncommitted: false, Token);
 
@@ -1120,42 +1165,45 @@ public sealed class AgentFoldMergeTests
     }
 
     /// <summary>The real file system, except that something is done just before one file is read for the given time: an agent still at work.</summary>
-    internal sealed class MeanwhileFileSystem(IFileSystem inner, string watched, int read, Action meanwhile) : PassThroughFileSystem(inner)
+    internal sealed class MeanwhileFileSystem(IFileSystem inner, string watched, int read, Action meanwhile) : OpeningFileSystem(inner)
     {
         private int _reads;
 
-        public override Stream OpenRead(string path)
+        protected override void Opening(string path)
         {
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(watched), StringComparison.OrdinalIgnoreCase) && Interlocked.Increment(ref _reads) == read)
             {
                 meanwhile();
             }
-
-            return base.OpenRead(path);
         }
     }
 
-    /// <summary>The real file system, except that one file cannot be read, as while another program holds it.</summary>
-    private sealed class UnreadableFile(IFileSystem inner, string held) : PassThroughFileSystem(inner)
+    /// <summary>
+    /// The real file system, except that nothing can be put in place at one path, as while another program holds the file
+    /// open - or, where <paramref name="failure"/> is given, what it gives for the path is raised instead: a place the walk
+    /// cannot see past, say.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="file">The path nothing can be put in place at.</param>
+    /// <param name="failure">What a write of the path raises, given the path; null for the held file's failure.</param>
+    internal sealed class UnwritableFile(IFileSystem inner, string file, Func<string, Exception>? failure = null) : PassThroughFileSystem(inner)
     {
-        public override Stream OpenRead(string path)
-            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase)
-                ? throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.")
-                : base.OpenRead(path);
-    }
+        /// <summary>What the last write of the path raised; null until one did.</summary>
+        public Exception? Raised { get; private set; }
 
-    /// <summary>The real file system, except that nothing can be put in place at one path, as while another program holds the file open.</summary>
-    internal sealed class UnwritableFile(IFileSystem inner, string file) : PassThroughFileSystem(inner)
-    {
-        public override void ReplaceFile(string source, string destination)
+        public override Task ReplaceFileAsync(string source, string destination, CancellationToken cancellationToken)
         {
             Refuse(destination);
-            base.ReplaceFile(source, destination);
+            return base.ReplaceFileAsync(source, destination, cancellationToken);
         }
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
         {
-            Refuse(asked ?? directory);
+            if (make)
+            {
+                Refuse(asked ?? directory);
+            }
+
             return base.Hold(anchor, directory, make, asked);
         }
 
@@ -1163,7 +1211,8 @@ public sealed class AgentFoldMergeTests
         {
             if (string.Equals(Path.GetFullPath(destination), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
             {
-                throw new IOException("The process cannot access the file because it is being used by another process.");
+                Raised = failure?.Invoke(destination) ?? new IOException("The process cannot access the file because it is being used by another process.");
+                throw Raised;
             }
         }
     }

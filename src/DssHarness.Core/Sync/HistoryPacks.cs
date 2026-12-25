@@ -1,7 +1,9 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Sync;
@@ -70,7 +72,17 @@ internal sealed class HistoryPacks : IDisposable
     /// <param name="Machine">The machine it runs on.</param>
     /// <param name="ProcessId">Its process id.</param>
     /// <param name="ProcessStamp">What tells it from a later holder of that id, where this platform says.</param>
-    internal sealed record Owner(string Machine, int ProcessId, string? ProcessStamp = null);
+    internal sealed record Owner(string Machine, int ProcessId, string? ProcessStamp = null) : IRecordedProcess
+    {
+        /// <summary>
+        /// The system it runs on (<see cref="IProcessIdentity.CurrentSystem"/>), which tells whether this system's process
+        /// table can say it still runs where Windows and its WSL - one name, two systems - both read the record. Kept beside
+        /// the record, never in it (<see cref="RecordedSystems"/>), which a build before this one reads strictly; untold where
+        /// the file beside it names none - an owner a build before systems were recorded wrote, told by its machine's name.
+        /// </summary>
+        [JsonIgnore]
+        public string? System { get; init; }
+    }
 
     /// <summary>
     /// The pack of what a copy lacks of the reading's history: made the first time it is asked for, and the same one
@@ -78,7 +90,12 @@ internal sealed class HistoryPacks : IDisposable
     /// </summary>
     /// <param name="leftOut">The commit of its own the copy holds, left out of the pack, or <see langword="null"/> where nothing is.</param>
     /// <param name="cancellationToken">Stops the packing; the copy asking next packs again.</param>
-    /// <exception cref="HarnessException">git could not pack it, or nothing could be kept where the packs go.</exception>
+    /// <exception cref="HarnessException">
+    /// git could not answer in the tree - it could not pack the history, or the tree is no repository's now - which refuses the
+    /// copy (<see cref="SyncRefusals.AskedOfTheTreeAsync"/>); or nothing could be kept where the packs go - the pack's file
+    /// among it, which the git client writes as git packs (<see cref="IGitClient.PackHistoryAsync"/>) - a file failure the
+    /// harness met (<see cref="HarnessExit.FileFailed"/>), never git's.
+    /// </exception>
     public async Task<GitHistoryPack> ForAsync(string? leftOut, CancellationToken cancellationToken)
     {
         // One at a time: two copies lacking the same thing are sent one pack, and the second waits for it.
@@ -93,7 +110,12 @@ internal sealed class HistoryPacks : IDisposable
             if (!_made.TryGetValue(key, out var pack))
             {
                 _kept ??= await KeepAsync(cancellationToken).ConfigureAwait(false);
-                pack = await _git.PackHistoryAsync(_root, _wanted, leftOut, _kept.Path, cancellationToken).ConfigureAwait(false);
+
+                // Git asked in the tree for a copy, through the one owner of that ask: git that could not pack what the copy
+                // lacks is what is in the copy's way, never a failure of the command the copy was for.
+                var into = _kept.Path;
+                pack = await SyncRefusals.AskedOfTheTreeAsync(_root, () => _git.PackHistoryAsync(_root, _wanted, leftOut, into, cancellationToken)).ConfigureAwait(false);
+
                 _made[key] = pack;
             }
 
@@ -130,7 +152,7 @@ internal sealed class HistoryPacks : IDisposable
 
             // The record goes with what it records, and stays where that could not be removed: the next reading that
             // packs, once this process has ended, clears both.
-            if (!_fileSystem.DirectoryExists(kept.Path))
+            if (!_fileSystem.StandsAtNameOrUnlooked(kept.Path))
             {
                 Discard(OwnerOf(kept.Path));
             }
@@ -147,10 +169,14 @@ internal sealed class HistoryPacks : IDisposable
     /// <summary>The directory the packs go in, recorded as this process's own, with what a dead process left beside it cleared.</summary>
     private async Task<ScratchDirectory> KeepAsync(CancellationToken cancellationToken)
     {
-        var under = await _git.ResolveGitDirectoryAsync(_root, Path.Combine(_root, ".git"), cancellationToken).ConfigureAwait(false)
-            ?? throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"'{_root}' named a commit when it was read and is no git repository's tree now, so nothing of its history can be packed.");
+        // Git asked in the tree where its repository is, through the one owner of that ask; none there now is git unable to
+        // answer there alike.
+        var under = await SyncRefusals.AskedOfTheTreeAsync(
+                _root,
+                async () => await _git.ResolveGitDirectoryAsync(_root, Path.Combine(_root, ".git"), cancellationToken).ConfigureAwait(false)
+                    ?? throw GitFailure.Of(
+                        $"'{_root}' named a commit when it was read and is no git repository's tree now, so nothing of its history can be packed."))
+            .ConfigureAwait(false);
 
         ClearAbandoned(under);
 
@@ -159,15 +185,18 @@ internal sealed class HistoryPacks : IDisposable
 
         try
         {
-            // Before the directory is made: one found with no record beside it would be nobody's to clear.
-            JsonStateFile.Write(_fileSystem, record, new Owner(_identity.CurrentMachine, _identity.CurrentId, _identity.Current));
+            // Before the directory is made: one found with no record beside it would be nobody's to clear. Its system beside
+            // the record first, never in it: a build before this one reads the record strictly.
+            var owner = new Owner(_identity.CurrentMachine, _identity.CurrentId, _identity.Current) { System = _identity.CurrentSystem };
+
+            RecordedSystems.Write(_fileSystem, record, [owner], () => JsonStateFile.Write(_fileSystem, record, owner, cancellationToken), cancellationToken);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The history of '{_root}' could not be packed for its copies: '{record}', which records whose the packs are, "
-                + $"could not be written: {ex.Message.TrimEnd('.')}.");
+            throw KnownCauses.UnplacedInOtherWords(
+                ex,
+                why => $"The history of '{_root}' could not be packed for its copies: '{record}', which records whose the packs are, "
+                    + $"could not be written: {why}");
         }
 
         return kept;
@@ -185,9 +214,9 @@ internal sealed class HistoryPacks : IDisposable
                 .. _fileSystem.EnumerateFiles(under, recursive: false).Where(file => IsRecord(Path.GetFileName(file))),
             ];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            _warn($"'{under}' could not be searched for packs an earlier sync left there: {ex.Message.TrimEnd('.')}.");
+            _warn($"'{under}' could not be searched for packs an earlier sync left there: {ReportText.Sentence(ex.Message)}");
             return;
         }
 
@@ -196,24 +225,29 @@ internal sealed class HistoryPacks : IDisposable
             try
             {
                 // One that reads as nothing is left: what it records cannot be told to be nobody's.
-                if (JsonStateFile.Read<Owner>(_fileSystem, record) is not { } owner
-                    || _identity.Stands(owner.Machine, owner.ProcessId, owner.ProcessStamp))
+                if (JsonStateFile.Read<Owner>(_fileSystem, record) is not { } read
+                    || _identity.Stands(RecordedSystems.Read(_fileSystem, record).Of(read) is { } system ? read with { System = system } : read))
                 {
                     continue;
                 }
 
                 var left = record[..^OwnerSuffix.Length];
 
-                if (_fileSystem.DirectoryExists(left))
+                if (_fileSystem.StandsAtNameOrUnlooked(left))
                 {
                     _fileSystem.DeleteDirectory(left);
                 }
 
-                _fileSystem.DeleteFile(record);
+                RecordedSystems.RemoveWithRecord(_fileSystem, record);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (BesideRecordUnreadException ex)
             {
-                _warn($"The packs '{record}' records, which an earlier sync left in '{under}', could not be cleared: {ex.Message.TrimEnd('.')}.");
+                // The file beside the record, named itself with what removing it does: never the record, which reads.
+                _warn($"{ex.Message} The packs '{record}' records, which an earlier sync left in '{under}', were left.");
+            }
+            catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex) || ex is JsonException)
+            {
+                _warn($"The packs '{record}' records, which an earlier sync left in '{under}', could not be cleared: {ReportText.Sentence(ex.Message)}");
             }
         }
     }
@@ -225,11 +259,11 @@ internal sealed class HistoryPacks : IDisposable
     {
         try
         {
-            _fileSystem.DeleteFile(record);
+            RecordedSystems.RemoveWithRecord(_fileSystem, record);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            _warn($"'{record}' could not be removed: {ex.Message.TrimEnd('.')}.");
+            _warn($"'{record}' could not be removed: {ReportText.Sentence(ex.Message)}");
         }
     }
 }

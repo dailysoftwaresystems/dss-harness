@@ -83,23 +83,32 @@ public sealed class DeveloperEnvironmentProviderTests
     /// The batch file is started by a relative path from a directory of its own, under the host's
     /// environment, with vcvarsall.bat and its arguments - the architecture alone, where the survey
     /// found no toolset to ask for - handed over in variables rather than in its text, with no bound of the code's own on
-    /// how long it takes; the directory is gone afterwards.
+    /// how long it takes, each spelt as the batch file reads it over one the host declares in another case; the directory is
+    /// gone afterwards. Visual Studio is told to send nothing of it, as what sends it outlives it, unless the host says
+    /// otherwise.
     /// </summary>
-    [Fact]
-    public async Task TheCapture_RunsUnderTheHostsEnvironment_AndLeavesNothingBehind()
+    [Theory]
+    [InlineData(null, "1")]
+    [InlineData("", "")]
+    public async Task TheCapture_RunsUnderTheHostsEnvironment_AndLeavesNothingBehind(string? says, string sendsNothing)
     {
         using var visualStudio = new ScriptedVisualStudio();
-        var host = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["CCACHE_DIR"] = @"D:\cache" };
+        var host = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["CCACHE_DIR"] = @"D:\cache", ["dssharness_vcvarsall"] = "configured" };
+
+        if (says is not null)
+        {
+            host["VSCMD_SKIP_SENDTELEMETRY"] = says;
+        }
 
         await visualStudio.Provider().SetUpAsync("vs", visualStudio.Found, "x86_64", host, TestContext.Current.CancellationToken);
 
         var capture = Assert.Single(visualStudio.Captures);
         Assert.Equal(["/d", "/u", "/c", @".\capture.bat"], capture.Arguments);
         Assert.Null(capture.Timeout);
-        Assert.Equal(@"D:\cache", capture.Environment["CCACHE_DIR"]);
+        Assert.Equal((@"D:\cache", sendsNothing), (capture.Environment["CCACHE_DIR"], capture.Environment["VSCMD_SKIP_SENDTELEMETRY"]));
         Assert.Equal(
-            Path.Combine(visualStudio.InstallationPath, "VC", "Auxiliary", "Build", "vcvarsall.bat"),
-            capture.Environment[DeveloperEnvironmentProvider.ScriptVariable]);
+            new KeyValuePair<string, string?>(DeveloperEnvironmentProvider.ScriptVariable, Path.Combine(visualStudio.InstallationPath, "VC", "Auxiliary", "Build", "vcvarsall.bat")),
+            Assert.Single(capture.Environment, pair => EnvironmentVariables.ConfiguredNames.Equals(pair.Key, DeveloperEnvironmentProvider.ScriptVariable)));
         Assert.Equal("amd64", capture.Environment[DeveloperEnvironmentProvider.ArgumentsVariable]);
         Assert.False(Directory.Exists(capture.WorkingDirectory), "the capture's directory is removed once read");
     }
@@ -530,7 +539,7 @@ public sealed class DeveloperEnvironmentProviderTests
         var shell = Assert.Single(visualStudio.Captures).FileName;
         Assert.Equal(
             $"developer environment 'vs': vcvarsall.bat amd64 could not be run, because '{shell}' could not be started: "
-            + new ExecutableNotFoundException(shell).Message,
+            + new ExecutableNotFoundException(shell).Message.TrimEnd('.'),
             setUp.Failure);
     }
 
@@ -549,7 +558,7 @@ public sealed class DeveloperEnvironmentProviderTests
 
         Assert.True(setUp.HasFailed);
         Assert.StartsWith("developer environment 'vs': the capture of vcvarsall.bat amd64 in '", setUp.Failure, StringComparison.Ordinal);
-        Assert.EndsWith($"' could not be written or read: {UnwritableScratch.Said}", setUp.Failure, StringComparison.Ordinal);
+        Assert.EndsWith($"' could not be written or read: {UnwritableScratch.Said.TrimEnd('.')}", setUp.Failure, StringComparison.Ordinal);
         Assert.Empty(visualStudio.Captures);
     }
 

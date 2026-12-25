@@ -2,27 +2,22 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "go",
     "findings",
-    "checked",
+    "unchecked",
     "closure",
     "preExisting"
   ],
   "properties": {
-    "go": {
-      "type": "boolean",
-      "description": "True only where the plan can be built as it stands."
-    },
     "findings": {
       "type": "array",
-      "description": "Each thing that keeps the plan from being built as it stands, with what you checked. Empty where go is true.",
+      "description": "Each thing that keeps the plan from being built as it stands, with what you checked. An empty list passes the plan.",
       "items": {
         "type": "string"
       }
     },
-    "checked": {
+    "unchecked": {
       "type": "array",
-      "description": "What you verified against the code or the request, so a reader knows what the verdict stands on; and, each starting not checked:, what you could not verify and why.",
+      "description": "What you could not verify, and why. Empty where you verified all you were to.",
       "items": {
         "type": "string"
       }
@@ -90,8 +85,19 @@
             }
           },
           "evidence": {
-            "type": "string",
-            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
           },
           "blocks": {
             "type": "boolean",

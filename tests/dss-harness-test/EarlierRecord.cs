@@ -4,14 +4,12 @@ namespace DssHarness.Tests;
 internal static class EarlierRecord
 {
     /// <summary>
-    /// The record 0.5.8 would have written for the build this version recorded as <paramref name="record"/>:
-    /// its mark alone on the first line - <c>clock-stepped</c> where <paramref name="unordered"/>, <c>clean</c>
-    /// otherwise - then the variant, then a fingerprint line for each input, with no reason, no dates and no
-    /// newest file.
+    /// The record 0.5.8 would have written for the build this version recorded as <paramref name="record"/>, where it
+    /// marked that unordered: its mark alone on the first line, then the variant, then a fingerprint line for each input,
+    /// with no reason, no dates and no newest file.
     /// </summary>
     /// <param name="record">A record this version wrote.</param>
-    /// <param name="unordered">Whether 0.5.8 marked the build unordered.</param>
-    public static string Written(string record, bool unordered)
+    public static string Unordered(string record)
     {
         ArgumentNullException.ThrowIfNull(record);
 
@@ -23,6 +21,6 @@ internal static class EarlierRecord
 
         return string.Join(
             '\n',
-            [unordered ? "clock-stepped" : "clean", lines[0], .. lines.Skip(1).Where(line => line.StartsWith("in ", StringComparison.Ordinal))]) + "\n";
+            ["clock-stepped", lines[0], .. lines.Skip(1).Where(line => line.StartsWith("in ", StringComparison.Ordinal))]) + "\n";
     }
 }

@@ -1,9 +1,9 @@
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The fixture repositories the context pack is measured over (part 08, "What the saving is", measurement 1): each a small
+/// The fixture repositories the context pack is measured over: each a small
 /// repository of one language, and the tasks over it, each naming the declarations its reference answer needs. The C#
-/// one is the context pack's own (20l); 27d's mechanism test adds a C and a Dart one beside it.
+/// one is the context pack's own; the test of the saving's mechanism (<c>CodebaseGraphServingTests</c>) adds the others beside it.
 /// </summary>
 internal static class ContextPackFixtures
 {
@@ -426,7 +426,7 @@ internal static class ContextPackFixtures
             "Make Order.Total include a flat shipping fee for an order of fewer than three lines.",
             Change: null,
             ["Shop.Orders.Order.Total", "Shop.Orders.OrderLine.Amount", "Shop.Pricing.PriceCalculator.Price", "Shop.Tests.OrderTests.Total_AddsEveryLine"],
-            Held: 4, HeldTight: 2),
+            Held: 4, HeldTight: 3),
         new(
             "review-loyalty",
             "Review the change to the loyalty discount.",

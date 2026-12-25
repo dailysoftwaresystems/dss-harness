@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
@@ -144,7 +145,7 @@ public sealed class ToolProvisionService(
             return await ProvisionConnectedAsync(host, connection, opened, config, context, needed, dryRun, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (HostConnector.Unreached(ex) is { } reason)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostConnector.Unreached(ex) is { } reason)
         {
             // Its transport stopped starting part way through: this host is named, and the others
             // are still provisioned.
@@ -405,21 +406,21 @@ public sealed class ToolProvisionService(
         CancellationToken cancellationToken)
     {
         var located = surveyed.Located(path, tool.Name);
-
-        if (located.Found == ProgramFound.Unreadable)
-        {
-            return (new ToolOutcome(tool.Name, ToolState.Unknown, null, located.WhyUnestablished()), surveyed);
-        }
-
         var install = InstallFor(tool, on.PlatformKey);
 
-        if (located.Found == ProgramFound.Nowhere)
+        if (!located.There)
         {
-            // An entry with no install is an allowlist entry: it says the tool may be used, not how to
-            // obtain it, so it is reported rather than guessed at.
-            if (install is null)
+            // Asked of the look as every reader of one that started nothing asks it (ProgramLocation.Unstarted): unknown,
+            // with why, where it could not establish the tool there or not - nothing installed - and installed only where it
+            // found none. An entry with no install is an allowlist entry: it says the tool may be used, not how to obtain
+            // it, so a tool found nowhere is reported rather than guessed at.
+            if (located.Found != ProgramFound.Nowhere || install is null)
             {
-                return (new ToolOutcome(tool.Name, ToolState.Missing, null, Needed(tool, on.PlatformKey)), surveyed);
+                return (
+                    located.Unstarted(
+                        new ToolOutcome(tool.Name, ToolState.Missing, null, Needed(tool, on.PlatformKey)),
+                        why => new ToolOutcome(tool.Name, ToolState.Unknown, null, why)),
+                    surveyed);
             }
 
             return on.DryRun
@@ -429,7 +430,7 @@ public sealed class ToolProvisionService(
 
         if (ToolFloor.For(tool) is null)
         {
-            var (version, problem) = await ProbeVersionAsync(connection, located, tool, cancellationToken).ConfigureAwait(false);
+            var (version, problem) = await ProbeVersionAsync(connection, located, surveyed.Around(path), tool, cancellationToken).ConfigureAwait(false);
 
             return problem is not null
                 ? (new ToolOutcome(tool.Name, ToolState.Unknown, version, problem), surveyed)
@@ -445,7 +446,7 @@ public sealed class ToolProvisionService(
             case ProgramFound.FloorShadowed:
                 return (new ToolOutcome(tool.Name, ToolState.Outdated, found, located.Reason), surveyed);
             case ProgramFound.BelowFloor when install is null:
-                return (new ToolOutcome(tool.Name, ToolState.Outdated, found, $"{located.Reason}; it declares no install, so update it there by hand"), surveyed);
+                return (new ToolOutcome(tool.Name, ToolState.Outdated, found, $"{ReportText.Clause(located.Reason)}; it declares no install, so update it there by hand"), surveyed);
             case ProgramFound.BelowFloor:
                 return on.DryRun
                     ? (await WouldRunAsync(connection, surveyed, tool, install, found, update: true).ConfigureAwait(false), surveyed)
@@ -510,7 +511,7 @@ public sealed class ToolProvisionService(
         }
 
         return surveyed.Report.Programs.GetValueOrDefault(program) is { Present: true } location
-            ? [connection.Spell(location), .. command.Skip(1)]
+            ? [connection.Spell(location, surveyed.Report.ProgramDirectories), .. command.Skip(1)]
             : command;
     }
 
@@ -554,19 +555,15 @@ public sealed class ToolProvisionService(
 
         var located = surveyed.Located(path, tool.Name);
 
-        if (located.Found == ProgramFound.Unreadable)
+        if (!located.There)
         {
+            // Asked of the look as every reader of one that started nothing asks it (ProgramLocation.Unstarted).
             return (
-                new ToolOutcome(tool.Name, ToolState.Unknown, null, $"its install reported success, and {located.Unestablished()}"),
-                surveyed);
-        }
-
-        if (located.Found == ProgramFound.Nowhere)
-        {
-            return (
-                new ToolOutcome(tool.Name, ToolState.Failed, null,
-                    $"its install reported success, and '{tool.Name}' is still neither on {path.Describe()} "
-                    + "nor in any of the directories an installer uses"),
+                located.Unstarted(
+                    new ToolOutcome(tool.Name, ToolState.Failed, null,
+                        $"its install reported success, and '{tool.Name}' is still neither on {path.Describe()} "
+                        + "nor in any of the directories an installer uses"),
+                    _ => new ToolOutcome(tool.Name, ToolState.Unknown, null, $"its install reported success, and {located.Unestablished()}")),
                 surveyed);
         }
 
@@ -574,7 +571,7 @@ public sealed class ToolProvisionService(
 
         if (ToolFloor.For(tool) is null)
         {
-            var (version, problem) = await ProbeVersionAsync(connection, located, tool, cancellationToken).ConfigureAwait(false);
+            var (version, problem) = await ProbeVersionAsync(connection, located, surveyed.Around(path), tool, cancellationToken).ConfigureAwait(false);
 
             // The install reported success and the tool is there; what nobody can say is which
             // version arrived. Reported as unknown rather than installed: "it is current" is a claim
@@ -648,6 +645,7 @@ public sealed class ToolProvisionService(
     private async Task<(string? Version, string? Problem)> ProbeVersionAsync(
         HostConnection connection,
         ProgramLocation located,
+        ProgramDirectories? around,
         ToolConfig tool,
         CancellationToken cancellationToken)
     {
@@ -656,7 +654,7 @@ public sealed class ToolProvisionService(
             return (null, null);
         }
 
-        var result = await RunAsync(connection, connection.Spell(located), probe.Args, cancellationToken)
+        var result = await RunAsync(connection, connection.Spell(located, around), probe.Args, cancellationToken)
             .ConfigureAwait(false);
 
         return ToolVersion.Of(tool.Name, probe.Regex, result, connection);
@@ -808,8 +806,7 @@ public sealed class ToolProvisionService(
 
         var directory = host.Kind == HostKind.Wsl ? layout.WslDistroDirectory(host.Name) : layout.SshItemDirectory(host.Name);
 
-        return Path.GetRelativePath(layout.MainCheckoutRoot, Path.Combine(directory, HarnessLayout.ItemEnvFileName))
-            .Replace('\\', '/');
+        return PathContainment.Forward(Path.GetRelativePath(layout.MainCheckoutRoot, Path.Combine(directory, HarnessLayout.ItemEnvFileName)));
     }
 
     /// <summary>What provisioning one host established, before it is told per leg.</summary>
@@ -879,6 +876,13 @@ public sealed class ToolProvisionService(
     {
         public HostReport Report => report;
 
+        /// <summary>
+        /// What the survey put around the PATH it found <paramref name="path"/>'s programs on, a command run there given
+        /// it (<see cref="HostConnection.Spell(ProgramLocation, ProgramDirectories)"/>): the host's own PATH's program
+        /// directories; <see langword="null"/> for a developer environment's PATH, which shows nothing of that PATH.
+        /// </summary>
+        public ProgramDirectories? Around(ToolPath path) => path.DeveloperEnvironment is null ? report.ProgramDirectories : null;
+
         /// <summary>Where a leg that starts <paramref name="program"/> on <paramref name="path"/> finds it there.</summary>
         public ProgramLocation Located(ToolPath path, string program)
         {
@@ -894,7 +898,7 @@ public sealed class ToolProvisionService(
 
             var look = report.InDeveloperEnvironments.FirstOrDefault(found =>
                 string.Equals(found.Name, name, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(found.Processor, path.Processor, StringComparison.OrdinalIgnoreCase));
+                && PlatformNames.Same(found.Processor, path.Processor));
 
             return look switch
             {
@@ -934,12 +938,12 @@ public sealed class ToolProvisionService(
         public bool Equals(ToolPath? other)
             => other is not null
                 && string.Equals(DeveloperEnvironment, other.DeveloperEnvironment, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Processor, other.Processor, StringComparison.OrdinalIgnoreCase);
+                && PlatformNames.Same(Processor, other.Processor);
 
         public override int GetHashCode()
             => HashCode.Combine(
                 StringComparer.OrdinalIgnoreCase.GetHashCode(DeveloperEnvironment ?? string.Empty),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(Processor ?? string.Empty));
+                PlatformNames.Comparer.GetHashCode(Processor ?? string.Empty));
     }
 
     /// <summary>

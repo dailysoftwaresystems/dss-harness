@@ -1,9 +1,9 @@
 using System.Globalization;
-using System.Numerics;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -96,9 +96,6 @@ internal static class ClassClosureReading
     /// <summary>The member of a plan's universe that holds the further axes its closure text names, each by its name.</summary>
     public const string Further = "further";
 
-    /// <summary>The member of a plan's universe that counts its cells.</summary>
-    public const string Cells = "cells";
-
     /// <summary>
     /// The axes of a class's universe as a plan answers them - <c>plan.schema.json</c>'s <c>universe</c>, whose schema has
     /// it answer every axis the closure text lists, each by a member of its own in the one shape of an axis
@@ -143,18 +140,6 @@ internal static class ClassClosureReading
     }
 
     /// <summary>
-    /// The count of a plan's universe's cells, read whole however large it is and however JSON writes a whole number
-    /// (<c>6</c>, <c>6.0</c>, <c>6e0</c>); null where the universe counts none - no number there, or one with a fraction.
-    /// </summary>
-    /// <param name="universe">The class's <c>universe</c>, as the plan holds it.</param>
-    public static BigInteger? CellsOf(JsonObject? universe)
-        => universe?[Cells] is JsonValue value
-            && value.GetValueKind() == JsonValueKind.Number
-            && BigInteger.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var cells)
-                ? cells
-                : null;
-
-    /// <summary>
     /// The names of the axes a closing record says the work covered - <c>implement.schema.json</c>'s <c>universe.axes</c>,
     /// each by the name the class's universe gives it - or none where it holds no object.
     /// </summary>
@@ -188,6 +173,157 @@ internal static class ClassClosureReading
 }
 
 /// <summary>
+/// How a count a closing record holds is read - a class's cells pinned as its record says them, a hotspot's touches and a
+/// class's rounds reopened as a check's or a routing's output holds them: the one bound of each, wherever the record is
+/// read. A count is a whole JSON number of none or more, none where the record holds no such member - a member that holds
+/// null is no count, refused as a text is; a count of times
+/// something happened that a record holds only where it happened - a hotspot's touches - is one of one or more, a
+/// member that holds none refused, so no record names a hotspot touched never. A whole number is one as the schema's
+/// <c>integer</c> reads it (<see cref="Schemas.JsonSchemaSubset.Integer"/>), <c>7.0</c> the count 7. An agent's answer is held
+/// to it at the door - its schema gives each count a least of 0 and a most of what a count holds - so one below none, or
+/// anything but a whole number - a text, a fraction, a number past what a count holds - is no count any step answers: a record that holds one -
+/// a stored output changed by hand, a manual lane's <c>closure.json</c> - is refused where the check that judges it or a
+/// fold reads it, in the same words whatever it holds, naming what holds it, the count as it stands and where, never read
+/// as none or guessed at, as a record of the run whose counts are negative is, and so is a hotspot's touches or a class's
+/// rounds, which the harness writes, wherever it is read. A fold, which says every problem it meets in one list, reads the
+/// same refusal as one problem of it (<see cref="Read"/>); the run's report and its words, which make what they make all the
+/// same, always say a class's cells pinned a check's output holds as no count uncounted, whoever wrote the output - an
+/// earlier release, which no door held to its counts, or a hand that changed it, which no reader can tell from an earlier
+/// release's - in a note of the same words (<see cref="ClosureCountUnread.Note"/>), never refused, for records an earlier
+/// release wrote read forever.
+/// </summary>
+/// <param name="Held">What holds the record, as the refusal of a count it holds begins: <c>The output of '&lt;step&gt;'</c>.</param>
+/// <param name="Making">
+/// What is being made of the record, as that refusal says it is not - <c>the run's report</c>, <c>'{run.counts}'</c>, a
+/// check's judgement, a fold: what the refusal leaves unmade, and only that, wherever it is met.
+/// </param>
+public sealed record ClosureCounts(string Held, string Making)
+{
+    /// <summary>
+    /// The count <paramref name="holder"/> holds as <paramref name="member"/>; none where it holds no such member and none
+    /// is a count it may hold.
+    /// </summary>
+    /// <param name="holder">The object that holds the count.</param>
+    /// <param name="at">Where <paramref name="holder"/> stands in the document that holds it, as its reader walked to it.</param>
+    /// <param name="member">The count's member.</param>
+    /// <param name="least">The least it may be: 0 for a count, 1 for how many times what the record names happened.</param>
+    /// <exception cref="HarnessException">The member holds no whole number of <paramref name="least"/> or more (<see cref="HarnessExit.Refused"/>).</exception>
+    public int Of(JsonObject holder, JsonPlace at, string member, int least = 0)
+    {
+        var (count, unread) = Read(holder, at, member, least);
+
+        return unread is null ? count : throw new HarnessException(HarnessExit.Refused, unread.Refusal);
+    }
+
+    /// <summary>
+    /// The count <paramref name="holder"/> holds as <paramref name="member"/>, as <see cref="Of"/> reads it, or why it holds
+    /// none - for a reader that says every problem it meets in one list, a fold, rather than refusing at the first. The
+    /// count's place is its holder's, as its reader walked to it, and the member: spelt by the one owner of a document's
+    /// places (<see cref="JsonPlace"/>), as a schema's problem of the same place is, and made in steps of the place's depth
+    /// alone, never by a search of what holds it.
+    /// </summary>
+    /// <param name="holder">The object that holds the count.</param>
+    /// <param name="at">Where <paramref name="holder"/> stands in the document that holds it, as its reader walked to it.</param>
+    /// <param name="member">The count's member.</param>
+    /// <param name="least">The least it may be: 0 for a count, 1 for how many times what the record names happened.</param>
+    /// <returns>The count, and null; or 0 and why the member holds no count, where it holds none.</returns>
+    public (int Count, ClosureCountUnread? Unread) Read(JsonObject holder, JsonPlace at, string member, int least = 0)
+    {
+        ArgumentNullException.ThrowIfNull(holder);
+        ArgumentNullException.ThrowIfNull(at);
+        ArgumentOutOfRangeException.ThrowIfNegative(least);
+
+        // A member that holds null is there and holds no count, as a text does - only one the record does not hold is none.
+        var there = holder.TryGetPropertyValue(member, out var held);
+
+        switch (held)
+        {
+            case null when !there && least == 0:
+                return (0, null);
+            case JsonValue value when Schemas.JsonSchemaSubset.Integer(value) is { } count && count >= least:
+                return (count, null);
+            default:
+                return (0, Unread(at.Member(member), there, held, least));
+        }
+    }
+
+    /// <summary>
+    /// The count <paramref name="entry"/> holds as <paramref name="member"/> of the object it holds as
+    /// <paramref name="holder"/> - a class's cells pinned, of its record's <c>universe</c> - as <see cref="Read"/> reads it:
+    /// a holder the entry does not hold holds no count, read as a member it does not hold is; one it holds that is no object -
+    /// null, a text, a list - holds no count either, refused where it stands as a count that is no whole number is, never
+    /// read as an empty holder whose count is none.
+    /// </summary>
+    /// <param name="entry">The object that holds the holder.</param>
+    /// <param name="at">Where <paramref name="entry"/> stands in the document that holds it, as its reader walked to it.</param>
+    /// <param name="holder">The holder's member.</param>
+    /// <param name="member">The count's member, of the holder.</param>
+    /// <param name="least">The least it may be: 0 for a count, 1 for how many times what the record names happened.</param>
+    /// <returns>The count, and null; or 0 and why the holder or its member holds no count, where it holds none.</returns>
+    public (int Count, ClosureCountUnread? Unread) ReadWithin(JsonObject entry, JsonPlace at, string holder, string member, int least = 0)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(at);
+
+        var there = entry.TryGetPropertyValue(holder, out var held);
+
+        return held switch
+        {
+            JsonObject within => Read(within, at.Member(holder), member, least),
+            null when !there => Read([], at.Member(holder), member, least),
+            _ => (0, Unread(at.Member(holder), there, held, least)),
+        };
+    }
+
+    /// <summary>
+    /// Why what stands at <paramref name="place"/> holds no count of <paramref name="least"/> or more, in the one set of words
+    /// of every count a closing record holds: what holds the record, what stands there as JSON writes it - <c>null</c> for a
+    /// member that holds null, <c>nothing</c> for one not there - and where, and what is not made of it.
+    /// </summary>
+    private ClosureCountUnread Unread(JsonPlace place, bool there, JsonNode? held, int least)
+    {
+        var said = $"{Held} counts {(there ? held?.ToJsonString() ?? "null" : "nothing")} at '{place.Path()}', no whole number of "
+            + $"{(least == 0 ? "none" : least == 1 ? "one" : least.ToString(CultureInfo.InvariantCulture))} or more, and a record is never guessed at";
+
+        return new ClosureCountUnread(place, $"{said}: {Making} is not made of it.", $"{said}: {Making} leaves it out of its counts, saying it uncounted");
+    }
+}
+
+/// <summary>
+/// Why a closing record holds no count where it holds one (<see cref="ClosureCounts.Read"/>): the refusal
+/// <see cref="ClosureCounts.Of"/> throws, and where the count stands.
+/// </summary>
+/// <param name="Place">Where the count stands in the document that holds it: the place a schema's problem of the same count is of (<see cref="Schemas.JsonSchemaProblem.At"/>), both spelt by <see cref="JsonPlace.Path"/>.</param>
+/// <param name="Refusal">The refusal, whole: what holds the record, the count as JSON writes it and where, and what is not made of it.</param>
+/// <param name="Note">
+/// The same count said by a reader that makes what it makes all the same, the count left out - the run's report and its
+/// words, of a check's output's cells pinned, whoever wrote the output - an earlier release or a hand that changed it
+/// (<see cref="ClassClosureRecord.Read"/>): what holds the record, the count as JSON writes it and where, and that what is
+/// made leaves it out of its counts, saying it uncounted.
+/// </param>
+public sealed record ClosureCountUnread(JsonPlace Place, string Refusal, string Note)
+{
+    /// <summary>
+    /// The counts of <paramref name="unread"/> that no problem of <paramref name="said"/> already says - for a reader that
+    /// says a record's schema problems and its counts in one list, a fold, so each count is said once: the same count is the
+    /// same place in the record, never words alike. The places the problems are of are gathered once and each count looks
+    /// its own up, so the work is linear in the problems and the counts, never the one times the other.
+    /// </summary>
+    /// <param name="said">The problems the record's schema said of it, each with its place.</param>
+    /// <param name="unread">The counts of the record that do not read, each with its place, in the order they are to be said.</param>
+    /// <returns>The counts no problem said, in their order.</returns>
+    public static IReadOnlyList<ClosureCountUnread> Unsaid(IReadOnlyList<Schemas.JsonSchemaProblem> said, IReadOnlyList<ClosureCountUnread> unread)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+        ArgumentNullException.ThrowIfNull(unread);
+
+        var placed = Work.Each(said).Select(problem => problem.At.Path()).ToHashSet(StringComparer.Ordinal);
+
+        return [.. Work.Each(unread).Where(count => !placed.Contains(count.Place.Path()))];
+    }
+}
+
+/// <summary>
 /// One class's closing record, as the implement step's answer holds it: the shape <c>implement.schema.json</c> requires of
 /// every entry of <c>closure</c>, read here as one model so the check that judges it and the fold that judges a manual
 /// lane's <c>closure.json</c> read the same thing.
@@ -198,13 +334,18 @@ internal static class ClassClosureReading
 /// <param name="HomeSymbol">The symbol its home is declared as.</param>
 /// <param name="HomeMoved">Why the work moved the home off the one the plan named, where it says so; null where it says nothing.</param>
 /// <param name="Sites">Each path it was decided at, read as <paramref name="HomePath"/> is: the file, the symbol, what decided there before, and what decides there after.</param>
-/// <param name="Searches">Each search the data was searched by: what was searched, how, the query, and the call that made it.</param>
+/// <param name="Searches">
+/// Each search the data was searched by: the call that made it - by its number, or by its id as a workflow of an earlier
+/// release has it cited, or a manual lane's command line - and the data, where the record says it beside the call.
+/// </param>
 /// <param name="Axes">The names of the axes of the universe the record pins, as the class's universe names them (<see cref="ClassClosureReading.RecordedAxes"/>).</param>
-/// <param name="CellsPinned">How many cells of the universe the pin covers, as the record says it.</param>
+/// <param name="CellsPinned">How many cells of the universe the pin covers, as the record says it; null where the count does not read (<see cref="Read"/>).</param>
 /// <param name="PinTests">Each test the pin names.</param>
 /// <param name="ArmId">The arm that proves the class closed, where one is named.</param>
 /// <param name="ArmWhy">Why no arm is named, where none is.</param>
-/// <param name="Neighbours">Each neighbour: its cell, what measured it, and what the measurement showed.</param>
+/// <param name="Neighbours">
+/// Each neighbour (<see cref="ClassClosureNeighbour"/>).
+/// </param>
 /// <param name="Claim">The closing claim: the universe, never a case.</param>
 /// <param name="HomeAudit">The home audit's record, where one was made.</param>
 public sealed record ClassClosureRecord(
@@ -214,13 +355,13 @@ public sealed record ClassClosureRecord(
     string HomeSymbol,
     string? HomeMoved,
     IReadOnlyList<(string Path, string Symbol, string Before, string After)> Sites,
-    IReadOnlyList<(string Data, string Query, string Call)> Searches,
+    IReadOnlyList<(string Data, string Call)> Searches,
     IReadOnlyList<string> Axes,
-    int CellsPinned,
+    int? CellsPinned,
     IReadOnlyList<string> PinTests,
     string? ArmId,
     string? ArmWhy,
-    IReadOnlyList<(string Cell, string MeasuredBy, string Result, string Reason)> Neighbours,
+    IReadOnlyList<ClassClosureNeighbour> Neighbours,
     string Claim,
     ClassHomeAudit? HomeAudit)
 {
@@ -246,13 +387,34 @@ public sealed record ClassClosureRecord(
     public int NeighboursUnmeasured => Neighbours.Count(neighbour => neighbour.Result == Unmeasured);
 
     /// <summary>
-    /// The record <paramref name="node"/> holds, or <see langword="null"/> where it is not an object: the schema the
-    /// answer was held to has already judged its shape.
+    /// The record <paramref name="node"/> holds, and why a count it holds does not read where one does not: the one reading
+    /// of a closing record, which every reader of one reads by. The schema the answer was held to has already judged its
+    /// shape; its count of cells pinned is read by the one bound of every count a closing record holds
+    /// (<see cref="ClosureCounts"/>), never read as none. What a count that does not read makes is its reader's: the check
+    /// that judges the implement step's answer sends the builder back for it at the answer and refuses its own run naming it
+    /// among every count of the record that does not read;
+    /// a fold that judges a person's <c>closure.json</c> says it as one problem of the list it refuses with; and the run's
+    /// report and its words say such cells pinned uncounted, whoever wrote the check's output - an earlier release, whose
+    /// agent's answer no door held to its counts, or a hand that changed it. A record whose count does not read holds that
+    /// count as none of its own (<see cref="CellsPinned"/> null), never as none counted: a check or a fold judges it no
+    /// further, and the judgement refuses it (<see cref="ClassClosureRules.Judge"/>).
     /// </summary>
     /// <param name="node">One entry of the implement step's <c>closure</c>, or of a manual lane's <c>closure.json</c>.</param>
-    public static ClassClosureRecord? In(JsonNode? node)
-        => node is JsonObject entry && Text(entry["class"]) is { } declared
-            ? new ClassClosureRecord(
+    /// <param name="at">Where <paramref name="node"/> stands in the document that holds it, as its reader walked to it.</param>
+    /// <param name="counts">What holds the record, as a refusal of a count it holds names it.</param>
+    /// <returns>The record, null where the node is no object or names no class; and why a count it holds does not read, null where every one reads.</returns>
+    public static (ClassClosureRecord? Record, ClosureCountUnread? Unread) Read(JsonNode? node, JsonPlace at, ClosureCounts counts)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+
+        if (node is not JsonObject entry || ClassOf(entry) is not { } declared)
+        {
+            return (null, null);
+        }
+
+        var (pinned, unread) = counts.ReadWithin(entry, at, "universe", "cellsPinned");
+
+        return (new ClassClosureRecord(
                 declared,
                 Text(entry["invariant"]) ?? string.Empty,
                 ClassClosureReading.PathOf(Text(entry["home"]?["path"])),
@@ -261,14 +423,34 @@ public sealed record ClassClosureRecord(
                 ReadSites(entry["sites"] as JsonArray),
                 ReadSearches(entry["searches"] as JsonArray),
                 ClassClosureReading.RecordedAxes(entry["universe"] as JsonObject),
-                entry["universe"]?["cellsPinned"] is JsonValue pinned && pinned.TryGetValue<int>(out var cells) ? cells : 0,
+                unread is null ? pinned : null,
                 ReadTests((entry["pin"] as JsonObject)?["tests"] as JsonArray),
                 Text(entry["arm"]?["id"]),
                 Text(entry["arm"]?["why"]),
                 ReadNeighbours(entry["neighbours"] as JsonArray),
-                Text(entry["claim"]) ?? string.Empty,
-                ClassHomeAudit.In(entry["homeAudit"]))
-            : null;
+                ClaimOf(entry),
+                ClassHomeAudit.In(entry["homeAudit"])), unread);
+    }
+
+    /// <summary>
+    /// The class the record <paramref name="node"/> holds closes, by the id the plan knows it by; null where it is no
+    /// object or names none - read as <see cref="Read"/> reads it, and nothing else of the record.
+    /// </summary>
+    /// <param name="node">One entry of the implement step's <c>closure</c>, or of a manual lane's <c>closure.json</c>.</param>
+    public static string? ClassOf(JsonNode? node) => node is JsonObject entry ? Text(entry["class"]) : null;
+
+    /// <summary>
+    /// The closing claim the record <paramref name="entry"/> holds, read as <see cref="Read"/> reads it: its text, empty
+    /// where it holds none or one that is no text - the one reading of a record's claim, which the run's words and its
+    /// report say each class's claim by (<see cref="FlowClosureRecords.ClaimsOf"/>), so the two never say one claim two ways.
+    /// </summary>
+    /// <param name="entry">One entry of the implement step's <c>closure</c>, or of a manual lane's <c>closure.json</c>.</param>
+    public static string ClaimOf(JsonObject entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        return Text(entry["claim"]) ?? string.Empty;
+    }
 
     private static IReadOnlyList<(string Path, string Symbol, string Before, string After)> ReadSites(JsonArray? sites)
     {
@@ -285,20 +467,30 @@ public sealed record ClassClosureRecord(
         return read;
     }
 
-    private static IReadOnlyList<(string Data, string Query, string Call)> ReadSearches(JsonArray? searches)
+    private static IReadOnlyList<(string Data, string Call)> ReadSearches(JsonArray? searches)
     {
-        var read = new List<(string, string, string)>();
+        var read = new List<(string, string)>();
 
         foreach (var node in searches ?? [])
         {
-            if (node is JsonObject search && Text(search["data"]) is { } data)
+            if (CitedIn(node) is { } cited)
             {
-                read.Add((data, Text(search["query"]) ?? string.Empty, Text(search["call"]) ?? string.Empty));
+                read.Add((string.Empty, cited));
+            }
+            else if (node is JsonObject search && Text(search["data"]) is { } data)
+            {
+                read.Add((data, Text(search["call"]) ?? string.Empty));
             }
         }
 
         return read;
     }
+
+    /// <summary>The number of the call <paramref name="node"/> cites, as text - alone, or in a citation filled in (<see cref="Agents.AgentCitations"/>); null where it cites none by a number.</summary>
+    private static string? CitedIn(JsonNode? node)
+        => Schemas.JsonSchemaSubset.Integer(node is JsonObject filled ? filled[Schemas.JsonSchemaSubset.CitedMembers.Call] : node) is { } call
+            ? Agents.AgentCallLog.Number(call)
+            : null;
 
     private static IReadOnlyList<string> ReadTests(JsonArray? tests)
     {
@@ -315,15 +507,25 @@ public sealed record ClassClosureRecord(
         return read;
     }
 
-    private static IReadOnlyList<(string Cell, string MeasuredBy, string Result, string Reason)> ReadNeighbours(JsonArray? neighbours)
+    private static IReadOnlyList<ClassClosureNeighbour> ReadNeighbours(JsonArray? neighbours)
     {
-        var read = new List<(string, string, string, string)>();
+        var read = new List<ClassClosureNeighbour>();
 
         foreach (var node in neighbours ?? [])
         {
-            if (node is JsonObject neighbour && Text(neighbour["cell"]) is { } cell)
+            if (node is not JsonObject neighbour || Text(neighbour["cell"]) is not { } cell)
             {
-                read.Add((cell, Text(neighbour["measuredBy"]) ?? string.Empty, Text(neighbour["result"]) ?? string.Empty, Text(neighbour["reason"]) ?? string.Empty));
+                continue;
+            }
+
+            if (Text(neighbour["leg"]) is { } leg)
+            {
+                read.Add(new(cell, string.Empty, string.Empty, string.Empty) { Leg = leg, Tests = ReadTests(neighbour["tests"] as JsonArray) });
+            }
+            else
+            {
+                // One that names no call and no result says why nothing measured it.
+                read.Add(neighbour["result"] is null && neighbour["measuredBy"] is null ? new(cell, string.Empty, Unmeasured, Text(neighbour["reason"]) ?? string.Empty) : new(cell, Text(neighbour["measuredBy"]) ?? string.Empty, Text(neighbour["result"]) ?? string.Empty, Text(neighbour["reason"]) ?? string.Empty));
             }
         }
 
@@ -331,6 +533,24 @@ public sealed record ClassClosureRecord(
     }
 
     private static string? Text(JsonNode? node) => ClassClosureReading.Text(node);
+}
+
+/// <summary>
+/// One neighbour of a closing record: a cell, and what shows it. The record names the leg and the tests that show it and no
+/// call, and the check finds their newest run itself (<see cref="ClassClosureRuns"/>); one an earlier release's schema shaped,
+/// or a record written by hand, says what measured it and what that showed.
+/// </summary>
+/// <param name="Cell">The cell of the universe.</param>
+/// <param name="MeasuredBy">The call or the command line that measured it, where the record says one; else empty.</param>
+/// <param name="Result">What the record says the measurement showed; empty where it says none.</param>
+/// <param name="Reason">Why nothing measured it; empty where something did.</param>
+public sealed record ClassClosureNeighbour(string Cell, string MeasuredBy, string Result, string Reason)
+{
+    /// <summary>The leg whose run shows it; null where the record says what measured it, or that nothing did.</summary>
+    public string? Leg { get; init; }
+
+    /// <summary>The tests that show it; empty where they are the pin's own.</summary>
+    public IReadOnlyList<string> Tests { get; init; } = [];
 }
 
 /// <summary>
@@ -367,10 +587,18 @@ public sealed record ClassHomeAudit(IReadOnlyList<string> Consolidated, IReadOnl
 public sealed record ClassClosureMeasure(string Record, ClassClosureMeasured? Measured)
 {
     /// <summary>
+    /// Why the record says nothing a cell is held to, where <see cref="Measured"/> is null, as a problem says it after the
+    /// record's path: it cannot be read, or it is an earlier release's.
+    /// </summary>
+    public string Unread { get; init; } = "cannot be read";
+
+    /// <summary>
     /// What the measure call <paramref name="callId"/>, held by the stream of the step kept at
     /// <paramref name="stepDirectory"/>, measured, as its record says it, and when the record was written
     /// (<see cref="FileSystem.IFileSystem.LastWriteTimeUtc"/>): unread, and named by its path, where no record that reads
-    /// as one is there - one that names no leg, variant, filter or cell, or no result a measure call answers.
+    /// as one is there - one that names no leg, tests or cell, or no result a measure call answers - and unread saying why
+    /// where it is an earlier release's, which gave a variant and a runner's filter (<see cref="Agents.AgentMeasureSupport.RetiredIn"/>):
+    /// what such a call ran is no tests named as the leg's listing names them, so no measurement this check holds a cell to.
     /// </summary>
     /// <param name="fileSystem">The file system the step's records are read on.</param>
     /// <param name="stepDirectory">The directory of the step whose stored stream holds the call.</param>
@@ -378,51 +606,195 @@ public sealed record ClassClosureMeasure(string Record, ClassClosureMeasured? Me
     public static ClassClosureMeasure Of(FileSystem.IFileSystem fileSystem, string stepDirectory, string callId)
     {
         var record = Agents.AgentMeasureSupport.RecordFileOf(stepDirectory, callId);
+        var said = Agents.AgentMeasureSupport.RecordOf(fileSystem, stepDirectory, callId);
+
+        if (said is { } kept && Agents.AgentMeasureSupport.RetiredIn(kept) is [_, ..] retired)
+        {
+            return new(record, Measured: null)
+            {
+                Unread = $"is an earlier release's measure - it gave {ReportText.Listed(retired.Select(member => member.Member), "and")} and named no tests as the leg's listing "
+                    + "names them - so it measured nothing this check holds the cell to: measure the cell again, naming its tests as "
+                    + $"{Agents.AgentLegCalls.ListTestsToolName} gives them",
+            };
+        }
 
         return new(
             record,
-            Agents.AgentMeasureSupport.RecordOf(fileSystem, stepDirectory, callId) is { } said
+            said is not null
                 && ClassClosureReading.Text(said["leg"]) is { } leg
-                && ClassClosureReading.Text(said["variant"]) is { } variant
-                && ClassClosureReading.Text(said["filter"]) is { } filter
+                && said["tests"] is JsonArray named
+                && named.Select(ClassClosureReading.Text).ToList() is var tests && tests.All(test => test is not null)
                 && ClassClosureReading.Text(said["cell"]) is { } cell
                 && ClassClosureReading.Text(said["result"]) is { } result
-                    ? new ClassClosureMeasured(leg, variant, filter, cell, result, fileSystem.LastWriteTimeUtc(record))
+                    ? new ClassClosureMeasured(leg, [.. tests.OfType<string>()], cell, result, fileSystem.LastWriteTimeUtc(record))
+                    {
+                        Reported = ReportedOf(fileSystem, Agents.AgentMeasureSupport.RecordsOf(stepDirectory, callId), measured: result is "passed" or "failed"),
+                    }
                     : null);
+    }
+
+    /// <summary>What the leg's run of a call says of each test, by the ledger beside its record.</summary>
+    private static ClassClosureReported ReportedOf(FileSystem.IFileSystem fileSystem, string records, bool measured)
+    {
+        try
+        {
+            return Flow.FlowStepLedgers.Read(fileSystem, records, step: null) is { } ledger
+                ? ClassClosureReported.Of(ledger.Legs is [var line, ..] ? line : null, measured)
+                : ClassClosureReported.NotTold("it kept no ledger");
+        }
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+        {
+            return ClassClosureReported.NotTold(unread.Message);
+        }
+    }
+}
+
+/// <summary>
+/// One measurement, whichever call made it: a leg and the tests named, in any order and each once. Two are one where both are the
+/// same, each letter for letter. The cell a call was given is no part of it: it is the builder's own label, and the same tests
+/// of the same leg show the same thing of every cell they cover, whichever the call was given.
+/// </summary>
+/// <param name="leg">The leg.</param>
+/// <param name="tests">The tests named.</param>
+internal sealed class ClassClosureMeasurement(string leg, IEnumerable<string> tests) : IEquatable<ClassClosureMeasurement>
+{
+    private readonly string _leg = leg;
+    private readonly HashSet<string> _tests = tests.ToHashSet(StringComparer.Ordinal);
+    private int? _hash;
+
+    /// <inheritdoc/>
+    public bool Equals(ClassClosureMeasurement? other)
+        => other is not null
+            && string.Equals(_leg, other._leg, StringComparison.Ordinal)
+            && _tests.SetEquals(other._tests);
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => Equals(obj as ClassClosureMeasurement);
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        // The tests' own hashes added up, so their order says nothing.
+        return _hash ??= HashCode.Combine(_leg, _tests.Aggregate(0, (sum, test) => unchecked(sum + test.GetHashCode(StringComparison.Ordinal))));
     }
 }
 
 /// <summary>
 /// What one measure call measured and answered, as its own record says it (<see cref="Agents.AgentMeasureSupport.Said"/>):
-/// the measurement - the leg the call ran, the variant it built, the filter of its tests and the cell it named - its
-/// result, and when its record was written. A measurement is the four together, never the cell alone: the cell is the
-/// builder's own label, and what was measured is the tests the filter ran on that leg, built as that variant.
+/// the leg the call ran, the tests it named, the cell it named, its result, and when its record was written. What was measured is
+/// the tests named run on that leg, built as its configuration declares: the cell is the builder's own label.
 /// </summary>
 /// <param name="Leg">The leg the call measured on, as the call gave it.</param>
-/// <param name="Variant">The build configuration it measured as, as the call gave it.</param>
-/// <param name="Filter">The tests it ran, as the leg's runner took the filter; empty for all of them.</param>
+/// <param name="Tests">The tests it named, each as the leg's listing names it; none where it ran every test of the leg.</param>
 /// <param name="Cell">The cell of the universe it named, as the call gave it.</param>
 /// <param name="Result">What it answered: passed, failed or unmeasured.</param>
 /// <param name="Written">
 /// When its record was written, which the tool runtime does as it answers the call: what orders one call of a measurement
 /// after another.
 /// </param>
-public sealed record ClassClosureMeasured(string Leg, string Variant, string Filter, string Cell, string Result, DateTime Written)
+public sealed record ClassClosureMeasured(string Leg, IReadOnlyList<string> Tests, string Cell, string Result, DateTime Written)
 {
-    /// <summary>
-    /// Whether <paramref name="other"/> made the measurement this one made: the same leg, variant, filter and cell, each as
-    /// the calls gave them - the measure tool takes each as it is spelt.
-    /// </summary>
-    /// <param name="other">Another call's measurement.</param>
-    public bool SameMeasurement(ClassClosureMeasured other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
+    /// <summary>What made it, as a problem names it, where no call of the agent's did: a test step of the run; null for a call.</summary>
+    public string? By { get; init; }
 
-        return string.Equals(Leg, other.Leg, StringComparison.Ordinal)
-            && string.Equals(Variant, other.Variant, StringComparison.Ordinal)
-            && string.Equals(Filter, other.Filter, StringComparison.Ordinal)
-            && string.Equals(Cell, other.Cell, StringComparison.Ordinal);
+    /// <summary>What its run's reports say of each test, which is all it shows a cell by.</summary>
+    public ClassClosureReported Reported { get; init; } = ClassClosureReported.NotTold("it kept nothing of which tests it ran");
+
+    /// <summary>Why it is no run of the tree as it is, as a clause a problem ends on; null where it is one.</summary>
+    public string? Old { get; init; }
+
+    /// <summary>Whether <see cref="Old"/> says only that nothing of the tree it ran on was kept, as an earlier release kept none.</summary>
+    public bool TreeUnkept { get; init; }
+
+    /// <summary>
+    /// This run with whether the tree is as it ran on it (<see cref="Flow.LegTreeStand.MovedSinceAsync"/>): the files changed
+    /// since it, or that nothing tells.
+    /// </summary>
+    /// <param name="stood">What it ran on, as it was kept; null where nothing was, as an earlier release kept none.</param>
+    /// <param name="moved">The files changed since; null where that cannot be told.</param>
+    public ClassClosureMeasured On(Flow.LegTreeStand? stood, Flow.LegTreeMoved? moved)
+        => stood is not null && moved is { Count: 0 } ? this
+            : this with
+            {
+                TreeUnkept = stood is null,
+                Old = stood is null ? "nothing it kept says which tree it ran on"
+                    : stood.Untold is { } why ? $"it ran on no one tree: {why}"
+                    : moved is null ? "the tree it ran on can no longer be compared with the one that is there"
+                    : $"it ran before {(moved.Count == 1 ? $"'{moved.First}' was" : $"'{moved.First}' and {ReportText.Counted(moved.Count - 1, "other file")} were")} changed",
+            };
+
+    /// <summary>
+    /// The measurement this call made, one with that of every call that made the same: the same leg, as the calls gave
+    /// it - the measure tool takes it as it is spelt - and the same tests, in any order, for the tests named run the units
+    /// that hold them whatever the order they were named in. Its tests are read once, as it is made.
+    /// </summary>
+    internal ClassClosureMeasurement Measurement() => new(Leg, Tests);
+
+    /// <summary>Whether it ran every test of the leg: it named none, and no filter chose among them.</summary>
+    public bool Whole => Tests.Count == 0 && !Reported.Filtered;
+
+    /// <summary>The tests it named, as a problem says them: each quoted, or every test of the leg where it named none and no filter chose them.</summary>
+    public string TestsSaid => Tests.Count == 0 ? Whole ? "every test of the leg" : "the tests its filter chose" : $"the tests {string.Join(", ", Tests.Select(test => $"'{test}'"))}";
+}
+
+/// <summary>
+/// Whether a site's file still declares a symbol, as the check of a deleted site reads it: gone (<see cref="No"/>), still there
+/// (<see cref="Still"/>), or untold (<see cref="NotTold"/>) - made as one of the three alone, so what is untold is never gone.
+/// </summary>
+public sealed record ClassClosureDeclares
+{
+    private ClassClosureDeclares(bool gone, string? untold)
+    {
+        Gone = gone;
+        Untold = untold;
     }
+
+    /// <summary>Whether it was told that the file declares it no longer.</summary>
+    public bool Gone { get; }
+
+    /// <summary>Why neither can be told, a clause; null where it is told.</summary>
+    public string? Untold { get; }
+
+    /// <summary>The file declares it no longer, or is gone.</summary>
+    public static ClassClosureDeclares No { get; } = new(gone: true, untold: null);
+
+    /// <summary>The file still declares it.</summary>
+    public static ClassClosureDeclares Still { get; } = new(gone: false, untold: null);
+
+    /// <summary>Whether the file still declares it cannot be told.</summary>
+    /// <param name="why">Why, a clause.</param>
+    public static ClassClosureDeclares NotTold(string why)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+        return new(gone: false, why);
+    }
+}
+
+/// <summary>
+/// What a deleted site's symbol names, by the one reading of it (<see cref="ClassClosureRules.SiteSymbolOf"/>), each kind made
+/// alone and the check of a deleted site switching on it: the site's whole file, a literal, something that holds no name a
+/// source writes, or a name.
+/// </summary>
+public abstract record ClassClosureSiteSymbol
+{
+    private ClassClosureSiteSymbol()
+    {
+    }
+
+    /// <summary>The site's whole file, no symbol of it: only the file's absence tells it gone.</summary>
+    public sealed record WholeFile : ClassClosureSiteSymbol;
+
+    /// <summary>A literal, which no declaration the graph holds is: its file's text alone tells it gone.</summary>
+    /// <param name="Value">Its value, as a source writes it (<see cref="Codebase.CodebaseGraphQueries.LiteralValue"/>).</param>
+    public sealed record Literal(string Value) : ClassClosureSiteSymbol;
+
+    /// <summary>Something that holds no name a source writes, or may be no name: only the file's absence tells it gone.</summary>
+    /// <param name="Why">What it is, a clause the untold answer ends with.</param>
+    public sealed record Nameless(string Why) : ClassClosureSiteSymbol;
+
+    /// <summary>A name: the graph's declarations, then the file's text, are asked of it.</summary>
+    /// <param name="Placed">Whether the part of the name before a colon names a file, so the name is that file's line and no key path.</param>
+    public sealed record Name(Func<string, bool> Placed) : ClassClosureSiteSymbol;
 }
 
 /// <summary>
@@ -443,14 +815,17 @@ public sealed record ClassClosureMeasured(string Leg, string Variant, string Fil
 /// </param>
 /// <param name="Measures">
 /// Every measure call of the item's stored streams, by the id a record's <c>measuredBy</c> cites - answered passed, failed
-/// or unmeasured alike, each with what its own record says it measured - its leg, variant, filter and cell - and when that
+/// or unmeasured alike, each with what its own record says it measured - its leg, tests and cell - and when that
 /// record was written - empty where they
 /// hold none, so a measurement cited is never read as made. Null for a manual lane, whose measurements are read as given,
 /// their command lines.
 /// </param>
 /// <param name="Declares">
-/// Whether a file of the agent's worktree still declares a symbol - the graph's view of its tree, or text where the graph
-/// lists the file only. Null where there is no worktree to read: a manual lane, judged by hand.
+/// Whether a file of the agent's worktree still declares a symbol, by the graph's view of its tree; or why that cannot be
+/// told (<see cref="ClassClosureDeclares.Untold"/>), where the run has no graph or it does not answer what the file declares
+/// (<see cref="Codebase.CodebaseGraphQueries.DeclarationsUntold"/>), and its text does not tell that it is gone. Asked of no
+/// symbol, an empty one, it is asked of the whole file: gone where no file is there, and else untold. Null for a record judged
+/// by hand (<see cref="Manual"/>); where the agent has no worktree to read, it answers untold, saying so.
 /// </param>
 /// <param name="TestDeclared">Whether a test the pin names is declared in the worktree - the graph's tests edges, or text. Null as <paramref name="Declares"/> is.</param>
 /// <param name="Arms">
@@ -470,7 +845,7 @@ public sealed record ClassClosureProof(
     IReadOnlyList<string>? Changed,
     IReadOnlyDictionary<string, Agents.AgentStreamCall>? Calls,
     IReadOnlyDictionary<string, ClassClosureMeasure>? Measures,
-    Func<string, string, bool>? Declares,
+    Func<string, string, ClassClosureDeclares>? Declares,
     Func<string, bool>? TestDeclared,
     IReadOnlyList<(string Id, string Site)>? Arms,
     IReadOnlyDictionary<string, int> TouchesByOthers,
@@ -489,6 +864,52 @@ public sealed record ClassClosureProof(
     /// </summary>
     public IReadOnlyList<string>? ListedArms { get; init; }
 
+    /// <summary>What the run's own test steps ran in the item's tree, each leg of each by an id of its own: a green one shows a cell as a measure call does.</summary>
+    public IReadOnlyList<(string Id, ClassClosureMeasured Ran)> StepRuns { get; init; } = [];
+
+    /// <summary>
+    /// Whether the run's own tests are still to run on the tree as it is - the record is judged at the answer, before them - so a
+    /// cell nothing ran yet, and a pin's test nothing told, wait on them, and the check judges each at its own moment.
+    /// </summary>
+    public bool TestsToCome { get; init; }
+
+    /// <summary>The legs the configuration declares; null where that is not read.</summary>
+    public IReadOnlyCollection<string>? Legs { get; init; }
+
+    private readonly Dictionary<int, string> _ids = [];
+    private readonly Dictionary<string, int> _numbers = new(StringComparer.Ordinal);
+
+    /// <summary>The calls the agent's work may cite by the numbers their answers gave them (<see cref="Agents.AgentCallLog"/>); empty where its calls carry none.</summary>
+    public IReadOnlyList<Agents.AgentCitedCall> Numbered
+    {
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _ids = [];
+            _numbers = new(StringComparer.Ordinal);
+
+            foreach (var call in value)
+            {
+                _ids[call.Call] = call.Id;
+                _numbers[call.Id] = call.Call;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether what a citation by a number alone gets wrong - it names no call, or one of another kind - was said already, where
+    /// the answer was read (<see cref="Agents.AgentCitations"/>): the judgement at the answer says it no second time.
+    /// </summary>
+    public bool NumbersSaid { get; init; }
+
+    /// <summary>The id of the call <paramref name="cited"/> names: its number's, else what is cited, an id as it is.</summary>
+    /// <param name="cited">What the record cites.</param>
+    public string IdOf(string cited) => Agents.AgentCallLog.NumberIn(cited) is { } number && _ids.TryGetValue(number, out var id) ? id : cited;
+
+    /// <summary>The call <paramref name="id"/> as a problem names it: by its number where its answer gave it one, else by its id.</summary>
+    /// <param name="id">The call's id.</param>
+    public string Said(string id) => _numbers.TryGetValue(id, out var number) ? $"call {Agents.AgentCallLog.Number(number)}" : $"the call '{id}'";
+
     /// <summary>
     /// Whether <paramref name="path"/> and <paramref name="other"/> name one file of the tree, as the plan check that held
     /// the class's paths reads them: either separator (<see cref="ClassClosureReading.PathOf"/>), compared as this machine
@@ -498,8 +919,56 @@ public sealed record ClassClosureProof(
     /// </summary>
     /// <param name="path">A path from the tree's root.</param>
     /// <param name="other">Another.</param>
-    public bool SamePath(string path, string other)
-        => string.Equals(ClassClosureReading.PathOf(path), ClassClosureReading.PathOf(other), PathComparison);
+    public bool SamePath(string path, string other) => ClassClosureRules.SamePath(path, other, PathComparison);
+
+    /// <summary>
+    /// The path of the file the run's graph names a written symbol by - its file node's handle or id
+    /// (<see cref="Codebase.CodebaseGraphQueries.FileNamed"/>) - or null where it names none so; null where there is no graph.
+    /// </summary>
+    public Func<string, string?>? FileNamed { get; init; }
+
+    /// <summary>
+    /// Why the agent's own file tools may not read a path of its tree, as a record names it - the place tables a path an
+    /// agent's value names is held to (<see cref="Agents.Runtime.AgentValuePlaces"/>: its links followed and held to the
+    /// tree, its spelling, and every read the agent's policy refuses); null where they may. Null where nothing of the tree is
+    /// read - a record judged by hand, or an agent with no worktree - and only a path's form is judged
+    /// (<see cref="ClassClosureRules.OutOfReach"/>).
+    /// </summary>
+    public Func<string, string?>? Unreachable { get; init; }
+
+    /// <summary>
+    /// The files a pin's test's name was sought in whose text was not read, each with why - refused, as it is looked at or as it
+    /// is opened, a link put on its way since its judgement, changed while it was read, or no text the graph reads - in the order
+    /// they were sought in, then each path the agent changed that its own file tools may not read, never sought in: where one is,
+    /// a test no file read writes, nor the bytes of one that is no text, cannot be told undeclared (<see cref="TestDeclared"/>).
+    /// Empty where every file the agent changed may be read and every file sought in was, or none was sought in.
+    /// </summary>
+    public IReadOnlyList<(string Path, string Why)> TestsUnread { get; init; } = [];
+
+    /// <summary>
+    /// Whether <paramref name="symbol"/>, a site's, names the site's whole file at <paramref name="path"/>, no symbol of it: the one
+    /// reading of a whole-file site, in every road its deletion is judged by - empty or white space, the file's own path in any
+    /// spelling <see cref="SamePath"/> takes (<c>src/Old.cs</c>, <c>./src/Old.cs</c>, <c>src\Old.cs</c>), the id of its file
+    /// node (<c>file:src/Old.cs</c>), or the handle the graph names it by (<see cref="FileNamed"/>).
+    /// </summary>
+    /// <param name="path">The site's path.</param>
+    /// <param name="symbol">The site's symbol, as the record writes it.</param>
+    public bool NamesTheFile(string path, string? symbol)
+    {
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            return true;
+        }
+
+        var written = symbol.Trim();
+
+        return SamePath(written, path) || (Codebase.CodeGraphIds.PathOf(written) ?? FileNamed?.Invoke(written)) is { } file && SamePath(file, path);
+    }
+
+    /// <summary><paramref name="paths"/> as a set that holds a path by the same reading (<see cref="SamePath"/>), each asked of it as <see cref="ClassClosureReading.PathOf"/> reads it.</summary>
+    /// <param name="paths">Paths from the tree's root.</param>
+    internal IReadOnlySet<string> PathSet(IEnumerable<string> paths)
+        => paths.Select(ClassClosureReading.PathOf).ToHashSet(StringComparer.FromComparison(PathComparison));
 
     /// <summary>
     /// A proof that reads nothing but the record itself and the registry: a manual lane's, judged by hand, its sites that
@@ -547,6 +1016,12 @@ public sealed record ClassClosureJudged(
     IReadOnlyList<ClassClosureHotspot> Hotspots,
     IReadOnlyList<ClassClosureTouch> Touches)
 {
+    /// <summary>
+    /// Each class whose searches could not be told to have looked for it, as a sentence that names the class and the calls:
+    /// never a problem, and shown to whoever reviews the record.
+    /// </summary>
+    public IReadOnlyList<string> Untold { get; init; } = [];
+
     /// <summary>Whether the record closed every class: no problem, and no audit it lacks.</summary>
     public bool Passed => Problems.Count == 0 && Audits.Count == 0;
 }
@@ -557,10 +1032,12 @@ public sealed record ClassClosureJudged(
 /// class has an entry, and a manual lane's record names one at least; a planned class's home is the plan's, or the record
 /// says why it moved; every planned site is accounted for, a deleted site no longer declaring its symbol in the worktree
 /// and a site that reads its home among the paths the agent changed; every search was made - it cites the call that made
-/// it, a tool call of the item's stored streams whose tool ran, however it ended, one of whose input's texts holds its
-/// query - and every neighbour was measured - its measurement a <c>measure</c> call of the same streams whose own record
-/// says it measured the neighbour's cell and answered its result (failed for failed-fixed), and the newest call of that
-/// measurement - the same leg, variant, filter and cell - to measure anything answered passed: the call cited or a later
+/// it, by the number its answer gave it, a tool call of the item's stored streams whose tool ran, however it ended - and one
+/// of a class's searches is of the class: it asked for a name of the class, or found one; where each found something and
+/// none did, the class was not searched, and where the rest cannot tell, that is said (<see cref="ClassClosureJudged.Untold"/>) - and every neighbour was measured - its measurement a <c>measure</c> call of the same streams whose own record
+/// says it answered the neighbour's result (failed for failed-fixed) - or a run of the tests and the leg it names, which the
+/// check finds itself whatever cell the call was given (<see cref="ClassClosureRuns"/>) - one call showing every cell whose tests it ran, and the
+/// newest call of that measurement - the same leg and tests - to measure anything answered passed: the call cited or a later
 /// one for passed, a call whose record was written after the failing call's for failed-fixed - or reasoned where it says
 /// it was not;
 /// every test of the pin is declared in the worktree; where the worktree's configuration declares an arms registry, the
@@ -578,39 +1055,137 @@ public static class ClassClosureRules
     /// <c>closure</c> member - the one owner of the record's shape, which the run's implement answer and a manual lane's
     /// <c>closure.json</c> are both held to. Null where this build holds no shipped schema, which never is.
     /// </summary>
+    /// <remarks>
+    /// A manual lane's record writes its searches and measurements in a form of its own (<see cref="ManualCitations"/>): no
+    /// stream holds its calls, so it gives each as it was made where a run's cites a number. And it says its class whole,
+    /// where a run's leaves out what its plan says (<see cref="Completed"/>).
+    /// </remarks>
     public static JsonNode? RecordSchema()
-        => JsonDepth.ParseNode(Flow.WorkflowTemplates.TextOf("item-pipeline/schemas/implement.schema.json") ?? "{}")?["properties"]?["closure"];
+    {
+        if (JsonDepth.ParseNode(Flow.WorkflowTemplates.TextOf("item-pipeline/schemas/implement.schema.json") ?? "{}")?["properties"]?["closure"] is not { } schema)
+        {
+            return null;
+        }
+
+        var members = schema["items"]!["properties"]!.AsObject();
+
+        // No plan stands beside it to take the class's invariant, home and sites from, and its arm says its own site as it did.
+        foreach (var name in new[] { "invariant", "home", "sites" })
+        {
+            schema["items"]!["required"]!.AsArray().Add((JsonNode?)name);
+        }
+
+        members["arm"]!["anyOf"]![0]!["properties"]!["site"] = new JsonObject { ["type"] = "string" };
+
+        foreach (var (name, items) in JsonDepth.ParseNode(ManualCitations)!.AsObject())
+        {
+            members[name]!["items"] = items!.DeepClone();
+        }
+
+        return schema;
+    }
+
+    /// <summary>How a manual lane's record writes each search and each measurement, by the member that lists them: the command line that made it, for no stream holds its calls.</summary>
+    private const string ManualCitations = """
+        {
+          "searches": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["data", "via", "query", "call"],
+            "properties": {
+              "data": { "type": "string", "description": "The data the search searched: the kind, the key, the diagnostic or the literal." },
+              "via": { "type": "string", "description": "What made the search." },
+              "query": { "type": "string", "description": "What the search asked, word for word." },
+              "call": { "type": "string", "description": "The command line that made it." }
+            }
+          },
+          "neighbours": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cell", "direction", "form", "reference", "measuredBy", "result", "reason"],
+            "properties": {
+              "cell": { "type": "string", "description": "The cell of the universe measured." },
+              "direction": { "type": "string", "description": "The direction measured: the same, or the opposite." },
+              "form": { "type": "string", "description": "The form measured: the same source, or its optimised form as closure.md names it." },
+              "reference": { "type": "string", "description": "What it was measured on." },
+              "measuredBy": { "type": "string", "description": "The command line that measured it; empty where it is unmeasured." },
+              "result": { "type": "string", "enum": ["passed", "failed-fixed", "unmeasured"], "description": "What the measurement showed." },
+              "reason": { "type": "string", "description": "Where it is unmeasured, why; empty where it measured." }
+            }
+          }
+        }
+        """;
 
     /// <summary>
     /// Judges <paramref name="record"/> against the classes <paramref name="planned"/> declares and the proof
     /// <paramref name="proof"/> gathered. A record with no entry for a planned class is a problem; an entry no plan
     /// declares - a class the builder added - is judged like the rest, for its sites, its searches, its neighbours and its
-    /// claim are the record's own.
+    /// claim are the record's own. An entry whose count of cells pinned did not read (<see cref="ClassClosureRecord.CellsPinned"/>
+    /// null, <see cref="ClassClosureRecord.Read"/>) is judged by nothing: its caller says the count's refusal instead, so
+    /// one handed here is a caller's fault, refused before anything is judged rather than judged as if it counted none.
     /// </summary>
     /// <param name="planned">The classes the plan declares this item decides; empty where it decides none, or a manual lane holds no plan.</param>
     /// <param name="record">The record, one entry per class; empty where the builder answered none.</param>
     /// <param name="proof">What the record is judged against, beside itself.</param>
+    /// <exception cref="ArgumentException">An entry of <paramref name="record"/> holds its cells pinned as no count.</exception>
     public static ClassClosureJudged Judge(IReadOnlyList<PlannedClass> planned, IReadOnlyList<ClassClosureRecord> record, ClassClosureProof proof)
     {
         ArgumentNullException.ThrowIfNull(planned);
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(proof);
 
+        if (record.FirstOrDefault(entry => entry.CellsPinned is null) is { } uncounted)
+        {
+            throw new ArgumentException($"The record of class '{uncounted.Class}' holds its cells pinned as no count, and a record whose count does not read is never judged.", nameof(record));
+        }
+
         List<string> problems = [];
         List<string> audits = [];
         List<ClassClosureHotspot> hotspots = [];
         List<ClassClosureTouch> touches = [];
+        List<string> untold = [];
+
+        // The paths the agent changed, read and compared as every path of a class is, once for the whole record.
+        var changed = proof.Changed is { } paths ? proof.PathSet(paths) : null;
+
+        // The pin's test the files whose text was not read were first named with, once that is said: each later test names it.
+        (string Class, string Test)? unreadSaid = null;
+
+        // What each entry is looked up in, made once for the whole record: the plan's classes by their ids and the registry's arms
+        // by theirs, the first of each; the newest call that made each call's measurement after it; and how often each path was touched.
+        var plannedById = FirstOf(planned.Select(plannedClass => (plannedClass.Id, plannedClass)), StringComparer.Ordinal);
+        var lookups = new Lookups(
+            FirstOf((proof.Arms ?? []).Select(arm => (arm.Id, arm)), StringComparer.OrdinalIgnoreCase),
+            NewestAfter(proof.Measures),
+            new ClassClosureRuns(proof.Measures, proof.StepRuns),
+            TouchesOf(proof, proof.TouchesByOthers),
+            TouchesOf(proof, proof.TouchesAll),
+            Searched(record, plannedById, proof));
+        var recorded = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var entry in record)
         {
-            var plannedOfClass = planned.FirstOrDefault(plannedClass => string.Equals(plannedClass.Id, entry.Class, StringComparison.Ordinal));
-            problems.AddRange(EntryProblems(entry, plannedOfClass, proof));
-            AuditsAndTouches(entry, proof, audits, hotspots, touches);
+            recorded.Add(entry.Class);
+            problems.AddRange(EntryProblems(entry, plannedById.GetValueOrDefault(entry.Class), proof, changed, lookups, ref unreadSaid));
+
+            var (unsearched, unsure) = LookedFor(entry, plannedById.GetValueOrDefault(entry.Class), proof, lookups);
+
+            if (unsearched is not null)
+            {
+                problems.Add(unsearched);
+            }
+
+            if (unsure is not null)
+            {
+                untold.Add(unsure);
+            }
+
+            AuditsAndTouches(entry, proof, lookups, audits, hotspots, touches);
         }
 
         foreach (var declared in planned)
         {
-            if (!record.Any(entry => string.Equals(entry.Class, declared.Id, StringComparison.Ordinal)))
+            if (!recorded.Contains(declared.Id))
             {
                 problems.Add($"class '{declared.Id}' has no entry in the record");
             }
@@ -628,8 +1203,399 @@ public static class ClassClosureRules
             problems.Add(arms);
         }
 
-        return new ClassClosureJudged(problems, audits, hotspots, touches);
+        return new ClassClosureJudged(problems, audits, hotspots, touches) { Untold = untold };
     }
+
+    /// <summary>
+    /// <paramref name="record"/> with what each entry leaves out of its class taken from the plan's: the invariant, the home, and
+    /// each planned site it does not name, as the plan has it end - the plan's word that the judgement then holds to the tree,
+    /// as it holds the builder's: a site said deleted declares its symbol no more, one that reads its home was changed. A site
+    /// is named where the entry gives its path with its symbol: another symbol of the same file is another site. A site
+    /// planned as the home is not taken where the entry names another home: what became of it is asked. What an entry does say stands, and one of a class the plan lacks stands alone. Linear in the plan and the record.
+    /// </summary>
+    /// <param name="planned">The classes the plan declares.</param>
+    /// <param name="record">The record, as the builder answered it; it is not changed.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    public static JsonArray Completed(JsonArray planned, JsonArray record, StringComparison comparison)
+    {
+        ArgumentNullException.ThrowIfNull(planned);
+        ArgumentNullException.ThrowIfNull(record);
+
+        var classes = FirstOf(planned.OfType<JsonObject>().Select(entry => (Said(entry["id"]), entry)), StringComparer.Ordinal);
+        var completed = new JsonArray();
+
+        foreach (var node in record)
+        {
+            var copy = node?.DeepClone();
+            completed.Add(copy);
+
+            if (copy is not JsonObject entry || !classes.TryGetValue(Said(entry["class"]), out var from))
+            {
+                continue;
+            }
+
+            entry["invariant"] ??= from["invariant"]?.DeepClone();
+            // A home the work moved leaves the planned one to be accounted for: what became of it is the builder's to say.
+            var moved = entry["home"] is JsonObject at && from["home"] is JsonObject was && PlaceOf(at) != PlaceOf(was);
+
+            entry["home"] ??= from["home"] is JsonObject home ? new JsonObject { ["path"] = home["path"]?.DeepClone(), ["symbol"] = home["symbol"]?.DeepClone() } : null;
+
+            var sites = entry["sites"] as JsonArray ?? [];
+            var plannedSites = (from["sites"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var said = sites.OfType<JsonObject>().Select(PlaceOf).ToHashSet();
+
+            foreach (var site in plannedSites)
+            {
+                Work.Step();
+
+                if (!said.Contains(PlaceOf(site)) && Said(site["then"]) is { Length: > 0 } then && !(moved && then == "home"))
+                {
+                    sites.Add(new JsonObject { ["path"] = site["path"]?.DeepClone(), ["symbol"] = site["symbol"]?.DeepClone(), ["before"] = site["decides"]?.DeepClone(), ["after"] = site["then"]?.DeepClone() });
+                }
+            }
+
+            if (sites.Parent is null)
+            {
+                entry["sites"] = sites;
+            }
+        }
+
+        return completed;
+
+        static string Said(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
+
+        // A path as every path of a class is read, folded where this machine folds a path's case.
+        (string Path, string Symbol) PlaceOf(JsonObject site)
+        {
+            var path = ClassClosureReading.PathOf(Said(site["path"]));
+
+            return (comparison is StringComparison.OrdinalIgnoreCase ? path.ToUpperInvariant() : path, Said(site["symbol"]).Trim());
+        }
+    }
+
+    /// <summary>What a judgement looks its entries' names up in, each made once for the whole record.</summary>
+    /// <param name="Arms">The registry's arms by their ids, however the case is written.</param>
+    /// <param name="NewestAfter">Of each measure call, by its id, the newest call that made its measurement after it (<see cref="ClassClosureRules.NewestAfter"/>).</param>
+    /// <param name="Runs">What the item's measure calls ran, found by a leg and a test.</param>
+    /// <param name="ByOthers">How often each path was touched by others, by the path as a class's are read.</param>
+    /// <param name="All">How often each path was touched at all, by the same.</param>
+    /// <param name="Searched">Of each call a search of the record cites, the classes it is of and whether it found a place (<see cref="ClassClosureRules.Searched"/>).</param>
+    private sealed record Lookups(
+        IReadOnlyDictionary<string, (string Id, string Site)> Arms,
+        IReadOnlyDictionary<string, (string Call, ClassClosureMeasured Measured)> NewestAfter,
+        ClassClosureRuns Runs,
+        IReadOnlyDictionary<string, int> ByOthers,
+        IReadOnlyDictionary<string, int> All,
+        IReadOnlyDictionary<string, (IReadOnlySet<string> Classes, bool Placed)> Searched);
+
+    /// <summary>
+    /// What each call a search of <paramref name="record"/> cites that ran has to do with the record's classes: the classes in
+    /// one of whose files, its home's or a site's, its answer holds a place, and those one of whose names is, whole, what it
+    /// looked for (<see cref="Agents.AgentCallLog.LookedFor"/>) - its home's symbol or a site's, in the plan and in the record,
+    /// with its scopes or without, or a file's path where a site is the whole file. A name met in a longer text, asked or
+    /// answered, tells nothing: any source may hold it. And whether what it found stands somewhere, a place of a file. Every
+    /// file of the record is sought at once, and each call's texts are read once however many searches cite it, so the work is
+    /// linear in the record, the plan and the calls it cites.
+    /// </summary>
+    /// <param name="record">The record.</param>
+    /// <param name="planned">The plan's classes, by their ids.</param>
+    /// <param name="proof">What the record is judged against.</param>
+    private static Dictionary<string, (IReadOnlySet<string> Classes, bool Placed)> Searched(IReadOnlyList<ClassClosureRecord> record, IReadOnlyDictionary<string, PlannedClass> planned, ClassClosureProof proof)
+    {
+        var searched = new Dictionary<string, (IReadOnlySet<string> Classes, bool Placed)>(StringComparer.Ordinal);
+
+        if (proof.Calls is not { } calls)
+        {
+            return searched;
+        }
+
+        var classes = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var files = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var entry in record)
+        {
+            var of = PlacesOf(entry, planned.GetValueOrDefault(entry.Class));
+
+            foreach (var path in of.Select(place => ClassClosureReading.PathOf(place.Path)).Where(path => path.Length > 0).ToHashSet(StringComparer.Ordinal))
+            {
+                Add(files, Standing(path + ":0"), entry.Class);
+            }
+
+            foreach (var name in of.SelectMany(place => NamesAt(place, proof)).ToHashSet(StringComparer.Ordinal))
+            {
+                Add(classes, name, entry.Class);
+            }
+        }
+
+        var places = new ClassClosureStepRunner.WrittenNames([.. files.Keys]);
+
+        foreach (var id in record.SelectMany(entry => entry.Searches).Select(search => proof.IdOf(search.Call)).Distinct(StringComparer.Ordinal))
+        {
+            if (!calls.TryGetValue(id, out var cited) || !cited.Ran)
+            {
+                continue;
+            }
+
+            var of = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var asked in Agents.AgentCallLog.LookedFor(cited))
+            {
+                Work.Step();
+                of.UnionWith(classes.GetValueOrDefault(asked) ?? []);
+            }
+
+            using (var answer = Codebase.CodeText.Of(Standing(cited.Result)))
+            {
+                of.UnionWith(places.InText(answer).SelectMany(place => files[place]));
+            }
+
+            // An answer given in part tells nothing of what the rest of it holds.
+            searched[id] = (of, Placed.IsMatch(cited.Result) && !InPart.IsMatch(cited.Result));
+        }
+
+        return searched;
+
+        // A text with what parts its words one mark and the line of each place another, so a path is found in it only where it
+        // stands whole and a line of it follows.
+        string Standing(string text)
+        {
+            var marked = "\u0002" + Lined.Replace(Parting.Replace(text, "\u0002"), "\u0001");
+
+            return proof.PathComparison is StringComparison.OrdinalIgnoreCase ? marked.ToUpperInvariant() : marked;
+        }
+
+        static void Add(Dictionary<string, List<string>> by, string key, string id) => (by.TryGetValue(key, out var sharing) ? sharing : by[key] = []).Add(id);
+    }
+
+    /// <summary>What a place of a file stands after in an answer, and what may part a path's own name.</summary>
+    private static readonly System.Text.RegularExpressions.Regex Parting = Text.LinearRegex.Compile("""[\s'"`(\[<]""");
+
+    /// <summary>The line of a place.</summary>
+    private static readonly System.Text.RegularExpressions.Regex Lined = Text.LinearRegex.Compile(":[0-9]");
+
+    /// <summary>A place of a file as every search answers one: a path, a colon and a line.</summary>
+    private static readonly System.Text.RegularExpressions.Regex Placed = Text.LinearRegex.Compile(@"[^\s:]:[0-9]");
+
+    /// <summary>The heading of a page of an answer given in pages (<c>page 1 of 3</c>).</summary>
+    private static readonly System.Text.RegularExpressions.Regex InPart = Text.LinearRegex.Compile(@"^(call [0-9]+\n)?page [0-9]+ of [0-9]+ ");
+
+    /// <summary>
+    /// What a search asks for that looks for <paramref name="place"/>: its symbol as it is written, its last name alone, or the
+    /// path of a place that is a whole file.
+    /// </summary>
+    private static IEnumerable<string> NamesAt((string Path, string Symbol) place, ClassClosureProof proof)
+        => (proof.NamesTheFile(place.Path, place.Symbol) ? [ClassClosureReading.PathOf(place.Path)] : new[] { place.Symbol.Trim(), LastNameOf(place.Symbol) }).Where(name => name.Length > 0);
+
+    /// <summary>The places of a class: its home and its sites, in the record and in the plan.</summary>
+    private static List<(string Path, string Symbol)> PlacesOf(ClassClosureRecord entry, PlannedClass? planned)
+    {
+        List<(string Path, string Symbol)> places = [(entry.HomePath, entry.HomeSymbol), .. entry.Sites.Select(site => (site.Path, site.Symbol))];
+
+        if (planned is not null)
+        {
+            places.AddRange(planned.Sites.Select(site => (site.Path, site.Symbol)));
+            places.Add((planned.HomePath, planned.HomeSymbol));
+        }
+
+        return places;
+    }
+
+    /// <summary>The last name of <paramref name="symbol"/>, without its scopes; a literal's value, whole.</summary>
+    private static string LastNameOf(string symbol)
+    {
+        var written = symbol.Trim();
+
+        if (Codebase.CodebaseGraphQueries.LiteralValue(written) is { } value)
+        {
+            return value;
+        }
+
+        // A signature's parameters are no part of the name, and neither is what scopes it.
+        var name = written.Split('(', 2)[0].TrimEnd();
+
+        return name[(name.LastIndexOfAny(['.', ':', '#', '/', ' ']) + 1)..];
+    }
+
+    /// <summary>
+    /// What the searches of <paramref name="entry"/> say of whether its class was looked for: nothing to say where one is of it;
+    /// a problem where each found something and none is; and untold where one that is not may be all the same - one that found
+    /// nothing, asked in words the class's names do not hold. A class whose searches are wrong already is not judged again.
+    /// </summary>
+    private static (string? Problem, string? Untold) LookedFor(ClassClosureRecord entry, PlannedClass? planned, ClassClosureProof proof, Lookups lookups)
+    {
+        var cited = entry.Searches.Select(search => search.Call).Where(call => call.Length > 0).Distinct(StringComparer.Ordinal)
+            .Select(call => (Call: call, Found: lookups.Searched.TryGetValue(proof.IdOf(call), out var found) ? found : default))
+            .ToList();
+
+        if (cited.Count == 0 || cited.Any(search => search.Found.Classes is null || search.Found.Classes.Contains(entry.Class)))
+        {
+            return (null, null);
+        }
+
+        List<string> named = [.. PlacesOf(entry, planned).Select(place => NamesAt(place, proof).LastOrDefault()).OfType<string>().Distinct(StringComparer.Ordinal).Select(name => $"'{name}'")];
+        var names = named.Count > 0 ? ReportText.Listed(named, "or") : "a name of the class";
+        var calls = ReportText.Listed([.. cited.Select(search => CallSaid(search.Call))], "and");
+
+        return cited.All(search => search.Found.Placed)
+            ? ($"class '{entry.Class}': none of the searches it cites is of the class: {calls} neither looked for {names} by that name alone nor found a place in its files - cite the search that looked for the class's sites", null)
+            : (null, $"class '{entry.Class}': whether its searches looked for it could not be told: {calls} neither looked for {names} by that name alone nor found a place in its files, and one that asked in other words, found nothing or was read in part may have looked for it all the same");
+    }
+
+    /// <summary>A cited call as a problem names it: by its number, as its answer said it, else by its id.</summary>
+    private static string CallSaid(string call) => Agents.AgentCallLog.NumberIn(call) is { } number ? $"call {Agents.AgentCallLog.Number(number)}" : $"the call '{call}'";
+
+    /// <summary>Each of <paramref name="named"/> by its name, the first where several share one, compared by <paramref name="names"/>.</summary>
+    private static Dictionary<string, T> FirstOf<T>(IEnumerable<(string Name, T Item)> named, StringComparer names)
+    {
+        var first = new Dictionary<string, T>(names);
+
+        foreach (var (name, item) in named)
+        {
+            first.TryAdd(name, item);
+        }
+
+        return first;
+    }
+
+    /// <summary>How often each path was touched, by the path as a class's paths are read and compared (<see cref="ClassClosureProof.SamePath"/>).</summary>
+    private static Dictionary<string, int> TouchesOf(ClassClosureProof proof, IReadOnlyDictionary<string, int> touched)
+    {
+        var by = new Dictionary<string, int>(StringComparer.FromComparison(proof.PathComparison));
+
+        foreach (var (path, times) in touched)
+        {
+            var read = ClassClosureReading.PathOf(path);
+            by[read] = by.GetValueOrDefault(read) + times;
+        }
+
+        return by;
+    }
+
+    /// <summary>
+    /// Each file and symbol a judgement of <paramref name="record"/> asks <paramref name="proof"/>'s
+    /// <see cref="ClassClosureProof.Declares"/> of by name - each home's, and each deleted site's that names a path, by the symbol
+    /// it is asked of first (<see cref="SymbolAsked"/>), each once: what a checker that reads a file's text before the judgement reads it
+    /// for, so the judgement asks nothing it did not read. A whole file is asked of no symbol besides, which its presence alone
+    /// answers.
+    /// </summary>
+    /// <param name="record">The record judged.</param>
+    /// <param name="proof">What it is judged against.</param>
+    public static IReadOnlyList<(string Path, string Symbol)> DeclarationsAsked(IReadOnlyList<ClassClosureRecord> record, ClassClosureProof proof)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(proof);
+
+        return
+        [
+            .. record
+                .SelectMany(entry => entry.Sites
+                    .Where(site => site.After == ClassClosureRecord.Deleted && Reads(site.Path, proof.Unreachable))
+                    .Select(site => (site.Path, Symbol: SymbolAsked(entry, site, proof)))
+                    .Concat(Reads(entry.HomePath, proof.Unreachable) && !proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? [(entry.HomePath, entry.HomeSymbol)] : []))
+                .Where(asked => !string.IsNullOrWhiteSpace(asked.Symbol))
+                .Distinct(),
+        ];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, a site's or a home's as a record names it, or a path the agent changed, is read: some
+    /// path no reach of the record refuses (<see cref="OutOfReach"/>). The one rule of which of a record's paths a file system
+    /// is asked of: one it refuses is refused at the record's door (<see cref="Judge"/>), and never looked at or read, by the
+    /// check's questions or its search for a pin's tests, for the record is an agent's.
+    /// </summary>
+    /// <param name="path">The path, as the record holds it (<see cref="ClassClosureReading.PathOf"/>).</param>
+    /// <param name="unreachable">Why the agent's own file tools may not read a path (<see cref="ClassClosureProof.Unreachable"/>); null where nothing is read.</param>
+    public static bool Reads(string path, Func<string, string?>? unreachable) => !string.IsNullOrWhiteSpace(path) && OutOfReach(path, unreachable) is null;
+
+    /// <summary>
+    /// Why <paramref name="path"/>, a site's or a home's as a record names it, is no file of the tree the check may read,
+    /// said after the path: absolute on some platform (<see cref="Platform.PlatformPaths.IsRootedOnAnyPlatform"/>), or climbing
+    /// out of the tree with a <c>..</c> part (<see cref="Platform.PlatformPaths.ClimbsOut"/>) - the form the implement schema
+    /// gives a record's path - or a place the agent's own file tools may not read, by the place tables an agent's value is
+    /// held to (<paramref name="unreachable"/>: a link out of the tree, a spelling no file system reads one way, a read the
+    /// agent's policy refuses); null where it is none of these.
+    /// </summary>
+    /// <param name="path">The path, as the record holds it; not empty.</param>
+    /// <param name="unreachable">Why the agent's own file tools may not read a path (<see cref="ClassClosureProof.Unreachable"/>); null where nothing is read.</param>
+    public static string? OutOfReach(string path, Func<string, string?>? unreachable)
+        => Platform.PlatformPaths.IsRootedOnAnyPlatform(path) ? "is absolute"
+            : Platform.PlatformPaths.ClimbsOut(path) ? "climbs out of the tree with '..'"
+            : unreachable?.Invoke(path) is { } why ? $"is no place the agent's own file tools may read ({why})"
+            : null;
+
+    /// <summary>
+    /// Whether <paramref name="path"/> and <paramref name="other"/> name one file of the tree, either separator
+    /// (<see cref="ClassClosureReading.PathOf"/>), compared as <paramref name="comparison"/> says: the one comparison of a
+    /// class's paths (<see cref="ClassClosureProof.SamePath"/>).
+    /// </summary>
+    /// <param name="path">A path from the tree's root.</param>
+    /// <param name="other">Another.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    public static bool SamePath(string path, string other, StringComparison comparison)
+        => string.Equals(ClassClosureReading.PathOf(path), ClassClosureReading.PathOf(other), comparison);
+
+    /// <summary>
+    /// What the symbol a deleted site at <paramref name="path"/> names is - the one reading of it, literal first, so a quoted
+    /// value that holds a colon and digits (<c>"localhost:5432"</c>) is a literal and never a file's line: the whole file, where
+    /// it names no symbol; a literal, in its quotes or a number (<see cref="Codebase.CodebaseGraphQueries.LiteralValue"/>); a
+    /// file's line, where the part before its last colon is a file (<see cref="Codebase.CodebaseGraphQueries.FilePart"/>): one a
+    /// path separator parts, the site's own file - its path or its file's name - or a file the graph's view holds; one that may
+    /// be a file's line or a key path, where no view says whether a file of that name, no separator parting it, is there; something that holds no name a source writes, a separator alone; and else a name, a key path a colon parts
+    /// (<c>Servers:0</c>, <c>AllowedHosts:1</c>) among them.
+    /// </summary>
+    /// <param name="path">The site's path, as the record holds it.</param>
+    /// <param name="symbol">The symbol asked, as the record writes it; empty or white space for the whole file.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    /// <param name="held">Whether the graph's view holds a file at a path; null where there is no view.</param>
+    public static ClassClosureSiteSymbol SiteSymbolOf(string path, string? symbol, StringComparison comparison, Func<string, bool>? held)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            return new ClassClosureSiteSymbol.WholeFile();
+        }
+
+        if (Codebase.CodebaseGraphQueries.LiteralValue(symbol) is { } value)
+        {
+            return new ClassClosureSiteSymbol.Literal(value);
+        }
+
+        var own = ClassClosureReading.PathOf(path);
+        var name = own[(own.LastIndexOf('/') + 1)..];
+
+        bool Placed(string file) => Codebase.CodebaseGraphQueries.FilePart(file, part => SamePath(part, own, comparison) || SamePath(part, name, comparison) || held?.Invoke(part) == true);
+
+        var written = symbol.Trim();
+
+        if (Codebase.CodebaseGraphQueries.FileLine(written) is { } line)
+        {
+            if (Placed(line.File))
+            {
+                return new ClassClosureSiteSymbol.Nameless(LineSaid);
+            }
+
+            if (held is null)
+            {
+                return new ClassClosureSiteSymbol.Nameless(
+                    "the symbol may be a file's line or a key path, and no codebase graph of the worktree says whether a file of that name is there");
+            }
+        }
+
+        return Codebase.CodebaseGraphQueries.HoldsNoName(written, Placed)
+            ? new ClassClosureSiteSymbol.Nameless("the symbol is no name a source writes")
+            : new ClassClosureSiteSymbol.Name(Placed);
+    }
+
+    /// <summary>What a symbol that is a file's line is, as an untold answer says it.</summary>
+    private const string LineSaid = "the symbol is a file's line, which says where a declaration stood and never what stands there now";
+
+    /// <summary>
+    /// The symbol a deleted <paramref name="site"/> of <paramref name="entry"/> is asked of first: its own; or, where it names its
+    /// whole file (<see cref="ClassClosureProof.NamesTheFile"/>), its class's home's, which may prove the class still there.
+    /// </summary>
+    private static string SymbolAsked(ClassClosureRecord entry, (string Path, string Symbol, string Before, string After) site, ClassClosureProof proof)
+        => proof.NamesTheFile(site.Path, site.Symbol) ? entry.HomeSymbol : site.Symbol;
 
     /// <summary>
     /// Why the arms an item's own sweep runs - <paramref name="listed"/>, as the builder's answer lists them - are not the
@@ -643,8 +1609,8 @@ public static class ClassClosureRules
     private static string? ArmsProblem(IReadOnlyList<ClassClosureRecord> record, IReadOnlyList<string> listed)
     {
         List<string> armed = [.. record.Select(entry => entry.ArmId).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)];
-        List<string> unarmed = [.. listed.Distinct(StringComparer.OrdinalIgnoreCase).Where(arm => !armed.Contains(arm, StringComparer.OrdinalIgnoreCase))];
-        List<string> unlisted = [.. armed.Where(arm => !listed.Contains(arm, StringComparer.OrdinalIgnoreCase))];
+        List<string> unarmed = [.. listed.Except(armed, StringComparer.OrdinalIgnoreCase)];
+        List<string> unlisted = [.. armed.Except(listed, StringComparer.OrdinalIgnoreCase)];
 
         if (unarmed.Count == 0 && unlisted.Count == 0)
         {
@@ -662,8 +1628,12 @@ public static class ClassClosureRules
         static string Quoted(IEnumerable<string> arms) => string.Join(", ", arms.Select(arm => $"'{arm}'"));
     }
 
-    /// <summary>The problems of one entry of the record, judged against its class's plan and the proof.</summary>
-    private static IReadOnlyList<string> EntryProblems(ClassClosureRecord entry, PlannedClass? planned, ClassClosureProof proof)
+    /// <summary>
+    /// The problems of one entry of the record, judged against its class's plan and the proof, whose changed paths are
+    /// <paramref name="changed"/>; the files whose text a test's name was sought in and not read named with the first test of
+    /// a pin they leave untold, which <paramref name="unreadSaid"/> keeps for each later one to name.
+    /// </summary>
+    private static IReadOnlyList<string> EntryProblems(ClassClosureRecord entry, PlannedClass? planned, ClassClosureProof proof, IReadOnlySet<string>? changed, Lookups lookups, ref (string Class, string Test)? unreadSaid)
     {
         List<string> problems = [];
 
@@ -677,35 +1647,92 @@ public static class ClassClosureRules
             problems.Add($"class '{entry.Class}': the home is '{entry.HomeSymbol}' in '{entry.HomePath}', not the planned '{planned.HomeSymbol}' in '{planned.HomePath}', and the record says not why it moved (homeMoved)");
         }
 
-        foreach (var (path, _, _) in planned?.Sites ?? [])
+        var recorded = entry.Sites.Select(site => (Path: PathKey(site.Path), Symbol: site.Symbol.Trim())).ToHashSet();
+
+        foreach (var (path, symbol, _) in planned?.Sites ?? [])
         {
-            if (!entry.Sites.Any(site => proof.SamePath(site.Path, path)))
+            if (!recorded.Contains((PathKey(path), symbol.Trim())))
             {
-                problems.Add($"class '{entry.Class}': the site '{path}' has no after in the record");
+                problems.Add($"class '{entry.Class}': the site '{path}'{(string.IsNullOrWhiteSpace(symbol) ? string.Empty : $" '{symbol}'")} has no after in the record");
             }
+        }
+
+        // A path as every path of a class is read, folded where this machine folds a path's case.
+        string PathKey(string path) => proof.PathComparison is StringComparison.OrdinalIgnoreCase ? ClassClosureReading.PathOf(path).ToUpperInvariant() : ClassClosureReading.PathOf(path);
+
+        // A home is where the decision stands: one the tree does not declare closes nothing, whoever named it.
+        if (proof.Declares is { } holds
+            && Reads(entry.HomePath, proof.Unreachable)
+            && holds(entry.HomePath, proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? string.Empty : entry.HomeSymbol).Gone)
+        {
+            problems.Add(planned is not null && proof.SamePath(entry.HomePath, planned.HomePath) && string.Equals(entry.HomeSymbol, planned.HomeSymbol, StringComparison.Ordinal)
+                ? $"class '{entry.Class}': the planned home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home and why it moved (homeMoved)"
+                : $"class '{entry.Class}': the home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it");
+        }
+
+        // A home is a file of the tree as a site is: one outside it, or one the agent's own file tools may not read, is refused
+        // at the record's door, and its file never read.
+        if (planned is null && proof.Calls is not null && string.IsNullOrWhiteSpace(entry.HomePath))
+        {
+            problems.Add($"class '{entry.Class}' is none of the plan's, and its record names no home: a class the plan lacked is recorded whole, its invariant, its home and its sites");
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.HomePath) && OutOfReach(entry.HomePath, proof.Unreachable) is { } homeOutside)
+        {
+            problems.Add($"class '{entry.Class}': the home '{entry.HomePath}' {homeOutside}: a home is a file of the tree, named by its path from the repository's root, and nothing of it was read");
         }
 
         foreach (var site in entry.Sites)
         {
-            // A site that is a whole file names no symbol of its own: what it declared there was the class's, by its home's name.
-            var symbol = string.IsNullOrWhiteSpace(site.Symbol) ? entry.HomeSymbol : site.Symbol;
-
-            if (site.After == ClassClosureRecord.Deleted && proof.Declares is { } declares && declares(site.Path, symbol))
+            // A site is a file of the tree: one that names none is refused at the record's door, never asked of a file system,
+            // which would look at the tree's root; and one outside the tree, or one the agent's own file tools may not read, is
+            // refused alike, never looked at or read.
+            if (string.IsNullOrWhiteSpace(site.Path))
             {
-                problems.Add($"class '{entry.Class}': the site '{site.Path}' is deleted, but it still declares '{symbol}'");
+                problems.Add($"class '{entry.Class}': a site names no path: a site is a file of the tree, named by its path from the repository's root");
+                continue;
             }
 
-            if (site.After == ClassClosureRecord.ReadsHome && proof.Changed is { } changed && !changed.Any(path => proof.SamePath(path, site.Path)))
+            if (OutOfReach(site.Path, proof.Unreachable) is { } outside)
+            {
+                problems.Add($"class '{entry.Class}': the site '{site.Path}' {outside}: a site is a file of the tree, named by its path from the repository's root, and nothing of it was read");
+                continue;
+            }
+
+            if (site.After == ClassClosureRecord.Deleted && proof.Declares is { } declares)
+            {
+                // A site that is a whole file names no symbol of its own. Its home's name may prove the class still there,
+                // and proves nothing by its absence, for the file may have written the class by another name: the file
+                // itself is asked for then, gone or not.
+                var whole = proof.NamesTheFile(site.Path, site.Symbol);
+                var symbol = SymbolAsked(entry, site, proof);
+                var named = string.IsNullOrWhiteSpace(symbol) ? null : declares(site.Path, symbol);
+                var standing = whole && named != ClassClosureDeclares.Still ? declares(site.Path, string.Empty) : named!;
+
+                // What cannot be told is never passed as deleted, and never said to be there: it is a problem of its own.
+                if (!standing.Gone)
+                {
+                    var said = string.IsNullOrWhiteSpace(symbol) ? "the class" : $"'{symbol}'";
+
+                    problems.Add(standing.Untold is { } why
+                        ? $"class '{entry.Class}': the site '{site.Path}' is deleted, but whether it still declares {said} cannot be told: {why}"
+                        : $"class '{entry.Class}': the site '{site.Path}' is deleted, but it still declares {said}");
+                }
+            }
+
+            if (site.After == ClassClosureRecord.ReadsHome && changed is not null && !changed.Contains(ClassClosureReading.PathOf(site.Path)))
             {
                 problems.Add($"class '{entry.Class}': the site '{site.Path}' reads its home, but the agent changed nothing at it");
             }
         }
 
-        foreach (var (data, query, call) in entry.Searches)
+        foreach (var (data, call) in entry.Searches)
         {
+            var search = data.Length == 0 ? "a search" : $"the search for '{data}'";
+
             if (call.Length == 0)
             {
-                problems.Add($"class '{entry.Class}': the search for '{data}' cites no call: a search that was not made does not count");
+                problems.Add($"class '{entry.Class}': {search} cites no call: a search that was not made does not count");
                 continue;
             }
 
@@ -715,36 +1742,48 @@ public static class ClassClosureRules
                 continue;
             }
 
-            if (!calls.TryGetValue(call, out var cited))
+            if (!calls.TryGetValue(proof.IdOf(call), out var cited))
             {
-                problems.Add($"class '{entry.Class}': the search for '{data}' cites the call '{call}', which is not a tool call of this item's stored streams");
+                // A number the answer's own door found no call for was said there, with the calls it may cite.
+                if (!proof.NumbersSaid || data.Length > 0)
+                {
+                    problems.Add($"class '{entry.Class}': {search} cites {CallSaid(call)}, which is not a tool call of this item's stored streams");
+                }
+
                 continue;
             }
 
-            // A search is made by a call whose tool ran, however it ended: a search that found nothing exits 1 as grep, rg
-            // and git grep do, and is the evidence a class of one site rests on. A call refused, or whose input did not
-            // read, searched nothing.
+            // A search is made by a call whose tool ran, however it ended: a search that found nothing is the evidence a
+            // class of one site rests on. A call refused, or whose input did not read, searched nothing.
             if (!cited.Ran)
             {
-                problems.Add($"class '{entry.Class}': the search for '{data}' cites the call '{call}', which never ran: a call refused, or whose input did not read, searched nothing");
-                continue;
+                problems.Add($"class '{entry.Class}': {search} cites {CallSaid(call)}, which never ran: a call refused, or whose input did not read, searched nothing");
             }
-
-            // The query as the model wrote it, looked for in what the call was given as the model wrote it: never in the
-            // input's JSON text, where a client escapes what the query holds.
-            if (query.Length > 0 && !cited.Texts().Any(text => text.Contains(query, StringComparison.Ordinal)))
+            else if (data.Length == 0 && !proof.NumbersSaid && !Agents.AgentCallLog.Answers(Agents.AgentCallLog.Search, cited.Tool))
             {
-                problems.Add($"class '{entry.Class}': the search for '{data}' cites the call '{call}', whose input does not hold the query '{query}'");
+                problems.Add($"class '{entry.Class}': {search} cites {CallSaid(call)}, a call of {cited.Tool}, which searches nothing");
             }
         }
 
-        foreach (var (cell, measuredBy, result, reason) in entry.Neighbours)
+        foreach (var neighbour in entry.Neighbours)
         {
+            var (cell, measuredBy, result, reason) = neighbour;
+
             if (result == ClassClosureRecord.Unmeasured)
             {
                 if (reason.Length == 0)
                 {
                     problems.Add($"class '{entry.Class}': the neighbour '{cell}' is unmeasured with no reason");
+                }
+
+                continue;
+            }
+
+            if (neighbour.Leg is { } leg)
+            {
+                if (proof.Measures is not null && UnshownBy(entry, neighbour, leg, proof, lookups.Runs) is { } unshown)
+                {
+                    problems.Add(unshown);
                 }
 
                 continue;
@@ -762,71 +1801,105 @@ public static class ClassClosureRules
                 continue;
             }
 
+            var named = $"the neighbour '{cell}'";
+            var id = proof.IdOf(measuredBy);
+
             // The streams' measure calls alone, by the runtime's name whichever client called them (AgentStreamCalls.ToolOf),
             // whatever they answered.
-            if (!measures.TryGetValue(measuredBy, out var cited))
+            if (!measures.TryGetValue(id, out var cited))
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is measured by the call '{measuredBy}', which is not a measure call of this item's stored streams");
+                problems.Add($"class '{entry.Class}': {named} is measured by {CallSaid(measuredBy)}, which is not a measure call of this item's stored streams");
                 continue;
             }
 
-            // What the call measured is its own record's, never the builder's word for it: a call that measured another cell
-            // says nothing of this one, and one that answered otherwise than the record says did not show what it claims.
+            // What the call measured is its own record's, never the builder's word for it: one that answered otherwise than the
+            // record says did not show what it claims. The cell it was given is a label: one measurement shows every cell
+            // whose tests it ran, and which tests they were stands beside the cell for the review to judge.
             if (cited.Measured is not { } measured)
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is measured by the call '{measuredBy}', whose record '{cited.Record}' cannot be read");
-                continue;
-            }
-
-            if (!string.Equals(measured.Cell, cell, StringComparison.Ordinal))
-            {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is measured by the call '{measuredBy}', which measured the cell '{measured.Cell}'");
+                problems.Add($"class '{entry.Class}': {named} is measured by {CallSaid(measuredBy)}, whose record '{cited.Record}' {cited.Unread}");
                 continue;
             }
 
             if (!string.Equals(measured.Result, AnswerOf(result), StringComparison.Ordinal))
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is '{result}' in the record, but the call '{measuredBy}' that measured it answered '{measured.Result}'");
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is '{result}' in the record, but {CallSaid(measuredBy)} that measured it answered '{measured.Result}'");
+                continue;
+            }
+
+            if (measured.Result == ClassClosureRecord.Unmeasured)
+            {
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is measured by {CallSaid(measuredBy)}, which measured nothing: name the cell unmeasured, with the reason");
+                continue;
+            }
+
+            // The newest run of its tests in the tree as it is shows it, whichever run the record cites.
+            if (lookups.Runs.Shows(measured.Leg, measured.Tests))
+            {
                 continue;
             }
 
             // What holds of a measurement is its newest word: a pass a later call of the same measurement failed no longer
             // shows the cell passing, and the failing call shows the failure, never the fix - a fix is shown by the same
             // tests measured again after it, the newest of them passing. The builder's word that it fixed the cell is not
-            // one, nor a pass of other tests, on another leg or built otherwise, that it named by the cell.
-            var newest = NewestAfter(measures, measured);
-
+            // one, nor a pass of other tests or on another leg that it named by the cell.
+            (string Call, ClassClosureMeasured Measured)? newest = lookups.NewestAfter.TryGetValue(id, out var later) ? later : null;
             if (result == "passed" && newest is { Measured.Result: "failed" } broken)
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'passed' in the record, but the call '{broken.Call}', the newest to measure it after the call '{measuredBy}', answered 'failed'");
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'passed' in the record, but {proof.Said(broken.Call)}, the newest to measure it after {CallSaid(measuredBy)}, answered 'failed'");
             }
             else if (result == "failed-fixed" && newest is null)
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'failed-fixed', and no measure call of this item's stored streams measured it passing - on the leg '{measured.Leg}', as '{measured.Variant}', with the filter '{measured.Filter}' - after the call '{measuredBy}' answered 'failed'");
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'failed-fixed', and no measure call of this item's stored streams measured it passing - on the leg '{measured.Leg}', {measured.TestsSaid} - after {CallSaid(measuredBy)} answered 'failed'");
             }
             else if (result == "failed-fixed" && newest is { Measured.Result: "failed" } still)
             {
-                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'failed-fixed', but the call '{still.Call}', the newest to measure it after the call '{measuredBy}', answered 'failed'");
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is 'failed-fixed', but {proof.Said(still.Call)}, the newest to measure it after {CallSaid(measuredBy)}, answered 'failed'");
+            }
+            else if (!proof.TestsToCome && (newest ?? (id, measured)) is { Measured: { Old: { } old, TreeUnkept: false } } shown)
+            {
+                problems.Add($"class '{entry.Class}': the neighbour '{cell}' is shown by no run of the tree as it is: {SaidOf(proof, shown)} is too old, for {old}; run its tests once more");
             }
         }
 
-        if (proof.TestDeclared is { } declared)
+        // What ran of the tree as it is says what is there, by the lookup a cell is read by; only then the graph and the files. While
+        // tests are to come, a name nothing told yet waits on them, as a cell does.
+        if (proof.TestDeclared is { } declared && !proof.TestsToCome)
         {
-            foreach (var test in entry.PinTests.Where(test => !declared(test)))
+            // A test no file read writes is undeclared only where every file its name was sought in was read, and every file the
+            // agent changed may be: one whose text was not read - refused, as it is looked at or as it is opened, changed while it
+            // was read, or no text the graph reads - may write it, so the test cannot be told, naming those files and why once,
+            // with the first such test, and that test with each later one.
+            foreach (var test in entry.PinTests.Where(test => !lookups.Runs.Told(test) && !declared(test)))
             {
-                problems.Add($"class '{entry.Class}': the test '{test}' of the pin is not declared in the worktree");
+                if (proof.TestsUnread.Count == 0)
+                {
+                    var whole = lookups.Runs.EndingSo(test);
+
+                    problems.Add($"class '{entry.Class}': the test '{test}' of the pin is told by no run of the tree as it is, and neither the codebase graph nor a file read holds its name: "
+                        + (whole.Count > 0
+                            ? $"the newest runs ran {ReportText.Listed([.. whole.Select(name => $"'{name}'")], "and")}, which {(whole.Count == 1 ? "ends" : "end")} so: write the one you mean, whole"
+                            : UntoldPin(test, proof, lookups.Runs)));
+                }
+                else if (unreadSaid is { } said)
+                {
+                    problems.Add($"class '{entry.Class}': whether the test '{test}' of the pin is declared in the worktree cannot be told: no run of the tree as it is told it, no file read writes it, and the files whose text was not read are named with the test '{said.Test}' of class '{said.Class}'");
+                }
+                else
+                {
+                    problems.Add($"class '{entry.Class}': whether the test '{test}' of the pin is declared in the worktree cannot be told: no run of the tree as it is told it, no file read writes it, and {string.Join("; ", proof.TestsUnread.Select(file => $"the text of '{file.Path}' was not read: {file.Why}"))}");
+                    unreadSaid = (entry.Class, test);
+                }
             }
         }
 
         // Where the worktree keeps arms, a class is armed by one of them, or says why it has nothing to mutate - the arm's
         // other form, as the record's schema holds it; one that names neither is refused.
-        if (proof.Arms is { } arms)
+        if (proof.Arms is not null)
         {
             if (entry.ArmId is { } armId)
             {
-                var named = arms.FirstOrDefault(candidate => string.Equals(candidate.Id, armId, StringComparison.OrdinalIgnoreCase));
-
-                if (named.Id is null)
+                if (!lookups.Arms.TryGetValue(armId, out var named))
                 {
                     problems.Add($"class '{entry.Class}': the arm '{armId}' is not an arm of the registry its worktree holds");
                 }
@@ -844,29 +1917,123 @@ public static class ClassClosureRules
         // The axes the plan's universe says apply are the least the record covers: an axis it leaves out is one the claim
         // never ranges over. One the plan says does not apply has no cell to cover.
         List<string> axes = [.. entry.Axes];
+        var covered = entry.Axes.ToHashSet(StringComparer.Ordinal);
 
-        foreach (var axis in (planned?.Axes ?? []).Where(axis => !entry.Axes.Contains(axis, StringComparer.Ordinal)))
+        foreach (var axis in (planned?.Axes ?? []).Where(axis => !covered.Contains(axis)))
         {
             problems.Add($"class '{entry.Class}': the universe leaves out the planned axis '{axis}'");
             axes.Add(axis);
         }
 
-        // The claim names an axis by its whole word, as the graph's searches hold one (GraphWord.Whole): forms is no word of
-        // "platforms", nor region of "regions", so a claim never names an axis by a longer word that holds it.
+        // The claim names an axis by its whole word, as the graph's searches hold one (GraphWord.HeldBy): forms is no word of
+        // "platforms", nor region of "regions", so a claim never names an axis by a longer word that holds it. It is read once for
+        // every axis.
         if (entry.Claim.Length == 0)
         {
             problems.Add($"class '{entry.Class}': the claim is empty");
         }
         else
         {
-            foreach (var axis in axes.Where(axis => axis.Length > 0 && !Codebase.GraphWord.Whole(axis).In(entry.Claim)))
+            List<string> named = [.. axes.Where(axis => axis.Length > 0)];
+
+            foreach (var (axis, held) in named.Zip(Codebase.GraphWord.HeldBy(named, entry.Claim)))
             {
+                if (held)
+                {
+                    continue;
+                }
+
                 problems.Add($"class '{entry.Class}': the claim does not name the axis '{axis}'");
             }
         }
 
         return problems;
     }
+
+    /// <summary>
+    /// Why <paramref name="neighbour"/>, which names the leg and the tests that show it, is not shown: a test of them nothing
+    /// ran on that leg in the tree as it is - no measure call, no test step of the run - naming the newest run that was too old
+    /// where there is one, or one whose newest run there failed; null where the newest run of each passed, whatever cell its call
+    /// was given, and where a test nothing ran waits on the run's own tests (<see cref="ClassClosureProof.TestsToCome"/>).
+    /// </summary>
+    private static string? UnshownBy(ClassClosureRecord entry, ClassClosureNeighbour neighbour, string leg, ClassClosureProof proof, ClassClosureRuns runs)
+    {
+        var said = $"class '{entry.Class}': the neighbour '{neighbour.Cell}'";
+        var tests = neighbour.Tests.Count > 0 ? neighbour.Tests : entry.PinTests;
+
+        if (tests.Count == 0)
+        {
+            return $"{said} names no tests that show it, and its class pins none";
+        }
+
+        if (proof.Legs is { } declared && !declared.Contains(leg, StringComparer.Ordinal))
+        {
+            return $"{said} names '{leg}', no leg this run's configuration declares: a cell on another reference is named unmeasured, with the reason";
+        }
+
+        List<string> unrun = [];
+        (string Test, (string Call, ClassClosureMeasured Measured) Run)? old = null;
+
+        foreach (var test in tests)
+        {
+            var read = runs.Read(leg, test);
+
+            switch (read.Told)
+            {
+                case ClassClosureTold.Passed:
+                    break;
+
+                case ClassClosureTold.Failed:
+                    return $"{said} is not shown: {SaidOf(proof, read.Run!.Value)}, the newest to run '{test}' on the leg '{leg}', answered 'failed'";
+
+                case ClassClosureTold.Untold:
+                    return $"{said} is not shown: whether '{test}' passes on the leg '{leg}' cannot be told, for {SaidOf(proof, read.Run!.Value)} failed after the run that passed it, and {read.Run.Value.Measured.Reported.Untold}: run it there once more";
+
+                case ClassClosureTold.Skipped:
+                    return $"{said} is not shown: {SaidOf(proof, read.Run!.Value)} skipped '{test}' on the leg '{leg}', and what did not run shows nothing: name a test that runs there, or name the cell unmeasured, with the reason";
+
+                default:
+                    unrun.Add(test);
+                    old ??= runs.OldOf(leg, test) is { } before ? (test, before) : null;
+                    break;
+            }
+        }
+
+        // What nothing ran yet on the tree as it is, the run's own tests may still run: the check says at its own moment what they left.
+        if (unrun.Count == 0 || proof.TestsToCome)
+        {
+            return null;
+        }
+
+        // The whole names the newest run there gave that end as one written in part does: said, and none of them taken.
+        IReadOnlyList<string> whole = old is null && runs.UntoldOn(leg) is null ? [.. unrun.SelectMany(test => runs.EndingSo(leg, test)).Distinct(StringComparer.Ordinal)] : [];
+
+        return old is { } stale
+            ? $"{said} is not shown: {SaidOf(proof, stale.Run)}, the newest to run '{stale.Test}' on the leg '{leg}', is too old, for {stale.Run.Measured.Old}; run it there once more"
+            : runs.UntoldOn(leg) is { } untold
+            ? $"{said} is not shown: whether {SaidOf(proof, untold)} ran {ReportText.Listed([.. unrun.Select(test => $"'{test}'")], "or")} on the leg '{leg}' cannot be told, for {untold.Measured.Reported.Untold} - a report of each test would tell; without one, name the cell unmeasured, with the reason"
+            : $"{said} is not shown: nothing ran {ReportText.Listed([.. unrun.Select(test => $"'{test}'")], "or")}, by that whole name, on the leg '{leg}' in the tree as it is - "
+                + (runs.NewestOn(leg) is { } newest
+                    ? whole.Count > 0
+                        ? $"{SaidOf(proof, newest)}, the newest there, ran {ReportText.Listed([.. whole.Select(name => $"'{name}'")], "and")}, which {(whole.Count == 1 ? "ends" : "end")} so: name under tests the one you mean, whole"
+                        : $"{SaidOf(proof, newest)}, the newest there, ran {newest.Measured.TestsSaid}: where those show it, name them under tests; else run them once"
+                    : "run them there once, for every cell they show");
+    }
+
+    /// <summary>
+    /// What to do of a pin's <paramref name="test"/> no run of the tree as it is told, by what the runs say of it, as
+    /// <see cref="UnshownBy"/> asks them of a cell's: run again where one of a tree edited since told it; named as its source
+    /// writes it where a run does not say which tests it ran, for no run there would tell a whole name; else written whole and run once.
+    /// </summary>
+    private static string UntoldPin(string test, ClassClosureProof proof, ClassClosureRuns runs)
+        => runs.OldOf(test) is { } old
+            ? $"{SaidOf(proof, old)}, the newest to tell it, on the leg '{old.Measured.Leg}', is too old, for {old.Measured.Old}: run it there once more"
+            : runs.UntoldOnAny is { } untold
+            ? $"whether {SaidOf(proof, untold)} ran it on the leg '{untold.Measured.Leg}' cannot be told, for {untold.Measured.Reported.Untold}: write the test's name as its source writes it"
+            : "write it whole, as the leg's reports or list_tests give it, and run it once with measure on the tree as it is";
+
+    /// <summary>A run as a problem names it: the step that made it, else the call.</summary>
+    private static string SaidOf(ClassClosureProof proof, (string Call, ClassClosureMeasured Measured) run) => run.Measured.By ?? proof.Said(run.Call);
 
     /// <summary>
     /// What the measure call a neighbour cites answered, where the neighbour's result is true: <c>failed</c> for
@@ -878,31 +2045,53 @@ public static class ClassClosureRules
     private static string AnswerOf(string result) => result == "failed-fixed" ? "failed" : result;
 
     /// <summary>
-    /// The newest measure call of <paramref name="measures"/> that made the measurement <paramref name="measured"/> made
-    /// (<see cref="ClassClosureMeasured.SameMeasurement"/>) after it - its record written later - and measured something:
-    /// answered passed or failed, for a call answered unmeasured measured nothing of the cell. Of calls whose records were
-    /// written at the same moment a failure is the newest, so a pass beside it never speaks for it. Null where no later
-    /// call measured it.
+    /// Of each measure call of <paramref name="measures"/> whose record says what it measured, by its id, the newest call that made
+    /// the same measurement (<see cref="ClassClosureMeasured.Measurement"/>) after it - its record written later - and measured
+    /// something: answered passed or failed, for a call answered unmeasured measured nothing of the cell. Of calls whose
+    /// records were written at the same moment a failure is the newest, so a pass beside it never speaks for it. A call no
+    /// later one measured again has none. Each call's tests read once, for them all.
     /// </summary>
-    /// <param name="measures">Every measure call of the item's stored streams, by its id.</param>
-    /// <param name="measured">What the call a neighbour cites measured.</param>
-    private static (string Call, ClassClosureMeasured Measured)? NewestAfter(IReadOnlyDictionary<string, ClassClosureMeasure> measures, ClassClosureMeasured measured)
-        => measures
-            .Where(other => other.Value.Measured is { Result: "passed" or "failed" } again && again.Written > measured.Written && again.SameMeasurement(measured))
-            .Select(other => ((string Call, ClassClosureMeasured Measured)?)(other.Key, other.Value.Measured!))
-            .OrderByDescending(other => other!.Value.Measured.Written)
-            .ThenBy(other => other!.Value.Measured.Result == "passed")
-            .ThenBy(other => other!.Value.Call, StringComparer.Ordinal)
-            .FirstOrDefault();
+    /// <param name="measures">Every measure call of the item's stored streams, by its id; null where none are read.</param>
+    private static Dictionary<string, (string Call, ClassClosureMeasured Measured)> NewestAfter(IReadOnlyDictionary<string, ClassClosureMeasure>? measures)
+    {
+        List<(string Call, ClassClosureMeasured Measured, ClassClosureMeasurement Made)> calls =
+        [
+            .. (measures ?? new Dictionary<string, ClassClosureMeasure>())
+                .Where(call => call.Value.Measured is not null)
+                .Select(call => (call.Key, call.Value.Measured!, call.Value.Measured!.Measurement())),
+        ];
+        var newest = new Dictionary<ClassClosureMeasurement, (string Call, ClassClosureMeasured Measured)>();
+
+        foreach (var (call, measured, made) in calls)
+        {
+            if (measured.Result is "passed" or "failed")
+            {
+                newest[made] = ClassClosureRuns.Later(newest.TryGetValue(made, out var last) ? last : null, (call, measured))!.Value;
+            }
+        }
+
+        var after = new Dictionary<string, (string Call, ClassClosureMeasured Measured)>(StringComparer.Ordinal);
+
+        foreach (var (call, measured, made) in calls)
+        {
+            if (newest.TryGetValue(made, out var last) && last.Measured.Written > measured.Written)
+            {
+                after[call] = last;
+            }
+        }
+
+        return after;
+    }
 
     /// <summary>
     /// The audits one entry requires, and its home's touches and hotspots: the touches of every path that is its home's as
     /// the class's paths are compared (<see cref="ClassClosureProof.SamePath"/>), git's spelling of the file among them.
     /// </summary>
-    private static void AuditsAndTouches(ClassClosureRecord entry, ClassClosureProof proof, List<string> audits, List<ClassClosureHotspot> hotspots, List<ClassClosureTouch> touches)
+    private static void AuditsAndTouches(ClassClosureRecord entry, ClassClosureProof proof, Lookups lookups, List<string> audits, List<ClassClosureHotspot> hotspots, List<ClassClosureTouch> touches)
     {
-        var byOthers = proof.TouchesByOthers.Where(touched => proof.SamePath(touched.Key, entry.HomePath)).Sum(touched => touched.Value);
-        var all = proof.TouchesAll.Where(touched => proof.SamePath(touched.Key, entry.HomePath)).Sum(touched => touched.Value);
+        var home = ClassClosureReading.PathOf(entry.HomePath);
+        var byOthers = lookups.ByOthers.GetValueOrDefault(home);
+        var all = lookups.All.GetValueOrDefault(home);
         touches.Add(new ClassClosureTouch(entry.Class, entry.HomePath, byOthers, all));
 
         if (all >= proof.HotspotAt)
@@ -917,7 +2106,7 @@ public static class ClassClosureRules
 
         if (proof.TouchesRequired > 0 && byOthers >= proof.TouchesRequired)
         {
-            audits.Add($"class '{entry.Class}': home touched {byOthers.ToString(System.Globalization.CultureInfo.InvariantCulture)} times in this run by other work");
+            audits.Add($"class '{entry.Class}': home touched {ReportText.Times(byOthers)} in this run by other work");
         }
         else if (proof.ReopenedTwice?.Contains(entry.Class) == true)
         {

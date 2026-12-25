@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MatchingTests>
+  <TestCase>
+    <Name>counts - 2</Name>
+    <ClassName/>
+    <Tags>[n]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>45</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>over
+two lines</Name>
+    <ClassName/>
+    <Tags>[fa
+st][slow]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>78</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>adds</Name>
+    <ClassName/>
+    <Tags>[fast][math]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>23</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>keeps</Name>
+    <ClassName>Cart</ClassName>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>41</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>Anonymous test case 1</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>49</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>sizes - int</Name>
+    <ClassName/>
+    <Tags>[list]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>43</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>counts - 1</Name>
+    <ClassName/>
+    <Tags>[n]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>45</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>a "quoted" \ backslash</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>72</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>with a, comma</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>71</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>Adds</Name>
+    <ClassName/>
+    <Tags>[math]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>74</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>adds by itself</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>58</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>two [brackets] in the name</Name>
+    <ClassName/>
+    <Tags>[tagged]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>82</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>fills - std::vector&lt;int></Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>47</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>café ✓</Name>
+    <ClassName/>
+    <Tags>[unicode]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>80</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>fails</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>64</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>fills - std::list&lt;int></Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>47</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>Scenario: a cart empties</Name>
+    <ClassName/>
+    <Tags>[cart]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>29</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>Scenario: sells</Name>
+    <ClassName>Cart</ClassName>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>39</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>sizes - double</Name>
+    <ClassName/>
+    <Tags>[list]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>43</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>asserts nothing</Name>
+    <ClassName/>
+    <Tags>[odd]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>66</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>checks</Name>
+    <ClassName>Cart</ClassName>
+    <Tags>[cart]</Tags>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>51</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>skips</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>62</Line>
+    </SourceInfo>
+  </TestCase>
+  <TestCase>
+    <Name>with * stars? and</Name>
+    <ClassName/>
+    <Tags/>
+    <SourceInfo>
+      <File>units.cpp</File>
+      <Line>73</Line>
+    </SourceInfo>
+  </TestCase>
+</MatchingTests>

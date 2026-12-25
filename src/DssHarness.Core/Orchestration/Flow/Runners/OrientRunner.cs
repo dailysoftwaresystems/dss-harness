@@ -10,6 +10,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -17,14 +18,14 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>
 /// The <c>orient</c> step: what the run's repository is and has, read once at the start of the flow, so later steps
 /// decide by its output - the branch and the one its pull request goes to, the commit the run started on, a remote and
-/// whether it is on a forge, legs and how each tests, anchors, CI, mutation arms - with what is dirty, which agents are open and who holds the
-/// main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
+/// whether it is on a forge, legs and how each tests, those whose tests the run's workflow runs in shards and nothing says
+/// how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which agents are open and who holds the main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
 /// the owner of its rule.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
 /// <param name="gitClient">Reads the checkout.</param>
-/// <param name="fileSystem">Reads the mutation registry's file.</param>
+/// <param name="fileSystem">Reads the mutation registry's file, and the files a test runner is told by.</param>
 /// <param name="store">Reads the orchestrators and their agents.</param>
 /// <param name="worktrees">Lists git's worktrees, which name agents beside their records.</param>
 /// <param name="runLock">Spells the request for the main tree, as a hold asks it.</param>
@@ -48,7 +49,7 @@ public sealed class OrientRunner(
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var config = context.Config;
         var root = context.Layout.MainCheckoutRoot;
-        var checkout = await FlowCheckout.ReadAsync(gitClient, root, place.Definition, cancellationToken).ConfigureAwait(false);
+        var checkout = await FlowCheckout.ReadAsync(gitClient, root, place.Definition, platform, cancellationToken).ConfigureAwait(false);
 
         // What the output must say is there, or the step says why it is not: a run commits on a branch, and starts from
         // a commit.
@@ -64,14 +65,26 @@ public sealed class OrientRunner(
 
         var baseBranch = checkout.BaseBranch(run.Read is { } read && read.TryGetValue("base", out var filled) && !filled.IsMissing ? filled.AsTemplateText() : null);
         var legs = LegSelection.Resolve(config, null).Legs;
-        var held = treeHolders.Read(context.Layout, runLock.LocalTreesWhole(Type, RunId.New(), root), [], []);
+        var held = treeHolders.Read(context.Layout, runLock.LocalTreesWhole(Type, RunId.New(), root), [], KeptCopiesAsked.None);
 
         if (held.Unread is { } unread)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"who holds the main tree could not be read: {unread}");
+            // In the code the lock's refusal carries: a lock file that does not read is no failure of the step's work.
+            return FlowStepResult.Ended(passed: false, unread.ExitCode, $"who holds the main tree could not be read: {unread.Message.TrimEnd('.')}");
         }
 
-        var listed = await worktrees.ListAsync(root, cancellationToken).ConfigureAwait(false);
+        if (held.FirstFailed is { } failed)
+        {
+            // The lock reads, and who holds could not be told all the same - a tree an entry of it names whose way cannot be
+            // walked: in the code the failure carries, its words the one wording of it, a place its way could not be seen past
+            // carried on by the one factory of a stop part way (KnownCauses.PartWayOf.Outcome), answered as the step's result,
+            // never raised out of it.
+            return FlowStepResult.Failed(KnownCauses.PartWay(failed.Failure).Outcome($"who holds the main tree could not be told: {failed.Words}"));
+        }
+
+        // The listed worktrees read once, by the run whose agent each is: each run takes its own by its name, never every
+        // worktree read again for each run.
+        var trees = WorktreeAddress.AgentsByOrchestrator(await worktrees.ListAsync(root, cancellationToken).ConfigureAwait(false), worktree => worktree.Name);
 
         var output = new JsonObject
         {
@@ -83,16 +96,25 @@ public sealed class OrientRunner(
             ["hasLegs"] = legs.Count > 0,
             ["legCount"] = legs.Count,
             ["anchors"] = Anchors.AnchorCitationService.RootsOf(config.Anchors).Count > 0,
+            ["issueTools"] = KeptIssueWords.Whole(config, place.Definition),
 
             // CI is read through the forge, on the branch the pull request goes to: with no forge or no base there is
             // nothing it could be read on.
             ["ciConfigured"] = config.Ci.Unset().Count == 0 && baseBranch is not null && checkout.OnForge,
             ["hasMutations"] = MutationService.Declares(context, fileSystem),
             ["tests"] = new JsonArray([.. legs.Select(leg => TestsOf(config, leg)).OfType<JsonNode>()]),
+
+            // One for each way that is missing, named by the first leg asked for that would use it: what builds one
+            // builds it for them all.
+            ["unsharded"] = new JsonArray([.. UnshardedLegs.Of(config, root, fileSystem, FlowShards.Asked(place.Definition, config)).Select(alike => (JsonNode)new JsonObject
+            {
+                ["leg"] = alike.Leg,
+                ["legs"] = new JsonArray([.. alike.Legs.Select(leg => (JsonNode)leg.Name)]),
+                ["program"] = alike.Invocation.Runner,
+                ["shards"] = alike.Shards,
+            })]),
             ["dirtyPaths"] = new JsonArray([.. checkout.Dirty.Select(path => (JsonNode)path)]),
-            ["openAgents"] = new JsonArray([.. store.Orchestrators(context.Layout)
-                .SelectMany(orchestrator => OrchestrationRules.OpenAgents(orchestrator.Name, store.Agents(orchestrator), listed.Select(worktree => worktree.Name))
-                    .Select(agent => (JsonNode)new JsonObject { ["run"] = orchestrator.Name, ["agent"] = agent }))]),
+            ["openAgents"] = new JsonArray([.. OpenAgents(store, context.Layout, trees)]),
             ["inFlight"] = new JsonArray([.. held.Holders.Select(holder => (JsonNode)holder.Said)]),
         };
 
@@ -100,10 +122,53 @@ public sealed class OrientRunner(
     }
 
     /// <summary>
+    /// The open agents of every run of the repository, each run's agents read held to that run
+    /// (<see cref="OrchestrationStore.RecordsOfTheRun{T}"/>): a run deleted as they are read - gone from the moment its
+    /// deletion begins (<see cref="OrchestrationStore.Gone"/>) - is passed over, never another run's removal failing this
+    /// one's step. One whose agents cannot be read is named with why (<c>unreadable</c>) in place of its agents, for one may be
+    /// open there.
+    /// </summary>
+    /// <param name="store">The repository's runs.</param>
+    /// <param name="layout">The repository.</param>
+    /// <param name="trees">The listed worktrees, by the run whose agent each is.</param>
+    private static IEnumerable<JsonNode> OpenAgents(OrchestrationStore store, HarnessLayout layout, ILookup<string, (string Agent, WorktreeListing Listed)> trees)
+    {
+        foreach (var orchestrator in store.Orchestrators(layout))
+        {
+            IReadOnlyList<AgentEntry>? agents = null;
+            string? unread = null;
+
+            try
+            {
+                agents = store.RecordsOfTheRun(orchestrator, () => store.Agents(orchestrator)).Read;
+            }
+            catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+            {
+                unread = KnownCauses.Words(met);
+            }
+
+            if (unread is not null)
+            {
+                yield return new JsonObject { ["run"] = orchestrator.Name, ["unreadable"] = unread };
+            }
+
+            if (agents is null)
+            {
+                continue;
+            }
+
+            foreach (var agent in OrchestrationRules.OpenAgents(agents, trees[orchestrator.Name].Select(tree => tree.Agent)))
+            {
+                yield return new JsonObject { ["run"] = orchestrator.Name, ["agent"] = agent };
+            }
+        }
+    }
+
+    /// <summary>
     /// How <paramref name="leg"/> tests, where it does - its test invocation as <see cref="TestInvocationResolver"/>
-    /// merges it for the leg's operating system: the program, the option a filter is given through, the exclusions its
-    /// arguments apply and those a leg on a host leaves out - so a planner writes a filter in what the leg's runner takes;
-    /// null for a leg that runs no tests.
+    /// merges it for the leg's operating system: the program, the option a person's filter is given through, the exclusions
+    /// its arguments apply and those a leg on a host leaves out - so a planner knows how each leg runs its tests; the names
+    /// it writes are found in the leg's own listing, never given that option. Null for a leg that runs no tests.
     /// </summary>
     private static JsonObject? TestsOf(Configuration.HarnessConfig config, SelectedLeg leg)
     {

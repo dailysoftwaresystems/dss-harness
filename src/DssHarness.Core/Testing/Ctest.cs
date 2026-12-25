@@ -51,8 +51,68 @@ internal static class Ctest
     /// <summary>The spellings of the option that takes the union of the tests -I and -R choose.</summary>
     private static readonly string[] UnionArgs = ["-U", "--union"];
 
+    /// <summary>The spellings of the option that chooses tests by their numbers.</summary>
+    private static readonly string[] IndexArgs = ["-I", "--tests-information"];
+
+    /// <summary>
+    /// The line ctest ends a run that ran tests with, as a pattern with no anchors: <c>50% tests passed, 1 tests failed out
+    /// of 2</c>. Where no test failed, CMake's ctest up to 4.3 says <c>100% tests passed, 0 tests failed out of 2</c>, and
+    /// from 4.4 <c>100% tests passed out of 2</c>.
+    /// </summary>
+    internal const string SummaryPattern = @"\d+% tests passed(?:, \d+ tests? failed)? out of \d+";
+
+    /// <summary>
+    /// What reads how many tests ctest ran from its summary, in either of its forms (<see cref="SummaryPattern"/>): the
+    /// <c>countPattern</c> init writes.
+    /// </summary>
+    internal const string CountPattern = @"tests (?:passed|failed) out of (?<total>\d+)";
+
+    /// <summary>
+    /// The <c>countPattern</c> init wrote up to 0.7.2, which reads the summary of a run in which nothing failed only up to
+    /// CMake 4.3 (<see cref="SummaryPattern"/>).
+    /// </summary>
+    internal const string CountPatternBefore = @"tests failed out of (?<total>\d+)";
+
+    /// <summary>The summary of a run in which nothing failed, as CMake's ctest says it from 4.4 on.</summary>
+    private static readonly Regex NothingFailed = LinearRegex.Compile(@"^\d+% tests passed out of \d+$");
+
+    /// <summary>
+    /// What says that a leg's tests told no count for the pattern init wrote up to 0.7.2 (<see cref="CountPatternBefore"/>),
+    /// what goes without it, and the pattern to write.
+    /// </summary>
+    internal static string CountUnread { get; } =
+        $"its test invocation's countPattern, '{CountPatternBefore}', as an earlier version's init wrote it, reads no count where "
+        + "no test failed from CMake 4.4 on, whose ctest then ends with '100% tests passed out of 12': its tests are not "
+        + "counted, so its count is told nowhere, its shards' are not added up, it is held beside no other leg's, and a proof of "
+        + $"the affected tests tells no times; its verdict stands. Write '{CountPattern}' in its place ('dssharness help config')";
+
+    /// <summary>
+    /// Whether <paramref name="output"/>, which <paramref name="countPattern"/> read no count from, says one that the pattern
+    /// init writes now reads: ctest's, given the very pattern init wrote up to 0.7.2, and the summary of CMake 4.4 and later.
+    /// Any other pattern is its writer's own, and nothing is said of it. Never said of output that could not be read back.
+    /// </summary>
+    /// <param name="runner">The test runner an invocation starts, by name or path.</param>
+    /// <param name="countPattern">The invocation's <c>countPattern</c>, as it is written.</param>
+    /// <param name="output">What the runner printed.</param>
+    internal static bool LeavesCountUnread(string runner, string? countPattern, PhaseOutput output)
+    {
+        if (countPattern != CountPatternBefore || !Is(runner))
+        {
+            return false;
+        }
+
+        try
+        {
+            return output.Lines().SelectMany(line => TextLines.Split(line)).Any(part => NothingFailed.IsMatch(part.Text.Trim()));
+        }
+        catch (PhaseOutputUnreadException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The line ctest ends a run that ran tests with, which it never prints where it ran none.</summary>
-    private static readonly Regex Summary = LinearRegex.Compile(@"^\d+% tests passed, \d+ tests failed out of \d+$");
+    private static readonly Regex Summary = LinearRegex.Compile($"^{SummaryPattern}$");
 
     /// <summary>
     /// What ctest's patterns read specially - every other character matches itself - and more besides, so a pattern
@@ -94,8 +154,11 @@ internal static class Ctest
     /// <summary>The filter a test preset chooses tests by name with, beside which --union reads no -E.</summary>
     public static string ByNamePresetFilter => ByName.PresetFilter;
 
+    /// <summary>The filter a test preset chooses tests by their numbers with, as -I does.</summary>
+    public const string ByIndexPresetFilter = "include.index";
+
     /// <summary>The filters a test preset sets the options that choose tests with: <c>include.name</c> and the like.</summary>
-    public static IEnumerable<string> PresetFilters => Selections.Select(selection => selection.PresetFilter);
+    public static IEnumerable<string> PresetFilters => Selections.Select(selection => selection.PresetFilter).Append(ByIndexPresetFilter);
 
     /// <summary>
     /// The option <paramref name="argument"/> is to ctest, where <paramref name="runner"/> is ctest and
@@ -238,6 +301,16 @@ internal static class Ctest
             && (Values(args, UnionArgs).Values.Count > 0 || args.Any(argument => UnionArgs.Contains(argument, StringComparer.Ordinal)));
 
     /// <summary>
+    /// Whether <paramref name="runner"/> is ctest and <paramref name="args"/> give it -I, in either spelling and any form:
+    /// ctest numbers the tests its other options but --tests-from-file leave, so -I beside another choice of them by name
+    /// chooses others.
+    /// </summary>
+    /// <param name="runner">The test runner an invocation starts, by name or path.</param>
+    /// <param name="args">The invocation's own arguments.</param>
+    public static bool ChoosesByIndex(string runner, IReadOnlyList<string> args)
+        => Is(runner) && Values(args, IndexArgs).Values.Count > 0;
+
+    /// <summary>
     /// The values <paramref name="args"/> give an option spelled any of <paramref name="spellings"/> - after it,
     /// after it and '=', or after it and a space in the same argument, each of which ctest takes - and the args
     /// without them.
@@ -299,13 +372,12 @@ internal static class Ctest
     }
 
     /// <summary>
-    /// Whether <paramref name="runner"/> is ctest, by its program's name, however its path is spelled: ctest, or ctest3,
-    /// as the packages carrying CMake 3 beside an older CMake name it.
+    /// Whether <paramref name="runner"/> is ctest, by its program's name, however its path is spelled, as the one reading of
+    /// a program's name reads it (<see cref="Processes.ProgramTable.IsNamed"/>): ctest, or ctest3, as the packages carrying
+    /// CMake 3 beside an older CMake name it.
     /// </summary>
     public static bool Is(string runner)
-        => Path.GetFileNameWithoutExtension(runner) is var name
-            && (string.Equals(name, Program, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, Program + "3", StringComparison.OrdinalIgnoreCase));
+        => Processes.ProgramTable.IsNamed(runner, Program) || Processes.ProgramTable.IsNamed(runner, Program + "3");
 
     /// <summary>One of ctest's options that choose its tests.</summary>
     /// <param name="Spellings">Its spellings.</param>

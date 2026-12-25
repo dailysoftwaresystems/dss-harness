@@ -321,7 +321,7 @@ public sealed class AnchorCitationServiceTests
         var service = new AnchorCitationService(
             harness.ContextLoader,
             harness.AnchorRegistryService,
-            new GitClient(processes, harness.Output, localVariables: harness.LocalVariables),
+            new GitClient(processes, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables),
             harness.FileSystem);
 
         var report = await service.CheckAsync(temp.Path, AnchorCitationSubject.CurrentCommit, cancellationToken);

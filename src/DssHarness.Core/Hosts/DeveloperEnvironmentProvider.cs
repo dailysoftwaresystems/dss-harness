@@ -1,13 +1,15 @@
 using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Hosts;
 
@@ -20,12 +22,13 @@ namespace DssHarness.Core.Hosts;
 /// What vcvarsall.bat was asked for: <c>amd64</c> for a leg built for the machine's own processor, or
 /// the two joined, such as <c>amd64_arm64</c>, to cross-compile.
 /// </param>
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there, as every release that wrote one wrote each.</remarks>
 public sealed record DeveloperEnvironmentFact(
-    string Name,
-    string InstallationPath,
-    string InstallationVersion,
-    string ToolsVersion,
-    string Architecture)
+    [property: JsonRequired] string Name,
+    [property: JsonRequired] string InstallationPath,
+    [property: JsonRequired] string InstallationVersion,
+    [property: JsonRequired] string ToolsVersion,
+    [property: JsonRequired] string Architecture)
 {
     /// <summary>The fact as a leg's line names it.</summary>
     public string Describe()
@@ -40,7 +43,7 @@ public sealed record DeveloperEnvironmentFact(
 /// </remarks>
 public sealed class DeveloperEnvironmentSetup
 {
-    private DeveloperEnvironmentSetup(IReadOnlyDictionary<string, string> environment, DeveloperEnvironmentFact? fact, string? failure)
+    private DeveloperEnvironmentSetup(EnvironmentVariables environment, DeveloperEnvironmentFact? fact, string? failure)
     {
         Environment = environment;
         Fact = fact;
@@ -48,7 +51,7 @@ public sealed class DeveloperEnvironmentSetup
     }
 
     /// <summary>What it adds to, or changes in, the environment every process of the leg starts with; empty where it failed.</summary>
-    public IReadOnlyDictionary<string, string> Environment { get; }
+    public EnvironmentVariables Environment { get; }
 
     /// <summary>Which instance and tools it came from; <see langword="null"/> where it failed.</summary>
     public DeveloperEnvironmentFact? Fact { get; }
@@ -69,7 +72,7 @@ public sealed class DeveloperEnvironmentSetup
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(fact);
 
-        return new(environment.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase), fact, null);
+        return new(new EnvironmentVariables(environment), fact, null);
     }
 
     /// <summary>One that could not be set up, and why.</summary>
@@ -78,7 +81,7 @@ public sealed class DeveloperEnvironmentSetup
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
 
-        return new(FrozenDictionary<string, string>.Empty, null, why);
+        return new(new EnvironmentVariables(), null, why);
     }
 }
 
@@ -128,6 +131,13 @@ public sealed class DeveloperEnvironmentProvider(
     /// <c>_ - = .</c> and spaces, so call's expansion of it reads nothing in it as syntax.
     /// </summary>
     internal const string ArgumentsVariable = "DSSHARNESS_VCVARSALL_ARGUMENTS";
+
+    /// <summary>
+    /// What has Visual Studio's own batch files send nothing of how they are used. Measured with Visual Studio 2026: a
+    /// PowerShell that they start to send it outlives them by nearly three seconds. The log of the capture is where its
+    /// errors go, and where that could not be removed, nor could the capture's directory.
+    /// </summary>
+    internal const string SendsNothingVariable = "VSCMD_SKIP_SENDTELEMETRY";
 
     /// <summary>
     /// The batch file: each <c>set</c> to its own file beside it, and the exit code redirected first,
@@ -245,7 +255,7 @@ public sealed class DeveloperEnvironmentProvider(
             {
                 return await captured.Value.ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (KnownCauses.Stop(ex) && !cancellationToken.IsCancellationRequested)
             {
                 // Stopped by the caller that started it, not by this one, which still wants it: that
                 // capture is forgotten - only if it is still the one kept - and this caller runs its own.
@@ -256,13 +266,13 @@ public sealed class DeveloperEnvironmentProvider(
 
     /// <summary>
     /// <paramref name="hostEnvironment"/> as one string, the same for the same variables in any order
-    /// or spelling of their names.
+    /// or spelling of their names (<see cref="EnvironmentVariables.ConfiguredName"/>).
     /// </summary>
     private static string Over(IReadOnlyDictionary<string, string> hostEnvironment)
         => string.Join(
             "\0",
             hostEnvironment
-                .Select(pair => (Name: pair.Key.ToUpperInvariant(), pair.Value))
+                .Select(pair => (Name: EnvironmentVariables.ConfiguredName(pair.Key), pair.Value))
                 .OrderBy(pair => pair.Name, StringComparer.Ordinal)
                 .Select(pair => pair.Name + "=" + pair.Value));
 
@@ -277,10 +287,11 @@ public sealed class DeveloperEnvironmentProvider(
     {
         var vcvarsall = Path.Combine(instance, "VC", "Auxiliary", "Build", "vcvarsall.bat");
 
-        if (!_fileSystem.FileExists(vcvarsall))
+        if (!_fileSystem.IsFile(vcvarsall, out var unlooked))
         {
             return DeveloperEnvironmentSetup.Failed(
-                $"developer environment '{name}' found Visual Studio at '{instance}', which has no '{vcvarsall}'");
+                $"developer environment '{name}' found Visual Studio at '{instance}', "
+                + (!LookedFiles.MayBeThere(unlooked) ? $"which has no '{vcvarsall}'" : $"whose '{vcvarsall}' could not be looked at: {unlooked.Message.TrimEnd('.')}"));
         }
 
         using var scratch = new ScratchDirectory(
@@ -293,13 +304,13 @@ public sealed class DeveloperEnvironmentProvider(
             return await CaptureInAsync(name, instance, version, vcvars, vcvarsall, scratch.Path, hostEnvironment, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A temporary directory this user cannot write, or a disk that is full: said, naming the
             // directory, rather than escaping as a defect in this tool.
             return DeveloperEnvironmentSetup.Failed(
                 $"developer environment '{name}': the capture of vcvarsall.bat {vcvars.Arguments} in '{scratch.Path}' could not be "
-                + $"written or read: {ex.Message}");
+                + $"written or read: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
     }
 
@@ -315,17 +326,14 @@ public sealed class DeveloperEnvironmentProvider(
         CancellationToken cancellationToken)
     {
         _fileSystem.CreateDirectory(scratch);
-        _fileSystem.WriteAllTextAtomic(Path.Combine(scratch, "capture.bat"), CaptureScript);
+        _fileSystem.WriteAllTextAtomic(Path.Combine(scratch, "capture.bat"), CaptureScript, cancellationToken);
 
-        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (key, value) in hostEnvironment)
-        {
-            environment[key] = value;
-        }
-
-        environment[ScriptVariable] = vcvarsall;
-        environment[ArgumentsVariable] = vcvars.Arguments;
+        // There before the first set too, so it is none of what is kept for the legs; the script and its arguments the
+        // harness's own, its last layer.
+        var environment = PhaseEnvironment.WithOwn(
+            PhaseEnvironment.Layered([KeyValuePair.Create(SendsNothingVariable, "1")], hostEnvironment),
+            new KeyValuePair<string, string?>(ScriptVariable, vcvarsall),
+            new KeyValuePair<string, string?>(ArgumentsVariable, vcvars.Arguments));
 
         var shell = System.Environment.GetEnvironmentVariable("ComSpec") is { Length: > 0 } comSpec ? comSpec : "cmd.exe";
         ProcessResult result;
@@ -355,7 +363,7 @@ public sealed class DeveloperEnvironmentProvider(
         catch (ProgramStartException ex)
         {
             return DeveloperEnvironmentSetup.Failed(
-                $"developer environment '{name}': vcvarsall.bat {vcvars.Arguments} could not be run, because '{shell}' could not be started: {ex.Message}");
+                $"developer environment '{name}': vcvarsall.bat {vcvars.Arguments} could not be run, because '{shell}' could not be started: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         return Read(name, instance, version, vcvars, scratch, result);
@@ -372,13 +380,13 @@ public sealed class DeveloperEnvironmentProvider(
     {
         string Written(string file) => Path.Combine(scratch, file);
 
-        if (!_fileSystem.FileExists(Written("before.env")) || !_fileSystem.FileExists(Written("after.env")) || !_fileSystem.FileExists(Written("exit.txt")))
+        if (!_fileSystem.IsFileOrUnlooked(Written("before.env")) || !_fileSystem.IsFileOrUnlooked(Written("after.env")) || !_fileSystem.IsFileOrUnlooked(Written("exit.txt")))
         {
             return DeveloperEnvironmentSetup.Failed(
                 $"developer environment '{name}': vcvarsall.bat {vcvars.Arguments} could not be run: {HostProbes.Failure("cmd.exe", result)}");
         }
 
-        var log = _fileSystem.FileExists(Written("vcvarsall.log")) ? ReadBytes(Written("vcvarsall.log")) : [];
+        var log = _fileSystem.IsFileOrUnlooked(Written("vcvarsall.log")) ? ReadBytes(Written("vcvarsall.log")) : [];
         var exit = Unicode(ReadBytes(Written("exit.txt"))).Trim();
 
         if (!int.TryParse(exit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code) || code != 0)
@@ -423,9 +431,7 @@ public sealed class DeveloperEnvironmentProvider(
         // What it added or changed, and nothing else: the process's own environment is inherited by
         // every child anyway, and carrying it twice would make this machine's whole environment part
         // of what a leg reports it was set up with.
-        var changed = after
-            .Where(pair => !before.TryGetValue(pair.Key, out var was) || !string.Equals(was, pair.Value, StringComparison.Ordinal))
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        var changed = new EnvironmentVariables(after.Where(pair => !before.TryGetValue(pair.Key, out var was) || !string.Equals(was, pair.Value, StringComparison.Ordinal)));
 
         return DeveloperEnvironmentSetup.Ready(
             changed,
@@ -449,20 +455,19 @@ public sealed class DeveloperEnvironmentProvider(
     /// <summary>What cmd.exe wrote under <c>/u</c>: UTF-16, little-endian.</summary>
     private static string Unicode(byte[] bytes) => Encoding.Unicode.GetString(bytes);
 
-    /// <summary>The variables <c>set</c> listed, one <c>NAME=value</c> to a line.</summary>
-    internal static Dictionary<string, string> Variables(string listing)
+    /// <summary>The variables <c>set</c> listed, one <c>NAME=value</c> to a line, named as Windows names them (<see cref="EnvironmentVariables.Of"/>).</summary>
+    internal static EnvironmentVariables Variables(string listing)
     {
-        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var variables = EnvironmentVariables.Of(PlatformId.Windows, []);
 
-        foreach (var line in listing.Split('\n'))
+        foreach (var text in LineSplitter.LinesOf(listing))
         {
-            var text = line.TrimEnd('\r');
             var separator = text.IndexOf('=', StringComparison.Ordinal);
 
             // A name cannot be empty; a line with none, or starting with '=', is not a variable.
             if (separator > 0)
             {
-                variables[text[..separator]] = text[(separator + 1)..];
+                variables.Set(text[..separator], text[(separator + 1)..]);
             }
         }
 

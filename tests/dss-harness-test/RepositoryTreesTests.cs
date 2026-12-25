@@ -59,7 +59,7 @@ public sealed class RepositoryTreesTests
         var root = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
         Directory.CreateDirectory(Path.Combine(root, "o1"));
 
-        var made = await new AgentRepositories(harness.GitClient, harness.FileSystem, harness.Platform)
+        var made = await new AgentRepositories(harness.GitClient, harness.FileSystem)
             .MakeAsync(main, WorktreeAddress.Nested("o1", "a"), Path.Combine(root, "o1", "a"), cancellationToken);
         Assert.Null(made.Failure);
 
@@ -90,7 +90,7 @@ public sealed class RepositoryTreesTests
         var context = new HarnessContext(new HarnessLayout(main, main), new HarnessConfig());
         var root = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
         Directory.CreateDirectory(Path.Combine(root, "o1"));
-        var repositories = new AgentRepositories(harness.GitClient, harness.FileSystem, harness.Platform);
+        var repositories = new AgentRepositories(harness.GitClient, harness.FileSystem);
 
         foreach (var agent in new[] { "a", "b" })
         {

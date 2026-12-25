@@ -40,6 +40,10 @@ public sealed class WindowsFilePermissions : IFilePermissions
         file.SetAccessControl(security);
     }
 
+    public bool KeepsExecutable => false;
+
+    public bool IsRecordedExecutable(string path) => false;
+
     public bool IsExecutable(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -54,6 +58,13 @@ public sealed class WindowsFilePermissions : IFilePermissions
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         // Nothing to set: Windows keeps no such bit with a file, and none is read or compared there either.
+    }
+
+    public void SetReadOnly(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
     }
 
     public void CopyMode(string from, string to)

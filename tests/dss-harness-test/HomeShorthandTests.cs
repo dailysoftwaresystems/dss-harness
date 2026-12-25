@@ -88,7 +88,8 @@ public sealed class HomeShorthandTests
 
     /// <summary>
     /// A home that cannot be shortened writes everything as it is: none at all, a relative one, and a
-    /// filesystem's root, which as <c>~</c> would rewrite every path there is.
+    /// filesystem's root, which as <c>~</c> would rewrite every path there is - on Windows in every spelling it
+    /// reads as whole, a share's and by a device's prefix too, and one from a root its text cannot place, which may be one.
     /// </summary>
     [Theory]
     [InlineData(null, PlatformNames.Linux)]
@@ -96,10 +97,13 @@ public sealed class HomeShorthandTests
     [InlineData("/", PlatformNames.Linux)]
     [InlineData("home/alice", PlatformNames.Linux)]
     [InlineData(@"C:\", PlatformNames.Windows)]
+    [InlineData(@"\\server\share\", PlatformNames.Windows)]
+    [InlineData(@"\\?\C:\", PlatformNames.Windows)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\Users\alice", PlatformNames.Windows)]
     [InlineData(@"C:\Users\alice", PlatformNames.Linux)]
     public void AHomeThatCannotBeShortened_WritesEverythingAsItIs(string? home, string platform)
     {
-        const string Text = @"'/home/alice/x' and 'C:\Users\alice' and 'home/alice/x' and '/usr/bin'";
+        const string Text = @"'/home/alice/x' and 'C:\Users\alice' and 'home/alice/x' and '/usr/bin' and '\\server\share\x' and '\\?\C:\x' and '\\?\GLOBALROOT\Device\HarddiskVolume3\Users\alice\x'";
 
         Assert.Equal(Text, HomeShorthand.For([home], platform).Shown(Text));
         Assert.Equal(Text, HomeShorthand.None.Shown(Text));
@@ -119,6 +123,7 @@ public sealed class HomeShorthandTests
         var home = HomeShorthand.Of(platform, fileSystem);
 
         Assert.Equal("'~/src' and '~/bin'", home.Shown("'/var/home/alice/src' and '/home/alice/bin'"));
+        Assert.Null(home.Unfollowed);
     }
 
     /// <summary>
@@ -152,15 +157,31 @@ public sealed class HomeShorthandTests
         Assert.Equal("~/x", supported.Shown("/home/alice/x"));
     }
 
-    /// <summary>A home whose links cannot be read is written as the platform names it.</summary>
+    /// <summary>
+    /// A home whose links cannot be read is written as the platform names it, with why, whatever kept them from being
+    /// read - a failure of the file system's, links that lead round, and a place the walk cannot see past among them: it is
+    /// never raised, for every line a command says is written through it.
+    /// </summary>
     [Fact]
     public void AHomeWhoseLinksCannotBeRead_IsWrittenAsNamed()
     {
         var platform = HostDoubles.Platform(PlatformId.Linux, home: "/home/alice");
-        var fileSystem = Substitute.For<IFileSystem>();
-        fileSystem.ResolveLinks(Arg.Any<string>()).Returns(_ => throw new IOException("More than 40 links along '/home/alice'."));
 
-        Assert.Equal("~/src", HomeShorthand.Of(platform, fileSystem).Shown("/home/alice/src"));
+        foreach (var raised in new Exception[]
+        {
+            new IOException("More than 40 links along '/home/alice'."),
+            new UnauthorizedAccessException("Access to the path '/home/alice' is denied."),
+            new UntoldPathException("/home/alice", "/home/alice", "is a link whose target could not be read"),
+            new ArgumentException("It holds a NUL."),
+        })
+        {
+            var fileSystem = Substitute.For<IFileSystem>();
+            fileSystem.ResolveLinks(Arg.Any<string>()).Returns(_ => throw raised);
+
+            var home = HomeShorthand.Of(platform, fileSystem);
+
+            Assert.Equal(("~/src", raised.Message), (home.Shown("/home/alice/src"), home.Unfollowed));
+        }
     }
 
     private static HomeShorthand Posix(string home) => HomeShorthand.For([home], PlatformNames.Linux);

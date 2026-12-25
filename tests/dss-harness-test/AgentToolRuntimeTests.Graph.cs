@@ -413,7 +413,7 @@ public sealed partial class AgentToolRuntimeTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync();
         var tool = CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree));
-        var table = AgentTools.All(AgentCommandSettings.Default).ToDictionary(definition => definition.Name, definition => definition.Description, StringComparer.Ordinal);
+        var table = AgentTools.Registry.Where(definition => !definition.OfTheRun).ToDictionary(definition => definition.Name, definition => definition.Description, StringComparer.Ordinal);
 
         string Said(AgentToolRuntime runtime, string name) => runtime.Tools.Single(definition => definition.Name == name).Description;
 
@@ -491,6 +491,42 @@ public sealed partial class AgentToolRuntimeTests
         => "namespace Demo; public static class Bundle { "
             + string.Concat(Enumerable.Range(0, count).Select(at => $"public static int M{at.ToString("D3", CultureInfo.InvariantCulture)}()=>{at.ToString(CultureInfo.InvariantCulture)}; "))
             + "}\n";
+
+    /// <summary>
+    /// Every read of a graph's view a tool call makes waits on that call's stop - the hard stop, with the turn's cut where the
+    /// turn has one - never the stop of the call the view was made under, which has ended by then: the call names it for
+    /// every read it makes (<see cref="CodebaseGraphRead.AskedBy"/>), and a take-out's move a read of it makes waits on it.
+    /// Red where a call names no stop of its own, and a read of a view a call before it made waits on that call's.
+    /// </summary>
+    [Fact]
+    public async Task EveryReadOfAGraphsViewAToolCallMakes_WaitsOnThatCallsStop()
+    {
+        using var tree = await CodebaseGraphToolTests.TreeAsync();
+        var named = new List<CancellationToken?>();
+        var tool = CodebaseGraphToolTests.Tool(
+            tree,
+            await CodebaseGraphToolTests.QueriesAsync(tree),
+            mayRead: _ =>
+            {
+                lock (named)
+                {
+                    named.Add(CodebaseGraphRead.Asking);
+                }
+
+                return true;
+            },
+            sync: false);
+        var runtime = OverTree(tree, new AgentGraphSupport(tool));
+
+        var found = await Call(runtime, AgentGraphSupport.ToolName, ("op", "find"), ("query", "Total"));
+
+        Assert.True(found.Ok, found.Text);
+        Assert.NotEmpty(named);
+        Assert.All(named, stop => Assert.Equal(Token, stop));
+
+        // Outside every call no stop is named: a read there waits on the stop its view was made under.
+        Assert.Null(CodebaseGraphRead.Asking);
+    }
 
     /// <summary>
     /// A C# class of <paramref name="count"/> one-line members, each its own line: a file of many declarations,

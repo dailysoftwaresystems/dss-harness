@@ -1,4 +1,5 @@
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Configuration;
 
@@ -114,7 +115,7 @@ public abstract class HostSettings
     /// to find, as under any environment that sets PATH - except for a leg in a developer environment,
     /// whose programs are looked for, before it starts, on the PATH that environment builds over this one.
     /// </remarks>
-    public Dictionary<string, string> Env { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public EnvironmentVariables Env { get; init; } = new();
 
     /// <summary>
     /// How heavy legs are admitted onto this machine, each field replacing <c>defaults.admission</c>'s: see

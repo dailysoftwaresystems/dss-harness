@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -30,13 +31,21 @@ public sealed class CodeGraphExtractors
 
     private readonly ICodeGraphExtractor _fallback;
 
+    /// <summary>Of each implementation, itself and those it shares names with (<see cref="Naming"/>).</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _naming;
+
+    /// <summary>Each implementation, by its name (<see cref="Find"/>).</summary>
+    private readonly Dictionary<string, ICodeGraphExtractor> _named;
+
     /// <summary>Builds the registry of <paramref name="extractors"/>, refusing what would make a file's claimant a matter of order.</summary>
     /// <param name="extractors">Every implementation, each once.</param>
     /// <exception cref="HarnessException">
     /// Two implementations share a <see cref="ICodeGraphExtractor.Language"/>, or claim one exact name or one extension of
     /// which either lacks a content test; there is no fallback, or more than one; a version is below 1; a name is not one
     /// a node id and a file name can carry; a limit's short name is none, or two limits of one implementation share one
-    /// (<see cref="CodeGraphLimit.Name"/>) (<see cref="HarnessExit.InternalError"/>: a defect of this build).
+    /// (<see cref="CodeGraphLimit.Name"/>); a kind of settings it takes or gives is no kind's name
+    /// (<see cref="ExtractSettings.IsKind"/>), or one implementation both takes settings and gives them
+    /// (<see cref="HarnessExit.InternalError"/>: a defect of this build).
     /// </exception>
     public CodeGraphExtractors(IEnumerable<ICodeGraphExtractor> extractors)
     {
@@ -50,12 +59,16 @@ public sealed class CodeGraphExtractors
 
         foreach (var extractor in all)
         {
-            Refuse(!IsName(extractor.Language) ? $"'{extractor.Language}' ({extractor.GetType().FullName}) is not a language's name: lower-case letters and digits, beginning with a letter, and not '{CodeNodeKinds.File}', which names a file's node"
+            Refuse(!IsName(extractor.Language) ? $"'{extractor.Language}' ({extractor.GetType().FullName}) is not a language's name: lower-case letters and digits, beginning with a letter, and none of '{CodeNodeKinds.File}', '{CodeNodeKinds.Files}', '{CodeNodeKinds.Candidates}' and '{CodeNodeKinds.Generated}', which name a file's node, a set of files, a set of candidates and a declaration only generated code declares"
                 : extractor.Version < 1 ? $"'{extractor.Language}' is at version {extractor.Version.ToString(CultureInfo.InvariantCulture)}; a version is a positive integer, raised whenever what the implementation answers changes"
                 : extractor.Help.DoesNotSee.FirstOrDefault(limit => !CodeGraphLimit.IsName(limit.Name)) is { } unnamed
                 ? $"'{extractor.Language}' names a limit '{unnamed.Name}', which is no short name: lower-case letters, digits and dashes, beginning with a letter and ending with no dash - the name the help lists it under and an answer names it by"
                 : extractor.Help.DoesNotSee.GroupBy(limit => limit.Name, StringComparer.Ordinal).FirstOrDefault(named => named.Count() > 1) is { } shared
                 ? $"'{extractor.Language}' names {shared.Count().ToString(CultureInfo.InvariantCulture)} of its limits '{shared.Key}': each is named once, so the name an answer says finds one in the help"
+                : extractor.Takes.Concat(extractor.Gives).FirstOrDefault(kind => !ExtractSettings.IsKind(kind)) is { } kind
+                ? $"'{extractor.Language}' names the kind of settings '{kind}', which is no kind's name: lower-case letters, digits and dashes"
+                : extractor.Takes.Count > 0 && extractor.Gives.Count > 0
+                ? $"'{extractor.Language}' both takes settings and gives them: the settings a tree's files are read with are known once every file that gives them is read, so one that gives them is read by its path and text alone"
                 : null);
         }
 
@@ -92,7 +105,24 @@ public sealed class CodeGraphExtractors
 
         All = all;
         _fallback = fallbacks[0];
+        _named = all.ToDictionary(extractor => extractor.Language, StringComparer.Ordinal);
+
+        var sharing = all
+            .SelectMany(extractor => extractor.SharesNamesWith.SelectMany(other => new[] { (Of: extractor.Language, With: other), (Of: other, With: extractor.Language) }))
+            .ToLookup(pair => pair.Of, pair => pair.With, StringComparer.Ordinal);
+
+        _naming = all.ToDictionary(
+            extractor => extractor.Language,
+            extractor => (IReadOnlyList<string>)[.. sharing[extractor.Language].Prepend(extractor.Language).Distinct(StringComparer.Ordinal)],
+            StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// Each part of the core that could not be loaded (<see cref="CoreParts.Unloaded"/>), whose implementations are not among
+    /// these: the graph is synced by none of them, so no sync is made, each refused naming the part
+    /// (<see cref="CodebaseGraphService"/>). The process's own, unless given.
+    /// </summary>
+    public IReadOnlyList<CorePartUnloaded> Unloaded { get; init; } = CoreParts.Unloaded;
 
     /// <summary>
     /// Every concrete type of the core that implements <see cref="ICodeGraphExtractor"/>, by its full name: the one scan
@@ -117,13 +147,30 @@ public sealed class CodeGraphExtractors
     /// </summary>
     public IReadOnlyList<string> Languages => [.. All.Where(extractor => !extractor.Claims.Fallback).Select(extractor => extractor.Language)];
 
+    /// <summary>
+    /// The names a workflow's <c>codebaseGraph</c> is held to (<see cref="Languages"/>); null where a part of the core could not
+    /// be loaded (<see cref="Unloaded"/>), for a name it would have given is then no fault of the workflow's: the graph's own
+    /// refusal names the part.
+    /// </summary>
+    public IReadOnlyList<string>? Judged => Unloaded.Count == 0 ? Languages : null;
+
+    /// <summary>How the names of the snapshots of a test's output end, which every implementation reads as data whatever their first line says (<see cref="ICodeGraphExtractor.Snapshots"/>).</summary>
+    public IReadOnlyList<string> Snapshots => [.. All.SelectMany(extractor => extractor.Snapshots)];
+
     /// <summary>The implementation that reads every file no other claims.</summary>
     public ICodeGraphExtractor Fallback => _fallback;
 
+    /// <summary>
+    /// <paramref name="language"/>, and each implementation it shares names with (<see cref="ICodeGraphExtractor.SharesNamesWith"/>),
+    /// either side saying so, each once, itself first: the languages whose code names what one of them declares by a name
+    /// alone. The language alone where no implementation is named so.
+    /// </summary>
+    /// <param name="language">A language's name.</param>
+    public IReadOnlyList<string> Naming(string language) => _naming.TryGetValue(language, out var naming) ? naming : [language];
+
     /// <summary>The implementation named <paramref name="language"/>, or <see langword="null"/> where none is.</summary>
     /// <param name="language">A language's name.</param>
-    public ICodeGraphExtractor? Find(string language)
-        => All.FirstOrDefault(extractor => string.Equals(extractor.Language, language, StringComparison.Ordinal));
+    public ICodeGraphExtractor? Find(string language) => _named.GetValueOrDefault(language);
 
     /// <summary>
     /// The implementations that claim <paramref name="path"/> at the narrowest level any does - its exact name, else its
@@ -156,6 +203,42 @@ public sealed class CodeGraphExtractors
             ? []
             : Claiming(extractor => extractor.Claims.Extensions, claim => string.Equals(claim.Value, name[dot..], StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>
+    /// Whether an implementation <paramref name="languages"/> uses (<see cref="CodebaseGraphShape.Uses(IReadOnlyList{string}, string)"/>)
+    /// claims <paramref name="path"/> (<see cref="ClaimantsOf"/>), so its file is read by one other than the fallback - as
+    /// <see cref="Route"/>'s caller gives a file whose claimant is left out to the fallback, which reads nothing in it: what
+    /// a file there that was given to none holds may be code the graph reads (<see cref="CodeFileStates.Untold"/>), and
+    /// what one only the fallback would read holds is nothing the graph says.
+    /// </summary>
+    /// <param name="path">The file's path, relative to the tree's root with forward separators.</param>
+    /// <param name="languages">The implementations <c>codebaseGraph.languages</c> names, or null where it names none.</param>
+    /// <param name="endingClaims">The endings a repository maps to implementations, by name, or null where it maps none.</param>
+    public bool MayRead(string path, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? endingClaims)
+        => UsedClaimantsOf(path, languages, endingClaims).Any();
+
+    /// <summary>
+    /// The kinds of settings the file at <paramref name="path"/> may give (<see cref="ICodeGraphExtractor.Gives"/>): each kind an
+    /// implementation <paramref name="languages"/> uses that claims it says it gives (<see cref="MayRead"/>), each once, in the
+    /// order they are claimed; none where none that claims it gives any. What a file of the graph that was given to none
+    /// (<see cref="CodeFileStates.Untold"/>) may give, untold (<see cref="CodeGraphSettings.Untold"/>).
+    /// </summary>
+    /// <param name="path">The file's path, relative to the tree's root with forward separators.</param>
+    /// <param name="languages">The implementations <c>codebaseGraph.languages</c> names, or null where it names none.</param>
+    /// <param name="endingClaims">The endings a repository maps to implementations, by name, or null where it maps none.</param>
+    public IReadOnlyList<string> MayGive(string path, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? endingClaims)
+        => [.. UsedClaimantsOf(path, languages, endingClaims).SelectMany(extractor => extractor.Gives).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>The language of each implementation <paramref name="languages"/> uses that claims <paramref name="path"/> (<see cref="MayRead"/>), in the order they claim it; none where none does.</summary>
+    /// <param name="path">The file's path, relative to the tree's root with forward separators.</param>
+    /// <param name="languages">The implementations <c>codebaseGraph.languages</c> names, or null where it names none.</param>
+    /// <param name="endingClaims">The endings a repository maps to implementations, by name, or null where it maps none.</param>
+    public IReadOnlyList<string> LanguagesOf(string path, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? endingClaims)
+        => [.. UsedClaimantsOf(path, languages, endingClaims).Select(extractor => extractor.Language)];
+
+    /// <summary>The implementations <paramref name="languages"/> uses that claim <paramref name="path"/> (<see cref="ClaimantsOf"/>).</summary>
+    private IEnumerable<ICodeGraphExtractor> UsedClaimantsOf(string path, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? endingClaims)
+        => ClaimantsOf(path, endingClaims).Select(claimed => claimed.Extractor).Where(extractor => CodebaseGraphShape.Uses(languages, extractor.Language));
 
     /// <summary>
     /// The claimants of the longest ending <paramref name="name"/> ends with among <paramref name="endingClaims"/>, each
@@ -230,11 +313,11 @@ public sealed class CodeGraphExtractors
             {
                 says = claim.ContentTest is not { } test || test(probe);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, probe.Length) && ex is not UntoldPathException)
             {
                 // The contract's kit holds every content test to answering for any text; one that throws is a defect of its
                 // implementation, said for the one file.
-                return CodeGraphRoute.FailedFor($"its implementation '{extractor.Language}' failed on it in the content test of its claim '{claim.Value}': {ex.Message.TrimEnd('.')}");
+                return CodeGraphRoute.FailedFor($"its implementation '{extractor.Language}' failed on it in the content test of its claim '{claim.Value}': {KnownCauses.OfItsLength(ex, probe.Length)}");
             }
 
             if (says)
@@ -255,14 +338,14 @@ public sealed class CodeGraphExtractors
     /// where every implementation and its claims are listed - <c>help codebase-graph-languages</c> (<see cref="Names.Line"/>).
     /// </summary>
     private static string Named(IReadOnlyList<ICodeGraphExtractor> extractors)
-        => Names.Line([.. extractors.Select(extractor => $"'{extractor.Language}'")], $"help {Help.HelpTopics.CodebaseGraphLanguages}");
+        => Names.Line([.. extractors.Select(extractor => $"'{extractor.Language}'")], $"help {HelpTopicNames.CodebaseGraphLanguages}");
 
     /// <summary>Whether <paramref name="language"/> is a name a node id and an extract's file name can carry.</summary>
     private static bool IsName(string? language)
         => language is { Length: > 0 }
             && char.IsAsciiLetterLower(language[0])
             && language.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character))
-            && language != CodeNodeKinds.File;
+            && language is not (CodeNodeKinds.File or CodeNodeKinds.Files or CodeNodeKinds.Candidates or CodeNodeKinds.Generated);
 
     /// <summary>Whether <paramref name="value"/> is a name a file can have: its whole last part.</summary>
     private static bool IsFileName(string? value)

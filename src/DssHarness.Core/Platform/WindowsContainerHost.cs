@@ -13,6 +13,16 @@ public sealed record WindowsContainerHost(Func<WindowsContainerSupport> Support)
     /// <summary>This machine's own answer, from MXC's library.</summary>
     public static WindowsContainerHost ThisMachine { get; } = new(Asked);
 
+    /// <summary>
+    /// Whether this process's session has a desktop a user sees: a session of a service, or of a connection over ssh, has none,
+    /// and there Windows starts no program inside the container that loads its user interface library - node, git and most
+    /// others - each ending <see cref="LibraryNotStarted"/> before its first line, while cmd.exe runs.
+    /// </summary>
+    public Func<bool> HasDesktop { get; init; } = () => Environment.UserInteractive;
+
+    /// <summary>What Windows ends a program with whose library would not start (STATUS_DLL_INIT_FAILED), as a decision writes it.</summary>
+    public const string LibraryNotStarted = "0xC0000142";
+
     /// <summary>The Windows builds MXC's process container needs, as a remedy and help say them.</summary>
     public const string Builds = "Windows 11 24H2 build 26100.9278 or later, or 26H2 build 26300.9550 or later";
 

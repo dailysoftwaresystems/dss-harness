@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
+using DssHarness.Core.Pages;
 
 namespace DssHarness.Core.Agents;
 
@@ -42,9 +44,22 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
     /// <summary>The stream's own file.</summary>
     public string FilePath => _log.FilePath;
 
-    /// <summary>Opens the step's stored stream, making its directory and taking back any torn line a killed writer left.</summary>
+    /// <summary>
+    /// The file beside the stream that says which stream it is: an id made with it and never again
+    /// (<see cref="EntryLogHead.NewLog"/>), so a reader that keeps where it read the stream to tells a stream made again
+    /// since by it, whatever its lines (<see cref="LogLineMark.Same"/>). Beside the stream and not its first line, for
+    /// release 0.7.2 reads every line of the stream as an event.
+    /// </summary>
+    public const string LogIdFileName = "stream.id";
+
+    /// <summary>
+    /// Opens the step's stored stream, making its directory and taking back any torn line a killed writer left. A stream
+    /// that does not stand is made a new log: its id is written beside it (<see cref="MakeLog"/>) before it is made, so no
+    /// line of it is ever read under the id of a stream that stood there before. One that stands is appended to under the
+    /// id beside it, or none - an earlier release's, which kept none.
+    /// </summary>
     /// <param name="fileSystem">The file system the step's records are kept on.</param>
-    /// <param name="stepDirectory">The step's own directory, as <see cref="OrchestratorLayout.AgentStepDirectory(string, string)"/> spells it.</param>
+    /// <param name="stepDirectory">The step's own directory, as <see cref="OrchestratorLayout.InstanceDirectory(IFileSystem, string, string?)"/> finds it.</param>
     /// <param name="mask">What masks the secrets the events may carry; never null, masking nothing where the step carries none.</param>
     /// <returns>The stream, at the end of its last whole event.</returns>
     public static StoredStream Open(IFileSystem fileSystem, string stepDirectory, ILineMask mask)
@@ -55,7 +70,45 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
 
         fileSystem.CreateDirectory(stepDirectory);
 
-        return new StoredStream(AppendLog.Open(fileSystem, Path.Combine(stepDirectory, FileName)), mask);
+        var path = Path.Combine(stepDirectory, FileName);
+
+        if (!fileSystem.FileExists(path))
+        {
+            MakeLog(fileSystem, stepDirectory);
+        }
+
+        return new StoredStream(AppendLog.Open(fileSystem, path), mask);
+    }
+
+    /// <summary>
+    /// Writes, whole, a new id beside the stream of the step at <paramref name="stepDirectory"/> (<see cref="LogIdFileName"/>):
+    /// the one way the stream becomes a new log, before it is made - or written again whole - so a reader that read the
+    /// one before reads it from its start.
+    /// </summary>
+    /// <param name="fileSystem">The file system the step's records are kept on.</param>
+    /// <param name="stepDirectory">The step's own directory, there already.</param>
+    internal static void MakeLog(IFileSystem fileSystem, string stepDirectory)
+        => fileSystem.WriteAllTextAtomic(Path.Combine(stepDirectory, LogIdFileName), EntryLogHead.NewLog(), CancellationToken.None);
+
+    /// <summary>
+    /// The id of the stream of the step at <paramref name="stepDirectory"/>, as the file beside it says it; none
+    /// (<see cref="LogId.None"/>) where none is there - a stream an earlier release made, or none.
+    /// </summary>
+    /// <param name="fileSystem">The file system the step's records are kept on.</param>
+    /// <param name="stepDirectory">The step's own directory.</param>
+    internal static LogId LogOf(IFileSystem fileSystem, string stepDirectory)
+    {
+        var path = Path.Combine(stepDirectory, LogIdFileName);
+
+        try
+        {
+            return fileSystem.IsFileOrUnlooked(path) ? new LogId(fileSystem.ReadAllText(path)) : LogId.None;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Taken away with its step between the look and the read.
+            return LogId.None;
+        }
     }
 
     /// <summary>Writes one event, unless it is a delta: masked, whole, and on the disk before the next is taken.</summary>
@@ -93,34 +146,19 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        return MessagePrefix + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+        return MessagePrefix + FileContentHash.OfText(text);
     }
 
-    /// <summary>Whether <paramref name="id"/> is spelt as the id of a message of the stream (<see cref="MessageId"/>).</summary>
+    /// <summary>
+    /// Whether <paramref name="id"/> is spelt as the id of a message of the stream (<see cref="MessageId"/>): its prefix, and
+    /// a digest as the digest's owner spells one (<see cref="FileContentHash.Spells"/>).
+    /// </summary>
     /// <param name="id">An id.</param>
     public static bool NamesAMessage(string id)
     {
         ArgumentNullException.ThrowIfNull(id);
 
-        return id.Length == MessagePrefix.Length + 64
-            && id.StartsWith(MessagePrefix, StringComparison.Ordinal)
-            && id.AsSpan(MessagePrefix.Length).ContainsAnyExcept("0123456789abcdef") is false;
-    }
-
-    /// <summary>
-    /// The text of the message of the agent's in <paramref name="stream"/> that <paramref name="id"/> names
-    /// (<see cref="MessageId"/>), whole as the agent wrote it; null where the stream holds no such message.
-    /// </summary>
-    /// <param name="stream">The step's stored stream, every attempt's events in order.</param>
-    /// <param name="id">The message's id.</param>
-    public static string? MessageText(IReadOnlyList<AgentEvent> stream, string id)
-    {
-        ArgumentNullException.ThrowIfNull(stream);
-        ArgumentNullException.ThrowIfNull(id);
-
-        return NamesAMessage(id)
-            ? stream.OfType<AssistantMessage>().FirstOrDefault(message => string.Equals(MessageId(message.Text), id, StringComparison.Ordinal))?.Text
-            : null;
+        return id.StartsWith(MessagePrefix, StringComparison.Ordinal) && FileContentHash.Spells(id.AsSpan(MessagePrefix.Length));
     }
 
     /// <summary>
@@ -137,17 +175,39 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
 
         var path = Path.Combine(stepDirectory, FileName);
 
-        return JsonStateFile.ReadLog<AgentEvent>(
-            fileSystem,
-            path,
-            (_, _) => null,
-            (line, why) => new InvalidDataException($"'{path}' line {line.ToString(System.Globalization.CultureInfo.InvariantCulture)} is no event: {why}")).Records;
+        return JsonStateFile.ReadLog<AgentEvent>(fileSystem, path, (_, _) => null, Refused(path)).Records;
     }
 
     /// <summary>
+    /// The text of each message of the agent's the stored stream in <paramref name="stepDirectory"/> holds, every attempt's
+    /// in order, as the agent wrote it: read a line at a time as they are asked for - one event held at once, however long
+    /// the stream - a torn last line a killed writer left set aside; none where it keeps none.
+    /// </summary>
+    /// <param name="fileSystem">The file system the step's records are kept on.</param>
+    /// <param name="stepDirectory">The step's own directory.</param>
+    /// <exception cref="InvalidDataException">A whole line does not read as an event, named by its number.</exception>
+    public static IEnumerable<string> MessagesOf(IFileSystem fileSystem, string stepDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepDirectory);
+
+        var path = Path.Combine(stepDirectory, FileName);
+
+        return JsonStateFile.EachOfLog<AgentEvent>(fileSystem, path, Refused(path))
+            .Select(read => read.Record)
+            .OfType<AssistantMessage>()
+            .Select(message => message.Text);
+    }
+
+    /// <summary>The refusal of a whole line of the stream at <paramref name="path"/> that is no event, by its number and why (<see cref="TextUnread"/>).</summary>
+    private static Func<int, string, Exception> Refused(string path)
+        => (line, why) => new TextUnread(path, line, $"is no event: {why}").Refusal();
+
+    /// <summary>
     /// <paramref name="node"/> with every string in it masked, all the way down: a string where it stands, and each member
-    /// of an object and each item of a list the same, whatever holds which. A line of the stream is a record, and a record
-    /// that held a secret would be a leak kept.
+    /// of an object and each item of a list the same, whatever holds which - the names of its members too, a call's input
+    /// or an answer's map being named by the agent. A line of the stream is a record, and a record that held a secret would
+    /// be a leak kept. Of two members whose names come masked to one, the later stands.
     /// </summary>
     /// <param name="node">One node of an event's form; masked in place where it is an object or a list.</param>
     /// <param name="mask">What masks a secret.</param>
@@ -160,6 +220,19 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
                 return JsonValue.Create(mask.Redact(text));
 
             case JsonObject members:
+                var names = members.Select(member => (Given: member.Key, Kept: mask.Redact(member.Key))).ToList();
+
+                if (names.Any(name => name.Given != name.Kept))
+                {
+                    var held = members.Select(member => member.Value).ToList();
+                    members.Clear();
+
+                    foreach (var ((_, kept), value) in names.Zip(held))
+                    {
+                        members[kept] = value;
+                    }
+                }
+
                 foreach (var name in members.Select(member => member.Key).ToList())
                 {
                     var before = members[name];
@@ -262,14 +335,14 @@ public sealed class StoredConversation : IDisposable
         var system = Path.Combine(directory, SystemFileName);
         var given = Path.Combine(directory, ToolsFileName);
 
-        if (!fileSystem.FileExists(system))
+        if (!fileSystem.IsFileOrUnlooked(system))
         {
-            fileSystem.WriteAllTextAtomic(system, systemPrompt);
+            fileSystem.WriteAllTextAtomic(system, systemPrompt, CancellationToken.None);
         }
 
-        if (!fileSystem.FileExists(given))
+        if (!fileSystem.IsFileOrUnlooked(given))
         {
-            fileSystem.WriteAllTextAtomic(given, tools);
+            fileSystem.WriteAllTextAtomic(given, tools, CancellationToken.None);
         }
 
         var log = AppendLog.Open(fileSystem, Path.Combine(directory, ConversationFileName));
@@ -373,7 +446,7 @@ public sealed class StoredConversation : IDisposable
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException($"A line of a stored conversation does not read as JSON: {ex.Message}", ex);
+            throw new InvalidDataException($"A line of a stored conversation does not read as JSON: {ReportText.Sentence(ex.Message)}", ex);
         }
     }
 }

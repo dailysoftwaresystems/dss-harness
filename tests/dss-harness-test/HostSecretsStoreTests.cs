@@ -1,5 +1,6 @@
 using NSubstitute;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Help;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -127,6 +128,56 @@ public sealed class HostSecretsStoreTests
 
         Assert.Null(read.Item);
         Assert.Contains("is 'twenty-two', which is not a port number", read.Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An address or a user that starts with '-' is refused before ssh is given it: ssh, or a command its configuration runs
+    /// with it, would read it as an option of its own.
+    /// </summary>
+    [Theory]
+    [InlineData("ADDRESS=-x\nUSER=harness\n", "ADDRESS")]
+    [InlineData("ADDRESS=host.invalid\nUSER=-x\n", "USER")]
+    public void AnAddressOrAUserThatStartsWithADash_IsRefused_BeforeSshIsGivenIt(string environment, string key)
+    {
+        using var repository = new TempDirectory();
+        var fixture = new Fixture(repository);
+        fixture.WriteSshItem(Item, environment);
+
+        var read = fixture.Store.ReadSshItem(fixture.Layout, Item);
+
+        Assert.Null(read.Item);
+        Assert.Contains(
+            $"'{key}' in '.harness-config/sshItems/{Item}/.env' starts with '-', which ssh, or a command its configuration runs with "
+            + "it, would read as an option of its own: no address or user name starts with one",
+            read.Problem,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The secrets topic, the README and the architecture say so: an address or a user that starts with '-' is refused, and
+    /// ssh is given '--' before where it connects.
+    /// </summary>
+    [Fact]
+    public void TheHelpTheReadmeAndTheArchitecture_SayAnAddressOrAUserThatStartsWithADash_IsRefused()
+    {
+        foreach (var (text, said) in ((string, string)[])
+        [
+            (Prose.Words(HelpTopics.Render("secrets")),
+                "An ADDRESS= or a USER= that starts with '-' is refused too: ssh, or a command its configuration runs with it, would read it "
+                + "as an option of its own, and no address or user name starts with one. ssh is given '--' before where it connects, so it "
+                + "reads no option of its own after it."),
+            (Prose.Document("README.md"),
+                "so is an `ADDRESS` or a `USER` that starts with `-`, which ssh, or a command its configuration runs with it, would read as "
+                + "an option of its own, and ssh is given `--` before where it connects."),
+            (Prose.Document("docs", "architecture.md"),
+                "So is an `ADDRESS` or a `USER` that starts with `-` (`HostSecretsStore.ReadSshItem`): ssh, or a command its configuration "
+                + "runs with it - a `ProxyCommand` given `%h` or `%r` - would read it as an option of its own, and no address or user name "
+                + "starts with one. ssh itself is given `--` before the destination: it reads options after a destination too, and after "
+                + "`--` none."),
+        ])
+        {
+            Assert.Contains(said, text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

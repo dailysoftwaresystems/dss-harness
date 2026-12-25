@@ -1,6 +1,7 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Mutations;
@@ -49,6 +50,12 @@ internal sealed record ArmRunRequest
     /// as the hold lasts - every <see cref="Waiting.Waits.SaidEvery"/> it lasts and as each wait begins.
     /// </summary>
     public Action<Waiting.WaitTold> Told { get; init; } = _ => { };
+
+    /// <summary>
+    /// Takes one of the machine's process slots for the run (<see cref="PhaseRequest.ProcessSlot"/>), before its bound starts:
+    /// a wait for one is no part of the run a bound is held against. <see langword="null"/> where none is taken.
+    /// </summary>
+    public Func<CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
 }
 
 /// <summary>
@@ -68,6 +75,15 @@ internal sealed record ArmRunResult(ArmRun Run, TimeSpan Duration)
     /// stopped at its bound included: what it marks is how long the run took, which a bound is held against.
     /// </summary>
     public TimeSpan? SteppedBy { get; init; }
+
+    /// <summary>
+    /// The refusal of the run met beside the stop at the run's bound as it ended - a place the walk could not see past among
+    /// what was met (<see cref="KnownCauses.RefusalAmong"/>), which refuses the run wherever a leg's work meets it: the
+    /// arm's line is kept, saying the stop and what was met beside it (<see cref="ArmRun.MetBesideTheStop"/>), and then the
+    /// refusal ends the sweep, as it ends the run. <see langword="null"/> where none was met, and on every run not stopped
+    /// at its bound.
+    /// </summary>
+    public Results.HarnessException? EndsTheRun { get; init; }
 }
 
 /// <summary>Runs a test binary whole, and reads its report and what it said.</summary>
@@ -134,11 +150,14 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
 
         _fileSystem.CreateDirectory(request.RecordDirectory);
 
-        if (_fileSystem.FileExists(report))
+        if (_fileSystem.StandsAtNameOrUnlooked(report))
         {
             _fileSystem.DeleteFile(report);
         }
 
+        // Its process slot, taken before its bound starts - a wait for one is no part of the run the bound is held against -
+        // and handed to the phase runner, which holds it for exactly the program's run, or raises its refusal, nothing run.
+        using var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
         using var timed = request.Bound is { } bound ? new CancellationTokenSource(bound.Limit, _clock) : new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timed.Token);
         var started = _clock.GetTimestamp();
@@ -169,14 +188,23 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
                         Environment = request.Environment,
                         ProgramDirectories = request.ProgramDirectories,
                         StallSeconds = request.StallSeconds,
+                        ProcessSlot = slot is null ? null : _ => Task.FromResult<Admission?>(slot),
                     },
                     linked.Token)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timed.IsCancellationRequested)
+        catch (Exception ex) when (KnownCauses.StoppedWithoutDefect(ex) && !cancellationToken.IsCancellationRequested && timed.IsCancellationRequested)
         {
-            // The timer that stopped it is the request's own bound's, so the bound is there.
-            return new ArmRunResult(ArmRun.StoppedAt(request.Bound!), _clock.GetElapsedTime(started)) { SteppedBy = SteppedBy() };
+            // The timer that stopped it is the request's own bound's, so the bound is there: read as the stop the phase's end
+            // began as, whatever it was raised beside - a line it could not tell, its slot not given back (KnownCauses.Stopped).
+            // What was met beside the stop is said after it, never dropped with it (KnownCauses.ApartFromTheStop), and a place
+            // among it refuses the run once the arm's line is kept; a defect of this tool's among it is raised as it came, for a
+            // defect is never hidden behind an arm's verdict (KnownCauses.StoppedWithoutDefect).
+            return new ArmRunResult(ArmRun.StoppedAt(request.Bound!, KnownCauses.ApartFromTheStop(ex)), _clock.GetElapsedTime(started))
+            {
+                SteppedBy = SteppedBy(),
+                EndsTheRun = KnownCauses.RefusalAmong(ex),
+            };
         }
 
         var steppedBy = SteppedBy();
@@ -196,7 +224,7 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
         return new ArmRunResult(
             ArmRun.Exited(
                 phase.ExitCode,
-                _fileSystem.FileExists(report) ? await ReadAsync(report, request.Told, cancellationToken).ConfigureAwait(false) : RunReport.None,
+                _fileSystem.IsFileOrUnlooked(report) ? await ReadAsync(report, request.Told, cancellationToken).ConfigureAwait(false) : RunReport.None,
                 request.Diagnostic is { } diagnostic && DiagWindow.Appears(diagnostic, phase.Output.Lines())),
             ran)
         {
@@ -206,43 +234,60 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
 
     /// <summary>
     /// The report at <paramref name="path"/>, which is there: itself; why it is no report; or why its file could not be
-    /// read. A read another program's hold refuses is tried again for as long as the hold lasts (<see cref="Retrying"/>),
-    /// told by the report's name while it waits; any other refusal is tried again only while it is new on the file as it
+    /// read. A read another program's hold refuses is tried again for as long as the hold lasts - until the stop given, else
+    /// the stop of the work the run is made for (<see cref="FileHolds.OnceFreeAsync"/>) - told by the report's name while it
+    /// waits; any other refusal is tried again only while it is new on the file as it
     /// stands, so one met again on a file that did not change ends the reading. The two are never said as one: a file this
     /// could not read is the harness's own failure, and what it holds may be a report naming every case.
     /// </summary>
     private async Task<RunReport> ReadAsync(string path, Action<Waiting.WaitTold> told, CancellationToken cancellationToken)
     {
-        var ended = await Retrying.RunAsync<RunReport>(
-                (_, _) =>
+        var ended = await FileHolds.OnceFreeAsync<RunReport>(
+                $"the report '{path}' to be read",
+                () =>
                 {
                     try
                     {
-                        return Task.FromResult<RetryTry<RunReport>>(new RetryTry<RunReport>.Done(
-                            JUnitReport.Read(_fileSystem.ReadAllText(path), out var problem) is { } report ? RunReport.Of(report) : RunReport.NoReport(problem)));
+                        return new RetryTry<RunReport>.Done(
+                            JUnitReport.Read(_fileSystem.ReadAllText(path), out var problem) is { } report ? RunReport.Of(report) : RunReport.NoReport(problem));
                     }
                     catch (IOException ex) when (FileHolds.HeldElsewhere(ex))
                     {
-                        return Task.FromResult<RetryTry<RunReport>>(new RetryTry<RunReport>.Passing($"another program holds it: {ex.Message.TrimEnd('.')}", After: ReadRetry));
+                        return FileHolds.Held<RunReport>(ex.Message, ReadRetry);
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
-                        var standing = _fileSystem.StandingOf(path);
+                        var standing = Standing(path);
 
-                        return Task.FromResult<RetryTry<RunReport>>(new RetryTry<RunReport>.Failed(
+                        return new RetryTry<RunReport>.Failed(
                             ex.Message.TrimEnd('.'),
-                            $"{ex.GetType().Name}\n{ex.Message}\n{standing?.Length}\n{standing?.Written?.Ticks}"));
+                            $"{ex.GetType().Name}\n{ex.Message}\n{standing?.Length}\n{standing?.Written?.Ticks}");
                     }
                 },
-                new RetryWatch($"the report '{path}' to be read", told, ReadRetry, Bound: null, _clock),
+                told,
+                ReadRetry,
+                _clock,
                 cancellationToken)
             .ConfigureAwait(false);
 
         return ended.Kind switch
         {
             RetryEndKind.Done => ended.Value!,
-            RetryEndKind.Cancelled => throw new OperationCanceledException(cancellationToken),
+            RetryEndKind.Cancelled => throw new OperationCanceledException($"The wait for the report '{path}' to be read was stopped, {ended.Failure ?? "another program holding it"}.", FileHolds.StopOf(cancellationToken)),
             _ => RunReport.NotRead(ended.Failure!),
         };
+    }
+
+    /// <summary>How the report at <paramref name="path"/>, whose read failed, stands; null where nothing is there or this may not look, as a file it may not read in a directory it may not either: the read's failure alone then tells one refusal from the next.</summary>
+    private FileStanding? Standing(string path)
+    {
+        try
+        {
+            return _fileSystem.StandingOf(path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
     }
 }

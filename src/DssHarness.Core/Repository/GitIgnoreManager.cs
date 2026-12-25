@@ -119,7 +119,7 @@ public sealed class GitIgnoreManager(IFileSystem fileSystem) : IGitIgnoreManager
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var existing = _fileSystem.FileExists(path) ? _fileSystem.ReadAllText(path) : null;
+        var existing = _fileSystem.IsFileOrUnlooked(path) ? _fileSystem.ReadAllText(path) : null;
         var updated = ApplyManagedBlock(existing, lines);
 
         if (string.Equals(existing, updated, StringComparison.Ordinal))
@@ -127,7 +127,7 @@ public sealed class GitIgnoreManager(IFileSystem fileSystem) : IGitIgnoreManager
             return GitIgnoreUpdate.Unchanged;
         }
 
-        _fileSystem.WriteAllTextAtomic(path, updated);
+        _fileSystem.WriteAllTextAtomic(path, updated, CancellationToken.None);
 
         // Every marker is written anew, so a former one the file held is gone.
         return existing is not null && existing.Split('\n').Any(line => line.Trim() is RetiredBeginMarker or RetiredEndMarker)

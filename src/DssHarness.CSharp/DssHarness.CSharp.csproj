@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The codebase graph's C# language, compiled from Core's Codebase/Languages folder (CSharpSources.props) into an
+       assembly of its own, so the very code that binds a project can be loaded again beside the compiler of the SDK the
+       project's build runs (Codebase/Languages/CSharpCompilers). It is built against the compiler package below as a
+       contract; in the process it runs through that package where nothing else is asked, and through an SDK's own
+       compiler wherever it binds a project. Core finds its implementations by the one scan of the core's parts
+       (CoreParts), so Core names nothing of it. -->
+
+  <Import Project="CSharpSources.props" />
+
+  <PropertyGroup>
+    <RootNamespace>DssHarness.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="@(CSharpPartSource)" Link="Codebase/Languages/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="dss-harness-test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The compiler's own parser and binder (Codebase\Languages\CSharpExtractor, CSharpResolver): a full syntax tree of
+         any file, tolerant of errors, with exact spans, with no compilation, references or restore; and a project's files
+         bound by the compiler itself, over the project's own restore and design-time build. The contract the code is built
+         against; a project is bound through the compiler of the SDK its build runs. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DssHarness.Core/DssHarness.Core.csproj" />
+  </ItemGroup>
+
+</Project>

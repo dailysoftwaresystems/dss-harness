@@ -24,6 +24,21 @@ public sealed record AgentRowsPlan(AnchorBatch Batch, IReadOnlyList<string> Unch
 
     /// <summary>How many closing records were judged, refusing or not: what a manual lane holds, read as given.</summary>
     public int ClosureJudged { get; init; }
+
+    /// <summary>Each registry its rows change, with both sides of that change (<see cref="AnchorBatch.Registries"/>).</summary>
+    internal IReadOnlyList<AgentOwnRegistry> Registries { get; init; } = [];
+
+    /// <summary>The ids of the rows made of the issues the agent filed, changed or closed through its tools, beside those of its rows directory.</summary>
+    internal IReadOnlySet<string> Issues { get; init; } = new HashSet<string>();
+
+    /// <summary>How many of the calls that said something of an issue these rows are made of, among all it made (<see cref="AgentIssuesRecord.Taken"/>).</summary>
+    internal int IssuesSaid { get; init; }
+
+    /// <summary>
+    /// Why what its rows change is not all in <see cref="Registries"/>: what refused one, or why they or the registries
+    /// could not be read. Null where each row is applied as weighed, or leaves the registries as they are.
+    /// </summary>
+    internal string? Untold { get; init; }
 }
 
 /// <summary>
@@ -67,7 +82,7 @@ public static class AgentRows
         {
             kind = fileSystem.KindOf(directory);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ([], [$"whether '{directory}' holds rows cannot be told: {ex.Message.TrimEnd('.')}"]);
         }
@@ -128,7 +143,7 @@ public static class AgentRows
                         // by name rather than silently replaced.
                         closure = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true).GetString(fileSystem.ReadAllBytes(file));
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
                     {
                         problems.Add($"'{id}/{name}' cannot be read: {ex.Message.TrimEnd('.')}");
                         sound = false;
@@ -160,7 +175,7 @@ public static class AgentRows
                 {
                     cells[cell] = AnchorCellInputs.Resolve(fileSystem, new AnchorCellInput(cell, string.Empty, $"Row '{id}'", Inline: null, File: file))!;
                 }
-                catch (HarnessException ex)
+                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
                     problems.Add(ex.Message);
                     unread.Add(cell);

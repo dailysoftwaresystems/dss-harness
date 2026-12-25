@@ -5,8 +5,12 @@ using DssHarness.Core.Commands;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Tools;
@@ -21,9 +25,9 @@ public sealed class VerifyGitServiceTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
 
-        var status = await harness.VerifyGitService.VerifyAsync(
+        var status = (await harness.VerifyGitService.VerifyAsync(
             temp.Path,
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken)).Status;
 
         Assert.Equal(VerifyGitStatus.NotAGitRepository, status);
         Assert.Equal(2, (int)status);
@@ -36,12 +40,127 @@ public sealed class VerifyGitServiceTests
         var harness = new HarnessFactory();
         await harness.InitializeGitRepositoryAsync(temp.Path, TestContext.Current.CancellationToken);
 
-        var status = await harness.VerifyGitService.VerifyAsync(
+        var status = (await harness.VerifyGitService.VerifyAsync(
             temp.Path,
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken)).Status;
 
         Assert.Equal(VerifyGitStatus.Success, status);
         Assert.Equal(0, (int)status);
+    }
+
+    /// <summary>
+    /// git its client's start found none of is not installed in verify-git's own contract - its exit 1, never a code
+    /// outside it - in the words that client said it in, from what it kept: where no look could establish its place, with
+    /// whether it was there could not be established said beside and the start's words; where a look found it nowhere,
+    /// alone. Another program its owner said missing is let through as it came. Red where the client's saying leaves
+    /// verify-git as it came (VerifyGitService.VerifyAsync, UnplacedStarts.OrSaidMissingAsync).
+    /// </summary>
+    [Fact]
+    public async Task VerifyAsync_SaysGitNotInstalled_WhereOnlyItsStartFoundItMissing()
+    {
+        const string Why = "Executable 'git' was not found on PATH";
+        var git = Substitute.For<IGitClient>();
+        git.IsInstalled().Returns(true);
+        git.IsRepositoryAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<bool>(new ProgramMissingException(GitClient.GitExecutable, Why, GitClient.Missing(Why))));
+        var service = VerifyingGit.Of(git);
+
+        var verified = await service.VerifyAsync("/repo", TestContext.Current.CancellationToken);
+        var outcome = service.Outcome("/repo", verified);
+
+        git.IsRepositoryAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<bool>(new ProgramMissingException(GitClient.GitExecutable, null, GitClient.Missing(null))));
+
+        var nowhere = await service.VerifyAsync("/repo", TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (VerifyGitStatus.GitNotInstalled, 1, "git is not installed or not on PATH: whether it is there could not be established before it started, and its "
+                + "start found none (Executable 'git' was not found on PATH)."),
+            (verified.Status, outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            (VerifyGitStatus.GitNotInstalled, 1, "git is not installed or not on PATH."),
+            (nowhere.Status, service.Outcome("/repo", nowhere).ExitCode, service.Outcome("/repo", nowhere).Message));
+
+        git.IsRepositoryAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<bool>(new ProgramMissingException("ssh", Why, "ssh was not found on this machine.")));
+        Assert.Equal("ssh", (await Assert.ThrowsAsync<ProgramMissingException>(() => service.VerifyAsync("/repo", TestContext.Current.CancellationToken))).FileName);
+    }
+
+    /// <summary>
+    /// Every git this tool's client starts that a look could not place and that its start then finds none of is missing in
+    /// git's own words, the start's kept beside (GitClient.Missing, ProgramMissingException) - 14, as the context's - the
+    /// first among them, the question of git's local variables every run of the client asks before its own start
+    /// (GitLocalVariables) - and verify-git over that client answers its own 1 in those words, as over the start itself.
+    /// Red where the client, or the question it asks first, lets the start's failure through in its own words, or
+    /// verify-git over it ends outside its contract.
+    /// </summary>
+    [Fact]
+    public async Task AGitTheClientStartsFindingNone_IsMissingInGitsWords_AndVerifyGitStillAnswers1()
+    {
+        using var temp = new TempDirectory();
+        var requests = new List<ProcessRequest>();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(GitClient.GitExecutable).Returns(HostDoubles.Unplaced(GitClient.GitExecutable));
+        runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ProcessResult>(new ExecutableNotFoundException(GitClient.GitExecutable)));
+        var client = new GitClient(runner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: new GitLocalVariables(runner));
+        const string Said = "git is not installed or not on PATH: whether it is there could not be established before it started, and its start found "
+            + "none (Executable 'git' was not found on PATH).";
+
+        var missing = await Assert.ThrowsAsync<ProgramMissingException>(() => client.IsRepositoryAsync(temp.Path, TestContext.Current.CancellationToken));
+        var service = VerifyingGit.Of(client);
+        var verified = await service.VerifyAsync(temp.Path, TestContext.Current.CancellationToken);
+        var outcome = service.Outcome(temp.Path, verified);
+
+        Assert.Equal(
+            (GitClient.GitExecutable, "Executable 'git' was not found on PATH", Said, (int?)HarnessExit.ToolMissing),
+            (missing.FileName, missing.Why, missing.Message, KnownCauses.ExitCodeFor(missing)));
+        Assert.Equal((VerifyGitStatus.GitNotInstalled, 1, Said), (verified.Status, outcome.ExitCode, outcome.Message));
+
+        // Each run's first start is the question of the local variables, asked again since none was answered.
+        Assert.Equal(
+            [[.. GitLocalVariables.QueryArguments], [.. GitLocalVariables.QueryArguments]],
+            requests.Select(request => request.Arguments.ToArray()).ToArray());
+    }
+
+    /// <summary>
+    /// A git start that finds none says whether it was there could not be established only where a look asked as it
+    /// failed cannot establish its place either; where that look finds it nowhere - or there, as for a git taken away since
+    /// a look before found it - git is missing as one a look found nowhere is, nothing beside, its kept why none - so a
+    /// git said not established is one no look could place, whether or not the caller looked before its start. Red where
+    /// the start's owner says it not established without asking the look (UnplacedStarts.OrMissingAsync).
+    /// </summary>
+    [Fact]
+    public async Task AGitItsStartFindsNone_IsSaidNotEstablished_OnlyWhereALookAsItFailedSaysSo()
+    {
+        using var temp = new TempDirectory();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ProcessResult>(new ExecutableNotFoundException(GitClient.GitExecutable)));
+        var client = new GitClient(runner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: GitLocalVariables.Fixed([]));
+
+        async Task<(string? Why, string Message)> Said(ProgramLocation look)
+        {
+            runner.Locate(GitClient.GitExecutable).Returns(look);
+            var missing = await Assert.ThrowsAsync<ProgramMissingException>(() => client.IsRepositoryAsync(temp.Path, TestContext.Current.CancellationToken));
+            return (missing.Why, missing.Message);
+        }
+
+        var said = new[]
+        {
+            await Said(HostDoubles.Missing(GitClient.GitExecutable)),
+            await Said(HostDoubles.Found(GitClient.GitExecutable)),
+            await Said(HostDoubles.Unplaced(GitClient.GitExecutable)),
+        };
+
+        Assert.Equal<(string? Why, string Message)>(
+            [
+                (null, "git is not installed or not on PATH."),
+                (null, "git is not installed or not on PATH."),
+                ("Executable 'git' was not found on PATH", "git is not installed or not on PATH: whether it is there could not be established before it started, "
+                    + "and its start found none (Executable 'git' was not found on PATH)."),
+            ],
+            said);
     }
 
     [Fact]
@@ -57,7 +176,8 @@ public sealed class VerifyGitServiceTests
 public sealed class InitServiceTests
 {
     /// <summary>
-    /// init's managed block is, rule for rule and in order: the lock, the runs, the pieces of a file a sync is bringing in,
+    /// init's managed block is, rule for rule and in order: the lock and a host copy's marker (the layout's list of the files
+    /// the tool keeps in its directory), the runs, the pieces of a file a sync is bringing in,
     /// each root slot's contents ignored with its
     /// placeholder kept, each slot an earlier version kept copies in ignored whole, the same for each credential slot -
     /// made from the layout's lists of them, so a slot it gains is ignored the day it is added, and one it renames stays
@@ -70,6 +190,7 @@ public sealed class InitServiceTests
         Assert.Equal(
             [
                 "/.harness-config/lock.json",
+                "/.harness-config/synced-copy.json",
                 "/.harness-config/runs",
                 "/.harness-config/sync-pieces",
                 "/.worktrees/*", "!/.worktrees/.gitkeep",
@@ -98,6 +219,123 @@ public sealed class InitServiceTests
                 ".harness-config/workflows/.env",
             ],
             HarnessLayout.PlaceholderDirectories.Select(directory => $".harness-config/{directory.Replace('\\', '/')}"));
+    }
+
+    /// <summary>
+    /// The managed block holds where each declared leg builds, by the processor its name begins with - once for legs of one
+    /// processor, between the slots of the tree and the credential slots - and nothing of it where no leg is declared.
+    /// </summary>
+    [Fact]
+    public void TheManagedBlock_HoldsWhereTheDeclaredLegsBuild_ByTheirProcessors()
+    {
+        LegConfig Leg(string processor, string config) => new() { Os = "linux", Processor = processor, Config = config };
+        var seeded = new WorktreeSettings { Root = WorktreeSettings.SeededRoot };
+        var rules = InitService.BuildIgnoreRules(seeded, [Leg("x86_64", "debug"), Leg("arm64", "debug"), Leg("x86_64", "release")]).Select(rule => rule.Rule).ToList();
+        string[] builds = ["/build/arm64-*", "/build/.arm64-*", "/build/x86_64-*", "/build/.x86_64-*"];
+
+        Assert.Equal(["/.mutations/", .. builds, "/.harness-config/sshItems/*"], rules.SkipWhile(rule => rule != "/.mutations/").Take(6));
+        Assert.Equal(InitService.BuildIgnoreRules(seeded).Select(rule => rule.Rule), rules.Except(builds, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// What a build of a seeded leg makes is out of git from the first init: its build directory, a leg's of another toolchain
+    /// declared since, and what the tool keeps beside one - while a file of the repository's own under build/ stays in reach.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_IgnoresWhereItsLegsBuild_AndNothingElseUnderBuild()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile("CMakeLists.txt", "project(app)\n");
+
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+
+        var config = harness.ConfigStore.Load(HarnessFactory.ConfigPath(temp.Path));
+        var built = config.Legs.Values.Select(leg => DssHarness.Core.Build.VariantKey.For(config, leg, leg.Os).DirectoryName).ToList();
+        var processor = harness.Platform.Processor;
+        string[] ignored =
+        [
+            .. built.Select(name => $"build/{name}/CMakeCache.txt"),
+            $"build/{processor}-other-debug-asan/app.o",
+            Path.GetRelativePath(temp.Path, DssHarness.Core.Build.ReclaimedBuildNote.PathOf(temp.Combine("build", built[0]))).Replace('\\', '/'),
+            $"build/.{built[0]}.removing-1-2/app.o",
+        ];
+
+        Assert.Equal(2, built.Count);
+
+        foreach (var path in ignored)
+        {
+            Assert.True(await IsIgnoredAsync(harness, temp.Path, path, token), path);
+        }
+
+        foreach (var path in new[] { "build/cmake/toolchain.cmake", "build/version.txt", $"src/build/{built[0]}/app.o" })
+        {
+            Assert.False(await IsIgnoredAsync(harness, temp.Path, path, token), path);
+        }
+    }
+
+    /// <summary>
+    /// init says where the repository's path leaves too little room for a run of the workflow it declares, in the words the
+    /// run's start is refused with and with the reserve it would fit with; for a worktree where no workflow is declared; and
+    /// nothing where there is room, a reserve as long as the one it named among them.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_SaysWhereTheRepositorysPathLeavesTooLittleRoom_NamingTheReserveThatFits()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var os = harness.Platform.PlatformKey;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+
+        HarnessConfig Config(int limit, int reserve, params string[] workflows) => new()
+        {
+            Worktrees = new WorktreeSettings { Root = WorktreeSettings.SeededRoot, PathLimit = limit, PathBudgetReserve = reserve, PathBudgetMargin = 1 },
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Legs = { ["native"] = new LegConfig { Os = os, Processor = "x86_64", Config = "debug" } },
+            Workflows = [.. workflows],
+        };
+
+        async Task<List<string>> NotesAsync(HarnessConfig config)
+        {
+            harness.WriteConfig(temp.Path, config);
+            var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+
+            Assert.True(outcome.Succeeded, outcome.Message);
+
+            return [.. outcome.Details!.Where(line => line.StartsWith("note    the repository's path", StringComparison.Ordinal))];
+        }
+
+        var root = (await harness.RepositoryLocator.LocateAsync(temp.Path, token))!.MainCheckoutRoot;
+        var shortest = Path.Combine(root, ".worktrees", "a").Length + "/build/x86_64-none-debug/".Length + 1;
+
+        // One character short of a reserve of 100: the longest path is one under the limit.
+        var worktree = Assert.Single(await NotesAsync(Config(shortest + 100, 100)));
+
+        Assert.StartsWith(
+            "note    the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: '",
+            worktree,
+            StringComparison.Ordinal);
+        Assert.EndsWith(
+            $"needs {shortest + 100} characters but must stay under {shortest + 100}. No name fits here; move the repository to a shorter path. "
+            + "100 of those characters are worktrees.pathBudgetReserve, the longest path a build makes below its build directory: where no build "
+            + "of yours makes one longer than 99, set it to 99 in config.json, and this fits.",
+            worktree,
+            StringComparison.Ordinal);
+        Assert.Empty(await NotesAsync(Config(shortest + 100, 99)));
+
+        var run = Assert.Single(await NotesAsync(Config(shortest + 101, 100, WorkflowTemplates.ShippedWorkflowName)));
+
+        Assert.StartsWith(
+            $"note    the repository's path leaves a run of '{WorkflowTemplates.ShippedWorkflowName}' too little room on this machine, and its start is refused: '",
+            run,
+            StringComparison.Ordinal);
+        Assert.Contains(" 100 of those characters are worktrees.pathBudgetReserve, ", run, StringComparison.Ordinal);
+        Assert.Empty(await NotesAsync(Config(4000, 100, WorkflowTemplates.ShippedWorkflowName)));
     }
 
     [Fact]
@@ -172,6 +410,33 @@ public sealed class InitServiceTests
         Assert.Equal(
             [$"kept    .harness-config/workflows/{name}/ ({WorkflowTemplates.Files.Count} file(s) already present)"],
             WorkflowLines(again.Details!));
+    }
+
+    /// <summary>
+    /// Init writes each workflow this tool ships that the configuration declares, and no other: the one that builds a way
+    /// to run a leg's tests in shards, declared alone, is written whole, each file this build's own, and kept after.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_WritesEachShippedWorkflowTheConfigurationDeclares()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var name = WorkflowTemplates.ShippedWorkflows[1];
+        var files = WorkflowTemplates.FilesOf(name);
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        Directory.CreateDirectory(temp.Combine(".harness-config"));
+        harness.WriteConfig(temp.Path, new HarnessConfig { Workflows = [name] });
+
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+        var again = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.True(again.Succeeded, again.Message);
+        Assert.Equal([.. files.Select(file => $"created .harness-config/workflows/{name}/{file}")], WorkflowLines(outcome.Details!));
+        Assert.All(files, file => Assert.Equal(WorkflowTemplates.TextOf(file, name), File.ReadAllText(temp.Combine([".harness-config", "workflows", name, .. file.Split('/')]))));
+        Assert.Equal([$"kept    .harness-config/workflows/{name}/ ({files.Count} file(s) already present)"], WorkflowLines(again.Details!));
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "workflows", WorkflowTemplates.ShippedWorkflowName)));
     }
 
     /// <summary>
@@ -341,12 +606,54 @@ public sealed class InitServiceTests
     }
 
     /// <summary>
-    /// A file of the implementation workflow the disk will not write refuses init (13), never as the tool's own failure (70): the
-    /// refusal names the file and those written before it, which stay, with every line of what init had done by then;
-    /// and the next init, the disk willing, writes the rest and keeps those.
+    /// git a look could not place, whose start then finds none, refuses init as git not installed (14), saying beside it
+    /// that whether it was there could not be established before it started, in verify-git's own words - and init writes
+    /// nothing. Red where init says git missing in words of its own (InitService.InitializeAsync, GitClient.Missing).
     /// </summary>
     [Fact]
-    public async Task InitializeAsync_RefusesAFileOfTheImplementationWorkflowTheDiskWillNotWrite_NamingWhatWasWritten()
+    public async Task InitializeAsync_SaysGitNotInstalled_WhereOnlyItsStartFoundItMissing_WritingNothing()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        const string Why = "Executable 'git' was not found on PATH";
+        var git = Substitute.For<IGitClient>();
+        git.IsInstalled().Returns(true);
+        git.IsRepositoryAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<bool>(new ProgramMissingException(GitClient.GitExecutable, Why, GitClient.Missing(Why))));
+
+        var init = new InitService(
+            harness.FileSystem,
+            harness.RepositoryLocator,
+            harness.ConfigStore,
+            harness.GitIgnoreManager,
+            harness.ProjectDetector,
+            VerifyingGit.Of(git),
+            harness.AnchorRegistryLocator,
+            harness.ToolProvisionService,
+            harness.GitClient,
+            new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate);
+
+        var refused = await init.InitializeAsync(temp.Path, token);
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing, "git is not installed or not on PATH: whether it is there could not be established before it started, and its start "
+                + "found none (Executable 'git' was not found on PATH)."),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// A file of the implementation workflow the disk will not write ends init in the code of a file failure the harness met
+    /// (16), never a refusal of what was asked (13) nor the tool's own failure (70): the end names the file and those written
+    /// before it, which stay, with every line of what init had done by then; and the next init, the disk willing, writes the
+    /// rest and keeps those.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_EndsOnAFileOfTheImplementationWorkflowTheDiskWillNotWrite_NamingWhatWasWritten()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -365,18 +672,20 @@ public sealed class InitServiceTests
             harness.ToolProvisionService,
             harness.GitClient,
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
-            harness.Platform);
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate);
 
         var refused = await init.InitializeAsync(temp.Path, token);
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             $"'.harness-config/workflows/{name}/agents/planner.md' could not be written: {WillNotWrite.Why.TrimEnd('.')}. 2 of the implementation "
                 + $"workflow's {WorkflowTemplates.Files.Count} missing file(s) were written before it, and stay: "
                 + $".harness-config/workflows/{name}/agents/prioritizer.md, .harness-config/workflows/{name}/agents/triage.md; run "
                 + "'dssharness init' again once it can be, which writes what is still missing and keeps every file there.",
             refused.Message);
-        Assert.Contains("created .harness-config/config.json (no project detected; declare one under \"projects\")", refused.Details!);
+        Assert.Contains("created .harness-config/config.json (no legs: none of CMakeLists.txt, pubspec.yaml, a .NET solution or a .csproj is at the tree's root, so no project was detected; declare one under \"projects\" and what builds it under \"legs\")", refused.Details!);
         Assert.Empty(WorkflowLines(refused.Details!));
         Assert.Equal(
             [temp.Combine(".harness-config", "workflows", ".env", ".gitkeep"), WorkflowFile(temp, "agents/prioritizer.md"), WorkflowFile(temp, "agents/triage.md")],
@@ -394,11 +703,12 @@ public sealed class InitServiceTests
     }
 
     /// <summary>
-    /// A disk that will not write the first missing file of the implementation workflow is refused naming that nothing of it was
-    /// written, and nothing is: the refusal says what stays, and here nothing does.
+    /// A disk that will not write the first missing file of the implementation workflow ends init in the code of a file
+    /// failure the harness met, naming that nothing of it was written, and nothing is: the end says what stays, and here
+    /// nothing does.
     /// </summary>
     [Fact]
-    public void AImplementationWorkflowWhoseFirstFileTheDiskWillNotWrite_IsRefused_SayingNoneWasWritten()
+    public void AImplementationWorkflowWhoseFirstFileTheDiskWillNotWrite_EndsInTheCodeOfAFileFailure_SayingNoneWasWritten()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -409,7 +719,7 @@ public sealed class InitServiceTests
         var refusal = Assert.Throws<HarnessException>(
             () => WorkflowTemplates.EnsureShipped(workflows, new WillNotWrite(harness.FileSystem, WorkflowFile(temp, first)), harness.Platform.PathComparison));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal(
             $"'.harness-config/workflows/{name}/{first}' could not be written: {WillNotWrite.Why.TrimEnd('.')}. None of the implementation "
                 + $"workflow's {WorkflowTemplates.Files.Count} missing file(s) was written; run 'dssharness init' again once it can be, "
@@ -435,8 +745,8 @@ public sealed class InitServiceTests
                 + "file taken out with its step stays out - and keeps each one that is there, "
                 + "whatever it holds, so an `init` that stopped part way is finished by the next - where a file is missing and the definition "
                 + "there does not read, or uses a workflow of the repository's that does not resolve, init refuses (12, naming each problem; "
-                + "13 where it cannot be read), since which files it names cannot be told; nothing that "
-                + "exists is ever overwritten, "
+                + "16 where it cannot be read), since which files it names cannot be told; nothing that "
+                + "exists is overwritten unless `--update-workflows` asks for it, "
                 + $"and a config that does not declare it gets none of it. A config written before workflows declares none: add `\"workflows\": [\"{name}\"]` "
                 + "and run `init` to have it.",
             Prose.Document("README.md"),
@@ -450,9 +760,9 @@ public sealed class InitServiceTests
                 + $"those of the tree it runs, its uses resolved as a run resolves them (`{nameof(WorkflowResolver)}`, a remote use left as "
                 + "written, for it names no file of the repository's), and a shipped used workflow's yml the repository has not got is read "
                 + "from the embedded copy init is about to write, so a pipeline taken out whole comes back whole in one run. A file the disk "
-                + $"will not write refuses init ({HarnessExit.Refused}), naming the files written before it, which stay; and where a file is "
+                + $"will not write ends init in the code of a file failure the harness met ({HarnessExit.FileFailed}), naming the files written before it, which stay; and where a file is "
                 + "missing and the repository's own definition does not read, or uses a workflow of the repository's that does not resolve, "
-                + $"init refuses ({HarnessExit.ConfigInvalid}, naming each problem; {HarnessExit.Refused} where it cannot be "
+                + $"init refuses ({HarnessExit.ConfigInvalid}, naming each problem; {HarnessExit.FileFailed} where it cannot be "
                 + "read) and writes none, since which files it names cannot be told.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
@@ -482,7 +792,70 @@ public sealed class InitServiceTests
     /// </summary>
     private static IReadOnlyList<string> WorkflowLines(IReadOnlyList<string> details)
         => [.. details.Where(line => line.Contains(".harness-config/workflows/", StringComparison.Ordinal)
+            && !line.Contains(ShippedCopies.RecordName, StringComparison.Ordinal)
+            && !line.Contains("is behind what this version ships", StringComparison.Ordinal)
             && !line.Contains($"{HarnessLayout.WorkflowsEnvSlotRelative}/", StringComparison.Ordinal))];
+
+    /// <summary>
+    /// init detects the tree's projects for the system the legs it seeds run on - this machine's, its PlatformKey - and says
+    /// each file it found whose name is a solution's only in another letter case there, a note after the configuration's
+    /// line, seeding what MSBuild there builds instead (SolutionFile.Misread). The detector answers for Linux here, whatever
+    /// this test runs on, so the note is there on every system.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_SaysASolutionInAnotherLetterCase_AsTheDetectorFoundIt_ForTheLegsItSeeds()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile("App.SLN");
+        temp.WriteFile("Tool.csproj");
+        var detector = new OnLinux(harness.ProjectDetector);
+
+        var init = new InitService(
+            harness.FileSystem,
+            harness.RepositoryLocator,
+            harness.ConfigStore,
+            harness.GitIgnoreManager,
+            detector,
+            harness.VerifyGitService,
+            harness.AnchorRegistryLocator,
+            harness.ToolProvisionService,
+            harness.GitClient,
+            new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate);
+
+        var outcome = await init.InitializeAsync(temp.Path, token);
+        var lines = outcome.Details!.SkipWhile(line => !line.StartsWith("created .harness-config/config.json", StringComparison.Ordinal)).Take(2).ToList();
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.Equal([harness.Platform.PlatformKey], detector.Asked);
+        Assert.Equal(
+            [
+                $"created .harness-config/config.json (detected dotnet; legs for {harness.Platform.PlatformKey} {harness.Platform.Processor})",
+                "note    'App.SLN' is a solution's name only in another letter case, and MSBuild on linux, where the legs init seeds "
+                + "run, compares a path's letters exactly: it reads the file as a project's and never builds it; rename it 'App.sln'",
+            ],
+            lines);
+        Assert.Equal("Tool.csproj", Assert.Single(harness.ConfigStore.Load(HarnessFactory.ConfigPath(temp.Path)).Projects).Path);
+    }
+
+    /// <summary>A detector that answers for legs on Linux, whatever it is asked for, keeping what it was asked for.</summary>
+    private sealed class OnLinux(IProjectDetector inner) : IProjectDetector
+    {
+        /// <summary>The system it was asked for, at each detection.</summary>
+        public List<string> Asked { get; } = [];
+
+        public ProjectDetection Detect(string treeRoot, string os)
+        {
+            Asked.Add(os);
+
+            return inner.Detect(treeRoot, DssHarness.Core.Platform.PlatformNames.Linux);
+        }
+    }
 
     /// <summary>Where <paramref name="file"/> of the implementation workflow is, in the tree at <paramref name="temp"/>.</summary>
     private static string WorkflowFile(TempDirectory temp, string file)
@@ -494,14 +867,14 @@ public sealed class InitServiceTests
         /// <summary>Why it will not.</summary>
         public const string Why = "the device is not ready.";
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(refused), StringComparison.OrdinalIgnoreCase))
             {
                 throw new IOException(Why);
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
         }
     }
 
@@ -588,10 +961,13 @@ public sealed class InitServiceTests
     /// <summary>
     /// Provisioning is the last thing init does, and it can now stop there to ask for a superuser
     /// password. Ctrl+C is how somebody without one answers, so what init had already written stays
-    /// written and is still listed; only the exit code reports that the last step was stopped.
+    /// written and is still listed; only the exit code reports that the last step was stopped - and
+    /// what the stop left of the check's making is said after its line, never dropped with the stop.
     /// </summary>
-    [Fact]
-    public async Task InitializeAsync_ReportsAnInterruptedToolCheck_WithoutLosingWhatItCreated()
+    [Theory]
+    [InlineData(null, "tools   could not be checked: interrupted before finishing")]
+    [InlineData("'tools.part-1', the temporary copy made for 'tools', could not be removed: it is held", "tools   could not be checked: interrupted before finishing. Then, met beside it: 'tools.part-1', the temporary copy made for 'tools', could not be removed: it is held.")]
+    public async Task InitializeAsync_ReportsAnInterruptedToolCheck_WithoutLosingWhatItCreated(string? left, string said)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -606,15 +982,13 @@ public sealed class InitServiceTests
             .Returns<Task<ToolProvisionReport>>(_ =>
             {
                 interrupted.Cancel();
-                throw new OperationCanceledException(interrupted.Token);
+                throw left is null ? new OperationCanceledException(interrupted.Token) : new StoppedLeavingException(left, interrupted.Token);
             });
 
-        var outcome = await harness.InitService.InitializeAsync(temp.Path, installTools: true, interrupted.Token);
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, new InitRequest(InstallTools: true), interrupted.Token);
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
-        Assert.Contains(
-            outcome.Details!,
-            line => line.Contains("interrupted before finishing", StringComparison.Ordinal));
+        Assert.Contains(said, outcome.Details!);
 
         // The repository is initialised either way, and the list says so: the exit code is about the
         // one step that stopped, not about the ones that finished.
@@ -639,7 +1013,7 @@ public sealed class InitServiceTests
             .Throws(new InvalidOperationException("something nobody expected"));
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => harness.InitService.InitializeAsync(temp.Path, installTools: true, TestContext.Current.CancellationToken));
+            () => harness.InitService.InitializeAsync(temp.Path, new InitRequest(InstallTools: true), TestContext.Current.CancellationToken));
     }
 
     /// <summary>
@@ -661,7 +1035,7 @@ public sealed class InitServiceTests
             .Throws(new OperationCanceledException(new CancellationToken(canceled: true)));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => harness.InitService.InitializeAsync(temp.Path, installTools: true, TestContext.Current.CancellationToken));
+            () => harness.InitService.InitializeAsync(temp.Path, new InitRequest(InstallTools: true), TestContext.Current.CancellationToken));
     }
 
     /// <summary>
@@ -679,7 +1053,7 @@ public sealed class InitServiceTests
         await harness.InitializeGitRepositoryAsync(temp.Path, token);
         harness.WriteConfig(temp.Path, OneLeg());
 
-        var outcome = await harness.InitService.InitializeAsync(temp.Path, installTools, token);
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, new InitRequest(installTools), token);
 
         Assert.True(outcome.Succeeded, outcome.Message);
         await harness.ToolProvisionService
@@ -714,7 +1088,7 @@ public sealed class InitServiceTests
 
         var git = new InterceptingGitClient(harness.GitClient)
         {
-            AfterExplainIgnored = (_, _) => throw new HarnessException(HarnessExit.CommandFailed, "git could not answer"),
+            AfterExplainIgnored = (_, _) => throw DssHarness.Core.Git.GitFailure.Of("git could not answer"),
         };
 
         var init = new InitService(
@@ -728,7 +1102,9 @@ public sealed class InitServiceTests
             harness.ToolProvisionService,
             git,
             new ManagedIgnoreCheck(git, harness.FileSystem, harness.Platform, harness.Output),
-            harness.Platform);
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate);
 
         var outcome = await init.InitializeAsync(temp.Path, token);
 
@@ -846,8 +1222,36 @@ public sealed class InitServiceTests
         await harness.InitService.InitializeAsync(temp.Path, TestContext.Current.CancellationToken);
 
         var invocation = Assert.Single(harness.ConfigStore.Load(temp.Combine(".harness-config", "config.json")).Projects).Test?.All;
-        Assert.Equal((IEnumerable<string>?)["test", "--results-directory", "{resultsDir}"], invocation?.Args);
+        Assert.Equal((IEnumerable<string>?)["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}"], invocation?.Args);
         Assert.Null(invocation?.Results);
+    }
+
+    /// <summary>
+    /// A global.json above the repository chooses the platform dotnet test runs on, as one at its root does: the test is seeded
+    /// for it, and init says which file decided and that another machine may have another there. Red where only the root's is
+    /// read: every test step failed before a test ran.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_SeedsDotnetTest_ByTheGlobalJsonAboveTheRepository_SayingSo()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var root = temp.Combine("tree");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        temp.WriteFile("tree/App.slnx");
+        await harness.InitializeGitRepositoryAsync(root, TestContext.Current.CancellationToken);
+
+        var outcome = await harness.InitService.InitializeAsync(root, TestContext.Current.CancellationToken);
+
+        Assert.Contains("--solution", Assert.Single(harness.ConfigStore.Load(Path.Combine(root, ".harness-config", "config.json")).Projects).Test!.All!.Args!);
+
+        var said = Assert.Single(outcome.Details!, line => line.StartsWith("note    dotnet test is seeded for ", StringComparison.Ordinal));
+
+        Assert.Contains("Microsoft.Testing.Platform, which '", said, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "global.json' names as test.runner; that file is above the tree, so another machine may read another: a global.json at the tree's root decides for every one",
+            said,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -863,6 +1267,171 @@ public sealed class InitServiceTests
         var ignore = File.ReadAllText(temp.Combine(".gitignore"));
         Assert.Contains("build-output/", ignore, StringComparison.Ordinal);
         Assert.Contains("/.harness-config/lock.json", ignore, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every file this build keeps beside a record a released build reads lies where the managed block 0.7.2 wrote keeps it out
+    /// of git: the run lock's holders' systems and a copy's marker's origin in the sync pieces directory, which that block ignores
+    /// whole where it ignores the lock by its name alone, and every other in a place it ignores everything in - so a run
+    /// leaves a tree whose block that release wrote with no file of this build's git lists, init run again or not: the marker
+    /// itself listed there as 0.7.2 left it, and nothing at all once init rewrote the block.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EveryFileKeptBesideARecord_IsOutOfGit_UnderTheBlockTheReleaseBeforeWrote(bool initAgain)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+
+        // The managed block 0.7.2's init wrote for a tree it seeded, rule for rule.
+        string[] released =
+        [
+            "/.harness-config/lock.json",
+            "/.harness-config/runs",
+            "/.harness-config/sync-pieces",
+            "/.worktrees/*", "!/.worktrees/.gitkeep",
+            "/.orchestrators/*", "!/.orchestrators/.gitkeep",
+            "/.m/*", "!/.m/.gitkeep",
+            "/.legs/*", "!/.legs/.gitkeep",
+            "/.side-tasks/*", "!/.side-tasks/.gitkeep",
+            "/.mutations/",
+            "/.harness-config/sshItems/*", "!/.harness-config/sshItems/.gitkeep",
+            "/.harness-config/wslDistros/*", "!/.harness-config/wslDistros/.gitkeep",
+            "/.harness-config/runner/.env/*", "!/.harness-config/runner/.env/.gitkeep",
+            "/.harness-config/runner/.secrets/*", "!/.harness-config/runner/.secrets/.gitkeep",
+            "/.harness-config/workflows/.env/*", "!/.harness-config/workflows/.env/.gitkeep",
+            "/.harness-config/runner/actions/**/build/",
+            "/.harness-config/runner/actions/**/artifacts/",
+        ];
+        File.WriteAllText(temp.Combine(".gitignore"), $"{GitIgnoreManager.BeginMarker}\n{string.Join('\n', released)}\n{GitIgnoreManager.EndMarker}\n");
+
+        if (initAgain)
+        {
+            Assert.True((await harness.InitService.InitializeAsync(temp.Path, token)).Succeeded);
+        }
+
+        await harness.CommitAllAsync(temp.Path, "the tree", token);
+
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var runLock = new DssHarness.Core.Execution.RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
+        var attempt = await runLock.TryAcquireAsync(
+            layout,
+            new DssHarness.Core.Execution.LockRequest
+            {
+                Host = "local",
+                Tree = temp.Path,
+                Scope = DssHarness.Core.Execution.LockScope.TreeExclusive,
+                RunId = DssHarness.Core.Execution.RunId.New(),
+                Command = "build",
+            },
+            token);
+
+        await using (HeldLock.Of(attempt))
+        {
+            var orchestrator = Path.Combine(layout.OrchestratorsDirectory, "o1");
+            var agent = Path.Combine(orchestrator, DssHarness.Core.Orchestration.OrchestratorLayout.AgentsDirectoryName, "a1");
+            var agentRecord = Path.Combine(agent, DssHarness.Core.Orchestration.OrchestratorLayout.RecordFileName);
+            var owner = orchestrator + DssHarness.Core.Orchestration.OrchestratorLayout.OwnerFileName;
+            var child = Path.Combine(orchestrator, "s1", "session.json");
+            var sideTask = new DssHarness.Core.Agents.SideTasks.SideTaskLayout(layout.SideTasksDirectory, "t1").OwnerFile;
+            var run = layout.RunDirectory(DssHarness.Core.Execution.RunId.New().Value);
+            var logOwner = DssHarness.Core.Execution.LogOwnership.OwnerFile(run);
+            var stop = DssHarness.Core.Runs.RunStops.FileOf(run);
+            var worker = Path.Combine(temp.Path, HarnessLayout.MutationsDirectoryName, "k1-1" + MutationWorkers.ClaimSuffix);
+            var copies = Path.Combine(layout.HostCopiesDirectory, "copies.json");
+            var marker = layout.SyncedCopyMarkerFile;
+            string[] written =
+            [
+                marker,
+                DssHarness.Core.Execution.BesideRecord.FileOf(marker, DssHarness.Core.Sync.LocalSyncTransport.OriginKind),
+                Path.Combine(orchestrator, DssHarness.Core.Orchestration.OrchestratorLayout.RecordFileName),
+                Path.Combine(orchestrator, DssHarness.Core.Orchestration.OrchestratorLayout.DeletionMarkFileName),
+                agentRecord,
+                DssHarness.Core.Execution.BesideRecord.FileOf(agentRecord, DssHarness.Core.Orchestration.OrchestrationStore.ChangesKeptKind),
+                Path.Combine(orchestrator, "s1", DssHarness.Core.Agents.StoredStream.LogIdFileName),
+                .. new[] { owner, child, sideTask, logOwner, stop, worker }.SelectMany(record => new[] { record, DssHarness.Core.Execution.RecordedSystems.FileOf(record) }),
+                copies,
+                DssHarness.Core.Execution.BesideRecord.FileOf(copies, DssHarness.Core.Sync.HostCopyRecord.PlacesKind),
+            ];
+
+            foreach (var file in written)
+            {
+                temp.WriteFile(Path.GetRelativePath(temp.Path, file), "{}");
+            }
+
+            // The copies' record ignores itself, as its owner writes it there before the record.
+            File.WriteAllText(layout.HostCopiesIgnoreFile, HarnessLayout.SelfIgnoreRule);
+
+            // The run's own lock wrote the file of its holders' systems, in the sync pieces directory, where 0.7.2's block reaches it.
+            Assert.Equal(Path.Combine(layout.HarnessDirectory, HarnessLayout.SyncPiecesDirectoryName, HarnessLayout.LockFileName + ".systems"), DssHarness.Core.Execution.RecordedSystems.FileOf(layout.LockFile));
+            Assert.True(File.Exists(DssHarness.Core.Execution.RecordedSystems.FileOf(layout.LockFile)));
+            string[] listed = initAgain ? [] : [$"?? {HarnessLayout.DirectoryName}/{HarnessLayout.SyncedCopyMarkerName}"];
+            Assert.Equal(
+                listed,
+                (await harness.RunGitAsync(temp.Path, ["status", "--porcelain", "--untracked-files=all", "--ignored=no"], token)).OutputLines);
+        }
+    }
+
+    /// <summary>
+    /// A run in a tree whose managed block a release before 0.6.22 wrote - naming the run lock and the runs directory, and
+    /// the sync pieces directory nowhere - leaves no file git lists: that directory ignores itself as the run makes it, so
+    /// the lock's holders' systems and its claim kept there are never listed, whatever block a release wrote, and init need
+    /// not run again first; nor is the file of a copy's tree's origin beside its marker, which that block lists alone.
+    /// </summary>
+    [Fact]
+    public async Task ARunsFilesBesideTheLockAndTheMarker_AreOutOfGit_UnderTheBlockARelease0621Wrote()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+
+        // The rules 0.6.21's init wrote for the harness directory: the lock by its name and the runs directory, and nothing more there.
+        string[] released = ["/.harness-config/lock.json", "/.harness-config/runs"];
+        File.WriteAllText(temp.Combine(".gitignore"), $"{GitIgnoreManager.BeginMarker}\n{string.Join('\n', released)}\n{GitIgnoreManager.EndMarker}\n");
+        await harness.CommitAllAsync(temp.Path, "the tree", token);
+
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var runLock = new DssHarness.Core.Execution.RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
+        var attempt = await runLock.TryAcquireAsync(
+            layout,
+            new DssHarness.Core.Execution.LockRequest
+            {
+                Host = "local",
+                Tree = temp.Path,
+                Scope = DssHarness.Core.Execution.LockScope.TreeExclusive,
+                RunId = DssHarness.Core.Execution.RunId.New(),
+                Command = "build",
+            },
+            token);
+
+        await using (HeldLock.Of(attempt))
+        {
+            Assert.True(File.Exists(DssHarness.Core.Execution.RecordedSystems.FileOf(layout.LockFile)));
+            Assert.Equal(HarnessLayout.SelfIgnoreRule, File.ReadAllText(DssHarness.Core.Execution.BesideRecord.IgnoreFileOf(layout.LockFile)));
+            Assert.Empty((await harness.RunGitAsync(temp.Path, ["status", "--porcelain", "--untracked-files=all", "--ignored=no"], token)).OutputLines);
+        }
+
+        // A copy a sync finished, in a tree of that block no run has locked: its origin beside the marker, listed by none.
+        using var copy = new TempDirectory();
+        await harness.InitializeGitRepositoryAsync(copy.Path, token);
+        File.WriteAllText(copy.Combine(".gitignore"), $"{GitIgnoreManager.BeginMarker}\n{string.Join('\n', released)}\n{GitIgnoreManager.EndMarker}\n");
+        await harness.CommitAllAsync(copy.Path, "the copy", token);
+        var copyLayout = new HarnessLayout(copy.Path, copy.Path);
+
+        await SyncKit.Transport(harness).MarkFinishedAsync(
+            copy.Path,
+            new DssHarness.Core.Sync.CopyReading("20261219-101500-1a2b3c4d", null, 0),
+            new DssHarness.Core.Sync.CopiedFrom("/mnt/d/work/repo", "a-machine", @"D:\work\repo"),
+            token);
+
+        Assert.True(File.Exists(DssHarness.Core.Execution.BesideRecord.FileOf(copyLayout.SyncedCopyMarkerFile, DssHarness.Core.Sync.LocalSyncTransport.OriginKind)));
+        Assert.Equal(
+            [$"?? {HarnessLayout.DirectoryName}/{HarnessLayout.SyncedCopyMarkerName}"],
+            (await harness.RunGitAsync(copy.Path, ["status", "--porcelain", "--untracked-files=all", "--ignored=no"], token)).OutputLines);
     }
 
     /// <summary>
@@ -1362,5 +1931,16 @@ public sealed class InitServiceTests
         Assert.True(File.Exists(repository.Combine("local", "pending.md")));
         Assert.True(File.Exists(repository.Combine("local", "done.md")));
         Assert.False(Directory.Exists(Path.Combine(worktree, "local")));
+    }
+}
+
+/// <summary>verify-git over a git a row stands in.</summary>
+internal static class VerifyingGit
+{
+    /// <summary>verify-git over <paramref name="git"/>, whose answer of a repository is all a row of it reads.</summary>
+    public static VerifyGitService Of(IGitClient git)
+    {
+        var harness = new HarnessFactory();
+        return new VerifyGitService(git, harness.RepositoryLocator, harness.ConfigStore, harness.FileSystem, harness.Output);
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
@@ -6,8 +7,10 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents;
 
@@ -43,7 +46,10 @@ namespace DssHarness.Core.Agents;
 /// policy's own refusal (<see cref="AgentPolicy.RefusedWhileElevated"/>), for every rule of that policy assumes a user's
 /// powers. So is where a step whose policy resolves the agent's paths from another directory than the one it starts in -
 /// or from one that cannot be compared with it, blank or holding a character no path does - is recorded
-/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about.
+/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about. And
+/// so is one whose ground holds a place the user keeps credentials in, or a Claude Code directory, that no reader can tell -
+/// a variable naming one that is no whole path, or one on a device that is no drive and no share
+/// (<see cref="Isolation.HiddenGround.Refusing"/>) - in those words, naming what names it: no action could be kept from it.
 /// </para>
 /// <para>
 /// A result is what <c>result.json</c> says and what the engine reads: one a client answers that does not hold together
@@ -62,7 +68,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <summary>The run's own record, in the step's directory: the result as it ended.</summary>
     public const string ResultFileName = "result.json";
 
-    /// <summary>What a run stopped by its hard stop says it ended with.</summary>
+    /// <summary>
+    /// What a run stopped by its hard stop says it ended with - and what the stop left after it, where it says it left
+    /// something (<see cref="StoppedLeavingException.Told(string, Exception)"/>).
+    /// </summary>
     public const string StoppedError = "The run was stopped before it ended.";
 
     /// <summary>Why a run paused while it waited its turn at the gate has no handoff: its client never began.</summary>
@@ -82,6 +91,15 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
     /// <summary>Why a step paused between two launches of its walk has no handoff: no launch was running to give one.</summary>
     public const string PausedBeforeItsNextLaunch = "the run was paused between two launches, before its next began";
+
+    /// <summary>
+    /// Why a step paused between two tries of its walk before any launch of it began - an entry that could not start, one a
+    /// cool-down held - has no handoff: no launch had begun to give one (<see cref="AgentRunTotals.Launched"/>).
+    /// </summary>
+    public const string PausedBeforeItsFirstLaunch = "the run was paused before its first launch began";
+
+    /// <summary>Why a step moves on from a failed agent whose retry could not be started, to the entry after it.</summary>
+    public const string RetryNotStarted = "failed, and its retry could not be started";
 
     /// <summary>The most a failed agent's retry waits, doubling from its backoff: the cap a step's own backoff answers to.</summary>
     public const int MostBackoffSeconds = Orchestration.Flow.WorkflowStep.MostBackoffSeconds;
@@ -103,16 +121,78 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <returns>How the run ended, also written as <c>result.json</c> beside its stream.</returns>
     /// <exception cref="Exception">
     /// What the client threw, raised once the stream and <c>result.json</c> say how the run ended; else what the listener
-    /// threw, or a callback on the stop the runner raised for a lost record, raised once the run has ended. A record that
-    /// could not be written or closed is no exception: the result says the run failed, naming it.
+    /// threw, or a callback on the stop the runner raised for a lost record, raised once the run has ended. A
+    /// <c>result.json</c> that cannot be written is raised once whoever keeps what the run did is told it
+    /// (<see cref="AgentStepRequest.Raised"/>), beside what the client or the listener raised where one did; and what that
+    /// telling raises is raised beside what the run raises, never in its place (<see cref="KnownCauses.BesideFailure"/>). A
+    /// stored stream that could not be written or closed is no exception: the result says the run failed, naming it. One
+    /// that could not be opened - its directory or its file not made: a full disk, the place its caller held made removed -
+    /// is raised as it was met, before any event reaches the listener: the run was never begun (<see cref="RunStarted"/> is
+    /// the first event of one that was), no client was asked and nothing was written of it but, where the stream was to be a
+    /// new one, the id written beside it before it is made (<see cref="StoredStream.LogIdFileName"/>), which may be left -
+    /// the stream next made there is given an id of its own; and so is what making the
+    /// continuation the run's first launch sends raised - a record of the work it reads that does not read
+    /// (<see cref="AgentPromptParts.ContinuationSent"/>).
     /// </exception>
+    /// <remarks>
+    /// The run's messages (<see cref="AgentStepRequest.Messages"/>) are ended where its client decides the run ends - its
+    /// answer the step's - and only where none waits (<see cref="AgentMessages.EndUnlessWaiting"/>): one that waits is the
+    /// agent's to go on with; each launch of either client gives back what it took and never gave the agent as it ends,
+    /// however it ends (<see cref="AgentMessageTaking.GiveBack"/>). This is the backstop of every other end, the end of a run no client ended - never begun (a
+    /// refusal of the run's own, a first model with no key, a client not registered or that may not launch), failed, or
+    /// raising: the messages are closed where the run's end is decided, before its result is written, and what was posted
+    /// and never taken is kept by the messages (<see cref="AgentMessages.Close"/>), each by its poster's id
+    /// (<see cref="AgentMessages.Untaken"/>), so its poster records it as told in a later prompt, never by a message. No
+    /// message posted to a run is taken by nobody and said held.
+    /// </remarks>
     public async Task<AgentRunResult> RunAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(step);
         ArgumentOutOfRangeException.ThrowIfLessThan(step.Attempt, 1);
 
+        RunEnd end;
+
+        try
+        {
+            end = await EndAsync(step, events, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // The run's end is decided - or what raised before it ends the run - and no client reads its messages again:
+            // what none took is kept by the messages, its one holder, beside what a launch gave back
+            // unsaid after an end of the messages.
+            step.Messages?.Close();
+        }
+
+        return Written(step, end);
+    }
+
+    /// <summary>How a run of <see cref="RunAsync"/> ended, decided before its result is written.</summary>
+    /// <param name="Directory">The step's directory, where its result is written.</param>
+    /// <param name="Result">What the run came to.</param>
+    /// <param name="Raising">What the run raises once its result is written: the client's own failure, and what a listener or a callback on the run's stop raised, beside each other where both came; null where none did.</param>
+    private sealed record RunEnd(string Directory, AgentRunResult Result, Exception? Raising);
+
+    /// <summary>The run of <see cref="RunAsync"/> up to its end, decided and not yet written.</summary>
+    /// <param name="step">The step, as the engine resolved it.</param>
+    /// <param name="events">A listener beside the stored stream; null where only the record is wanted.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<RunEnd> EndAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
+    {
         var directory = StepDirectory(step);
         var mask = step.Mask ?? Masking.Nothing;
+
+        // The continuation the run's first launch sends is made before the run begins: a record of the work it reads that
+        // does not read refuses the step as it was met, the run never begun - no event, no stream and no result of it. One
+        // the first launch does not send - it goes on in a stored conversation, or begins with a compaction - is made only
+        // where a later launch sends it, as that one's first message is written (AgentPromptParts.FirstMessageAsync); and
+        // none is made where no first launch begins (FirstLaunchOf).
+        var first = FirstLaunchOf(step, directory, mask);
+
+        if (first.Sent is { } sent)
+        {
+            _ = await sent.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         AgentRunResult result;
         Exception? thrown;
@@ -122,8 +202,11 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         // The step's directory is every attempt's, and notes beside a result are that result's: an attempt begins with none
         // an earlier one left, before it does anything - so a file that cannot go fails it there, never its own record.
-        _fileSystem.DeleteFile(Path.Combine(directory, OrchestratorLayout.StepNotesFileName));
+        FileHolds.RemoveRecord(_fileSystem, Path.Combine(directory, OrchestratorLayout.StepNotesFileName));
         var stream = StoredStream.Open(_fileSystem, directory, mask);
+
+        // The launch's isolation is said, and taken, by the attempt that starts a process of the agent's alone.
+        var isolated = new IsolationToSay(step.Isolation);
 
         try
         {
@@ -138,24 +221,19 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 await pump.PostOwnAsync(new RunStarted(step.Attempt)).ConfigureAwait(false);
 
-                // A launch that runs on the words policy alone, or inside a mechanism that leaves something reached, says so at
-                // its start, every time, in its own stream.
-                if (step.Isolation?.Notice is { } unisolated)
+                (var worked, thrown) = await WorkAsync(step, directory, mask, pump, isolated, first, cancellationToken).ConfigureAwait(false);
+
+                // A writer of the run's own that met the place its caller held made once removed as the run worked
+                // (IFileSystem.MadeOnce) - a launch's first message, its conversation - ended the run there: failed in the
+                // removal's words, which its result says, and the run stands as it ended - what it answered and spent still
+                // given back, never raised for the place it was to be kept in, as its result is not (below).
+                if (thrown is PlaceRemovedException)
                 {
-                    await pump.PostOwnAsync(new Notice(unisolated)).ConfigureAwait(false);
+                    thrown = null;
                 }
 
-                // A launch over a linked worktree an earlier version of this tool made says so at its start, every time:
-                // inside the isolation git add and git fetch fail there, and the remedy names the verbs that replace it.
-                foreach (var legacy in step.Isolation?.LegacyWorktrees ?? [])
-                {
-                    await pump.PostOwnAsync(new Notice(legacy)).ConfigureAwait(false);
-                }
-
-                (var worked, thrown) = await WorkAsync(step, directory, mask, pump, cancellationToken).ConfigureAwait(false);
-
-                // What the agent's commands left in the trees' git directories that no git may go on over fails the run - looked
-                // at however the run ended, a stop among the ways, within the look's own bound.
+                // What the launch left in the trees' git directories that no git may go on over fails the run - looked at
+                // however the run ended, a stop among the ways, within the look's own bound.
                 if (step.Isolation is { } isolation && await isolation.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } made)
                 {
                     worked = worked.FailedFor(made);
@@ -165,26 +243,32 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 // The end is made once every event before it has been handed over, for only then is it known whether the
                 // record holds them: the record is the run's evidence, and without it the run is not one to keep -
-                // whatever the client made of its stop, it failed, and its result names why.
+                // whatever the client made of its stop, it failed, and its result names why. So did a run a listener's
+                // refusal stopped - its own count, refusing a turn it cannot count (AgentEventPump.ListenerRefused) - whose
+                // refusal it raises once its result is written.
                 await pump.FinishAsync(lost =>
                 {
-                    result = lost is null
-                        ? worked
-                        : worked.FailedFor(mask.Redact($"The step's stored stream '{stream.FilePath}' could not be written, so the run was stopped: {lost.Message}"));
+                    result = lost is not null
+                        ? worked.FailedFor(mask.Redact($"The step's stored stream '{stream.FilePath}' could not be written, so the run was stopped: {ReportText.Sentence(lost.Message)}"))
+                        : pump.ListenerRefused
+                            ? worked.FailedFor(mask.Redact($"A turn of the run was refused as it was counted, so the run was stopped: {ReportText.Sentence(pump.ListenerFailure!.Message)}"))
+                            : worked;
 
                     return new RunFinished(result.Status, result.Error) { MessagesAnswered = result.MessagesAnswered, Turns = result.Turns > 0 ? result.Turns : null };
                 }).ConfigureAwait(false);
 
-                // A stop the record's loss raised is the runner's own doing and not the client's failure; anything else
+                // A stop the record's loss or a listener's refusal raised is the runner's own doing and not the client's
+                // failure - what it left is said in the result's error after why (AgentRunResult.FailedFor); anything else
                 // the client threw is still its own.
                 recordLost = pump.RecordFailure is not null;
 
-                if (recordLost && thrown is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                if ((recordLost || pump.ListenerRefused) && thrown is OperationCanceledException && pump.Stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
                     thrown = null;
                 }
 
-                kept = pump.ListenerFailure ?? pump.StopFailure;
+                // What a listener raised and what a callback on the pump's own stop raised, beside each other where both came.
+                kept = KnownCauses.BesideFailure(pump.ListenerFailure, pump.StopFailure);
             }
         }
         finally
@@ -203,26 +287,86 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         if (unclosed is not null && !recordLost)
         {
-            result = result.FailedFor(mask.Redact($"The step's stored stream '{stream.FilePath}' could not be closed whole, so its last lines may not be on the disk: {unclosed.Message}"));
+            result = result.FailedFor(mask.Redact($"The step's stored stream '{stream.FilePath}' could not be closed whole, so its last lines may not be on the disk: {ReportText.Sentence(unclosed.Message)}"));
         }
 
         // The record is whole, closed, and the run has ended: the result is written after the stream that says how it
-        // went, so the two cannot disagree - with the isolation the launch ran under, as the engine decided it. Then the
-        // client's own failure is raised, and else what a listener or a callback on the run's stop raised.
-        result = result with { Isolation = step.Isolation?.Record };
-        Ended(directory, result);
+        // went, so the two cannot disagree - with the isolation a process of the agent's ran under, where an attempt started
+        // one, and else that none was needed. Then what the run raises is raised - the client's own failure and what a
+        // listener or a callback on the run's stop raised, beside each other where both came.
+        result = result with { Isolation = step.Isolation?.RecordFor(isolated.Started) };
 
-        if (thrown is not null)
+        // What the run raises: the client's own failure, and what a listener or a callback on the run's stop raised - beside
+        // it where both came (KnownCauses.BesideFailure), the one alone where one did - never one dropped for the other.
+        return new RunEnd(directory, result, KnownCauses.BesideFailure(thrown, kept));
+    }
+
+    /// <summary>
+    /// Writes the result of a run whose end <paramref name="end"/> is, then raises what the run raises: the result written
+    /// after the stream that says how it went, so the two cannot disagree.
+    /// </summary>
+    /// <param name="step">The step, whose callback is told what a raising run came to.</param>
+    /// <param name="end">How the run ended.</param>
+    /// <returns>What the run came to.</returns>
+    private AgentRunResult Written(AgentStepRequest step, RunEnd end)
+    {
+        var (directory, result, ending) = end;
+
+        try
         {
-            ExceptionDispatchInfo.Throw(thrown);
+            Ended(directory, result);
+        }
+        catch (PlaceRemovedException) when (ending is null)
+        {
+            // The place its caller made once and held made (IFileSystem.MadeOnce) - a run's ask or analysis - was removed as
+            // the model worked: the run's record goes with it, which that caller says, and the run stands as it ended - what
+            // it answered and what it cost still told, never ended by the place it was to be kept in.
+        }
+        catch (Exception unwritten)
+        {
+            // A result that cannot be written - a full disk, a file another program holds - is still told to whoever keeps
+            // what the run did, as one that raised is; then what the write met is raised, beside what the run raises - the
+            // client's and a listener's, beside each other where both came - where it raises, never in its place; and what telling it raised beside them both.
+            var raising = KnownCauses.BesideFailure(ending, unwritten);
+            TellRaised(step, result, raising);
+
+            if (ReferenceEquals(raising, unwritten))
+            {
+                throw;
+            }
+
+            throw raising;
         }
 
-        if (kept is not null)
+        if (ending is not null)
         {
-            ExceptionDispatchInfo.Throw(kept);
+            TellRaised(step, result, ending);
+            ExceptionDispatchInfo.Throw(ending);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Tells whoever keeps what a raising run did (<see cref="AgentStepRequest.Raised"/>) what it came to, before
+    /// <paramref name="raising"/> is raised: where telling it raises - its own record that cannot be kept, a defect of its
+    /// own - that is raised beside <paramref name="raising"/>, the two read together by the one reader of several things met
+    /// together (<see cref="KnownCauses.BesideFailure"/>), never in its place, so neither the run's end nor the result's
+    /// write that failed is lost to the telling, for every caller alike.
+    /// </summary>
+    /// <param name="step">The step, whose callback is told.</param>
+    /// <param name="result">What the run came to.</param>
+    /// <param name="raising">What the run raises once it is told.</param>
+    private static void TellRaised(AgentStepRequest step, AgentRunResult result, Exception raising)
+    {
+        try
+        {
+            step.Raised?.Invoke(result);
+        }
+        catch (Exception told)
+        {
+            throw KnownCauses.BesideFailure(raising, told);
+        }
     }
 
     /// <summary>Works the step, yielding what happens as it happens, the stored stream attached as always.</summary>
@@ -286,6 +430,62 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     }
 
     /// <summary>
+    /// The run's own refusals of any launch, whatever client or entry would serve it: a process past a user's powers, a
+    /// policy that resolves the agent's paths from another directory, a place that cannot be hidden, an output held to a
+    /// schema this engine does not read - the ending of a run never begun; null where none refuses it.
+    /// </summary>
+    /// <param name="step">The step.</param>
+    private AgentRunResult? RunRefused(AgentStepRequest step)
+    {
+        if (_platform.IsPrivilegedProcess)
+        {
+            // Never begun, whatever the step names: no client is taken while this tool runs past a user's powers.
+            var refused = (AgentPolicyAnswer.Denied)AgentPolicy.RefusedWhileElevated();
+
+            return new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.Elevated,
+                Model: step.Model,
+                Error: $"The step's agent was not started: {refused.Reason}.");
+        }
+
+        if (step.Ground is { } ground && Elsewhere(ground.WorkingDirectory, step.Workspace.WorkingDirectory) is { } elsewhere)
+        {
+            // Never begun: a policy that resolves the agent's paths from one directory while it starts in another - or
+            // in one that cannot be told from it - decides for places it is not asked about.
+            return new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.ConfigurationWrong,
+                Model: step.Model,
+                Error: elsewhere);
+        }
+
+        if ((step.Ground?.Hidden.Refusing ?? step.Isolation?.Unplaced) is { } unplaced)
+        {
+            // Never begun: a place the user keeps credentials in, or a Claude Code directory, that no reader can tell, or a
+            // place the launch's isolation hides whose spellings cannot all be told, could be hidden from no action.
+            return new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.ConfigurationWrong,
+                Model: step.Model,
+                Error: $"The step's agent was not started: {unplaced.Said()}.");
+        }
+
+        if (step.Output is { } output && output.SchemaProblems() is [_, ..] unreadable)
+        {
+            // Never begun: an answer held to a schema the harness cannot read could never be checked, so no model is
+            // paid for one - the check every client's gate would make after the answer is made here, before any is asked.
+            return new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.ConfigurationWrong,
+                Model: step.Model,
+                Error: $"The step's output '{output.Name}' is held to a schema this engine does not read: {string.Join("; ", unreadable)}.");
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Has the client work the step, where one can be taken: how it ended, and what it threw where it threw. A client that
     /// threw has ended too - stopped where the hard stop was what it threw, failed otherwise - for the record to say so.
     /// </summary>
@@ -293,56 +493,32 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
+    /// <param name="isolated">The launch's isolation, said and taken by the attempt that starts a process of the agent's.</param>
+    /// <param name="first">The run's first launch, as it was decided before the run began (<see cref="FirstLaunchOf"/>).</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<(AgentRunResult Result, Exception? Thrown)> WorkAsync(
         AgentStepRequest step,
         string directory,
         ILineMask mask,
         AgentEventPump pump,
+        IsolationToSay isolated,
+        FirstLaunch first,
         CancellationToken cancellationToken)
     {
-        if (_platform.IsPrivilegedProcess)
-        {
-            // Never begun, whatever the step names: no client is taken while this tool runs past a user's powers.
-            var refused = (AgentPolicyAnswer.Denied)AgentPolicy.RefusedWhileElevated();
-
-            return (new AgentRunResult(
-                AgentRunStatus.NotStarted,
-                AgentNotStartedBecause.Elevated,
-                Model: step.Model,
-                Error: $"The step's agent was not started: {refused.Reason}."),
-                null);
-        }
-
-        if (step.Ground is { } ground && Elsewhere(ground.WorkingDirectory, step.Workspace.WorkingDirectory) is { } elsewhere)
-        {
-            // Never begun: a policy that resolves the agent's paths from one directory while it starts in another - or
-            // in one that cannot be told from it - decides for places it is not asked about.
-            return (new AgentRunResult(
-                AgentRunStatus.NotStarted,
-                AgentNotStartedBecause.ConfigurationWrong,
-                Model: step.Model,
-                Error: elsewhere),
-                null);
-        }
-
-        if (step.Output is { } output && output.SchemaProblems() is [_, ..] unreadable)
-        {
-            // Never begun: an answer held to a schema the harness cannot read could never be checked, so no model is
-            // paid for one - the check every client's gate would make after the answer is made here, before any is asked.
-            return (new AgentRunResult(
-                AgentRunStatus.NotStarted,
-                AgentNotStartedBecause.ConfigurationWrong,
-                Model: step.Model,
-                Error: $"The step's output '{output.Name}' is held to a schema this engine does not read: {string.Join("; ", unreadable)}."),
-                null);
-        }
-
         // A run begun from the engine's compaction says so as the first launch given the compacted conversation begins it,
         // and counts it once, the event and the count one fact: a run that ends before any launch began it - one never
         // started, by the runner, its client or the provider, or held at the gate - compacted nothing.
         var compaction = new CompactionToSay(step.Compaction);
-        var (worked, thrown) = await ClientsAsync(step, directory, mask, pump, compaction, cancellationToken).ConfigureAwait(false);
+        var start = new LaunchStart(compaction, isolated);
+
+        // The run as its first launch was decided: never begun; the one client the step names; or the step's whole order,
+        // the engine's to walk - a decline, a limit and a refused key move it from entry to entry, across clients as within
+        // one, until an ending stands - from the entry the first launch was decided on.
+        var (worked, thrown) = await first.Match(
+                ended => Task.FromResult<(AgentRunResult Result, Exception? Thrown)>((ended.Result, null)),
+                named => NamedAsync(named.Client, step, directory, mask, pump, start, cancellationToken),
+                walk => OrderedAsync(walk.Order, walk.Start, step, directory, mask, pump, start, cancellationToken))
+            .ConfigureAwait(false);
 
         return (compaction.Said ? worked with { Compactions = worked.Compactions + 1 } : worked, thrown);
     }
@@ -411,73 +587,153 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         }
     }
 
+    /// <summary>What a launch says as it begins (<see cref="InLaneAsync"/>): the step's compaction and the launch's isolation.</summary>
+    /// <param name="Compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="Isolation">The launch's isolation, said and taken by the attempt that starts a process of the agent's.</param>
+    private sealed record LaunchStart(CompactionToSay Compaction, IsolationToSay Isolation);
+
     /// <summary>
-    /// Has the step's clients work it: its whole order walked where it has one, else the one client it names. A client
-    /// that threw has ended too, as <see cref="WorkAsync"/> says.
+    /// The launch's isolation as its attempts take it (<see cref="Isolation.LaunchIsolation.StartsAProcess"/>): an attempt on the
+    /// client that starts a process of the agent's - Claude Code's - says, as it is handed its run and the first time, the
+    /// notice of a launch with no isolation of the operating system's or under a mechanism that leaves something reached,
+    /// and each linked worktree's; an attempt served from the tool's own process - an API client's - says none, and runs
+    /// under none. The run's record then names the mechanism only where a process ran under it
+    /// (<see cref="Isolation.LaunchIsolation.RecordFor"/>): as the client that started it tells its start
+    /// (<see cref="AgentRun.ProcessStarted"/>), however the attempt then ended, never inferred from how it ended.
     /// </summary>
+    /// <param name="isolation">The launch's isolation; null where it has none, and nothing is said.</param>
+    private sealed class IsolationToSay(Isolation.LaunchIsolation? isolation)
+    {
+        private bool _said;
+        private int _started;
+
+        /// <summary>Whether an attempt of the run started a process of the agent's, which ran under the launch's isolation.</summary>
+        public bool Started => Volatile.Read(ref _started) != 0;
+
+        /// <summary>
+        /// An attempt on <paramref name="client"/> is about to be handed its run: whether it starts a process of the agent's,
+        /// the launch's notices said to <paramref name="events"/> the first time one does.
+        /// </summary>
+        /// <param name="client">The attempt's client.</param>
+        /// <param name="events">Where the attempt's events go.</param>
+        public async ValueTask<bool> StartingAsync(IAgentClient client, IAgentEventSink events)
+        {
+            if (!Isolation.LaunchIsolation.StartsAProcess(client.Name))
+            {
+                return false;
+            }
+
+            if (!_said)
+            {
+                _said = true;
+
+                if (isolation?.Notice is { } unisolated)
+                {
+                    await events.EmitAsync(new Notice(unisolated)).ConfigureAwait(false);
+                }
+
+                // Inside the isolation git add and git fetch fail in a linked worktree an earlier version of this tool made,
+                // and the remedy names the verbs that replace it.
+                foreach (var legacy in isolation?.LegacyWorktrees ?? [])
+                {
+                    await events.EmitAsync(new Notice(legacy)).ConfigureAwait(false);
+                }
+
+                foreach (var hidden in isolation?.HiddenOnADrive ?? [])
+                {
+                    await events.EmitAsync(new Notice(hidden)).ConfigureAwait(false);
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// A process of the agent's an attempt started is running, as the client that started it tells it - on whichever
+        /// thread its process runner tells the start.
+        /// </summary>
+        public void Ran() => Volatile.Write(ref _started, 1);
+    }
+
+    /// <summary>
+    /// Has the one client a step with no order names work it, its launch let begin where the run's first launch was decided
+    /// (<see cref="FirstLaunchOf"/>). A client that threw has ended too, as <see cref="WorkAsync"/> says.
+    /// </summary>
+    /// <param name="client">The client the step names.</param>
     /// <param name="step">The step.</param>
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
     /// <param name="cancellationToken">The hard stop.</param>
-    private async Task<(AgentRunResult Result, Exception? Thrown)> ClientsAsync(
+    private async Task<(AgentRunResult Result, Exception? Thrown)> NamedAsync(
+        IAgentClient client,
         AgentStepRequest step,
         string directory,
         ILineMask mask,
         AgentEventPump pump,
-        CompactionToSay compaction,
+        LaunchStart start,
         CancellationToken cancellationToken)
     {
-        if (step.Order is { Count: > 0 } order)
-        {
-            // The step's whole order is the engine's to walk: a decline, a limit and a refused key move it from entry
-            // to entry, across clients as within one, until an ending stands.
-            return await OrderedAsync(order, step, directory, mask, pump, compaction, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (Client(step) is not { } client)
-        {
-            // Never begun, and the configuration is why: a record of the step exists all the same, saying so.
-            return (new AgentRunResult(
-                AgentRunStatus.NotStarted,
-                AgentNotStartedBecause.ConfigurationWrong,
-                Model: step.Model,
-                Error: step.Client is { } missing ? $"No agent client named '{missing}' is registered."
-                    : _clients.Count == 0 ? "The step names no agent client, and none is registered."
-                    : $"The step names no agent client, and {_clients.Count} are registered ({string.Join(", ", _clients.Select(one => $"'{one.Name}'"))}): where there is more than one, a step names the one it is worked by."),
-                null);
-        }
-
-        if ((Priceless(step, client, step.Entries) ?? NotForAChat(step, client)) is { } wrong)
-        {
-            return (AgentEndings.NotStarted(client.Name, AgentNotStartedBecause.ConfigurationWrong, wrong, step.Model, mask), null);
-        }
-
         var messages = step.Messages ?? new AgentMessages();
+        AgentRunResult? did = null;
+        var watching = new Watching(pump);
 
         try
         {
-            var resolved = Resolved(step, directory, mask, messages);
-            WroteUserMd(step, resolved, NewConversation(client, resolved));
-            var result = await InLaneAsync(client, resolved, pump, pump, compaction).ConfigureAwait(false);
+            var resolved = Resolved(step, directory, mask, messages) with { Raised = ended => did = ended };
+            await WroteUserMdAsync(step, resolved, AgentPromptParts.NewConversation(client.Capabilities.GoesOnWith, resolved), cancellationToken).ConfigureAwait(false);
+            var result = await InLaneAsync(client, resolved, watching, pump, start).ConfigureAwait(false);
 
-            return (Holding(client, result, step, mask), null);
+            return (Holding(client, result, step, mask) with { LastModel = watching.BegunOn(step.Model, result) }, null);
         }
         catch (Exception ex)
         {
-            var stopped = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            // The one client's launch, where its client was handed the run, names the model it stood on as it raised, as
+            // a walk's does (Watching.BegunOn).
+            return (Thrown(ex, did, step, mask, cancellationToken) with { LastModel = watching.BegunOn(step.Model, ended: null) }, ex);
+        }
+    }
 
-            return (new AgentRunResult(
-                stopped ? AgentRunStatus.Cancelled : AgentRunStatus.Failed,
-                Model: step.Model,
-                Error: stopped ? StoppedError : mask.Redact(ex.Message)),
-                ex);
-        }
-        finally
+    /// <summary>
+    /// The run <paramref name="ex"/>, what the client threw, ended: Cancelled where it began as a stop - read as what it began
+    /// as (<see cref="KnownCauses.Stopped"/>), never by the type it was raised together with more as - that is no defect
+    /// (<see cref="KnownCauses.StoppedWithoutDefect"/>) and the hard stop was asked, and failed otherwise - a stop raised
+    /// together with a defect among them, for the defect is raised as it is; masked either way. What a stop it threw, or carried inside a refusal or a defect raised beside it,
+    /// left (<see cref="StoppedLeavingException.SaidOf"/>) is kept apart (<see cref="AgentRunResult.StopLeft"/>) - so the
+    /// error of a run its lost record stopped, which takes the place of this one, says it too - and said once, after the
+    /// words the throw is said in apart from it (<see cref="StoppedLeavingException.Told(string, string?)"/>): where it began
+    /// as a stop (<see cref="KnownCauses.FirstEnd"/>), <see cref="StoppedError"/> with what was met beside the stop after it
+    /// (<see cref="KnownCauses.StopWords"/>); where it began as anything else, what it says apart from the stop. A
+    /// throw that carries no such leftover and is no stop the hard stop asked is said in its own words, whole. So every
+    /// result this makes holds together (<see cref="AgentRunResult.Problem"/>) and is written, and the throw is raised as
+    /// it came: the one answer of a run its client's throw ended, for every way the step is worked - holding what the
+    /// launch did and used before it raised, as its client told it (<see cref="AgentRun.Raised"/>).
+    /// </summary>
+    /// <param name="ex">What the client threw.</param>
+    /// <param name="did">What the client said its launch did and used as it raised; null where it said nothing, no launch begun.</param>
+    /// <param name="step">The step, whose model the result names.</param>
+    /// <param name="mask">Hides the run's secrets in what is said.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private static AgentRunResult Thrown(Exception ex, AgentRunResult? did, AgentStepRequest step, ILineMask mask, CancellationToken cancellationToken)
+    {
+        var stopped = KnownCauses.Stopped(ex) && cancellationToken.IsCancellationRequested;
+
+        // What a stop the client raised left - its own, or one the run's lost record brought, or one carried beside a
+        // failure met on its way out - kept apart from the words, for an end that takes their place to say once
+        // (AgentRunResult.FailedFor).
+        var left = StoppedLeavingException.SaidOf(ex) is { } said ? mask.Redact(said) : null;
+        var words = !stopped && left is null ? ex.Message
+            : !KnownCauses.Stopped(ex) ? KnownCauses.ApartFromTheStop(ex)!
+            : KnownCauses.StopWords(StoppedError, ex);
+
+        return (did ?? new AgentRunResult(AgentRunStatus.Failed)) with
         {
-            messages.Complete();
-        }
+            Status = stopped && KnownCauses.StoppedWithoutDefect(ex) ? AgentRunStatus.Cancelled : AgentRunStatus.Failed,
+            Model = step.Model,
+            Error = StoppedLeavingException.Told(mask.Redact(words), left),
+            StopLeft = left,
+        };
     }
 
     /// <summary>
@@ -486,27 +742,35 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// key the provider refuses move the step to its next entry by the cause's rule, a move within the same provider and
     /// client already taken inside the client's own run. Where no entry is left the ending stands; a move to another
     /// client begins a new conversation with the step's prompt, and a limit the run met is remembered until its end. An
-    /// entry the step moved to that could not be started is passed over, said so, as one the machine cannot use is: the
-    /// step has done work by then, and the ending that moved it stands where no entry is left. A chat's run is never
+    /// entry the walk goes on to once it has launched - by a move, or to try a failed agent again - that could not be started
+    /// is passed over, said so, as one the machine cannot use is: the
+    /// step has done work by then, so the entry after it is asked, and the ending the walk went on from stands where no
+    /// entry is left - what its stop left never
+    /// said again, for the move or the retry's cause said it (<see cref="AgentRunResult.LeftSaid"/>). A chat's run is never
     /// moved: the move is said, and handed back with the order the chat goes on by (<see cref="AgentRunResult.GoesOnBy"/>).
     /// </summary>
     /// <param name="order">The step's whole order, the serving entry first.</param>
+    /// <param name="begins">
+    /// Where the walk begins: the entry the run's first launch was decided on (<see cref="FirstLaunchOf"/>), each entry
+    /// before it one the machine cannot use, said passed over before the walk takes it.
+    /// </param>
     /// <param name="step">The step.</param>
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<(AgentRunResult Result, Exception? Thrown)> OrderedAsync(
         IReadOnlyList<AgentRunEntry> order,
+        int begins,
         AgentStepRequest step,
         string directory,
         ILineMask mask,
         AgentEventPump pump,
-        CompactionToSay compaction,
+        LaunchStart start,
         CancellationToken cancellationToken)
     {
-        var totals = new WalkTotals();
+        var totals = new AgentRunTotals();
         var refused = new HashSet<string>(StringComparer.Ordinal);
         var limits = new List<(AgentAccountLimit Limit, string Client)>();
         var retried = new Dictionary<(string Model, string Provider, string Client), int>();
@@ -514,39 +778,40 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         var messages = step.Messages ?? new AgentMessages();
         var session = step.SessionId;
 
-        // The move that brought the walk to the entry it stands on - from which entry, and why - said again to the entry
-        // after it where the one it moved to could not be started; a chat's handed back by its earlier run where its
-        // order is one a move made; null before the walk has moved.
+        // What of the run's messages reached the agents of the conversation under way (AgentRunResult.Reached), and the
+        // session they were stored in (AgentRunResult.Session): given back wherever the walk's next launch does not go on in
+        // that same session - a new conversation, or a stored one it is handed that never held them - whose agent never saw them.
+        var reached = new List<AgentMessage>();
+        string? reachedIn = null;
+
+        // Each refused key the run could not record for its later steps, said as the launch that met it ends.
+        var unrecorded = new List<string>();
+
+        // What brought the walk to the entry it stands on - the move, or the failure it tries again: from which entry, and
+        // why - said again to the entry after it where the one it stands on could not be started; a chat's handed back by
+        // its earlier run where its order is one a move made; null until the walk goes on from a launch of its own.
         var moved = step.Moved;
 
         try
         {
-            // The slot holds none of the first model's keys: the step's agent run never begins, refused as one that could
-            // not start, for no entry of the step's own model could serve it. A later model's missing key is only said and
-            // passed over, and never refuses a run.
-            var first = order.Where(entry => string.Equals(entry.Model, order[0].Model, StringComparison.Ordinal)).ToList();
-
-            if (first.All(entry => !entry.Usable))
+            // The slot holds some key of the step's first model: a run whose first model has none never began its walk
+            // (FirstLaunchOf). A later model's missing key is only said and passed over, and never refuses a run. The walk
+            // begins where the first launch was decided, each entry before it said passed over.
+            for (var before = 0; before < begins; before++)
             {
-                var keys = first.All(entry => entry.Key is not null);
-
-                return (AgentEndings.NotStarted(
-                    order[0].Client,
-                    keys ? AgentNotStartedBecause.KeyMissing : AgentNotStartedBecause.ConfigurationWrong,
-                    keys
-                        ? $"the slot holds none of the keys of the step's first model ({string.Join(", ", first.Select(entry => entry.Key))})"
-                        : first[0].WhyNot ?? "no entry of the step's first model can be used on this machine",
-                    step.Model,
-                    mask), null);
+                await watching.EmitAsync(PassedOver(order[before])).ConfigureAwait(false);
             }
 
-            var at = 0;
+            var at = begins;
+
+            // Whether the walk has tried an entry already - begun its launch or not - so the next is tried between two.
+            var walked = false;
 
             while (true)
             {
                 while (at < order.Count && !order[at].Usable)
                 {
-                    await watching.EmitAsync(new FallbackPassedOver(order[at].Model, order[at].WhyNot ?? "it cannot be used on this machine")).ConfigureAwait(false);
+                    await watching.EmitAsync(PassedOver(order[at])).ConfigureAwait(false);
                     at++;
                 }
 
@@ -557,27 +822,29 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 var entry = order[at];
                 AgentRunResult result;
-                var client = ByName(entry.Client);
                 var broken = false;
 
-                // The run's pause asked between two launches - a move to another entry, or before a retry - begins no
-                // launch: the step ends handed off as its last launch left it.
-                if (totals.Launched && step.Handoff is { Asked: true })
+                // What the entry before this one said, and whether its client was handed the run, is that entry's.
+                watching.Began();
+
+                // The run's pause asked between two tries of the walk - a move to another entry, or before a retry - begins
+                // no launch, whether the try before began one or not (an entry that could not start, a cool-down at its
+                // limit): the pause reads its own request alone, and the step ends handed off as its last launch left it - or,
+                // where no launch of it had begun, saying the run was paused before its first.
+                if (walked && step.Handoff is { Asked: true })
                 {
-                    return (Paused(totals, step, PausedBeforeItsNextLaunch, mask), null);
+                    return (Paused(totals, step, totals.Launched ? PausedBeforeItsNextLaunch : PausedBeforeItsFirstLaunch, mask), null);
                 }
 
-                if (client is null)
+                walked = true;
+
+                if (EntryRefuses(step, entry, mask, out var client, out var unstarted))
                 {
-                    result = AgentEndings.NotStarted(entry.Client, AgentNotStartedBecause.ConfigurationWrong, $"No agent client named '{entry.Client}' is registered.", entry.Model, mask);
-                }
-                else if ((Priceless(step, client, entry.Entries) ?? NotForAChat(step, client)) is { } wrong)
-                {
-                    result = AgentEndings.NotStarted(entry.Client, AgentNotStartedBecause.ConfigurationWrong, wrong, entry.Model, mask);
+                    result = unstarted;
                 }
                 else
                 {
-                    watching.Began();
+                    AgentRunResult? did = null;
 
                     // The session the engine made for the step - the one its prompt names - is the first launch's alone:
                     // a retry or a move to another model begins a session of its own.
@@ -597,62 +864,88 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                             LaterFor(step, order, at, refused, limits, now),
                             step.Conversation,
                             client.Capabilities.GoesOnWith == AgentConversationHandling.Handed,
-                            launchSession);
+                            launchSession) with { Raised = ended => did = ended, KeyRefused = key => TellRefused(step, key, unrecorded) };
 
-                        WroteUserMd(step, resolved, NewConversation(client, resolved));
-                        var answered = await InLaneAsync(client, resolved, watching, pump, compaction).ConfigureAwait(false);
+                        var newConversation = AgentPromptParts.NewConversation(client.Capabilities.GoesOnWith, resolved);
+
+                        // A launch that begins a new conversation - a retry, a move, a key moved on - begins with the step's
+                        // prompt, and one handed a stored conversation holds that conversation alone: what reached the agents
+                        // of a session other than the one it goes on in is given back, ahead of what waits, for its agent to
+                        // take first. One that goes on in the session they were stored in holds them already.
+                        if (reached.Count > 0 && (newConversation || !string.Equals(resolved.Conversation?.Id, reachedIn, StringComparison.Ordinal)))
+                        {
+                            messages.GiveBack(reached);
+                            reached.Clear();
+                        }
+
+                        await WroteUserMdAsync(step, resolved, newConversation, cancellationToken).ConfigureAwait(false);
+                        var answered = await InLaneAsync(client, resolved, watching, pump, start).ConfigureAwait(false);
 
                         // An answer that does not hold together is no ending the engine could read, and no ending to
                         // move on from either.
                         broken = answered.Problem() is not null;
                         result = Holding(client, answered, step, mask);
+
+                        if (result.Reached.Count > 0)
+                        {
+                            reached.AddRange(result.Reached);
+                            reachedIn = result.Session;
+                        }
                     }
                     catch (Exception ex)
                     {
-                        var stopped = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
-                        totals.Add(new AgentRunResult(
-                            stopped ? AgentRunStatus.Cancelled : AgentRunStatus.Failed,
-                            Model: step.Model,
-                            Error: stopped ? StoppedError : mask.Redact(ex.Message)));
+                        totals.Add(Thrown(ex, did, step, mask, cancellationToken) with { LastModel = watching.BegunOn(entry, ended: null) });
 
-                        return (totals.Finished(step), ex);
+                        await SaidUnrecordedAsync(unrecorded, pump).ConfigureAwait(false);
+
+                        return (totals.Finished(step.Model), await SpentAsItRaisedAsync(ex, step, entry, did, pump).ConfigureAwait(false));
                     }
 
                     // What the run spent is recorded for the next step's choice of a key, outside what can end the step:
                     // a balancing record that cannot be written is said, and the step goes on as it ended.
-                    await SpentAsync(step, entry, result, watching).ConfigureAwait(false);
+                    await SpentAsync(step, entry, result, pump).ConfigureAwait(false);
+                    await SaidUnrecordedAsync(unrecorded, pump).ConfigureAwait(false);
                 }
 
-                // An entry the step moved to that could not be started is passed over as one the machine cannot use: the
-                // step goes on from the move that brought it there, to the entry after it, and where none is left the
-                // ending that moved it stands. The step's own first entry that cannot start ends it so.
+                // An entry the walk went on to that could not be started - moved to, or tried again - is passed over as one
+                // the machine cannot use: the step goes on from what brought it there, to the entry after it, and where none
+                // is left the ending it went on from stands. The step's own first entry that cannot start ends it so.
                 if (result.Status == AgentRunStatus.NotStarted && moved is { } brought)
                 {
-                    await watching.EmitAsync(new FallbackPassedOver(entry.Model, result.Error ?? "it could not be started")).ConfigureAwait(false);
+                    await watching.EmitAsync(FallbackPassedOver.Of(entry, result.Error ?? "it could not be started", tried: true)).ConfigureAwait(false);
 
-                    if (AgentFallback.Next(order, at, decline: false, refused, limits, _clock.GetUtcNow()) is not { } onward)
+                    var onward = AgentFallback.Next(order, at, answered: null, refused, limits, _clock.GetUtcNow());
+
+                    if (onward.At is not { } onwardAt)
                     {
+                        await SaidPassedAsync(watching, onward.PassedOver).ConfigureAwait(false);
                         break;
                     }
 
-                    // A chat goes on there itself, as from every move: handed back from the move that brought it here.
+                    // A chat goes on there itself, as from every move: handed back from the move that brought it here. The entry
+                    // began no launch, so the model the run last stood on stays the last launch's.
                     if (step.Chat)
                     {
                         totals.Add(result);
-                        var going = await MovedAsync(watching, onward, order, brought.From, brought.Why, totals.Turns, AgentFallback.ChatGoesOn).ConfigureAwait(false);
+                        var going = await MovedAsync(watching, (onwardAt, onward.PassedOver), order, brought.From, brought.Why, totals.Turns, AgentFallback.ChatGoesOn).ConfigureAwait(false);
 
-                        return (totals.Finished(step) with { GoesOnBy = new AgentGoingOn([order[going], .. LaterFor(step, order, going, refused, limits, _clock.GetUtcNow())], brought) }, null);
+                        return (totals.Finished(step.Model) with { GoesOnBy = new AgentGoingOn([order[going], .. LaterFor(step, order, going, refused, limits, _clock.GetUtcNow())], brought) }, null);
                     }
 
-                    at = await MovedAsync(watching, onward, order, brought.From, brought.Why, totals.Turns, AgentFallback.NewConversation).ConfigureAwait(false);
+                    at = await MovedAsync(watching, (onwardAt, onward.PassedOver), order, brought.From, brought.Why, totals.Turns, AgentFallback.NewConversation).ConfigureAwait(false);
                     continue;
                 }
 
-                totals.Add(result);
+                // Where the step stands now: the entry its client said it moved to last inside its own run, but one
+                // its provider does not serve, else the one the walk started it on - what the ending is of, and every move goes on from - and the
+                // model the run ends on where no launch follows, where a launch began on it (Watching.BegunOn): an ending
+                // no launch made stands on no model of the run's, and the last launch's stays.
+                var from = watching.LastServed(entry);
+                totals.Add(result with { LastModel = watching.BegunOn(entry, result) });
 
                 if (client is null || broken || result.Status == AgentRunStatus.NotStarted)
                 {
-                    return (totals.Finished(step), null);
+                    return (totals.Finished(step.Model), null);
                 }
 
                 foreach (var key in result.KeysRefused)
@@ -660,10 +953,9 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     refused.Add(key);
                 }
 
-                // Where the step stands now: the entry its client said it moved to last inside its own run, else the one
-                // the walk started it on - every move and retry goes on from there, never asking an entry again.
-                var from = watching.LastServed(entry);
-                var where = Math.Max(PlaceOf(order, from, at), at);
+                // The place to look on from is past every entry asked, one its provider does not serve among them, which is
+                // never asked again.
+                var where = watching.LookedPast(order, Math.Max(PlaceOf(order, watching.LastAsked(entry), at), at));
 
                 // What moves the step, and nothing else: a decline - never one about what the prompt asks - an account
                 // at its limit, a run that ended on a key the provider refused - to the next key at once where its
@@ -712,12 +1004,15 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                             (step.BackoffSeconds ?? Orchestration.Flow.WorkflowStep.DefaultBackoffSeconds) * Math.Pow(2, spent),
                             (double)MostBackoffSeconds));
 
+                        // The retry is a launch of its own: the walk says it leaves the one under way first.
+                        await watching.EmitAsync(new LaunchLeft()).ConfigureAwait(false);
                         await watching.EmitAsync(new WaitingToRetry(
                             $"the agent failed: {result.Error ?? "it ended failed"}",
                             spent + 1,
                             step.Retries ?? 0,
                             wait,
                             _clock.GetUtcNow() + wait)).ConfigureAwait(false);
+                        totals.WentOnPast();
 
                         // The wait ends with the run's own stop - a record lost while it waits stops the run as it would
                         // stop the client's - with its pause: the step ends handed off as its last launch left it, and no
@@ -725,12 +1020,16 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                         switch (await WaitedAsync(wait, step.Handoff, Unbegun(step.Chat, step.Messages, step.Interrupt), pump).ConfigureAwait(false))
                         {
                             case Waited.Paused:
-                                return (Paused(totals, step, $"{PausedWhileItWaited}: {result.Error ?? "it ended failed"}", mask), null);
+                                // The wait's line said the failure whole, what its stop left with it: the handoff says
+                                // the failure alone, and the run's result carries the leftover.
+                                return (Paused(totals, step, $"{PausedWhileItWaited}: {result.ErrorApart ?? "it ended failed"}", mask), null);
                             case Waited.Unbegun:
                                 totals.Add(EndedUnbegun(step.Chat, step.Model));
-                                return (totals.Finished(step), null);
+                                return (totals.Finished(step.Model), null);
                         }
 
+                        // Where the try cannot be started, the step moves on from the launch that failed.
+                        moved = new AgentMove(from, RetryNotStarted);
                         at = again;
                         continue;
                     }
@@ -738,8 +1037,12 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 // A failure past its retries moves the step as a decline does: to the next model, past the model's
                 // other keys, for another account of the same model is asked the same and answers the same.
-                if (AgentFallback.Next(order, where, decline || agentFailed, refused, limits, _clock.GetUtcNow()) is not { } next)
+                var next = AgentFallback.Next(order, where, decline ? (from.Model, AgentFallback.Decline) : agentFailed ? (from.Model, AgentFallback.Failure) : null, refused, limits, _clock.GetUtcNow());
+
+                if (next.At is not { } nextAt)
                 {
+                    // None is left to move to: each entry looked at is said all the same, with why it could not take over.
+                    await SaidPassedAsync(watching, next.PassedOver).ConfigureAwait(false);
                     break;
                 }
 
@@ -754,37 +1057,49 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     // channel the ended one had taken lines from. The move is said, and handed back for the chat to make
                     // itself, from the conversation so far - the entry moved to, and each after it as this walk would
                     // take it.
-                    var onward = await MovedAsync(watching, next, order, from, why, totals.Turns, AgentFallback.ChatGoesOn).ConfigureAwait(false);
+                    var onward = await MovedAsync(watching, (nextAt, next.PassedOver), order, from, why, totals.Turns, AgentFallback.ChatGoesOn).ConfigureAwait(false);
 
-                    return (totals.Finished(step) with { GoesOnBy = new AgentGoingOn([order[onward], .. LaterFor(step, order, onward, refused, limits, _clock.GetUtcNow())], new AgentMove(from, why)) }, null);
+                    return (totals.Finished(step.Model) with { GoesOnBy = new AgentGoingOn([order[onward], .. LaterFor(step, order, onward, refused, limits, _clock.GetUtcNow())], new AgentMove(from, why)) }, null);
                 }
 
+                // The launch moved to answers for itself alone: what the one moved past left is said by the move, once, and
+                // carried by the walk's result whatever the next launch answers (AgentRunTotals.Add) - or where none after it can
+                // start, and the ending moved past is the step's after all (AgentRunTotals.WentOnPast).
                 moved = new AgentMove(from, why);
-                at = await MovedAsync(watching, next, order, from, why, totals.Turns, AgentFallback.NewConversation).ConfigureAwait(false);
+                at = await MovedAsync(watching, (nextAt, next.PassedOver), order, from, why, totals.Turns, AgentFallback.NewConversation, result.StopLeft).ConfigureAwait(false);
+                totals.WentOnPast();
             }
 
-            return (totals.Finished(step), null);
+            return (totals.Finished(step.Model), null);
         }
         catch (Exception ex)
         {
             // Only the retry's wait throws here, stopped: what the client threw was taken above.
-            var stopped = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
-            totals.Add(new AgentRunResult(
-                stopped ? AgentRunStatus.Cancelled : AgentRunStatus.Failed,
-                Model: step.Model,
-                Error: stopped ? StoppedError : mask.Redact(ex.Message)));
+            totals.Add(Thrown(ex, did: null, step, mask, cancellationToken));
 
-            return (totals.Finished(step), ex);
-        }
-        finally
-        {
-            messages.Complete();
+            return (totals.Finished(step.Model), ex);
         }
     }
 
+    /// <summary>Says each entry the fallback's rules passed over, with why: before the move past them, or where none was left to move to.</summary>
+    /// <param name="watching">Where the walk's events go.</param>
+    /// <param name="passedOver">The entries, in the order's.</param>
+    private static async Task SaidPassedAsync(Watching watching, IReadOnlyList<(AgentRunEntry Entry, string Why)> passedOver)
+    {
+        foreach (var (over, passed) in passedOver)
+        {
+            await watching.EmitAsync(FallbackPassedOver.Of(over, passed)).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The saying of an entry the machine cannot use, passed over by the walk.</summary>
+    /// <param name="entry">The entry.</param>
+    private static FallbackPassedOver PassedOver(AgentRunEntry entry) => FallbackPassedOver.Of(entry, entry.WhyNot ?? "it cannot be used on this machine");
+
     /// <summary>
-    /// Says the walk's move to <paramref name="next"/> - the entries passed over to reach it, then the move itself, made
-    /// as <paramref name="how"/> says - and answers where the walk stands now.
+    /// Says the walk's move to <paramref name="next"/> - that it leaves the launch under way (<see cref="LaunchLeft"/>),
+    /// the entries passed over to reach it, then the move itself, made as <paramref name="how"/> says - and answers where
+    /// the walk stands now.
     /// </summary>
     /// <param name="watching">Where the walk's events go.</param>
     /// <param name="next">The move the fallback's rules made.</param>
@@ -793,12 +1108,18 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="why">Why it moves, as the record says it.</param>
     /// <param name="turn">The turns the step has taken.</param>
     /// <param name="how">How the move goes on: a new conversation with the step's prompt, or a chat's own going on (<see cref="AgentFallback.ChatGoesOn"/>).</param>
-    private static async Task<int> MovedAsync(Watching watching, (int At, IReadOnlyList<(string Model, string Why)> PassedOver) next, IReadOnlyList<AgentRunEntry> order, AgentRunEntry from, string why, int turn, string how)
+    /// <param name="left">
+    /// What a stop of the launch the walk moves past left (<see cref="AgentRunResult.StopLeft"/>), said by the move
+    /// (<see cref="FallbackStarted.Left"/>), for the launch moved to answers for itself alone; null where it left nothing,
+    /// where it was said already - by an earlier move from the same launch, or by the cause of the retry that could not be
+    /// started - or where the move is a chat's, handed back, whose run ends with that launch's own ending, which says it.
+    /// </param>
+    private static async Task<int> MovedAsync(Watching watching, (int At, IReadOnlyList<(AgentRunEntry Entry, string Why)> PassedOver) next, IReadOnlyList<AgentRunEntry> order, AgentRunEntry from, string why, int turn, string how, string? left = null)
     {
-        foreach (var (model, passed) in next.PassedOver)
-        {
-            await watching.EmitAsync(new FallbackPassedOver(model, passed)).ConfigureAwait(false);
-        }
+        // The move is a launch of its own: the walk says it leaves the one under way before anything of the move.
+        await watching.EmitAsync(new LaunchLeft()).ConfigureAwait(false);
+
+        await SaidPassedAsync(watching, next.PassedOver).ConfigureAwait(false);
 
         var to = order[next.At];
 
@@ -817,7 +1138,8 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             from.Key,
             to.Key,
             from.Effort,
-            to.Effort)).ConfigureAwait(false);
+            to.Effort,
+            left)).ConfigureAwait(false);
 
         return next.At;
     }
@@ -850,7 +1172,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         {
             await waited.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!pump.Stopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (paused.IsCancellationRequested && !pump.Stopping.IsCancellationRequested)
         {
             // The wait the pause ended, as it was asked to.
         }
@@ -876,11 +1198,11 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// The step's ending where its pause was asked between two launches: handed off, as every paused run is, with no
     /// handoff to give and why, and everything its launches did and used.
     /// </summary>
-    private static AgentRunResult Paused(WalkTotals totals, AgentStepRequest step, string why, ILineMask mask)
+    private static AgentRunResult Paused(AgentRunTotals totals, AgentStepRequest step, string why, ILineMask mask)
     {
         totals.Add(AgentEndings.HandedOff(null, why, mask));
 
-        return totals.Finished(step);
+        return totals.Finished(step.Model);
     }
 
     /// <summary>
@@ -974,14 +1296,16 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// waits and ended by the run's pause, which leaves a run that never began with no handoff to give, and by what ends
     /// a run before its launch begins (<see cref="Unbegun"/>), which begins none; the answer's
     /// tokens are charged once they are had, and an account limit the run met holds the lane until it lifts. The step's
-    /// compaction is said as the launch begins the conversation (<see cref="CompactionToSay"/>), never before.
+    /// compaction is said as the launch begins the conversation (<see cref="CompactionToSay"/>), never before; the launch's
+    /// isolation as the client that starts a process of the agent's is handed the run (<see cref="IsolationToSay"/>), past
+    /// every wait, and by no other.
     /// </summary>
     /// <param name="client">The client.</param>
     /// <param name="run">The run, resolved.</param>
-    /// <param name="events">Where the run's events go.</param>
+    /// <param name="events">Where the run's events go, told as the client is handed the run (<see cref="Watching.Handed"/>).</param>
     /// <param name="pump">The run's pump, whose stop the run is held to.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
-    private async Task<AgentRunResult> InLaneAsync(IAgentClient client, AgentRun run, IAgentEventSink events, AgentEventPump pump, CompactionToSay compaction)
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
+    private async Task<AgentRunResult> InLaneAsync(IAgentClient client, AgentRun run, Watching events, AgentEventPump pump, LaunchStart start)
     {
         // A run the person ended before its client was given it - a chat left, a one shot's turn interrupted - begins no
         // launch, here or after the gate's wait.
@@ -1043,7 +1367,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 {
                     (await entering.ConfigureAwait(false)).Dispose();
                 }
-                catch (OperationCanceledException) when (!pump.Stopping.IsCancellationRequested)
+                catch (OperationCanceledException) when (paused.IsCancellationRequested && !pump.Stopping.IsCancellationRequested)
                 {
                     // The wait the pause ended, as it was asked to.
                 }
@@ -1079,8 +1403,18 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         async Task<AgentRunResult> LaunchedAsync(AgentRun given)
         {
             given = given.Chat && given.Interrupt is { Asked.IsCompleted: true } ? given with { Interrupt = null } : given;
-            var launch = compaction.Launching(given, events);
+            var starts = await start.Isolation.StartingAsync(client, events).ConfigureAwait(false);
+
+            // Only an attempt that starts a process of the agent's is handed the isolation it runs under, and tells when that
+            // process runs: one it started ran under the launch's isolation however the attempt then ended - a launch Claude
+            // Code was not the host of, a throw, among the ways - and one it never started ran under none.
+            given = starts ? given with { ProcessStarted = start.Isolation.Ran } : given with { Isolation = null };
+            var launch = start.Compaction.Launching(given, events);
+
+            // The one place a launch begins: the client is handed the run.
+            events.Handed();
             var ended = await client.RunAsync(given, launch, pump.Stopping).ConfigureAwait(false);
+
             await launch.EndedAsync(ended).ConfigureAwait(false);
 
             return ended;
@@ -1124,16 +1458,19 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         var error = mask.Redact($"Client '{client.Name}' answered a result that does not hold together: {wrong}.");
         var failed = result.FailedFor(error);
 
-        return failed.Problem() is null ? failed : new AgentRunResult(AgentRunStatus.Failed, Model: step.Model, Error: error);
+        return failed.Problem() is null ? failed : new AgentRunResult(AgentRunStatus.Failed, Model: step.Model) { StopLeft = result.StopLeft }.FailedFor(error);
     }
+
+    /// <summary>What an entry of an order is, and no other of it: its model, provider, client and key.</summary>
+    private static (string Model, string? Provider, string? Client, string Key) Identity(AgentRunEntry entry)
+        => (entry.Model, entry.Provider, entry.Client, entry.Key ?? string.Empty);
 
     /// <summary>The place of <paramref name="entry"/> in <paramref name="order"/>, matched by what it is - model, provider, client, key - and <paramref name="or"/> where none matches.</summary>
     private static int PlaceOf(IReadOnlyList<AgentRunEntry> order, AgentRunEntry entry, int or)
     {
         for (var at = 0; at < order.Count; at++)
         {
-            if (SameModel(order[at], entry)
-                && string.Equals(order[at].Key ?? string.Empty, entry.Key ?? string.Empty, StringComparison.Ordinal))
+            if (Identity(order[at]) == Identity(entry))
             {
                 return at;
             }
@@ -1143,19 +1480,21 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     }
 
     /// <summary>
-    /// Records what the entry's run spent, by each key's name and never its value, for the next step's choice of one: each
+    /// Records what the entry's run spent, however it ended - one that raised or was stopped among them
+    /// (<see cref="SpentAsItRaisedAsync"/>) - by each key's name and never its value, for the next step's choice of one: each
     /// part of the run - a model on the key its requests were signed with, the parts a client moves through by itself
     /// after a refused or limited key among them - booked to its own key, at what the client reported the part cost
     /// where it reports one (a Claude Code launch's own number), else what the engine counted at the configuration's
     /// prices; a part signed with no key, or whose cost is known by neither, books nothing, for a cost no price was there
     /// for is unknown and never zero. The record is for balancing alone: one that cannot be written - its section held
-    /// past its wait, the disk full - is said as a notice, and never ends the step.
+    /// past its wait, the disk full - is said as a notice, and never ends the step; and what its upkeep after a line
+    /// written could not drop is said as a notice of its own, the line kept.
     /// </summary>
     /// <param name="step">The step, whose sink the run records through; null where nothing is counted.</param>
     /// <param name="entry">The entry the walk started the run on, whose provider every part of the run reaches.</param>
     /// <param name="result">How the run ended, with what each part used and what that cost.</param>
-    /// <param name="events">Where a record that could not be written is said.</param>
-    private static async Task SpentAsync(AgentStepRequest step, AgentRunEntry entry, AgentRunResult result, IAgentEventSink events)
+    /// <param name="pump">The run's pump, through which a record that could not be written is said, however the run stopped.</param>
+    private static async Task SpentAsync(AgentStepRequest step, AgentRunEntry entry, AgentRunResult result, AgentEventPump pump)
     {
         if (step.Spend is not { } sink || result.Usage is not { } usage)
         {
@@ -1169,15 +1508,81 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 continue;
             }
 
+            string? upkeep;
+
             try
             {
-                sink.Record(entry.Provider, key, part.Model, cost);
+                upkeep = sink.Record(entry.Provider, key, part.Model, cost);
             }
-            catch (Exception ex) when (ex is Results.HarnessException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
             {
-                await events.EmitAsync(new Notice($"What {key} spent on '{part.Model}' could not be recorded for the balancing of keys: {ex.Message}")).ConfigureAwait(false);
+                await pump.PostOwnAsync(new Notice($"What {key} spent on '{part.Model}' could not be recorded for the balancing of keys: {ReportText.Sentence(ex.Message)}")).ConfigureAwait(false);
+                continue;
+            }
+
+            if (upkeep is not null)
+            {
+                await pump.PostOwnAsync(new Notice($"What {key} spent on '{part.Model}' was recorded for the balancing of keys; what the record no longer reads could not be dropped, and the next entry tries again: {upkeep}")).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Tells the step's sink a key its provider refused, by name: where it could not be recorded the run goes on as it
+    /// would have, the reason kept in <paramref name="unrecorded"/> to be said (<see cref="SaidUnrecordedAsync"/>).
+    /// </summary>
+    private static void TellRefused(AgentStepRequest step, string key, List<string> unrecorded)
+    {
+        try
+        {
+            step.RefusedKeys?.Refused(key);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+            unrecorded.Add($"That the provider refused {key} could not be recorded, so the run's later steps ask it again: {ReportText.Sentence(ex.Message)}");
+        }
+    }
+
+    /// <summary>Says each refused key that could not be recorded, once.</summary>
+    private static async Task SaidUnrecordedAsync(List<string> unrecorded, AgentEventPump pump)
+    {
+        foreach (var said in unrecorded)
+        {
+            await pump.PostOwnAsync(new Notice(said)).ConfigureAwait(false);
+        }
+
+        unrecorded.Clear();
+    }
+
+    /// <summary>
+    /// Records what a launch that raised had spent until then, as its client told it (<see cref="AgentRun.Raised"/>), by the
+    /// rule of every other launch (<see cref="SpentAsync"/>) - a stop or a refusal gives a key none of it back - and answers
+    /// what the run raises: <paramref name="raised"/> as it came; with what the recording met beside it
+    /// (<see cref="KnownCauses.BesideFailure"/>) only where that is no failure of the record's own, a place no look can tell
+    /// or a defect, which is never dropped and never takes the place of what ended the launch.
+    /// </summary>
+    /// <param name="raised">What the launch raised.</param>
+    /// <param name="step">The step, whose sink the run records through.</param>
+    /// <param name="entry">The entry the walk started the launch on.</param>
+    /// <param name="did">What the client said the launch did and used; null where it said nothing, and nothing is recorded.</param>
+    /// <param name="pump">The run's pump, through which a record that could not be written is said.</param>
+    private static async Task<Exception> SpentAsItRaisedAsync(Exception raised, AgentStepRequest step, AgentRunEntry entry, AgentRunResult? did, AgentEventPump pump)
+    {
+        if (did is null)
+        {
+            return raised;
+        }
+
+        try
+        {
+            await SpentAsync(step, entry, did, pump).ConfigureAwait(false);
+        }
+        catch (Exception met)
+        {
+            return KnownCauses.BesideFailure(raised, met);
+        }
+
+        return raised;
     }
 
     /// <summary>
@@ -1199,9 +1604,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         => _clients.FirstOrDefault(one => string.Equals(one.Name, client, StringComparison.Ordinal));
 
     /// <summary>
-    /// The entry the step last served, watched from the events of the client that served it: a client moves inside its
-    /// own provider and client by itself and says so (<see cref="FallbackStarted"/>), and the walk goes on from where
-    /// the client said it got to, never asking an entry again.
+    /// The entry the step last stood on, watched from the events of the client that served it: a client moves inside its
+    /// own provider and client by itself and says so (<see cref="FallbackStarted"/>), and says where the entry it moved to is
+    /// not served (<see cref="FallbackPassedOver.Unserved"/>), which leaves the step on the one it moved from; the walk goes on
+    /// past the last the client asked (<see cref="LastAsked"/>), never asking an entry again.
     /// </summary>
     private sealed class Watching(AgentEventPump pump) : IAgentEventSink
     {
@@ -1209,107 +1615,111 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         private AgentRunEntry? _last;
 
-        /// <summary>A client's run begins on the entry the walk started it on: what the last run said is the last run's.</summary>
-        public void Began() => _last = null;
+        /// <summary>The entry the client's last own move left, null for the one the walk started it on.</summary>
+        private AgentRunEntry? _left;
 
-        /// <summary>The entry the step last served: the last the client said it moved to, else <paramref name="started"/>.</summary>
+        /// <summary>The entry the client's last own move went to, served or not; null where it made none.</summary>
+        private AgentRunEntry? _asked;
+
+        /// <summary>Each entry the client passed over since its last own move (<see cref="Identity"/>), whatever order it walks: none after it was asked.</summary>
+        private readonly HashSet<(string Model, string? Provider, string? Client, string Key)> _passed = [];
+
+        /// <summary>Whether the client of the entry the walk stands on was handed the run (<see cref="Handed"/>).</summary>
+        private bool _handed;
+
+        /// <summary>
+        /// The walk stands on another entry: what the last run said, and whether its client was handed the run, are the last
+        /// entry's.
+        /// </summary>
+        public void Began()
+        {
+            _last = _left = _asked = null;
+            _passed.Clear();
+            _handed = false;
+        }
+
+        /// <summary>The client is handed the run: a launch begins.</summary>
+        public void Handed() => _handed = true;
+
+        /// <summary>
+        /// The entry the step last stood on: the last the client said it moved to, but one its provider does not serve, else
+        /// <paramref name="started"/>.
+        /// </summary>
         /// <param name="started">The entry the walk started this client on.</param>
         public AgentRunEntry LastServed(AgentRunEntry started) => _last ?? started;
+
+        /// <summary>The last entry the client asked, served or not: the last it said it moved to, else <paramref name="started"/>.</summary>
+        /// <param name="started">The entry the walk started this client on.</param>
+        public AgentRunEntry LastAsked(AgentRunEntry started) => _asked ?? started;
+
+        /// <summary>
+        /// The place the walk looks on from: the furthest of <paramref name="asked"/>, the last entry the client asked, and
+        /// those it passed over with none after them to ask - each held, refused, limited or not to be used as the client met it.
+        /// The client's own order holds the keys its model may take before those it may not, so the entries are found where the
+        /// step's order holds them, never by the order they were said in.
+        /// </summary>
+        /// <param name="order">The step's order.</param>
+        /// <param name="asked">The place of the last entry asked.</param>
+        public int LookedPast(IReadOnlyList<AgentRunEntry> order, int asked)
+        {
+            var furthest = order.Count - 1;
+
+            while (furthest > asked && !_passed.Contains(Identity(order[furthest])))
+            {
+                furthest--;
+            }
+
+            return furthest;
+        }
+
+        /// <summary>
+        /// The model the launch begun on <paramref name="started"/> stood on as it ended (<see cref="LastServed"/>), where one
+        /// began - its client handed the run (<see cref="Handed"/>), and no answer that it could not start; null where none
+        /// did: the run's pause at the gate, a run ended before it began, a cool-down past the client's longest wait, a stop
+        /// while it waited in the lane, a failure before it. The one owner of whether a launch began, which the run's totals
+        /// read (<see cref="AgentRunResult.LastModel"/>, <see cref="AgentRunTotals.Launched"/>).
+        /// </summary>
+        /// <param name="started">The entry the walk started this client on.</param>
+        /// <param name="ended">How the run on it ended, where it answered.</param>
+        public string? BegunOn(AgentRunEntry started, AgentRunResult? ended)
+            => BegunOn(started.Model, ended);
+
+        /// <summary>
+        /// The model the launch begun on <paramref name="model"/> stood on as it ended: the last the client said it moved to
+        /// that its provider serves, else <paramref name="model"/>, where one began (<see cref="BegunOn(AgentRunEntry, AgentRunResult?)"/>), null
+        /// where none did - for a step worked by its one client, with no order to walk.
+        /// </summary>
+        /// <param name="model">The model the launch was begun on.</param>
+        /// <param name="ended">How the run on it ended, where it answered.</param>
+        public string? BegunOn(string? model, AgentRunResult? ended)
+            => _handed && ended is not { Status: AgentRunStatus.NotStarted } ? _last?.Model ?? model : null;
 
         public async ValueTask EmitAsync(AgentEvent @event)
         {
             if (@event is FallbackStarted moved)
             {
-                _last = new AgentRunEntry(moved.ToModel, moved.ToProvider, moved.ToClient, moved.ToKey, moved.ToEffort, Usable: true);
+                _passed.Clear();
+                _left = _last;
+                _last = _asked = new AgentRunEntry(moved.ToModel, moved.ToProvider, moved.ToClient, moved.ToKey, moved.ToEffort, Usable: true);
+            }
+            else if (@event is FallbackPassedOver { Unserved: true })
+            {
+                _last = _left;
+            }
+            else if (@event is FallbackPassedOver { Tried: false } passed)
+            {
+                _passed.Add((passed.Model, passed.Provider, passed.Client, passed.Key ?? string.Empty));
             }
 
             await _pump.EmitAsync(@event).ConfigureAwait(false);
         }
     }
 
-    /// <summary>What every entry of the walk added to the step's one run, and the one result the step ends with.</summary>
-    private sealed class WalkTotals
-    {
-        private readonly List<string> _keysRefused = [];
-        private readonly List<string> _files = [];
-        private readonly List<AgentServedModel> _served = [];
-        private AgentUsageReport? _usage;
-        private AgentRunResult? _result;
-        private int _turnsSoFar;
-        private int _calls;
-        private int _denials;
-        private int _filesWritten;
-        private int _webRequests;
-        private int _compactions;
-        private int _retries;
-        private TimeSpan _ran;
-
-        /// <summary>
-        /// How many turns the step took over every entry that served it - the model's answers, one response each, on every
-        /// client - the unit each later entry's <see cref="AgentServedModel.FromTurn"/> is offset by and a move is said at.
-        /// </summary>
-        public int Turns => _turnsSoFar;
-
-        /// <summary>Whether any entry's run has ended yet: the walk has launched one.</summary>
-        public bool Launched => _result is not null;
-
-        /// <summary>Adds what <paramref name="result"/> did and used on the entry that served it.</summary>
-        public void Add(AgentRunResult result)
-        {
-            ArgumentNullException.ThrowIfNull(result);
-
-            _result = result;
-
-            // Each entry's usage joins the walk's by the one fold of usage over parts, so what the step cost is every
-            // entry's own, by the same rule a side-task's turns are summed.
-            _usage = AgentUsageReport.Sum(_usage, result.Usage);
-
-            _keysRefused.AddRange(result.KeysRefused.Where(key => !_keysRefused.Contains(key)));
-            _files.AddRange(result.Files.Where(file => !_files.Contains(file)));
-            _served.AddRange(result.Served.Select(served => served with { FromTurn = served.FromTurn + _turnsSoFar }));
-            _turnsSoFar += result.Turns;
-            _calls += result.ToolCalls;
-            _denials += result.Denials;
-            _filesWritten += result.FilesWritten;
-            _webRequests += result.WebRequests;
-            _compactions += result.Compactions;
-            _retries += result.Retries;
-            _ran += result.Duration;
-        }
-
-        /// <summary>
-        /// The step's one result: the last ending's own shape - how it ended, what it said, what it asked, what it left -
-        /// with what every entry did and used, the turns it took, the calls it ran and what the providers refused, the
-        /// keys among them, and the models that served it, each from the turn of the step it began at. What it used and
-        /// cost is every entry's own, folded by <see cref="AgentUsageReport.Sum"/>; a walk where no entry used anything
-        /// says no usage at all.
-        /// </summary>
-        /// <param name="step">The step, whose model the result names as asked for.</param>
-        public AgentRunResult Finished(AgentStepRequest step)
-            => _result is null
-                ? new AgentRunResult(AgentRunStatus.Failed, Model: step.Model, Error: "the step's order holds no entry it could run on")
-                : _result with
-                {
-                    Model = step.Model,
-                    Turns = _turnsSoFar,
-                    ToolCalls = _calls,
-                    Denials = _denials,
-                    FilesWritten = _filesWritten,
-                    WebRequests = _webRequests,
-                    Compactions = _compactions,
-                    Retries = _retries,
-                    Duration = _ran,
-                    Usage = _usage,
-                    Served = [.. _served],
-                    Files = [.. _files],
-                    KeysRefused = [.. _keysRefused],
-                };
-    }
-
     /// <summary>
     /// Why a policy resolving the agent's paths from <paramref name="resolvedFrom"/> is not the agent's, which starts in
-    /// <paramref name="startsIn"/>: the two are other directories, or one is no directory the two could be compared by
-    /// (blank, or holding a character no path does); null where they are the same.
+    /// <paramref name="startsIn"/>: the two are other directories - compared as each directory that looks up a name of the
+    /// one the agent starts in, and that one itself, finds it, exactly where one cannot say (<see cref="PathCase.Permitting"/>) - or one is no directory the two could be
+    /// compared by (blank, or holding a character no path does); null where they are the same.
     /// </summary>
     /// <param name="resolvedFrom">The directory the step's policy resolves the agent's paths from.</param>
     /// <param name="startsIn">The directory the agent starts in.</param>
@@ -1317,7 +1727,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     {
         try
         {
-            return PathContainment.AreSame(resolvedFrom, startsIn, _platform.PathComparison)
+            return PathContainment.AreSame(resolvedFrom, startsIn, PathCase.Permitting(_fileSystem, startsIn))
                 ? null
                 : $"The step's policy resolves the agent's paths from '{resolvedFrom}', but the agent starts in '{startsIn}'.";
         }
@@ -1326,10 +1736,6 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             return $"The step's policy resolves the agent's paths from '{resolvedFrom}', and the agent starts in '{startsIn}': the two cannot be compared ({ex.Message}).";
         }
     }
-
-    /// <summary>Whether the conversation <paramref name="run"/> begins on <paramref name="client"/> is a new one: every launch on a client that renders its conversations, and any run handed none.</summary>
-    private static bool NewConversation(IAgentClient client, AgentRun run)
-        => client.Capabilities.GoesOnWith == AgentConversationHandling.Rendered || run.Conversation is null;
 
     /// <summary>The step's own directory, as the one owner of the paths spells it.</summary>
     /// <param name="run">The run, whose step's records are kept there.</param>
@@ -1356,10 +1762,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         if (result.Notes is { } notes)
         {
-            _fileSystem.WriteAllTextAtomic(Path.Combine(directory, OrchestratorLayout.StepNotesFileName), notes);
+            _fileSystem.WriteAllTextAtomic(Path.Combine(directory, OrchestratorLayout.StepNotesFileName), notes, CancellationToken.None);
         }
 
-        JsonStateFile.Write(_fileSystem, Path.Combine(directory, ResultFileName), result);
+        JsonStateFile.Write(_fileSystem, Path.Combine(directory, ResultFileName), result, CancellationToken.None);
     }
 
     /// <summary>
@@ -1371,29 +1777,38 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="step">The step, told what the launch was given.</param>
     /// <param name="run">The run the client is about to work.</param>
     /// <param name="newConversation">Whether the conversation the run begins is a new one.</param>
-    private void WroteUserMd(AgentStepRequest step, AgentRun run, bool newConversation)
+    /// <param name="cancellationToken">Stops the making of the continuation the message sends.</param>
+    private async Task WroteUserMdAsync(AgentStepRequest step, AgentRun run, bool newConversation, CancellationToken cancellationToken)
     {
+        var first = run.Compaction is { Length: > 0 } compacted
+            ? compacted
+            : await AgentPromptParts.FirstMessageAsync(run, newConversation, cancellationToken).ConfigureAwait(false);
+
         _fileSystem.WriteAllTextAtomic(
             Path.Combine(StepDirectoryOf(run), OrchestratorLayout.StepUserFileName),
-            run.Mask.Redact(run.Compaction is { Length: > 0 } compacted ? compacted : AgentPromptParts.FirstMessage(run, newConversation)));
+            run.Mask.Redact(first),
+            CancellationToken.None);
 
         step.CodebaseGiven?.Invoke(AgentPromptParts.CodebaseOf(run, newConversation));
     }
 
     /// <summary>
     /// The continuation a run of the step carries: the record of a compaction carried before a task of its own
-    /// (<see cref="AgentCompacted.BeforeItsTask"/>) in place of the request's, else the request's own.
+    /// (<see cref="AgentCompacted.BeforeItsTask"/>) in place of the request's, else the request's own - handed unread
+    /// (<see cref="AgentContinuationText"/>), for the one gate of a first message (<see cref="AgentPromptParts.ContinuationSent"/>)
+    /// reads it only where the run begins a conversation (<see cref="AgentPromptParts.NewConversation"/>): so a continuation
+    /// made as it is read is made only by a run that sends it - before the run begins where its first launch does.
     /// </summary>
     /// <param name="step">The step.</param>
-    private static string? ContinuationOf(AgentStepRequest step)
-        => step.Compaction is { BeforeItsTask: true } carried ? carried.Record : step.Continuation;
+    private static AgentContinuationText? ContinuationOf(AgentStepRequest step)
+        => step.Compaction is { BeforeItsTask: true } carried ? AgentContinuationText.Of(carried.Record) : step.Continuation;
 
     /// <summary>The step's run, as the client takes it: the prompt filled, the places as they are, the directory its own.</summary>
     /// <param name="step">The step.</param>
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets its lines may carry.</param>
     /// <param name="messages">Where the engine tells the agent what it has to.</param>
-    private static AgentRun Resolved(AgentStepRequest step, string directory, ILineMask mask, AgentMessages messages)
+    private AgentRun Resolved(AgentStepRequest step, string directory, ILineMask mask, AgentMessages messages)
         => new(
             step.SystemPrompt,
             step.Prompt,
@@ -1418,19 +1833,22 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         {
             Ground = step.Ground,
             Graph = step.Graph,
-            Measure = step.Measure,
+            Legs = step.Legs,
+            Issues = step.Issues,
+            KeptIssues = step.KeptIssues,
+            Calls = step.Calls,
             Codebase = step.Codebase,
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = step.Credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
             SessionId = step.SessionId,
             Withheld = step.Withheld,
-            Commands = step.Commands,
+            Child = step.Child,
             WebSearch = step.WebSearch,
-            SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentSessionsDirectory(step.Agent),
+            SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentPlaceAt(_fileSystem, step.Agent).SessionsDirectory,
             Entries = step.Entries,
             Chat = step.Chat,
             Interrupt = step.Interrupt,
@@ -1453,18 +1871,13 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="conversation">The stored conversation the step's answer goes on with, where its attempt has one.</param>
     /// <param name="storesConversations">Whether the entry's client is one the engine hands a stored conversation to.</param>
     /// <param name="session">The id the session this launch begins is given, where it is the step's first; null where the client makes its own.</param>
-    private static AgentRun Resolved(AgentStepRequest step, string directory, ILineMask mask, AgentMessages messages, AgentRunEntry entry, AgentCredential? credential, IReadOnlyList<AgentRunEntry> later, AgentSessionRef? conversation, bool storesConversations, string? session)
+    private AgentRun Resolved(AgentStepRequest step, string directory, ILineMask mask, AgentMessages messages, AgentRunEntry entry, AgentCredential? credential, IReadOnlyList<AgentRunEntry> later, AgentSessionRef? conversation, bool storesConversations, string? session)
         => new(
             step.SystemPrompt,
             step.Prompt,
             step.Workspace,
             step.Output,
-            Conversation: conversation is { } handed
-                && storesConversations
-                && string.Equals(entry.Client, handed.Client, StringComparison.Ordinal)
-                && string.Equals(entry.Provider ?? string.Empty, handed.Provider ?? string.Empty, StringComparison.Ordinal)
-                ? handed
-                : null,
+            HandedTo(conversation, entry, storesConversations),
             step.Limits,
             entry.Provider,
             entry.Model,
@@ -1482,32 +1895,216 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             step.Compaction is { BeforeItsTask: false } whole ? whole.Record : null)
         {
             Ground = step.Ground,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
             SessionId = session,
             Withheld = step.Withheld,
             Graph = step.Graph,
-            Measure = step.Measure,
+            Legs = step.Legs,
+            Issues = step.Issues,
+            KeptIssues = step.KeptIssues,
+            Calls = step.Calls,
             Codebase = step.Codebase,
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
-            Commands = step.Commands,
+            Child = step.Child,
             WebSearch = step.WebSearch,
-            SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentSessionsDirectory(step.Agent),
+            SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentPlaceAt(_fileSystem, step.Agent).SessionsDirectory,
             Entries = entry.Entries,
             Chat = step.Chat,
             Interrupt = step.Interrupt,
         };
 
     /// <summary>
-    /// The step's own directory: the one its request names - every runner of the engine names it - or, where it names
-    /// none, the one owner of where a step instance is kept (<see cref="OrchestratorLayout.InstanceDirectory"/>), which
-    /// spells an item's brackets as the run's store does.
+    /// The stored conversation <paramref name="entry"/>'s launch goes on with: the step's, only where the entry is the
+    /// conversation's own client and provider and the client stores conversations - a move to another entry is never a
+    /// conversation gone on with.
+    /// </summary>
+    /// <param name="conversation">The stored conversation the step's answer goes on with, where its attempt has one.</param>
+    /// <param name="entry">The entry that serves.</param>
+    /// <param name="storesConversations">Whether the entry's client is one the engine hands a stored conversation to.</param>
+    private static AgentSessionRef? HandedTo(AgentSessionRef? conversation, AgentRunEntry entry, bool storesConversations)
+        => conversation is { } handed
+            && storesConversations
+            && string.Equals(entry.Client, handed.Client, StringComparison.Ordinal)
+            && string.Equals(entry.Provider ?? string.Empty, handed.Provider ?? string.Empty, StringComparison.Ordinal)
+            ? handed
+            : null;
+
+    /// <summary>
+    /// The run's first launch, decided once before the run begins (<see cref="FirstLaunchOf"/>), in one of three shapes and
+    /// no other: the run ends never begun (<see cref="FirstLaunch.Ended"/>); the one client a step with no order names begins it
+    /// (<see cref="FirstLaunch.Named"/>); or the step's order is walked from the entry the first launch was decided on
+    /// (<see cref="FirstLaunch.Walk"/>) - each with the continuation that launch sends.
+    /// </summary>
+    /// <param name="Sent">
+    /// The continuation the first launch sends, made before the run begins; null where it sends none, where the run ends
+    /// before any launch, and where the walk's first entry cannot start - a later launch that sends it makes it, as its first
+    /// message is written.
+    /// </param>
+    /// <remarks>Its shapes are its own nested records alone, and every reader takes it by <see cref="Match{T}"/>, which answers each.</remarks>
+    private abstract record FirstLaunch(AgentContinuationText? Sent)
+    {
+        /// <summary>What the run's first launch comes to, by its shape.</summary>
+        /// <typeparam name="T">What each shape comes to.</typeparam>
+        /// <param name="ended">The run ends never begun.</param>
+        /// <param name="named">The one client the step names begins it.</param>
+        /// <param name="walk">The step's order is walked.</param>
+        public abstract T Match<T>(Func<Ended, T> ended, Func<Named, T> named, Func<Walk, T> walk);
+
+        /// <summary>A run no launch of which begins: never begun, ending as its result says.</summary>
+        /// <param name="Result">How it ends.</param>
+        public sealed record Ended(AgentRunResult Result) : FirstLaunch(Sent: null)
+        {
+            /// <inheritdoc/>
+            public override T Match<T>(Func<Ended, T> ended, Func<Named, T> named, Func<Walk, T> walk) => ended(this);
+        }
+
+        /// <summary>The one client a step with no order names, its launch let begin.</summary>
+        /// <param name="Client">The client.</param>
+        /// <param name="Sent">The continuation its launch sends; null where it sends none.</param>
+        public sealed record Named(IAgentClient Client, AgentContinuationText? Sent) : FirstLaunch(Sent)
+        {
+            /// <inheritdoc/>
+            public override T Match<T>(Func<Ended, T> ended, Func<Named, T> named, Func<Walk, T> walk) => named(this);
+        }
+
+        /// <summary>The step's order, walked from the entry the first launch was decided on.</summary>
+        /// <param name="Order">The step's whole order.</param>
+        /// <param name="Start">The entry the walk begins at: the order's first usable one, each before it passed over.</param>
+        /// <param name="Sent">The continuation that entry's launch sends; null where it sends none, or cannot start.</param>
+        public sealed record Walk(IReadOnlyList<AgentRunEntry> Order, int Start, AgentContinuationText? Sent) : FirstLaunch(Sent)
+        {
+            /// <inheritdoc/>
+            public override T Match<T>(Func<Ended, T> ended, Func<Named, T> named, Func<Walk, T> walk) => walk(this);
+        }
+    }
+
+    /// <summary>
+    /// The one owner of the run's first launch: whether it begins, on what, and what continuation it sends - asked once,
+    /// before the run begins, by the run (<see cref="RunAsync"/>), which makes that continuation there, and taken by the walk
+    /// and the one client's run from there. The run's own refusals of any launch first (<see cref="RunRefused"/>); then, of a
+    /// step with an order, its first model - the slot holding none of its keys refuses the run, for no entry of the step's own
+    /// model could serve it - and the first usable entry, held to the gate the walk holds every entry to
+    /// (<see cref="EntryRefuses"/>): where the gate lets it launch, its run resolved as the walk resolves it, the conversation
+    /// handed only to its own client and provider (<see cref="HandedTo"/>); else the one client the step names, held to the
+    /// same gate. A continuation is made for no launch that never begins.
     /// </summary>
     /// <param name="step">The step.</param>
-    private static string StepDirectory(AgentStepRequest step) => step.RecordDirectory ?? Layout(step).InstanceDirectory(step.StepInstance, step.Agent);
+    /// <param name="directory">The step's own directory.</param>
+    /// <param name="mask">What masks the secrets its lines may carry.</param>
+    private FirstLaunch FirstLaunchOf(AgentStepRequest step, string directory, ILineMask mask)
+    {
+        if (RunRefused(step) is { } refused)
+        {
+            return new FirstLaunch.Ended(refused);
+        }
+
+        if (step.Order is { Count: > 0 } order)
+        {
+            var first = order.Where(entry => string.Equals(entry.Model, order[0].Model, StringComparison.Ordinal)).ToList();
+
+            // A model whose key was refused earlier in the run is passed by, as the step it was refused did, while a later
+            // entry can serve; one the slot holds no key of refuses the run.
+            if (first.All(entry => !entry.Usable) && !(first.Any(entry => entry.KeyRefused) && order.Any(entry => entry.Usable)))
+            {
+                var keys = first.All(entry => entry.Key is not null);
+
+                return new FirstLaunch.Ended(
+                    AgentEndings.NotStarted(
+                        order[0].Client,
+                        keys ? AgentNotStartedBecause.KeyMissing : AgentNotStartedBecause.ConfigurationWrong,
+                        keys
+                            ? $"none of the keys of the step's first model can be used ({string.Join(", ", first.Select(entry => entry.Key))}): {string.Join("; ", first.Select(entry => entry.WhyNot ?? "it cannot be used on this machine").Distinct(StringComparer.Ordinal))}"
+                                + (first.Any(entry => entry.KeyRefused) ? $", and no later model of it can serve; put a key its provider takes in {Repository.HarnessLayout.WorkflowsEnvSlotRelative}/ and resume the run, which asks each key again" : string.Empty)
+                            : first[0].WhyNot ?? "no entry of the step's first model can be used on this machine",
+                        step.Model,
+                        mask));
+            }
+
+            // The walk begins at the order's first usable entry, and the first launch is that entry's: one that cannot start
+            // is passed over or ends the run as the walk says, sending nothing.
+            var start = 0;
+
+            while (!order[start].Usable)
+            {
+                start++;
+            }
+
+            var usable = order[start];
+
+            return new FirstLaunch.Walk(
+                order,
+                start,
+                EntryRefuses(step, usable, mask, out var launching, out _)
+                    ? null
+                    : Sent(launching, Resolved(step, directory, mask, new AgentMessages(), usable, credential: null, later: [], step.Conversation, launching.Capabilities.GoesOnWith == AgentConversationHandling.Handed, session: null)));
+        }
+
+        if (Client(step) is not { } client)
+        {
+            // Never begun, and the configuration is why: a record of the step exists all the same, saying so.
+            return new FirstLaunch.Ended(
+                new AgentRunResult(
+                    AgentRunStatus.NotStarted,
+                    AgentNotStartedBecause.ConfigurationWrong,
+                    Model: step.Model,
+                    Error: step.Client is { } missing ? $"No agent client named '{missing}' is registered."
+                        : _clients.Count == 0 ? "The step names no agent client, and none is registered."
+                        : $"The step names no agent client, and {_clients.Count} are registered ({string.Join(", ", _clients.Select(one => $"'{one.Name}'"))}): where there is more than one, a step names the one it is worked by."));
+        }
+
+        return Unfit(step, client, step.Entries) is { } wrong
+            ? new FirstLaunch.Ended(AgentEndings.NotStarted(client.Name, AgentNotStartedBecause.ConfigurationWrong, wrong, step.Model, mask))
+            : new FirstLaunch.Named(client, Sent(client, Resolved(step, directory, mask, new AgentMessages())));
+    }
+
+    /// <summary>
+    /// Whether the walk's <paramref name="entry"/> cannot start - no client is registered under its name, or the gate a
+    /// launch is held to refuses it (<see cref="Unfit"/>) - and so ends <paramref name="unstarted"/>; else the client it
+    /// launches on: the one gate of an entry, the walk's at every entry and the first launch's.
+    /// </summary>
+    /// <param name="step">The step.</param>
+    /// <param name="entry">The entry.</param>
+    /// <param name="mask">What masks the secrets its lines may carry.</param>
+    /// <param name="client">The entry's client; null where none is registered under its name.</param>
+    /// <param name="unstarted">How the entry ended, where it cannot start.</param>
+    private bool EntryRefuses(AgentStepRequest step, AgentRunEntry entry, ILineMask mask, [NotNullWhen(false)] out IAgentClient? client, [NotNullWhen(true)] out AgentRunResult? unstarted)
+    {
+        client = ByName(entry.Client);
+        unstarted = client is null
+            ? AgentEndings.NotStarted(entry.Client, AgentNotStartedBecause.ConfigurationWrong, $"No agent client named '{entry.Client}' is registered.", entry.Model, mask)
+            : Unfit(step, client, entry.Entries) is { } wrong
+                ? AgentEndings.NotStarted(entry.Client, AgentNotStartedBecause.ConfigurationWrong, wrong, entry.Model, mask)
+                : null;
+
+        return unstarted is not null;
+    }
+
+    /// <summary>
+    /// Why <paramref name="client"/> may not be launched for the step, by <paramref name="entries"/>: a model with no price
+    /// under a budget (<see cref="Priceless"/>), a chat on a client that holds no launch open (<see cref="NotForAChat"/>);
+    /// null where it may.
+    /// </summary>
+    private static string? Unfit(AgentStepRequest step, IAgentClient client, AgentEntries? entries)
+        => Priceless(step, client, entries) ?? NotForAChat(step, client);
+
+    /// <summary>
+    /// The continuation <paramref name="run"/>, the first launch's on <paramref name="client"/>, sends, by the one gate of a
+    /// first message (<see cref="AgentPromptParts.ContinuationSent"/>); null where it sends none.
+    /// </summary>
+    private static AgentContinuationText? Sent(IAgentClient client, AgentRun run)
+        => AgentPromptParts.ContinuationSent(run, AgentPromptParts.NewConversation(client.Capabilities.GoesOnWith, run));
+
+    /// <summary>
+    /// The step's own directory: the one its request names - every runner of the engine names it - or, where it names
+    /// none, the one owner of where a step instance is kept (<see cref="OrchestratorLayout.InstanceDirectory(IFileSystem, string, string?)"/>), which
+    /// names it as the run's store does.
+    /// </summary>
+    /// <param name="step">The step.</param>
+    private string StepDirectory(AgentStepRequest step) => step.RecordDirectory ?? Layout(step).InstanceDirectory(_fileSystem, step.StepInstance, step.Agent);
 
     /// <summary>The paths of the step's run, as the one owner of them spells them.</summary>
     /// <param name="step">The step.</param>

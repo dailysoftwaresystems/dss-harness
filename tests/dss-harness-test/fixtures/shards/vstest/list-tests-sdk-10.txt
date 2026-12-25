@@ -1,0 +1,28 @@
+Test run for C:\work\build\leg\bin\T\release\T.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.2 (x64)
+
+The following Tests are available:
+Test run for C:\work\build\leg\bin\U\release\U.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.2 (x64)
+
+The following Tests are available:
+    Global.Here
+    Réservé.Ça
+    Beta.Alpha.Plain.One
+    Beta.Alpha.Plain.Three
+    Alpha.Plain.One
+    Alpha.Plain.Two
+    Alpha.Plainer.One
+    Alpha.Rows.Each(text: "a|b & c", number: 1)
+    Alpha.Rows.Each(text: "(x=1)!~\\", number: 2)
+    Alpha.Rows.Each(text: "tab\tquote\"end, comma", number: 3)
+    Alpha.Rows.Each(text: "é 你好", number: 4)
+    Alpha.Outer.Shallow
+    Alpha.OfInt.Own
+    Alpha.OfInt.Inherited
+    Alpha.OfText.Inherited
+    a name, with | pipes (and) more = signs
+    Alpha.Named.Skipped
+    Alpha.Outer+Inner.Deep
+    Gamma.Only.InU
+    Alpha.Plain.Four

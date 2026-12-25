@@ -85,7 +85,10 @@ public sealed record RepositoryTree(string Root, string Name)
 /// Each tree: the main checkout's - or a host's copy of it - first, which is known without listing anything, then the rest;
 /// none where the machine keeps no copy, said as <paramref name="Unlisted"/>.
 /// </param>
-/// <param name="Unlisted">Why the trees beside the main checkout's could not be listed, where they could not.</param>
+/// <param name="Unlisted">
+/// Why not every tree beside the main checkout's could be listed, where not every one could: none of them, or a worktree git
+/// lists that no reader can tell, said by name and remedy (<see cref="GitWorktreeList.Said"/>) while every other is listed.
+/// </param>
 public sealed record RepositoryTreesFound(IReadOnlyList<RepositoryTree> Trees, string? Unlisted = null);
 
 /// <summary>
@@ -159,7 +162,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
                         .Select(copy => new RepositoryTree(copy.Path, RepositoryTree.Worktree(copy.Name))),
                 ]);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return new RepositoryTreesFound([new RepositoryTree(main, RepositoryTree.MainCheckout)], ex.Message.TrimEnd('.'));
             }
@@ -167,15 +170,15 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
 
         var mainCheckout = new RepositoryTree(context.Layout.MainCheckoutRoot, RepositoryTree.MainCheckout);
         var worktreesDirectory = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
-        IReadOnlyList<GitWorktree> listed;
+        GitWorktreeList listed;
         IReadOnlyList<AgentRepositoryFound> agents;
 
         try
         {
             listed = await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-            agents = await new AgentRepositories(_gitClient, _fileSystem, _platform).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
+            agents = await new AgentRepositories(_gitClient, _fileSystem).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new RepositoryTreesFound([mainCheckout], ex.Message.TrimEnd('.'));
         }
@@ -183,10 +186,10 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
         var comparison = _platform.PathComparison;
 
         // A worktree under the root is spelt as its address puts it there, as a leg naming it spells its tree, not as git
-        // spells it with its links resolved: one tree, said one way. Any other is spelt as git records it.
-        var trees = listed
+        // spells it with its links resolved: one tree, said one way. Any other is its place as git records it, made whole.
+        var trees = listed.Placed
             .Where(worktree => !worktree.IsMain && !worktree.IsBare)
-            .Select(worktree => Path.GetFullPath(worktree.Path))
+            .Select(worktree => worktree.Path)
             .Select(path => new RepositoryTree(
                 HostCopies.AddressOf(worktreesDirectory, path, comparison)?.PathUnder(worktreesDirectory) ?? path,
                 RepositoryTree.WorktreeAt(worktreesDirectory, path, comparison)))
@@ -196,8 +199,9 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
 
         // Each tree's leg copies after it: a compiler working in one is named as that tree's leg copy's, never as
         // nobody's, and a first build in a copy is measured by what other trees' builds of the variant came to - and a
-        // first build in a tree by what a copy's did. None where the tree keeps none.
-        return new RepositoryTreesFound([.. trees.SelectMany(tree => LegCopiesOf(tree).Prepend(tree))]);
+        // first build in a tree by what a copy's did. None where the tree keeps none. A worktree git lists that no reader
+        // can tell is said, by name and remedy, never trimmed into another place - and never hides the rest.
+        return new RepositoryTreesFound([.. trees.SelectMany(tree => LegCopiesOf(tree).Prepend(tree))], listed.Said?.TrimEnd('.'));
     }
 
     /// <summary>
@@ -215,7 +219,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
                     .Select(copy => new RepositoryTree(copy.Path, $"{tree.Name}'s leg copy") { LegCopy = true }),
             ];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Said as the trees could not be listed, of the whole listing, rather than failing it for one tree's slot:
             // a process nobody could name is better than none at all.
@@ -235,7 +239,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
         {
             main = new RepositoryTree(HostCopies.RepositoryPathOf(context, host), RepositoryTree.MainCheckout);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return Nowhere(ex);
         }
@@ -253,7 +257,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
                     .Select(entry => new RepositoryTree(entry.Path, RepositoryTree.Worktree(entry.Worktree))),
             ]);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new RepositoryTreesFound([main], ex.Message.TrimEnd('.'));
         }

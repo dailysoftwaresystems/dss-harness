@@ -9,6 +9,22 @@ namespace DssHarness.Tests;
 public sealed class UnfollowedFilesTests
 {
     /// <summary>
+    /// The architecture says how a look for a link on the way holds each directory as the walk holds it: to be listed where
+    /// this process may, else by the weakest open that holds it as itself - never by the weakest open alone, which is only
+    /// where listing is not this process's. Red where the account said the weakest open alone.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysALookHoldsEachDirectoryToBeListedWhereItMay()
+    {
+        Assert.Contains(
+            Prose.Words(
+                "each name passed into from the directory held above it, held to be listed where this process may, else by the weakest "
+                + "open that holds it as itself"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A file reached through a link - its own, or a directory's on the way to it - is neither read, written, copied, moved
     /// nor removed, each refused naming the link, and what the link leads to is untouched; a link at a written file's own
     /// place is replaced, never written through, and one removed is removed itself; a file reached through none is read,
@@ -181,6 +197,77 @@ public sealed class UnfollowedFilesTests
         await Task.WhenAll(read, opened).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// The names on the way below a root are the names as they are spelt, a short name among them: none is looked up, as the
+    /// runtime's way of making a path whole has Windows ask for a short name's long one, following each link on the way to it
+    /// - a junction here, which can lead to another machine - so the link is what is met, and refused as one; so is the
+    /// directory a write holds, the tool's or an agent's. Only Windows keeps short names; elsewhere a name is what it is spelt
+    /// (<see cref="AFileReachedThroughALink_IsNeitherReadWrittenNorRemoved_AndWhatTheLinkLeadsToIsUntouched"/>).
+    /// </summary>
+    [Fact]
+    public void AShortNameBelowTheRoot_IsNeverLookedUp()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives what is there a short name.");
+
+        using var root = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var shortName = Path.GetFileName(TestLinks.ShortOf(Directory.CreateDirectory(elsewhere.Combine("a-directory-named-long")).FullName) ?? string.Empty);
+
+        Assert.SkipUnless(shortName.Contains('~', StringComparison.Ordinal), "This volume makes no short names.");
+        TestLinks.Junction(root.Combine("lnk"), elsewhere.Path);
+
+        var path = root.Combine("lnk", shortName, "x");
+
+        Assert.Equal(["lnk", shortName, "x"], HeldDirectory.Names(root.Path, path));
+        Assert.Equal(root.Combine("lnk"), UnfollowedFiles.LinkOnTheWay(new HarnessFactory().FileSystem, root.Path, path, itself: false));
+
+        // As a write holds the directory of the file it names, an agent's or the tool's: by its names as spelt, the link refused.
+        var held = new List<string>();
+        var harness = new HarnessFactory();
+
+        Assert.NotNull(new Core.Agents.Runtime.AgentFiles(harness.GitClient, new Holding(held)).Write(root.Path, Path.Combine(path, "a.txt"), stream => stream.Write("a"u8), _ => null, HeldBaseline.AsFound, TestContext.Current.CancellationToken));
+        Assert.Throws<LinkOnTheWayException>(() => UnfollowedFiles.Write(new Holding(held), root.Path, Path.Combine(path, "b.txt"), stream => stream.Write("b"u8)));
+        Assert.Equal([path, path], held);
+        Assert.False(File.Exists(elsewhere.Combine("a-directory-named-long", "x", "a.txt")));
+    }
+
+    /// <summary>
+    /// A file is read with no link followed from the tree where it is in it, and from its own root as the system reads it
+    /// where it is not; one from a root its text cannot place - the object manager's own, on Windows - is refused by its
+    /// path, nothing on it walked.
+    /// </summary>
+    [Fact]
+    public void AFileIsReadFromItsTree_OrItsRoot_AndNoneFromARootItsTextCannotPlace()
+    {
+        using var tree = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var inside = Path.Combine(LinkPaths.Resolve(tree.Path), "a.json");
+        var outside = Path.Combine(LinkPaths.Resolve(elsewhere.Path), "a.json");
+
+        File.WriteAllText(inside, "inside");
+        File.WriteAllText(outside, "outside");
+
+        Assert.Equal("inside", ReadFrom(files, Path.GetDirectoryName(inside)!, inside));
+        Assert.Equal("outside", ReadFrom(files, Path.GetDirectoryName(inside)!, outside));
+
+        if (OperatingSystem.IsWindows())
+        {
+            const string Device = @"\\?\GLOBALROOT\Device\HarddiskVolume3\a.json";
+
+            Assert.Equal(
+                $"'{Device}' is from a root its text cannot place, so it is not read",
+                Assert.Throws<IOException>(() => ReadFrom(files, Path.GetDirectoryName(inside)!, Device)).Message);
+        }
+
+        static string ReadFrom(IFileSystem files, string tree, string path)
+        {
+            using var reader = new StreamReader(UnfollowedFiles.OpenReadFrom(files, tree, path, StringComparison.Ordinal));
+
+            return reader.ReadToEnd();
+        }
+    }
+
     /// <summary>Swaps <paramref name="x"/> between the directory and the link, back and forth, until stopped.</summary>
     internal static void Swap(string x, string real, string link, CancellationToken stop)
     {
@@ -211,6 +298,154 @@ public sealed class UnfollowedFilesTests
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    /// <summary>
+    /// The look for a link on the way to a path is linear in how deep the path goes, whichever it asks - the path itself
+    /// among the entries or not - and where a link stands at the bottom, answers it: each level passed into by its one name
+    /// from the directory held above it, a step a level, and only the link's path made, once. Red where each level's path is
+    /// made and looked up by its text, as the look once was: the work grew with the square of the depth, for every caller.
+    /// </summary>
+    /// <param name="itself">Whether the path itself is asked about.</param>
+    /// <param name="linked">Whether the path itself is a link.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TheLookForALinkOnTheWay_IsLinearInHowDeepThePathGoes(bool itself, bool linked)
+    {
+        using var root = new TempDirectory();
+        using var outside = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        Assert.SkipWhen(linked && !TryLink(root.Combine("probe"), outside.Path), "This system makes no link for this process.");
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var top = Directory.CreateDirectory(root.Combine($"t{depth}")).FullName;
+                var bottom = Path.Combine([top, .. Enumerable.Repeat("d", depth)]);
+
+                Directory.CreateDirectory(linked ? Path.GetDirectoryName(bottom)! : bottom);
+                Assert.True(!linked || TryLink(bottom, outside.Path));
+
+                var path = itself ? bottom : Path.Combine(bottom, "f");
+
+                return () => Assert.Equal(linked ? bottom : null, UnfollowedFiles.LinkOnTheWay(fileSystem, top, path, itself));
+            },
+            10);
+    }
+
+    /// <summary>
+    /// A look for a link on the way below a root that is not there answers none, as nothing stands on that way: what follows
+    /// the way refuses its absence itself, never the look. Red where holding the missing root raised.
+    /// </summary>
+    [Fact]
+    public void TheLookForALinkOnTheWayBelowARootThatIsNotThere_AnswersNone()
+    {
+        using var temp = new TempDirectory();
+        var root = temp.Combine("gone");
+
+        Assert.Null(UnfollowedFiles.LinkOnTheWay(new HarnessFactory().FileSystem, root, Path.Combine(root, "a", "b"), itself: true));
+    }
+
+    /// <summary>
+    /// A runner step's directory output is kept - each of its files looked at for a link on its way, its directory made and
+    /// the file copied - in work linear in how deep its files lie: one look for each file
+    /// (<see cref="UnfollowedFiles.LinkOnTheWay"/>), never a walk of the keeping's own. Red where any of it asks each level
+    /// by its whole path again - on Linux and macOS too where a directory missing on the way, to be made, has its whole path
+    /// made as it is looked at (UnixHeld.OpenDirectory), which Windows' own open tells without a look.
+    /// </summary>
+    [Fact]
+    public void AStepsDirectoryOutputKept_IsCopiedInWorkLinearInHowDeepItsFilesLie()
+    {
+        using var root = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var names = Enumerable.Repeat("d", depth).ToArray();
+                var source = root.Combine($"s{depth}");
+                var destination = root.Combine($"k{depth}");
+
+                Directory.CreateDirectory(Path.Combine([source, .. names]));
+                File.WriteAllText(Path.Combine([source, .. names, "f"]), "kept");
+
+                return () =>
+                {
+                    Assert.Empty(Core.Runners.RunnerRunService.KeepDirectory(fileSystem, root.Path, source, destination));
+                    Assert.Equal("kept", File.ReadAllText(Path.Combine([destination, .. names, "f"])));
+                };
+            },
+            10);
+    }
+
+    /// <summary>
+    /// What the main tree holds at a path a fold hands an agent, and the link a path of a tree is or lies below, are each
+    /// asked by the one look for a link on the way, in work linear in how deep the path lies
+    /// (<see cref="Core.Orchestration.AgentFold.Handing"/>, <see cref="Core.Orchestration.AgentFold.LinkOf"/>). Red where
+    /// either asks each level by its whole path again.
+    /// </summary>
+    [Fact]
+    public void WhatAFoldHandsAndTheLinkItFinds_AreAskedInWorkLinearInHowDeepThePathLies()
+    {
+        using var root = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var names = Enumerable.Repeat("d", depth).ToArray();
+                var tree = Directory.CreateDirectory(root.Combine($"t{depth}")).FullName;
+                var path = string.Join('/', [.. names, "f"]);
+
+                Directory.CreateDirectory(Path.Combine([tree, .. names]));
+
+                return () =>
+                {
+                    Assert.Equal((PathKind.None, path), Core.Orchestration.AgentFold.Handing(fileSystem, tree, path));
+                    Assert.Null(Core.Orchestration.AgentFold.LinkOf(fileSystem, tree, path));
+                };
+            },
+            10);
+    }
+
+    /// <summary>
+    /// Whether a path lies below a link in a tree - asked of each path a fold, a commit step, a session and the fold's ledger
+    /// hand git - is the one look, linear in how deep the path goes. Red where it asks each level by its whole path again.
+    /// </summary>
+    [Fact]
+    public void WhetherAPathLiesBelowALink_IsAskedInWorkLinearInHowDeepItGoes()
+    {
+        using var root = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        LinearWork.Holds(
+            depth =>
+            {
+                var tree = Directory.CreateDirectory(root.Combine($"t{depth}")).FullName;
+                var names = Enumerable.Repeat("d", depth).ToList();
+
+                Directory.CreateDirectory(Path.Combine([tree, .. names]));
+
+                var path = string.Join('/', [.. names, "f"]);
+
+                return () => Assert.False(UnfollowedFiles.IsBelowLink(fileSystem, tree, path));
+            },
+            10);
+    }
+
+    /// <summary>A file system that says which directory each hold was asked for.</summary>
+    /// <param name="held">Where each is put.</param>
+    private sealed class Holding(List<string> held) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            held.Add(directory);
+
+            return base.Hold(anchor, directory, make, asked);
         }
     }
 

@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Schemas;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -63,33 +65,43 @@ public abstract record FlowExpression
     /// is: the reason alone, for a refusal to quote.
     /// </summary>
     /// <param name="text">The expression, as a definition file wrote it.</param>
-    public static string? GrammarProblem(string text)
+    public static string? GrammarProblem(string text) => Parsed(text, out var problem) is null ? problem : null;
+
+    /// <summary>
+    /// <paramref name="text"/> parsed as one expression, or <see langword="null"/> where the grammar refuses it, with why in
+    /// <paramref name="problem"/>, the reason alone: parsed once for both answers.
+    /// </summary>
+    /// <param name="text">The expression, as a definition file wrote it.</param>
+    /// <param name="problem">Why the grammar refuses it; null where it does not.</param>
+    private static FlowExpression? Parsed(string text, out string? problem)
     {
         try
         {
-            _ = Parse(text);
-            return null;
+            problem = null;
+            return Parse(text);
         }
-        catch (ArgumentException problem)
+        catch (ArgumentException refused)
         {
-            return problem.Message.Replace($" (Parameter '{problem.ParamName}')", string.Empty, StringComparison.Ordinal);
+            problem = refused.Message.Replace($" (Parameter '{refused.ParamName}')", string.Empty, StringComparison.Ordinal);
+            return null;
         }
     }
 
     /// <summary>
-    /// Every name this expression reads, in the order it reads them, once each: the tree's own account, agreeing with
+    /// Every name this expression reads, in the order it reads them, each read once: the tree's own account, agreeing with
     /// <see cref="WorkflowExpressions.ReadsOf"/>. The tree is gone down on a stack of this walk's own, each node's parts
-    /// in the order they are written, and every name already read is kept, so a read written again is passed over.
+    /// in the order they are written, and every read already given is kept (<see cref="WorkflowExpressions.Read.Given"/>),
+    /// so a read written again is passed over - and a name written in an <c>any(...)</c> test and outside every one is two.
     /// </summary>
     public IReadOnlyList<WorkflowExpressions.Read> Reads()
     {
         var reads = new List<WorkflowExpressions.Read>();
-        var read = new HashSet<string>(StringComparer.Ordinal);
+        var read = new HashSet<(string, bool, bool)>();
         var pending = new Stack<(FlowExpression Node, bool InsideAny)>();
 
         void Add(WorkflowExpressions.Read named)
         {
-            if (read.Add(named.Whole))
+            if (read.Add(named.Given))
             {
                 reads.Add(named);
             }
@@ -120,18 +132,68 @@ public abstract record FlowExpression
                     break;
             }
 
-            // The scanner marks every read within an any(...) call, its list as its test: the tree reads it the same,
-            // so the two agree on every expression, wherever the member's own name binds.
-            var insideAny = at.InsideAny || at.Node is Any;
+            // An any(...)'s test alone reads its member, as the run binds it: its list is read where the call stands, before
+            // any member is. The scanner marks each read the same, so the two agree on every expression.
             var parts = PartsOf(at.Node);
 
             for (var index = parts.Count - 1; index >= 0; index--)
             {
-                pending.Push((parts[index], insideAny));
+                pending.Push((parts[index], at.InsideAny || (at.Node is Any && index == 1)));
             }
         }
 
         return reads;
+    }
+
+    /// <summary>
+    /// Every path this expression reads, each time it is written, whichever side of an operator it stands on - one in braces
+    /// among them: what a reading that may take another side than the one before it reads of.
+    /// </summary>
+    internal IEnumerable<Path> Paths()
+    {
+        var pending = new Stack<FlowExpression>([this]);
+
+        while (pending.TryPop(out var node))
+        {
+            if (node is Path path)
+            {
+                yield return path;
+            }
+            else if (node is Placeholder braced && Placeholder.PathIn(braced.Whole, out _) is { } named)
+            {
+                yield return named;
+            }
+
+            foreach (var part in PartsOf(node))
+            {
+                pending.Push(part);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every <c>{...}</c> placeholder this expression holds, in the order they are written, each time one is written: what
+    /// the definition's check holds to the one path the run reads of each (<see cref="Placeholder.Unnamed"/>), by what its
+    /// braces hold as the run reads it.
+    /// </summary>
+    internal IEnumerable<Placeholder> Placeholders()
+    {
+        var pending = new Stack<FlowExpression>([this]);
+
+        while (pending.TryPop(out var node))
+        {
+            if (node is Placeholder placeholder)
+            {
+                yield return placeholder;
+            }
+
+            var parts = PartsOf(node);
+
+            for (var index = parts.Count - 1; index >= 0; index--)
+            {
+                pending.Push(parts[index]);
+            }
+        }
     }
 
     /// <summary>
@@ -147,12 +209,18 @@ public abstract record FlowExpression
     /// path from <c>it</c> is read here, as an item of the list the nearest <c>any(...)</c> looks into.
     /// </param>
     /// <param name="problem">Takes each misuse, said as what follows the expression's own name: <c>applies ! to ...</c>.</param>
-    public JsonSchemaSubset.Reading TypeOf(Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem)
+    /// <param name="placeholder">
+    /// What the path a <c>{...}</c> placeholder in the expression names yields, as a template reads it, asked where the
+    /// placeholder stands - so an <c>it</c> it names is an item of the list its nearest <c>any(...)</c> looks into, as every
+    /// path from <c>it</c> is - and never for what the placeholder yields, a text whatever it reads; null where no
+    /// placeholder's path is read.
+    /// </param>
+    public JsonSchemaSubset.Reading TypeOf(Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem, Func<Path, JsonSchemaSubset.Reading>? placeholder = null)
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(problem);
 
-        return Typing.Of(this, read, problem);
+        return Typing.Of(this, read, problem, placeholder);
     }
 
     /// <summary>
@@ -161,8 +229,23 @@ public abstract record FlowExpression
     /// knows which instance a name means - so the tree walks only the steps after them.
     /// </summary>
     /// <param name="Value">What the reader reached: the root's value, or the member's it walked down to.</param>
-    /// <param name="Walked">How many of the path's first steps the reader consumed reaching it, all of them keys.</param>
-    public readonly record struct PathRead(FlowValue Value, int Walked);
+    /// <param name="Walked">How many of the path's first steps the reader consumed reaching it, keys and indexes alike.</param>
+    public readonly record struct PathRead(FlowValue Value, int Walked)
+    {
+        /// <summary>
+        /// Where the value came from, where the run carried it on with a part of a red entry in it: each of its members that
+        /// has an origin, by its name, and the value itself by the empty one (<see cref="FlowOrigin"/>); null where none has.
+        /// No expression reads it: what keeps a read does (<see cref="FlowReads"/>).
+        /// </summary>
+        public IReadOnlyDictionary<string, FlowOrigin>? From { get; init; }
+
+        /// <summary>
+        /// What each of the run's loops left, by the loop's name, where the value is the text of them: that text says nothing
+        /// of the entries it is made of, so what keeps a read keeps this, and makes the text of it (<see cref="FlowRead.Said"/>).
+        /// Null for every other value.
+        /// </summary>
+        public JsonObject? Left { get; init; }
+    }
 
     /// <summary>
     /// What this expression yields as a run reads it, over what each path's root yields then: the same operators, with
@@ -191,8 +274,35 @@ public abstract record FlowExpression
     {
         ArgumentNullException.ThrowIfNull(read);
 
-        return Evaluation.Of(this, read);
+        return Evaluate(read, out _);
     }
+
+    /// <summary>
+    /// Where what this expression yields was read, as it is read through <paramref name="read"/>: the path that gave it,
+    /// whichever side of a <c>??</c> that is, or for a joined list the path each of its members came by; null where no path gave
+    /// it as it is - a comparison, a literal, a text.
+    /// </summary>
+    /// <param name="read">As <see cref="Evaluate(Func{Path, PathRead})"/>.</param>
+    internal Source? SourceOf(Func<Path, PathRead> read)
+    {
+        _ = Evaluate(read, out var source);
+        return source;
+    }
+
+    /// <summary>What this expression yields, as <see cref="Evaluate(Func{Path, PathRead})"/> says, with where that was read (<see cref="SourceOf"/>): one reading for both answers.</summary>
+    /// <param name="read">As <see cref="Evaluate(Func{Path, PathRead})"/>.</param>
+    /// <param name="source">As <see cref="SourceOf"/> says; null where no path gave the value as it is.</param>
+    internal FlowValue Evaluate(Func<Path, PathRead> read, out Source? source)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+
+        return Evaluation.Of(this, read, out source);
+    }
+
+    /// <summary>Where a value an expression yields was read (<see cref="SourceOf"/>).</summary>
+    /// <param name="Path">The path that gave it; null where several did.</param>
+    /// <param name="Members">For a joined list, the path each of its members came by and its place in what that path read; null for every other.</param>
+    internal sealed record Source(Path? Path, IReadOnlyList<(Path Path, int At)>? Members);
 
     /// <summary>
     /// The expression as it reads, rebuilt from the tree: spaced as this class writes it, and parenthesized only where
@@ -257,12 +367,7 @@ public abstract record FlowExpression
             })
             .ToList();
 
-        return words.Count switch
-        {
-            0 => "nothing",
-            1 => words[0],
-            _ => $"{string.Join(", ", words.Take(words.Count - 1))} or {words[^1]}",
-        };
+        return words.Count == 0 ? "nothing" : ReportText.Listed(words, "or");
     }
 
     /// <summary>
@@ -407,9 +512,38 @@ public abstract record FlowExpression
 
         /// <summary>The path the placeholder names, parsed by the grammar's own rule for one.</summary>
         private Path Named()
-            => GrammarProblem(Whole) is { } problem
-                ? throw new UnresolvedReadException($"{{{Whole}}} names no path: {problem}")
-                : Parse(Whole) as Path ?? throw new UnresolvedReadException($"{{{Whole}}} names no path");
+            => PathIn(Whole, out var why) ?? throw new UnresolvedReadException($"{{{Whole}}} {why}");
+
+        /// <summary>
+        /// The one path a placeholder in an expression holding <paramref name="whole"/> names, parsed by the grammar's own rule
+        /// for one: the one owner of what such a placeholder names, for the run that reads it, every walk over the paths an
+        /// expression reads (<see cref="Paths"/>) and the definition's check (<see cref="Unnamed"/>). Null where it names
+        /// none - its text does not parse, said in the grammar's words, or parses as no single path - with why in
+        /// <paramref name="why"/>, as the run refuses it where it reads one and the check where it is loaded.
+        /// </summary>
+        /// <param name="whole">What the placeholder's braces hold.</param>
+        /// <param name="why">Why it names no path; null where it names one.</param>
+        internal static Path? PathIn(string whole, out string? why)
+        {
+            var parsed = Parsed(whole, out var problem);
+
+            why = parsed switch
+            {
+                null => $"names no path: {problem}",
+                Path => null,
+                _ => "names no path",
+            };
+
+            return parsed as Path;
+        }
+
+        /// <summary>Why a placeholder in an expression holding <paramref name="whole"/> names no path (<see cref="PathIn"/>); null where it names one.</summary>
+        /// <param name="whole">What the placeholder's braces hold.</param>
+        internal static string? Unnamed(string whole)
+        {
+            _ = PathIn(whole, out var why);
+            return why;
+        }
     }
 
     /// <summary>One step of a path: a key of what the last step named, or an index into its list.</summary>
@@ -425,6 +559,14 @@ public abstract record FlowExpression
     /// </summary>
     public sealed record Path(string Root, IReadOnlyList<Segment> Steps) : FlowExpression
     {
+        /// <summary>
+        /// The names the path leads with: its root and each key after it, up to its first index - all a step, an input or a
+        /// member of a group is found by, for an index is a place in the value the names before it read, so what follows one is
+        /// inside that value and names none of them. The one reading of them, of the run's read of a step and of the check's
+        /// (<see cref="WorkflowExpressions.Read.Names"/> says them of a read as it is written).
+        /// </summary>
+        internal IReadOnlyList<string> Names => [Root, .. Steps.TakeWhile(step => step.IsKey).Select(step => step.Key!)];
+
         /// <summary>The whole name as the expression wrote it, indexes included.</summary>
         public string Whole
         {
@@ -443,8 +585,8 @@ public abstract record FlowExpression
 
         /// <summary>
         /// What the path is, as the definition is typed. A path from <c>it</c> walks an item of the list the nearest
-        /// <c>any(...)</c> looks into; every other path is the caller's to say. Outside every <c>any(...)</c>, <c>it</c>
-        /// names nothing, which its read's own check refuses.
+        /// <c>any(...)</c> looks into; every other path is the caller's to say. Outside every <c>any(...)</c>'s test - in its
+        /// list too - <c>it</c> names nothing, which its read's own check refuses (<see cref="WorkflowExpressions.Read.InsideAny"/>).
         /// </summary>
         internal JsonSchemaSubset.Reading Typed(Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem, Stack<(JsonSchemaSubset.Reading Item, FlowExpression List)> items)
         {
@@ -467,7 +609,12 @@ public abstract record FlowExpression
             return JsonSchemaSubset.Reading.Anything;
         }
 
-        /// <summary>What the path yields as a run reads it: its root's value, or the item of the nearest <c>any(...)</c> for <c>it</c>, walked by every step its reader did not walk.</summary>
+        /// <summary>
+        /// What the path yields as a run reads it: its root's value, or the item of the nearest <c>any(...)</c> for <c>it</c>,
+        /// walked by every step its reader did not walk - down the value as the run holds it, by the one walk down a value
+        /// (<see cref="FlowDown.Through"/>), and made the run's own once, at the end - so a path of any length is read in work
+        /// linear in its steps.
+        /// </summary>
         internal FlowValue Yield(Func<Path, PathRead> read, Stack<FlowValue> items)
         {
             var reached = Root == "it"
@@ -476,22 +623,14 @@ public abstract record FlowExpression
                     : throw new UnresolvedReadException($"'it' names the member of the list any looks into, and there is none here")
                 : read(this);
 
-            if (reached.Walked < 0 || reached.Walked > Steps.Count || Steps.Take(reached.Walked).Any(step => !step.IsKey))
+            if (reached.Walked < 0 || reached.Walked > Steps.Count)
             {
-                throw new InvalidOperationException($"The reader of '{Whole}' says it walked {reached.Walked} of its {Steps.Count} steps, and those are not keys of it.");
+                throw new InvalidOperationException($"The reader of '{Whole}' says it walked {reached.Walked} of its {Steps.Count} steps.");
             }
 
             // Each step the reader did not walk walks what the last one named; a step that finds nothing leaves the value
             // Missing, which ?? and empty(...) take and nothing else does.
-            var value = reached.Value;
-
-            for (var at = reached.Walked; at < Steps.Count; at++)
-            {
-                var step = Steps[at];
-                value = step.Key is { } key ? value.Member(key) : value.At(step.Index ?? 0);
-            }
-
-            return value;
+            return FlowDown.Through(reached.Value, Steps, reached.Walked);
         }
     }
 
@@ -596,19 +735,21 @@ public abstract record FlowExpression
     {
         private readonly Func<Path, JsonSchemaSubset.Reading> _read;
         private readonly Action<string> _problem;
+        private readonly Func<Path, JsonSchemaSubset.Reading>? _placeholder;
 
         /// <summary>Each <c>any(...)</c> around the part being typed: what an item of its list is, and the list as written.</summary>
         private readonly Stack<(JsonSchemaSubset.Reading Item, FlowExpression List)> _items = new();
 
-        private Typing(Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem)
+        private Typing(Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem, Func<Path, JsonSchemaSubset.Reading>? placeholder)
         {
             _read = read;
             _problem = problem;
+            _placeholder = placeholder;
         }
 
         /// <summary>What <paramref name="root"/> yields, as far as the definition says, each misuse given to <paramref name="problem"/>.</summary>
-        public static JsonSchemaSubset.Reading Of(FlowExpression root, Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem)
-            => new Typing(read, problem).Typed(root);
+        public static JsonSchemaSubset.Reading Of(FlowExpression root, Func<Path, JsonSchemaSubset.Reading> read, Action<string> problem, Func<Path, JsonSchemaSubset.Reading>? placeholder)
+            => new Typing(read, problem, placeholder).Typed(root);
 
         /// <summary>One node being typed: how many of its parts are typed, and what it has gathered of them.</summary>
         private sealed class Frame(FlowExpression node)
@@ -718,7 +859,7 @@ public abstract record FlowExpression
                         break;
                     }
 
-                    var member = reading.Items ?? JsonSchemaSubset.Reading.Anything;
+                    var member = JsonSchemaSubset.Reading.OrAnything(reading.Items);
                     frame.Gathered = frame.Gathered is null ? member : frame.Gathered.Or(member);
                     break;
             }
@@ -731,10 +872,25 @@ public abstract record FlowExpression
             Coalesce => frame.Gathered!,
             Union => JsonSchemaSubset.Reading.ListOf(frame.Gathered ?? JsonSchemaSubset.Reading.Anything),
             Literal literal => literal.Reading,
-            Placeholder => JsonSchemaSubset.Reading.Of("string"),
+            Placeholder placeholder => Filled(placeholder),
             Path path => path.Typed(_read, _problem, _items),
             _ => throw new InvalidOperationException($"An expression holds a node of a kind the typing does not know: {frame.Node.GetType().Name}."),
         };
+
+        /// <summary>
+        /// What <paramref name="placeholder"/> yields: a text, whatever it reads - and the one path it names
+        /// (<see cref="Placeholder.PathIn"/>) typed where it stands, among the items of the <c>any(...)</c> calls around it, so
+        /// what holds it says a misuse of it. One that names none is refused where its key is checked.
+        /// </summary>
+        private JsonSchemaSubset.Reading Filled(Placeholder placeholder)
+        {
+            if (_placeholder is { } read && Placeholder.PathIn(placeholder.Whole, out _) is { } named)
+            {
+                _ = named.Typed(read, _problem, _items);
+            }
+
+            return JsonSchemaSubset.Reading.Of("string");
+        }
 
         /// <summary>
         /// Says a part typed <paramref name="reading"/> is no boolean where it can be none, as <paramref name="what"/> words
@@ -766,8 +922,17 @@ public abstract record FlowExpression
             _read = read;
         }
 
-        /// <summary>What <paramref name="root"/> yields, each path read through <paramref name="read"/>.</summary>
-        public static FlowValue Of(FlowExpression root, Func<Path, PathRead> read) => new Evaluation(read).Yielded(root);
+        /// <summary>Where the value last yielded was read (<see cref="SourceOf"/>).</summary>
+        private Source? _source;
+
+        /// <summary>What <paramref name="root"/> yields, each path read through <paramref name="read"/>, and where that was read.</summary>
+        public static FlowValue Of(FlowExpression root, Func<Path, PathRead> read, out Source? source)
+        {
+            var evaluation = new Evaluation(read);
+            var value = evaluation.Yielded(root);
+            source = evaluation._source;
+            return value;
+        }
 
         /// <summary>One node being read: how many of its parts are handed down, and what it has gathered of them.</summary>
         private sealed class Frame(FlowExpression node)
@@ -791,6 +956,12 @@ public abstract record FlowExpression
 
             /// <summary>What a <c>union</c> has joined so far.</summary>
             public JsonArray Joined { get; } = [];
+
+            /// <summary>Each value of <see cref="Joined"/>, found by its like in one step (<see cref="JsonWalk.BySaid"/>).</summary>
+            public HashSet<JsonNode?> Seen { get; } = new(JsonWalk.BySaid);
+
+            /// <summary>Where each member of <see cref="Joined"/> came from.</summary>
+            public List<(Path Path, int At)> From { get; } = [];
         }
 
         private FlowValue Yielded(FlowExpression root)
@@ -809,6 +980,7 @@ public abstract record FlowExpression
                     if (Weigh(frame, value) is { } settled)
                     {
                         value = settled;
+                        _source = frame.Node is Coalesce ? _source : null;
                         _ = frames.Pop();
                         continue;
                     }
@@ -822,6 +994,12 @@ public abstract record FlowExpression
                 }
 
                 value = Ended(frame);
+                _source = frame.Node switch
+                {
+                    Path path => new(path, null),
+                    Union => new(null, frame.From),
+                    _ => null,
+                };
                 _ = frames.Pop();
             }
 
@@ -890,7 +1068,7 @@ public abstract record FlowExpression
                     return FlowValue.Of(value.HoldsNothing);
 
                 case Any any when frame.Items is null:
-                    frame.Items = value.AsList(() => any.List.Written);
+                    frame.Items = value.AsList(() => any.List.Written, "any looks into a list");
                     return null;
 
                 case Any any:
@@ -908,11 +1086,16 @@ public abstract record FlowExpression
                         throw new UnresolvedReadException($"'{union.Lists[frame.Next - 1].Written}' is {value.InWords()}, and union joins lists");
                     }
 
-                    foreach (var member in members)
+                    foreach (var (at, member) in members.Index())
                     {
-                        if (!frame.Joined.Any(held => JsonNode.DeepEquals(held, member)))
+                        if (!frame.Seen.Contains(member))
                         {
-                            frame.Joined.Add(member?.DeepClone());
+                            var kept = member?.DeepClone();
+                            frame.Joined.Add(kept);
+                            _ = frame.Seen.Add(kept);
+
+                            // A list is a path's or a join's: no other part of an expression yields one.
+                            frame.From.Add(_source!.Path is { } path ? (path, at) : _source.Members![at]);
                         }
                     }
 

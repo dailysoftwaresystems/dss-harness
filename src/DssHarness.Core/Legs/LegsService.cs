@@ -111,6 +111,11 @@ public sealed class LegsService(
     /// where this machine places them itself.
     /// </param>
     /// <param name="local">Where this run's own legs work, as the command asked.</param>
+    /// <param name="committed">
+    /// Where the configuration is read from where a leg tool's call runs: the commit the tree's HEAD named as the call
+    /// began, before its check (<see cref="Application.Legs.LegWorkRequest.Committed"/>); null where the tree's file is
+    /// read.
+    /// </param>
     /// <param name="cancellationToken">Stops the measuring.</param>
     public async Task<LegsReport> CheckAsync(
         string directory,
@@ -118,12 +123,13 @@ public sealed class LegsService(
         LegWorkload workload,
         HostId? here = null,
         LocalTrees local = LocalTrees.AsConfigured,
+        CommittedHarness? committed = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(workload);
 
-        var context = await _contextLoader.LoadAsync(directory, cancellationToken).ConfigureAwait(false);
+        var context = await _contextLoader.LoadAtAsync(directory, committed, cancellationToken).ConfigureAwait(false);
         var config = context.Config;
         var selection = LegSelection.Resolve(config, legNames);
         var emulators = EmulatorsUsedBy(config, selection);
@@ -239,7 +245,7 @@ public sealed class LegsService(
         {
             return described with { CopyPlace = HostCopyPlace.Of(context, report.Host, context.Layout.RepositoryRoot, _platform.PathComparison) };
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return described with { CopyUnplaced = ex.Message.TrimEnd('.') };
         }
@@ -285,8 +291,8 @@ public sealed class LegsService(
             {
                 _output.Warn(
                     CommandName,
-                    $"{host}: the worktrees beside the main checkout could not be listed, so a leg whose own tree never built its variant "
-                    + $"there is measured by the main checkout's build alone: {why}");
+                    $"{host}: not every tree beside the main checkout could be listed, so a leg whose own tree never built its variant "
+                    + $"there is measured by the listed trees' builds alone: {why}");
             }
 
             found[host] = trees;
@@ -335,7 +341,8 @@ public sealed class LegsService(
 
     /// <summary>
     /// Reports what the measurements that finished changed, warns about every failure but one, and raises that
-    /// one. A refusal carries its remedy, such as the command that updates this machine, so it is the one raised.
+    /// one. A defect among them is raised as the defect it is, never warned behind another's end; else a refusal carries its
+    /// remedy, such as the command that updates this machine, so it is the one raised.
     /// </summary>
     [DoesNotReturn]
     private void ReportThenThrow(List<HostId> hosts, List<Task<HostReport>> inspections, CancellationToken cancellationToken)
@@ -353,16 +360,16 @@ public sealed class LegsService(
         var failures = hosts
             .Zip(inspections)
             .Where(pair => !pair.Second.IsCompletedSuccessfully)
-            .Select(pair => (Host: pair.First, Exception: pair.Second.Exception?.InnerException
-                ?? new OperationCanceledException($"measuring {pair.First} was cancelled")))
+            .Select(pair => (Host: pair.First, Exception: TaskEnding.RaisedBy(pair.Second)!))
             .ToList();
 
-        var refusal = failures.FindIndex(failure => failure.Exception is HarnessException);
-        var raised = failures[refusal < 0 ? 0 : refusal];
+        var defect = failures.FindIndex(failure => KnownCauses.MeaningAmong(failure.Exception).Defect);
+        var refusal = failures.FindIndex(failure => KnownCauses.Answerable(failure.Exception));
+        var raised = failures[defect >= 0 ? defect : refusal < 0 ? 0 : refusal];
 
         foreach (var failure in failures.Where(failure => !ReferenceEquals(failure.Exception, raised.Exception)))
         {
-            _output.Warn(CommandName, $"{failure.Host} could not be measured: {failure.Exception.Message}");
+            _output.Warn(CommandName, $"{failure.Host} could not be measured: {ReportText.Sentence(failure.Exception.Message)}");
         }
 
         ExceptionDispatchInfo.Capture(raised.Exception).Throw();

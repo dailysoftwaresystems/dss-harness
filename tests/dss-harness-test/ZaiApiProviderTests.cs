@@ -335,6 +335,19 @@ public sealed class ZaiApiProviderTests : IDisposable
     }
 
     /// <summary>
+    /// A tool's parameters are its schema as the registry says it, untouched: run_runner's one closed object, its union of two
+    /// runners' forms nested at the input they declare differently.
+    /// </summary>
+    [Fact]
+    public void ARunnersTool_IsSentItsSchemaUntouched_AsItsParameters()
+    {
+        var sent = JsonNode.Parse(Provider().Tools([AgentRunnerInputsTests.ClashingTool]))![0]!["function"]!["parameters"]!;
+
+        Assert.Equal(JsonNode.Parse(AgentRunnerInputsTests.ClashingTool.Schema)!.ToJsonString(), sent.ToJsonString());
+        Assert.Null(sent["anyOf"]);
+    }
+
+    /// <summary>
     /// The conversation's own form: the tools as Z.AI's functions, the engine's message a user message, and a turn's calls
     /// answered by a tool message each, in their order - a refused one by the text that says why - then each message of
     /// the engine's.

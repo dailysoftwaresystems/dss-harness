@@ -30,7 +30,7 @@ internal sealed class HeapWatch : IDisposable
     private static readonly string[] PartNames = ["generation 0", "generation 1", "generation 2", "large objects", "pinned objects"];
 
     private readonly ManualResetEventSlim _stop = new();
-    private readonly Thread _reader;
+    private readonly TestThread _reader;
     private readonly long _baseline;
     private readonly string _baselineParts;
     private long _peak;
@@ -43,14 +43,7 @@ internal sealed class HeapWatch : IDisposable
         _peak = _baseline;
         _peakParts = _baselineParts;
 
-        _reader = new Thread(Read)
-        {
-            IsBackground = true,
-            Name = "heap watch",
-            Priority = ThreadPriority.AboveNormal,
-        };
-
-        _reader.Start();
+        _reader = TestThread.Start(Read, name: "heap watch", background: true, priority: ThreadPriority.AboveNormal);
     }
 
     /// <summary>The most the heap grew by over its baseline, in bytes, so far.</summary>
@@ -105,8 +98,15 @@ internal sealed class HeapWatch : IDisposable
     public void Dispose()
     {
         _stop.Set();
-        _reader.Join();
-        _stop.Dispose();
+
+        try
+        {
+            _reader.Join();
+        }
+        finally
+        {
+            _stop.Dispose();
+        }
     }
 
     private void Read()

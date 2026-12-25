@@ -1,5 +1,6 @@
 using DssHarness.Core.Output;
 using DssHarness.Core.Web;
+using DssHarness.Core.Web.Html;
 
 namespace DssHarness.Tests;
 
@@ -37,6 +38,17 @@ public sealed class WebPageTextTests
         Assert.Equal("deep", await WebPageText.OfAsync(string.Concat(Enumerable.Repeat("<span>", Depth)) + "deep" + string.Concat(Enumerable.Repeat("</span>", Depth)), TestContext.Current.CancellationToken));
     }
 
+    /// <summary>A page's text stands in the order the page writes it, however deep it nests. Red where the parser's own bound of its nesting is left on.</summary>
+    [Fact]
+    public async Task APageNestedDeep_KeepsItsTextsOrder()
+    {
+        const int Depth = 2_000;
+
+        Assert.Equal(
+            string.Join(' ', Enumerable.Range(0, Depth + 1)),
+            await WebPageText.OfAsync(string.Concat(Enumerable.Repeat("<span>", Depth)) + "0" + string.Concat(Enumerable.Range(1, Depth).Select(at => $"</span> {at}")), TestContext.Current.CancellationToken));
+    }
+
     /// <summary>
     /// A preformatted block is its text as it stands, the markup inside it adding nothing but its own text - what is
     /// hidden there left out too - and one nested deeper than any thread's stack holds is read all the same.
@@ -54,17 +66,18 @@ public sealed class WebPageTextTests
             await WebPageText.OfAsync("<pre>" + string.Concat(Enumerable.Repeat("<span>", Depth)) + "deep" + string.Concat(Enumerable.Repeat("</span>", Depth)) + "</pre>", TestContext.Current.CancellationToken));
     }
 
-    /// <summary>A reading is stopped by its token in the parse, a page too small for the walk to look, and in the walk of its nodes.</summary>
+    /// <summary>A reading is stopped by its token in the reading of its markup, a page too small for the walk to look, and in the walk of what was read.</summary>
     [Fact]
     public async Task AReading_IsStoppedByItsToken_InTheParseAndInTheWalk()
     {
-        var document = await new AngleSharp.Html.Parser.HtmlParser().ParseDocumentAsync(string.Concat(Enumerable.Repeat("<p>x</p>", 5_000)), TestContext.Current.CancellationToken);
+        var page = PageTree.Read(string.Concat(Enumerable.Repeat("<p>x</p>", 5_000)), TestContext.Current.CancellationToken);
         using var stopped = new CancellationTokenSource();
         await stopped.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WebPageText.OfAsync("<p>x</p>", stopped.Token));
-        Assert.Throws<OperationCanceledException>(() => WebPageText.Of(document, stopped.Token));
-        Assert.Equal(string.Join("\n", Enumerable.Repeat("x", 5_000)), WebPageText.Of(document, TestContext.Current.CancellationToken));
+        Assert.Throws<OperationCanceledException>(() => PageTree.Read("<p>x</p>", stopped.Token));
+        Assert.Throws<OperationCanceledException>(() => WebPageText.Of(page, stopped.Token));
+        Assert.Equal(string.Join("\n", Enumerable.Repeat("x", 5_000)), WebPageText.Of(page, TestContext.Current.CancellationToken));
     }
 
     /// <summary>A page with no title is its text alone; a fragment is read as a body.</summary>

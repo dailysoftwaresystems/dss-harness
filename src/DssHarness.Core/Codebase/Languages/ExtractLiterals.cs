@@ -5,7 +5,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// language reads it - its escapes decoded - its line endings read as one newline, so a checkout's own way of writing them
 /// moves no answer, and its text whole UTF-16; every one that holds a character kept, however short, each value once - in
 /// the order the reader first reads it - with every place it is read, in order: its line and the node whose code holds
-/// it. A value read a million times is held once, its places one each.
+/// it, and whether its text is part of a path the code makes there. A value read a million times is held once, its places
+/// one each.
 /// </summary>
 internal sealed class ExtractLiterals
 {
@@ -14,10 +15,18 @@ internal sealed class ExtractLiterals
 
     /// <summary>
     /// The literal <paramref name="value"/>, decoded, on <paramref name="line"/>, written in the code of the node
-    /// <paramref name="node"/> names - as the reader names it, a name (<see cref="QualifiedName"/>) - or in none: kept
-    /// where it holds a character.
+    /// <paramref name="node"/> names - as the reader names it, a name (<see cref="QualifiedName"/>) - or in none, part of a
+    /// path the code makes there where <paramref name="joined"/> (<see cref="ExtractLiteralPlace.Joined"/>): kept where it
+    /// holds a character.
     /// </summary>
-    public void Add(string value, int line, QualifiedName? node)
+    public void Add(string value, int line, QualifiedName? node, bool joined = false) => _ = Place(value, line, node, joined);
+
+    /// <summary>
+    /// Keeps the literal <paramref name="value"/> as <see cref="Add"/> does, and answers where its place is kept, for the
+    /// reader to say later what its code reads the file it names into (<see cref="Bind"/>); <see langword="null"/> where it
+    /// is not kept, holding no character.
+    /// </summary>
+    public (int Literal, int Place)? Place(string value, int line, QualifiedName? node, bool joined = false)
     {
         ArgumentNullException.ThrowIfNull(value);
 
@@ -25,7 +34,7 @@ internal sealed class ExtractLiterals
 
         if (value.Length == 0)
         {
-            return;
+            return null;
         }
 
         if (!_at.TryGetValue(value, out var at))
@@ -34,10 +43,22 @@ internal sealed class ExtractLiterals
             _kept.Add((value, []));
         }
 
-        _kept[at].Places.Add(new ExtractLiteralPlace(line) { Node = node });
+        _kept[at].Places.Add(new ExtractLiteralPlace(line) { Node = node, Joined = joined });
+        return (at, _kept[at].Places.Count - 1);
     }
 
-    /// <summary>Every place of each of <paramref name="literals"/>, kept as <see cref="Add"/> keeps one: what merging another extract's literals into these does.</summary>
+    /// <summary>Says of the place kept at <paramref name="place"/> (<see cref="Place"/>) the type its code reads the file it names into.</summary>
+    public void Bind((int Literal, int Place) place, ExtractBinding binds)
+    {
+        var places = _kept[place.Literal].Places;
+        places[place.Place] = places[place.Place] with { Binds = binds };
+    }
+
+    /// <summary>
+    /// Every place of each of <paramref name="literals"/>, kept as <see cref="Add"/> keeps one, with the type it binds what it
+    /// reads to: what merging another extract's literals into these does, its references already placed where they stand
+    /// among the merged extract's (<see cref="FileExtract.Placed"/>).
+    /// </summary>
     /// <param name="literals">An extract's literals, or none.</param>
     public void AddAll(IReadOnlyList<ExtractLiteral>? literals)
     {
@@ -45,7 +66,10 @@ internal sealed class ExtractLiterals
         {
             foreach (var place in literal.Places)
             {
-                Add(literal.Value, place.Line, place.Node);
+                if (Place(literal.Value, place.Line, place.Node, place.Joined) is { } kept && place.Binds is { } binds)
+                {
+                    Bind(kept, binds);
+                }
             }
         }
     }

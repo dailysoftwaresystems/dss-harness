@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite tests="28" skipped="1" errors="0" failures="1" id="0" name="Master_Test_Suite" time="0.000313">
+<testcase assertions="1" classname="shop" name="adds" time="2.7e-05">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 70
+- message: check add(1, 2) == 3 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="shop.cart" name="holds" time="8e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 75
+- message: check count == 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="0" classname="shop.cart" name="sells" time="0">
+<skipped/>
+<system-out><![CDATA[Test case disabled because of the following chain of decision:
+- disabled test unit: 'shop/cart/sells'
+- reason: 'disabled']]></system-out>
+</testcase>
+<testcase assertions="1" classname="shop.cart" name="decorated" time="9e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 79
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="sizes&lt;int&gt;" time="8e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 87
+- message: check sizeof(value) > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="sizes&lt;char&gt;" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 87
+- message: check sizeof(value) > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="fills&lt;int&gt;" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 90
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="fills&lt;char&gt;" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 90
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="prices" name="_0" time="1.4e-05">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 92
+- message: check index >= 0 has passed
+- context:
+  - 'index = 0; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="prices" name="_1" time="8e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 92
+- message: check index >= 0 has passed
+- context:
+  - 'index = 1; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="prices" name="_2" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 92
+- message: check index >= 0 has passed
+- context:
+  - 'index = 2; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="pairs" name="_0" time="1.2e-05">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 94
+- message: check amount > index has passed
+- context:
+  - 'index = 0; amount = 10; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="pairs" name="_1" time="8e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 94
+- message: check amount > index has passed
+- context:
+  - 'index = 1; amount = 20; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="totals" name="_0" time="9e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 96
+- message: check true has passed
+- context:
+  - 'sample = 1; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="totals" name="_1" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 96
+- message: check true has passed
+- context:
+  - 'sample = 2; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="named" name="_0" time="9e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 98
+- message: check !name.empty() has passed
+- context:
+  - 'name = a; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="named" name="_1" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 98
+- message: check !name.empty() has passed
+- context:
+  - 'name = b; '
+
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="expected" time="9e-06">
+<failure message="failure" type="assertion error"><![CDATA[
+ASSERTION FAILURE:
+- file   : units.cpp
+- line   : 101
+- message: check false has failed
+
+]]></failure></testcase>
+<testcase assertions="1" name="fails" time="7e-06">
+<failure message="failure" type="assertion error"><![CDATA[
+ASSERTION FAILURE:
+- file   : units.cpp
+- line   : 103
+- message: check false has failed
+
+]]></failure><system-err><![CDATA[Failures detected in:
+- test case: fails
+- file: units.cpp
+- line: 103
+]]></system-err>
+</testcase>
+<testcase assertions="1" name="outside_every_suite" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 105
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" classname="outer.inner" name="deep" time="7e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 111
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="registered" time="6e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 36
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="adds_two" time="3e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 36
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="Shop__sell" time="4e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 31
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="with_value_0" time="6e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 41
+- message: check value > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="with_value_1" time="4e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 41
+- message: check value > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="grows&lt;int&gt;" time="4e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 63
+- message: check sizeof(value) > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="grows&lt;long&gt;" time="4e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 63
+- message: check sizeof(value) > 0 has passed
+
+]]></system-out>
+</testcase>
+<testcase assertions="1" name="a__b___c___d___e___f___g__h" time="4e-06">
+<system-out><![CDATA[INFO:
+- file   : units.cpp
+- line   : 46
+- message: check true has passed
+
+]]></system-out>
+</testcase>
+</testsuite>

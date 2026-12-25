@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="D:\a\app\app\phpunit.xml" tests="6" assertions="5" errors="0" failures="0" skipped="1" time="0.000789">
+    <testsuite name="unit" tests="6" assertions="5" errors="0" failures="0" skipped="1" time="0.000789">
+      <testsuite name="App\Tests\CartTest" file="D:\a\app\app\tests\CartTest.php" tests="3" assertions="2" errors="0" failures="0" skipped="1" time="0.000512">
+        <testsuite name="App\Tests\CartTest::testAdds" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000387">
+          <testcase name="testAdds with data set &quot;one&quot;" file="D:\a\app\app\tests\CartTest.php" line="12" class="App\Tests\CartTest" classname="App.Tests.CartTest" assertions="1" time="0.000284"/>
+          <testcase name="testAdds with data set &quot;a|b (c)&quot;" file="D:\a\app\app\tests\CartTest.php" line="12" class="App\Tests\CartTest" classname="App.Tests.CartTest" assertions="1" time="0.000103"/>
+        </testsuite>
+        <testcase name="testWaits" file="D:\a\app\app\tests\CartTest.php" line="14" class="App\Tests\CartTest" classname="App.Tests.CartTest" assertions="0" time="0.000124">
+          <skipped/>
+        </testcase>
+      </testsuite>
+      <testsuite name="OrderTest" file="D:\a\app\app\tests\OrderTest.php" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000090">
+        <testcase name="testKeeps" file="D:\a\app\app\tests\OrderTest.php" line="7" class="OrderTest" classname="OrderTest" assertions="1" time="0.000090"/>
+      </testsuite>
+      <testsuite name="StoreTest" file="D:\a\app\app\tests\StoreTest.php" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000082">
+        <testcase name="testKeeps" file="D:\a\app\app\tests\StoreTest.php" line="7" class="StoreTest" classname="StoreTest" assertions="1" time="0.000082"/>
+      </testsuite>
+      <testsuite name="StoreTestMoreTest" file="D:\a\app\app\tests\StoreTestMoreTest.php" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.000105">
+        <testcase name="testKeeps" file="D:\a\app\app\tests\StoreTestMoreTest.php" line="7" class="StoreTestMoreTest" classname="StoreTestMoreTest" assertions="1" time="0.000105"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

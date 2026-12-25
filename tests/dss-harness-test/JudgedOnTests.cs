@@ -216,8 +216,8 @@ public sealed class JudgedOnTests
     [Fact]
     public void TheJudgesRevision_IsRaisedWithItsRules()
     {
-        const int PinnedRevision = 3;
-        const string PinnedDigest = "ac71211076469734040508f8c99f58c0277758c2665f28e4a7ebb28e4fde460b";
+        const int PinnedRevision = 5;
+        const string PinnedDigest = "422c0b4ed840747ea29fe1e7aba01254108d2b427b565a6553b3f5bee724cb89";
 
         var digest = FileContentHash.Of(Encoding.UTF8.GetBytes(string.Join("\n", Verdicts())));
 
@@ -269,6 +269,7 @@ public sealed class JudgedOnTests
         ArmRun[] runs =
         [
             ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run")),
+            ArmRun.StoppedAt(new RunBound(TimeSpan.FromSeconds(100), "10x the unmutated run"), "its process slot could not be given back"),
             ArmRun.Hung(45),
             ArmRun.Exited(3, RunReport.None),
             ArmRun.Exited(1, RunReport.NotRead("held")),
@@ -278,6 +279,9 @@ public sealed class JudgedOnTests
             Ran(0, [], ["Suite.A", "Suite.B", "Suite.G"]),
             Ran(1, ["Suite.A", "Suite.G"], ["Suite.B"]),
             Ran(1, ["Suite.A", "Suite.B"], ["Suite.X"], ["Suite.G"]),
+            Ran(1, ["Suite.A", "Suite.B"], ["Suite.X"], disabled: ["Suite.G"]),
+            Ran(1, ["Suite.A", "Suite.B"], [], skipped: ["Suite.G"]),
+            Ran(1, ["Suite.A", "Suite.B"], ["Suite.G"], disabled: ["Suite.X"]),
             Ran(1, ["Suite.A", "Suite.B"], ["Suite.G"], said: false),
             Ran(1, ["Suite.A", "Suite.B"], ["Suite.G"]),
         ];
@@ -315,8 +319,15 @@ public sealed class JudgedOnTests
         static string Outcome(PristineOutcome outcome) => $"{Said(outcome.Leg)} / {outcome.Stops} / {outcome.Bound}";
     }
 
-    /// <summary>A run that exited <paramref name="exitCode"/>, its report naming the red, green and unrun cases.</summary>
-    private static ArmRun Ran(int exitCode, string[] reds, string[] greens, string[]? notRun = null, bool said = true)
+    /// <summary>A run that exited <paramref name="exitCode"/>, its report naming the red, green, unrun, disabled and skipped cases.</summary>
+    private static ArmRun Ran(
+        int exitCode,
+        string[] reds,
+        string[] greens,
+        string[]? notRun = null,
+        string[]? disabled = null,
+        string[]? skipped = null,
+        bool said = true)
     {
         static string Case(string id, string status, string body)
             => $"<testcase classname=\"{id[..id.IndexOf('.', StringComparison.Ordinal)]}\" name=\"{id[(id.IndexOf('.', StringComparison.Ordinal) + 1)..]}\" status=\"{status}\">{body}</testcase>";
@@ -325,6 +336,8 @@ public sealed class JudgedOnTests
             + string.Concat(reds.Select(id => Case(id, "run", "<failure message=\"red\"/>")))
             + string.Concat(greens.Select(id => Case(id, "run", string.Empty)))
             + string.Concat((notRun ?? []).Select(id => Case(id, "notrun", string.Empty)))
+            + string.Concat((disabled ?? []).Select(id => Case(id, "disabled", string.Empty)))
+            + string.Concat((skipped ?? []).Select(id => Case(id, "run", "<skipped/>")))
             + "</testsuite></testsuites>";
 
         return ArmRun.Exited(exitCode, RunReport.Of(JUnitReport.Read(xml)!), said);

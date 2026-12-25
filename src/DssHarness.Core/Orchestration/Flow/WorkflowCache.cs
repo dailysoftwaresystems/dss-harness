@@ -65,35 +65,79 @@ public sealed record WorkflowCacheResolution(
     bool Branch,
     DateTimeOffset ResolvedAt);
 
-/// <summary>A file of the cache's own that could not be read, and why - said, and never taken for one that is not there.</summary>
+/// <summary>
+/// A file of the cache's own that does not read as it writes it, and why - said, and never taken for one that is not there
+/// (<see cref="WorkflowCacheNotRemoved"/> for one a pruning could not remove).
+/// </summary>
 /// <param name="File">The file.</param>
 /// <param name="Why">Why it could not be read.</param>
 public sealed record WorkflowCacheUnread(string File, string Why);
 
-/// <summary>One entry as the cache's list says it: the entry, the bytes its blobs take, the blobs of it not there, and the refs whose newest resolution it is.</summary>
+/// <summary>
+/// One entry as the cache's list says it: the entry, the bytes its blobs take, the blobs of it not there, those that could
+/// not be looked at, and the refs whose newest resolution it is.
+/// </summary>
 /// <param name="Entry">The entry.</param>
 /// <param name="Bytes">The bytes its blobs take on disk.</param>
-/// <param name="Missing">How many of its files' blobs are not there, or could not be looked at.</param>
+/// <param name="Missing">How many of its files' blobs are not there.</param>
+/// <param name="Unlooked">Each of its files' blobs that could not be looked at, and why: it may be there, so it is never counted among those that are not.</param>
 /// <param name="Resolutions">The refs whose newest resolution is this entry's commit.</param>
-public sealed record WorkflowCacheListed(WorkflowCacheEntry Entry, long Bytes, int Missing, IReadOnlyList<WorkflowCacheResolution> Resolutions);
+public sealed record WorkflowCacheListed(WorkflowCacheEntry Entry, long Bytes, int Missing, IReadOnlyList<WorkflowCacheUnread> Unlooked, IReadOnlyList<WorkflowCacheResolution> Resolutions);
 
 /// <summary>What the cache holds: every entry it could read, and every one of its files it could not.</summary>
 /// <param name="Entries">Each entry, by repository and path.</param>
-/// <param name="Unread">Each entry or resolution file that could not be read, and why.</param>
+/// <param name="Unread">Each entry or resolution file that does not read as the cache writes it, and why.</param>
 public sealed record WorkflowCacheListing(IReadOnlyList<WorkflowCacheListed> Entries, IReadOnlyList<WorkflowCacheUnread> Unread);
+
+/// <summary>
+/// A file a pruning was to remove and could not, and the file failure the disk raised for it: kept as it came, so the code
+/// the pruning ends in is its one owner's (<see cref="WorkflowCachePruning.ExitCode"/>), never chosen here.
+/// </summary>
+/// <param name="File">The file.</param>
+/// <param name="Met">What the removal raised: a file failure (<see cref="KnownCauses.FileFailure"/>).</param>
+public sealed record WorkflowCacheNotRemoved(string File, Exception Met)
+{
+    /// <summary>Why it could not be removed: the failure's own words, said as a clause.</summary>
+    public string Why => Met.Message.TrimEnd('.');
+}
 
 /// <summary>What a pruning removed, and what it could not.</summary>
 /// <param name="Entries">How many entries it removed.</param>
 /// <param name="Blobs">How many blobs it removed, that no entry left held.</param>
-/// <param name="NotRemoved">Each file it was to remove and could not, with why.</param>
+/// <param name="NotRemoved">Each file it was to remove and could not, with what the disk raised for it.</param>
 /// <param name="Unread">
-/// Each entry or resolution file it could not read: while one is there, no blob is removed, for which blobs it holds
-/// cannot be told.
+/// Each entry or resolution file that does not read as the cache writes it: while one is there, no blob is removed, for
+/// which blobs it holds cannot be told.
 /// </param>
-public sealed record WorkflowCachePruning(int Entries, int Blobs, IReadOnlyList<WorkflowCacheUnread> NotRemoved, IReadOnlyList<WorkflowCacheUnread> Unread)
+/// <param name="Stopped">
+/// What ended the pruning part way, once it had removed or met anything - a record or a listing the disk would not give, a
+/// place on the cache's way the walk could not see past, the cache's lock that could not be opened - in its own code and
+/// words: what it removed, could not and did not read before it still said; <see langword="null"/> where it went to its end.
+/// </param>
+public sealed record WorkflowCachePruning(
+    int Entries,
+    int Blobs,
+    IReadOnlyList<WorkflowCacheNotRemoved> NotRemoved,
+    IReadOnlyList<WorkflowCacheUnread> Unread,
+    Exception? Stopped = null)
 {
-    /// <summary>Whether the pruning did all it was to: nothing it was to remove stayed, and nothing went unread.</summary>
-    public bool Whole => NotRemoved.Count == 0 && Unread.Count == 0;
+    /// <summary>Whether the pruning did all it was to: it went to its end, nothing it was to remove stayed, and nothing went unread.</summary>
+    public bool Whole => Stopped is null && NotRemoved.Count == 0 && Unread.Count == 0;
+
+    /// <summary>
+    /// The code the pruning ends in: success where it is whole; where it stopped part way or a file could not be removed, the
+    /// code of what stopped it and of what the disk raised for each, read together by their one owner (<see cref="KnownCauses.CodeOfWhatStopped(Exception)"/> over
+    /// <see cref="KnownCauses.Together"/>) - in its own code: a file failure the harness met (<see cref="HarnessExit.FileFailed"/>),
+    /// or the lock's, or a place on the cache's way refused naming it - never a code chosen here, and never the cache's own
+    /// failure, whatever went unread beside it; and where only a file of the
+    /// cache's own went unread, the cache's own failure (<see cref="WorkflowCache.FailedExit"/>). Work linear in what could
+    /// not be removed: each read once.
+    /// </summary>
+    public int ExitCode
+        => Whole ? HarnessExit.Success
+            : Stopped is not null || NotRemoved.Count > 0
+                ? KnownCauses.CodeOfWhatStopped(KnownCauses.Together([.. (Stopped is null ? [] : new Exception[] { Stopped }), .. NotRemoved.Select(file => file.Met)]))
+            : WorkflowCache.FailedExit;
 }
 
 /// <summary>
@@ -120,17 +164,32 @@ public sealed class WorkflowCache
     public const string DirectoryName = "workflow-cache";
 
     /// <summary>
-    /// The code every failure of the cache's own ends with: its directory that cannot be named, a file of it that cannot
-    /// be written, a record of it that cannot be read, its lock that could not be taken. Incomplete - nothing a command was
-    /// asked about failed, and running it again once the cache can be worked on finishes it - and never a refusal or a
-    /// configuration's code, which a resolution of a remote use takes for the source's own (<see cref="WorkflowResolution.Fetch"/>):
-    /// a cache that could not be worked on is never said as a problem of the definition's.
+    /// The code every failure of the cache's own ends with (<see cref="Unworked"/>): its directory that cannot be named, a
+    /// record of its own that does not hold what it writes there. Incomplete - nothing a
+    /// command was asked about failed, and running it again once the cache can be worked on finishes it - and never a
+    /// refusal or a configuration's code, which a resolution of a remote use takes for the source's own
+    /// (<see cref="WorkflowResolution.Fetch"/>): a cache that could not be worked on is never said as a problem of the
+    /// definition's. A file of it the disk would not give or write is no failure of the cache's own: a file failure the
+    /// harness met (<see cref="HarnessExit.FileFailed"/>), as it is wherever it is met. Nor is its lock (<see cref="Locked"/>):
+    /// one another process holds is waited for while that process lives, and one that could not be opened ends in the code
+    /// its opening gives.
     /// </summary>
     public const int FailedExit = HarnessExit.Incomplete;
 
     /// <summary>
-    /// How many blobs a pruning removes under one holding of the lock, the entries read again before each batch: what it
-    /// takes the lock for is a moment's work, whatever the cache holds.
+    /// The cache's own failure, saying <paramref name="message"/>, in its own code (<see cref="FailedExit"/>) and marked as
+    /// its own (<see cref="HarnessException.CachesOwn"/>): the one maker of it, so a resolution that reads the cache past
+    /// asks the mark, never the code.
+    /// </summary>
+    /// <param name="message">What failed, and what it leaves.</param>
+    /// <param name="inner">What was met, where something was.</param>
+    internal static HarnessException Unworked(string message, Exception? inner = null) => new(FailedExit, message, inner) { CachesOwn = true };
+
+    /// <summary>
+    /// The fewest blobs a pruning looks at under one holding of the lock, the entries read again before each batch - a
+    /// floor, never a bound: a holding looks at as many blobs as it read records, the entries and the files they name
+    /// together, and at least these, so the readings of the entries cost no more than the blobs looked at, and what the lock
+    /// is taken for is a moment's work where the cache holds little. Every blob is looked at, however many.
     /// </summary>
     public const int BlobsPerHold = 256;
 
@@ -186,7 +245,7 @@ public sealed class WorkflowCache
             {
                 return Directory;
             }
-            catch (HarnessException)
+            catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
                 return null;
             }
@@ -230,8 +289,9 @@ public sealed class WorkflowCache
     /// none.
     /// </summary>
     /// <exception cref="HarnessException">
-    /// The entry is there and could not be read, does not read as an entry, or is not the entry of the key it is filed
-    /// under (<see cref="FailedExit"/>) - never taken for one that is not there.
+    /// The entry is there and does not read as an entry, or is not the entry of the key it is filed under
+    /// (<see cref="FailedExit"/>); or the disk would not give it (<see cref="HarnessExit.FileFailed"/>) - never taken for
+    /// one that is not there.
     /// </exception>
     public WorkflowCacheEntry? Find(string host, string owner, string repo, string commit, string path)
         => Held(EntryFile(host, owner, repo, commit, path), host, owner, repo, commit, path);
@@ -260,14 +320,17 @@ public sealed class WorkflowCache
     /// <summary>
     /// The newest resolution the cache recorded of <paramref name="ref"/> for the directory <paramref name="path"/> of
     /// the repository, where it recorded one; null where it recorded none. What an offline <c>last-resolved</c> stands
-    /// at, and what an agent's command, which never reaches the forge, resolves a ref by.
+    /// at, and what a command run under an agent, which never reaches the forge, resolves a ref by.
     /// </summary>
     /// <param name="host">The repository's host.</param>
     /// <param name="owner">The repository's owner.</param>
     /// <param name="repo">The repository's name.</param>
     /// <param name="path">The directory's path in the repository.</param>
     /// <param name="ref">The ref.</param>
-    /// <exception cref="HarnessException">The record is there and could not be read (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// The record is there and does not read as one, or is not the record of the key it is filed under (<see cref="FailedExit"/>);
+    /// or the disk would not give it (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
     public WorkflowCacheResolution? LastResolved(string host, string owner, string repo, string path, string @ref)
     {
         var file = ResolutionFile(host, owner, repo, path, @ref);
@@ -282,7 +345,7 @@ public sealed class WorkflowCache
             && resolution.Owner == owner && resolution.Repo == repo && resolution.Path == path && resolution.Ref == @ref
             && WorkflowRemoteSource.IsCommit(resolution.Commit)
                 ? resolution
-                : throw new HarnessException(FailedExit, $"the workflow cache's resolution '{file}' is not the record of '{host}/{owner}/{repo}/{path}@{@ref}' it is filed under; it was not read");
+                : throw Unworked($"the workflow cache's resolution '{file}' is not the record of '{host}/{owner}/{repo}/{path}@{@ref}' it is filed under; it was not read");
     }
 
     /// <summary>
@@ -294,7 +357,10 @@ public sealed class WorkflowCache
     /// <param name="entry">The entry.</param>
     /// <param name="contents">Each file's bytes, by its path as the entry names it.</param>
     /// <param name="resolution">The resolution of a ref that led to the entry; null where a commit was named.</param>
-    /// <exception cref="HarnessException">Something of it could not be written, or the lock could not be taken (<see cref="FailedExit"/>): nothing of the fetch is used.</exception>
+    /// <exception cref="HarnessException">
+    /// Something of it could not be written (<see cref="HarnessExit.FileFailed"/>), or the cache's lock could not be opened, in the code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>): nothing of
+    /// the fetch is used.
+    /// </exception>
     public void Write(WorkflowCacheEntry entry, IReadOnlyDictionary<string, byte[]> contents, WorkflowCacheResolution? resolution)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -333,7 +399,7 @@ public sealed class WorkflowCache
     /// </summary>
     /// <param name="entry">The entry, as a resolution read it.</param>
     /// <param name="contents">Each file's bytes, by its path as the entry names it, as the resolution read and hashed them.</param>
-    /// <exception cref="HarnessException">Something of it could not be written (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">Something of it could not be written (<see cref="HarnessExit.FileFailed"/>), or the cache's lock could not be opened, in the code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>).</exception>
     public void Keep(WorkflowCacheEntry entry, IReadOnlyDictionary<string, byte[]> contents)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -345,13 +411,14 @@ public sealed class WorkflowCache
         {
             held = Find(entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path);
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
-            // A record that does not read is written over by the whole entry.
+            // A record that does not read, or that could not be read at all, is written over by the whole entry: whatever it
+            // held, the entry kept is the one resolved now, and a disk that still refuses fails the write, which says why.
             held = null;
         }
 
-        if (held is not null && held.Files.SequenceEqual(entry.Files) && held.Files.All(file => Whole(held, file.Path)))
+        if (held is not null && held.Files.SequenceEqual(entry.Files) && held.Files.All(file => Blob(held, file).Bytes is not null))
         {
             return;
         }
@@ -365,7 +432,7 @@ public sealed class WorkflowCache
     /// let the session begin.
     /// </summary>
     /// <param name="resolutions">The remote workflows a check resolved.</param>
-    /// <exception cref="HarnessException">Something of them could not be written (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">Something of them could not be written (<see cref="HarnessExit.FileFailed"/>), or the cache's lock could not be opened, in the code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>).</exception>
     public void Keep(IEnumerable<WorkflowRemoteResolution> resolutions)
     {
         ArgumentNullException.ThrowIfNull(resolutions);
@@ -387,8 +454,9 @@ public sealed class WorkflowCache
     /// <param name="resolution">The resolution of a ref that led to it; null where a commit was named.</param>
     /// <param name="now">Now.</param>
     /// <exception cref="HarnessException">
-    /// It could not be read or written, or the lock could not be taken (<see cref="FailedExit"/>): what was read
-    /// stands, and only the use's date and the resolution were not kept.
+    /// It could not be read or written (<see cref="HarnessExit.FileFailed"/>), does not read as the cache writes it
+    /// (<see cref="FailedExit"/>), or the cache's lock could not be opened, in the code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>): what was read stands, and only the use's date and the
+    /// resolution were not kept.
     /// </exception>
     public WorkflowCacheEntry? Hold(WorkflowCacheEntry entry, WorkflowCacheResolution? resolution, DateTimeOffset now)
     {
@@ -416,14 +484,22 @@ public sealed class WorkflowCache
         });
     }
 
-    /// <summary>Every entry the cache holds, for <c>workflow-cache list</c>, and every file of its own it could not read.</summary>
+    /// <summary>
+    /// Every entry the cache holds, for <c>workflow-cache list</c>, each with the resolutions that name it - grouped once by
+    /// the entry each names (<see cref="ByEntry"/>), so a listing is linear in the entries and the resolutions - and every
+    /// file of its own that does not read as it writes it, the cache's own failure, said.
+    /// </summary>
+    /// <exception cref="HarnessException">
+    /// No directory of this user's own could be named (<see cref="FailedExit"/>); or the disk would not give a record of
+    /// it (<see cref="HarnessExit.FileFailed"/>), a file failure the harness met - never said as one that does not read.
+    /// </exception>
     public WorkflowCacheListing List()
     {
         var unread = new List<WorkflowCacheUnread>();
-        var resolutions = Records<WorkflowCacheResolution>("resolutions", unread);
+        var resolutions = ByEntry(Records<WorkflowCacheResolution>("resolutions", "resolution", unread));
         var entries = new List<WorkflowCacheListed>();
 
-        foreach (var (file, entry) in Records<WorkflowCacheEntry>("entries", unread))
+        foreach (var (file, entry) in Records<WorkflowCacheEntry>("entries", "entry", unread))
         {
             var problem = EntryProblem(entry, entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path)
                 ?? (System.IO.Path.GetFileName(file) == System.IO.Path.GetFileName(EntryFile(entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path))
@@ -436,15 +512,13 @@ public sealed class WorkflowCache
                 continue;
             }
 
-            var (bytes, missing) = Measured(entry);
-            var newest = resolutions
+            var (bytes, missing, unlooked) = Measured(entry);
+            var newest = ResolutionsOf(resolutions, entry)
                 .Select(record => record.Value)
-                .Where(resolution => resolution.Host.Equals(entry.Host, StringComparison.OrdinalIgnoreCase)
-                    && resolution.Owner == entry.Owner && resolution.Repo == entry.Repo && resolution.Path == entry.Path && resolution.Commit == entry.Commit)
                 .OrderBy(resolution => resolution.Ref, StringComparer.Ordinal)
                 .ToList();
 
-            entries.Add(new WorkflowCacheListed(entry, bytes, missing, newest));
+            entries.Add(new WorkflowCacheListed(entry, bytes, missing, unlooked, newest));
         }
 
         return new WorkflowCacheListing(
@@ -456,20 +530,32 @@ public sealed class WorkflowCache
     /// Removes the entries no run used and none fetched for <paramref name="unusedDays"/> days, the resolutions that named
     /// them, and the blobs no entry left holds - every blob an entry the cache keeps holds kept, and no blob removed at all
     /// where an entry could not be read, for which blobs that one holds cannot be told. Answers what it removed, what it
-    /// could not and what it could not read, for <c>workflow-cache prune</c>.
+    /// could not and what of its own does not read as it writes it, for <c>workflow-cache prune</c>.
     /// </summary>
     /// <remarks>
     /// The lock is taken for one entry at a time, the entry read again under it so a use recorded since the listing keeps
-    /// it, and for one batch of blobs at a time (<see cref="BlobsPerHold"/>), what every entry holds read again under it
-    /// before any blob of the batch goes - so a fetch is never held off for longer than one of them, and an entry a fetch
-    /// records between two batches keeps its blobs.
+    /// it, and for one batch of blobs at a time, what every entry holds read again under it before any blob of the batch
+    /// goes - so a fetch is never held off for longer than one of them, and an entry a fetch records between two batches
+    /// keeps its blobs. Linear in what the cache holds: the resolutions are grouped once by the entry they name, so each
+    /// stale entry reads only its own; and a batch looks at as many blobs as the records read before it - the entries and
+    /// the files they name - and at least <see cref="BlobsPerHold"/>, so every reading of the entries together costs no more
+    /// than the entries, the files they name and the blobs.
     /// </remarks>
     /// <param name="unusedDays">
     /// The days an entry may go unused before it is pruned: 0 or more, any number - days reaching back past the clock's
     /// start put the cut-off there, before which no entry's date is.
     /// </param>
     /// <param name="asOf">Now, as the caller knows it.</param>
-    /// <exception cref="HarnessException">No directory of this user's own could be named, or the lock could not be taken (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// No directory of this user's own could be named (<see cref="FailedExit"/>); or, before the pruning removed or met
+    /// anything, the cache's lock could not be opened, in the code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>), or the disk would not give a
+    /// record of it (<see cref="HarnessExit.FileFailed"/>), a file failure the harness met - never said as one that does not
+    /// read. Met once it had removed or met anything, either is answered as what stopped it
+    /// (<see cref="WorkflowCachePruning.Stopped"/>), beside what it did, as is a listing the disk would not give.
+    /// </exception>
+    /// <exception cref="IOException">Before the pruning removed or met anything, a listing of the cache the disk would not give.</exception>
+    /// <exception cref="UnauthorizedAccessException">Before the pruning removed or met anything, a listing of the cache this user may not read.</exception>
+    /// <exception cref="UntoldPathException">Before the pruning removed or met anything, a place on the cache's way the walk could not see past.</exception>
     public WorkflowCachePruning Prune(int unusedDays, DateTimeOffset asOf)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(unusedDays);
@@ -478,129 +564,216 @@ public sealed class WorkflowCache
         bool Stale(WorkflowCacheEntry entry) => entry.LastUsedAt < cutoff && entry.FetchedAt < cutoff;
 
         var unread = new List<WorkflowCacheUnread>();
-        var notRemoved = new List<WorkflowCacheUnread>();
+        var notRemoved = new List<WorkflowCacheNotRemoved>();
         var entries = 0;
-
-        // The resolutions are listed once, for the entry each names; each is read again under the lock before it goes.
-        var resolutions = Records<WorkflowCacheResolution>("resolutions", unread);
-
-        foreach (var (file, listed) in Records<WorkflowCacheEntry>("entries", unread))
-        {
-            if (EntryProblem(listed, listed.Host, listed.Owner, listed.Repo, listed.Commit, listed.Path) is { } problem)
-            {
-                unread.Add(new WorkflowCacheUnread(file, problem));
-                continue;
-            }
-
-            if (!Stale(listed))
-            {
-                continue;
-            }
-
-            Locked(() =>
-            {
-                // Decided again on the entry as it reads now: one used, or fetched again, since it was listed is kept,
-                // and one already gone is nothing to remove.
-                if (!MachineWideFile.TryRead<WorkflowCacheEntry>(_fileSystem, file, out var entry, out _) || entry is null || !Stale(entry))
-                {
-                    return false;
-                }
-
-                try
-                {
-                    _fileSystem.DeleteFile(file);
-                    entries++;
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    // An entry that cannot be removed is said, and the blobs it holds stay with it.
-                    notRemoved.Add(new WorkflowCacheUnread(file, exception.Message.TrimEnd('.')));
-                    return false;
-                }
-
-                foreach (var (named, _) in resolutions.Where(record => Names(record.Value, entry)))
-                {
-                    // A resolution recorded again since the listing names the commit it names now, and stays where that
-                    // is another entry's.
-                    if (!MachineWideFile.TryRead<WorkflowCacheResolution>(_fileSystem, named, out var resolution, out _) || resolution is null || !Names(resolution, entry))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        _fileSystem.DeleteFile(named);
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        notRemoved.Add(new WorkflowCacheUnread(named, exception.Message.TrimEnd('.')));
-                    }
-                }
-
-                return true;
-            });
-        }
-
         var blobs = 0;
-        var blobsDirectory = System.IO.Path.Combine(Directory, "blobs");
 
-        // An entry that could not be read may hold any blob: none is removed while one is there.
-        if (unread.Count == 0 && _fileSystem.DirectoryExists(blobsDirectory))
+        try
         {
-            // Only a blob of the cache's own naming is ever removed, and only one no entry holds as the batch goes.
-            foreach (var batch in _fileSystem.EnumerateFiles(blobsDirectory, recursive: true).Where(blob => BlobOf(blob) is not null).ToList().Chunk(BlobsPerHold))
-            {
-                var blind = Locked(() =>
-                {
-                    var unheld = new List<WorkflowCacheUnread>();
-                    var kept = new HashSet<string>(StringComparer.Ordinal);
-
-                    foreach (var (file, entry) in Records<WorkflowCacheEntry>("entries", unheld))
-                    {
-                        if (EntryProblem(entry, entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path) is { } problem)
-                        {
-                            unheld.Add(new WorkflowCacheUnread(file, problem));
-                            continue;
-                        }
-
-                        kept.UnionWith(entry.Files.Select(cached => cached.Blob));
-                    }
-
-                    if (unheld.Count > 0)
-                    {
-                        unread.AddRange(unheld.Where(file => !unread.Any(said => said.File == file.File)));
-                        return true;
-                    }
-
-                    foreach (var blob in batch.Where(blob => !kept.Contains(BlobOf(blob)!)))
-                    {
-                        try
-                        {
-                            _fileSystem.DeleteFile(blob);
-                            blobs++;
-                        }
-                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                        {
-                            notRemoved.Add(new WorkflowCacheUnread(blob, exception.Message.TrimEnd('.')));
-                        }
-                    }
-
-                    return false;
-                });
-
-                if (blind)
-                {
-                    break;
-                }
-            }
+            Pruned();
+        }
+        catch (Exception met) when ((KnownCauses.Answerable(met) || KnownCauses.FileFailureOrUntoldPlace(met)) && entries + blobs + notRemoved.Count + unread.Count > 0)
+        {
+            // Stopped once it removed or met anything - a refusal of the tool's, a listing or a record the disk would not
+            // give, a place it could not see past: what it did is said beside what stopped it, never lost with it.
+            return new WorkflowCachePruning(entries, blobs, notRemoved, unread, met);
         }
 
         return new WorkflowCachePruning(entries, blobs, notRemoved, unread);
 
+        void Pruned()
+        {
+            // The resolutions are listed once, grouped by the entry each names; each is read again under the lock before it goes.
+            var resolutions = ByEntry(Records<WorkflowCacheResolution>("resolutions", "resolution", unread));
+
+            foreach (var (file, listed) in Records<WorkflowCacheEntry>("entries", "entry", unread))
+            {
+                if (EntryProblem(listed, listed.Host, listed.Owner, listed.Repo, listed.Commit, listed.Path) is { } problem)
+                {
+                    unread.Add(new WorkflowCacheUnread(file, problem));
+                    continue;
+                }
+
+                if (!Stale(listed))
+                {
+                    continue;
+                }
+
+                Locked(() =>
+                {
+                    // Decided again on the entry as it reads now: one used, or fetched again, since it was listed is kept,
+                    // and one already gone is nothing to remove. One that no longer reads as the cache writes it is said, and
+                    // may hold any blob; one the disk would not give is raised, as it was as it was listed.
+                    WorkflowCacheEntry? entry;
+
+                    try
+                    {
+                        entry = Read<WorkflowCacheEntry>(file, "entry");
+                    }
+                    catch (HarnessException again) when (KnownCauses.Answerable(again) && again.CachesOwn)
+                    {
+                        unread.Add(new WorkflowCacheUnread(file, again.Message));
+                        return false;
+                    }
+
+                    if (entry is null || !Stale(entry))
+                    {
+                        return false;
+                    }
+
+                    try
+                    {
+                        _fileSystem.DeleteFile(file);
+                        entries++;
+                    }
+                    catch (Exception exception) when (KnownCauses.FileFailure(exception))
+                    {
+                        // An entry that cannot be removed is said, and the blobs it holds stay with it.
+                        notRemoved.Add(new WorkflowCacheNotRemoved(file, exception));
+                        return false;
+                    }
+
+                    foreach (var (named, _) in ResolutionsOf(resolutions, entry))
+                    {
+                        // A resolution recorded again since the listing names the commit it names now, and stays where that
+                        // is another entry's; one that no longer reads as the cache writes it is said and stays.
+                        WorkflowCacheResolution? resolution;
+
+                        try
+                        {
+                            resolution = Read<WorkflowCacheResolution>(named, "resolution");
+                        }
+                        catch (HarnessException again) when (KnownCauses.Answerable(again) && again.CachesOwn)
+                        {
+                            unread.Add(new WorkflowCacheUnread(named, again.Message));
+                            continue;
+                        }
+
+                        if (resolution is null || !Names(resolution, entry))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            _fileSystem.DeleteFile(named);
+                        }
+                        catch (Exception exception) when (KnownCauses.FileFailure(exception))
+                        {
+                            notRemoved.Add(new WorkflowCacheNotRemoved(named, exception));
+                        }
+                    }
+
+                    return true;
+                });
+            }
+
+            var blobsDirectory = System.IO.Path.Combine(Directory, "blobs");
+
+            // An entry that could not be read may hold any blob: none is removed while one is there.
+            if (unread.Count == 0 && There(blobsDirectory))
+            {
+                // Only a blob of the cache's own naming is ever removed, and only one no entry holds as the batch goes.
+                var listed = _fileSystem.EnumerateFiles(blobsDirectory, recursive: true).Where(blob => BlobOf(blob) is not null).ToList();
+
+                for (var next = 0; next < listed.Count;)
+                {
+                    var blind = Locked(() =>
+                    {
+                        var unheld = new List<WorkflowCacheUnread>();
+                        var kept = new HashSet<string>(StringComparer.Ordinal);
+                        var held = Records<WorkflowCacheEntry>("entries", "entry", unheld);
+                        var read = held.Count;
+
+                        foreach (var (file, entry) in held)
+                        {
+                            if (EntryProblem(entry, entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path) is { } problem)
+                            {
+                                unheld.Add(new WorkflowCacheUnread(file, problem));
+                                continue;
+                            }
+
+                            kept.UnionWith(entry.Files.Select(cached => cached.Blob));
+                            read += entry.Files.Count;
+                        }
+
+                        // Nothing was said before the sweep, which begins only where nothing is unread and ends at the first
+                        // holding that meets one: each said once.
+                        if (unheld.Count > 0)
+                        {
+                            unread.AddRange(unheld);
+                            return true;
+                        }
+
+                        // As many blobs as the records just read - the entries and the files they name - and at least the floor:
+                        // the readings cost no more than the blobs, however many files an entry names.
+                        var end = Math.Min(listed.Count, next + Math.Max(read, BlobsPerHold));
+
+                        for (; next < end; next++)
+                        {
+                            var blob = listed[next];
+
+                            if (kept.Contains(BlobOf(blob)!))
+                            {
+                                continue;
+                            }
+
+                            try
+                            {
+                                _fileSystem.DeleteFile(blob);
+                                blobs++;
+                            }
+                            catch (Exception exception) when (KnownCauses.FileFailure(exception))
+                            {
+                                notRemoved.Add(new WorkflowCacheNotRemoved(blob, exception));
+                            }
+                        }
+
+                        return false;
+                    });
+
+                    if (blind)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
         static bool Names(WorkflowCacheResolution resolution, WorkflowCacheEntry entry)
-            => resolution.Host.Equals(entry.Host, StringComparison.OrdinalIgnoreCase)
-                && resolution.Owner == entry.Owner && resolution.Repo == entry.Repo && resolution.Commit == entry.Commit && resolution.Path == entry.Path;
+            => NameOf(resolution.Host, resolution.Owner, resolution.Repo, resolution.Commit, resolution.Path)
+                == NameOf(entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path);
     }
+
+    /// <summary>
+    /// <paramref name="resolutions"/> grouped once by the entry each names (<see cref="NameOf"/>), for each entry to be
+    /// handed its own (<see cref="ResolutionsOf"/>): the one owner of which resolutions are an entry's, a listing's
+    /// (<see cref="List"/>) and a pruning's (<see cref="Prune"/>) alike, so the work of matching them is linear in the entries and the resolutions - each resolution gone through once to group it and once
+    /// as its entry's - never each entry matched against every resolution. Each counted as a step (<see cref="Work.Each"/>),
+    /// for the rows that hold the work linear.
+    /// </summary>
+    /// <param name="resolutions">The resolutions, each with its file.</param>
+    private static ILookup<(string Host, string Owner, string Repo, string Commit, string Path), (string File, WorkflowCacheResolution Value)> ByEntry(
+        IEnumerable<(string File, WorkflowCacheResolution Value)> resolutions)
+        => Work.Each(resolutions).ToLookup(record => NameOf(record.Value.Host, record.Value.Owner, record.Value.Repo, record.Value.Commit, record.Value.Path));
+
+    /// <summary>
+    /// The resolutions <paramref name="byEntry"/> holds that name <paramref name="entry"/>, each counted as a step
+    /// (<see cref="Work.Each"/>) as it is handed on: the entry's own group alone (<see cref="ByEntry"/>).
+    /// </summary>
+    /// <param name="byEntry">The resolutions, grouped by the entry each names.</param>
+    /// <param name="entry">The entry.</param>
+    private static IEnumerable<(string File, WorkflowCacheResolution Value)> ResolutionsOf(
+        ILookup<(string Host, string Owner, string Repo, string Commit, string Path), (string File, WorkflowCacheResolution Value)> byEntry,
+        WorkflowCacheEntry entry)
+        => Work.Each(byEntry[NameOf(entry.Host, entry.Owner, entry.Repo, entry.Commit, entry.Path)]);
+
+    /// <summary>
+    /// The entry a host, a repository, a commit and a path name - the host in any case, as a forge's name is, the rest as
+    /// written: the one rule of which entry a resolution names, as the key the resolutions are grouped by (<see cref="ByEntry"/>).
+    /// </summary>
+    private static (string Host, string Owner, string Repo, string Commit, string Path) NameOf(string host, string owner, string repo, string commit, string path)
+        => (host.ToUpperInvariant(), owner, repo, commit, path);
 
     /// <summary>
     /// The moment <paramref name="unusedDays"/> days before <paramref name="asOf"/>, clamped at the clock's start: days of
@@ -620,23 +793,43 @@ public sealed class WorkflowCache
     /// <exception cref="HarnessException">
     /// The blob is not there, or does not hash to what the entry says (<see cref="HarnessExit.ConfigInvalid"/>) - a blob
     /// gone or changed on disk, which leaves the entry not whole: a resolution fetches it again and a run refuses on it; or
-    /// it is there and could not be read (<see cref="FailedExit"/>) - the cache's own failure, as a record of it that could
-    /// not be read is, never taken for one that is not there.
+    /// it is there and the disk would not give it (<see cref="HarnessExit.FileFailed"/>) - a file failure the harness met,
+    /// never taken for one that is not there (<see cref="Blob"/>).
     /// </exception>
     public byte[]? ReadBytes(WorkflowCacheEntry entry, string path)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var cached = entry.Files.FirstOrDefault(file => file.Path == path);
-
-        if (cached is null)
+        if (entry.Files.FirstOrDefault(file => file.Path == path) is not { } cached)
         {
             return null;
         }
 
+        var (bytes, notWhole) = Blob(entry, cached);
+
+        return bytes ?? throw new HarnessException(HarnessExit.ConfigInvalid, notWhole!);
+    }
+
+    /// <summary>
+    /// The bytes of one file an entry names, its blob hashed again as it is read; or, where the blob is not there or does
+    /// not hash to what the entry says - gone or changed on disk, which leaves the entry not whole - why, and no bytes. The
+    /// one reading of a blob, so the entry's reader, which fetches an entry that is not whole again, and the keeping of a
+    /// run's copy, which writes it again, answer a blob alike.
+    /// </summary>
+    /// <param name="entry">The entry.</param>
+    /// <param name="cached">The file, as the entry names it.</param>
+    /// <exception cref="HarnessException">
+    /// The blob is there and the disk would not give it (<see cref="HarnessExit.FileFailed"/>): a file failure the harness
+    /// met, never taken for one that is not there, nor for an entry that is not whole.
+    /// </exception>
+    internal (byte[]? Bytes, string? NotWhole) Blob(WorkflowCacheEntry entry, WorkflowCacheFile cached)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(cached);
+
         var blob = BlobFile(cached.Blob);
-        var what = $"the workflow cache's '{blob}', the file '{path}' of the entry for '{entry.Repository}' at '{entry.Commit}',";
+        var what = $"the workflow cache's '{blob}', the file '{cached.Path}' of the entry for '{entry.Repository}' at '{entry.Commit}',";
         byte[] bytes;
 
         try
@@ -645,18 +838,16 @@ public sealed class WorkflowCache
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new HarnessException(HarnessExit.ConfigInvalid, $"{what} is not there; a resolution of it fetches it again");
+            return (null, $"{what} is not there; a resolution of it fetches it again");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
-            throw new HarnessException(FailedExit, $"{what} could not be read: {exception.Message.TrimEnd('.')}; it is not taken for one that is not there", exception);
+            throw KnownCauses.UnplacedInOtherWords(exception, why => $"{what} could not be read: {why.TrimEnd('.')}; it is not taken for one that is not there");
         }
 
         return BlobSha(bytes) == cached.Blob
-            ? bytes
-            : throw new HarnessException(
-                HarnessExit.ConfigInvalid,
-                $"{what} does not hash to '{cached.Blob}' as the entry says: it was changed on disk, and is not read; a resolution of it fetches it again");
+            ? (bytes, null)
+            : (null, $"{what} does not hash to '{cached.Blob}' as the entry says: it was changed on disk, and is not read; a resolution of it fetches it again");
     }
 
     /// <summary>
@@ -667,7 +858,7 @@ public sealed class WorkflowCache
     /// <param name="path">The file's path in the repository, as the entry names it.</param>
     /// <exception cref="HarnessException">
     /// The blob is not there or does not hash to what the entry says, or is not UTF-8 text (<see cref="HarnessExit.ConfigInvalid"/>);
-    /// or it could not be read (<see cref="FailedExit"/>) - <see cref="ReadBytes"/>.
+    /// or the disk would not give it (<see cref="HarnessExit.FileFailed"/>) - <see cref="ReadBytes"/>.
     /// </exception>
     public string? ReadText(WorkflowCacheEntry entry, string path)
         => ReadBytes(entry, path) is { } bytes ? Text(bytes, $"'{path}' of the workflow '{entry.Repository}' at '{entry.Commit}'") : null;
@@ -807,12 +998,12 @@ public sealed class WorkflowCache
 
         if (!WorkflowRemoteSource.IsCommit(entry.Commit))
         {
-            return $"names the commit '{entry.Commit}', which is no 40 hex characters";
+            return $"names the commit '{entry.Commit}', which is no {Git.GitObjectId.Sha1Length.ToString(System.Globalization.CultureInfo.InvariantCulture)} hex characters";
         }
 
         if (entry.Files.FirstOrDefault(file => !WorkflowRemoteSource.IsCommit(file.Blob)) is { } blob)
         {
-            return $"names the blob '{blob.Blob}', which is no 40 hex characters";
+            return $"names the blob '{blob.Blob}', which is no {Git.GitObjectId.Sha1Length.ToString(System.Globalization.CultureInfo.InvariantCulture)} hex characters";
         }
 
         if (entry.Files.FirstOrDefault(file => !file.Path.StartsWith($"{entry.Path}/", StringComparison.Ordinal) || !FileModes.Contains(file.Mode)) is { } outside)
@@ -825,17 +1016,21 @@ public sealed class WorkflowCache
             : null;
     }
 
-    /// <summary>The bytes <paramref name="entry"/>'s blobs take on disk, and how many of them are not there or could not be looked at.</summary>
-    private (long Bytes, int Missing) Measured(WorkflowCacheEntry entry)
+    /// <summary>
+    /// The bytes <paramref name="entry"/>'s blobs take on disk, how many of them are not there, and each that could not be
+    /// looked at with why: it may be there, and is never taken for one that is not.
+    /// </summary>
+    private (long Bytes, int Missing, IReadOnlyList<WorkflowCacheUnread> Unlooked) Measured(WorkflowCacheEntry entry)
     {
         var bytes = 0L;
         var missing = 0;
+        var unlooked = new List<WorkflowCacheUnread>();
 
-        foreach (var blob in entry.Files.Select(file => file.Blob).Distinct(StringComparer.Ordinal))
+        foreach (var blob in entry.Files.Select(file => file.Blob).Distinct(StringComparer.Ordinal).Select(BlobFile))
         {
             try
             {
-                if (_fileSystem.StandingOf(BlobFile(blob)) is { } standing)
+                if (_fileSystem.StandingOf(blob) is { } standing)
                 {
                     bytes += standing.Length;
                 }
@@ -844,23 +1039,31 @@ public sealed class WorkflowCache
                     missing++;
                 }
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (KnownCauses.FileFailure(exception))
             {
-                missing++;
+                unlooked.Add(new WorkflowCacheUnread(blob, exception.Message));
             }
         }
 
-        return (bytes, missing);
+        return (bytes, missing, unlooked);
     }
 
-    /// <summary>Every record of <typeparamref name="T"/> under the cache's <paramref name="directory"/>, by its file; each that could not be read said in <paramref name="unread"/>.</summary>
-    private List<(string File, T Value)> Records<T>(string directory, List<WorkflowCacheUnread> unread)
+    /// <summary>
+    /// Every record of <typeparamref name="T"/> under the cache's <paramref name="directory"/>, by its file; each that does
+    /// not read as the cache writes it, the cache's own failure (<see cref="HarnessException.CachesOwn"/>), said in
+    /// <paramref name="unread"/>.
+    /// </summary>
+    /// <param name="directory">The cache's directory the records are in.</param>
+    /// <param name="what">What one of them is, as a message names it.</param>
+    /// <param name="unread">Where each that does not read is said.</param>
+    /// <exception cref="HarnessException">The disk would not give one (<see cref="HarnessExit.FileFailed"/>), raised as it was met.</exception>
+    private List<(string File, T Value)> Records<T>(string directory, string what, List<WorkflowCacheUnread> unread)
         where T : class
     {
         var records = new List<(string, T)>();
         var under = System.IO.Path.Combine(Directory, directory);
 
-        if (!_fileSystem.DirectoryExists(under))
+        if (!There(under))
         {
             return records;
         }
@@ -869,12 +1072,12 @@ public sealed class WorkflowCache
         {
             try
             {
-                if (Read<T>(file, directory) is { } value)
+                if (Read<T>(file, what) is { } value)
                 {
                     records.Add((file, value));
                 }
             }
-            catch (HarnessException refused)
+            catch (HarnessException refused) when (KnownCauses.Answerable(refused) && refused.CachesOwn)
             {
                 unread.Add(new WorkflowCacheUnread(file, refused.Message));
             }
@@ -884,23 +1087,44 @@ public sealed class WorkflowCache
     }
 
     /// <summary>
+    /// Whether the cache's directory <paramref name="directory"/> is there to be listed: false where none is; one the disk
+    /// would not let be looked at is raised, never taken for one that holds nothing (<see cref="LookedFiles.IsDirectory"/>).
+    /// </summary>
+    /// <exception cref="HarnessException">The disk would not let it be looked at (<see cref="HarnessExit.FileFailed"/>).</exception>
+    private bool There(string directory)
+        => _fileSystem.IsDirectory(directory, out var unlooked)
+            || (unlooked is not null
+                ? throw KnownCauses.UnplacedInOtherWords(unlooked, why => $"the workflow cache's directory '{directory}' could not be looked at: {why.TrimEnd('.')}; it is not taken for one that holds nothing")
+                : false);
+
+    /// <summary>
     /// The record at <paramref name="file"/>, read strictly; null where nothing is there.
     /// </summary>
-    /// <exception cref="HarnessException">It is there and could not be read, or not as this build's record (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// It is there and does not read as this build's record (<see cref="FailedExit"/>), the cache's own; or the disk would not
+    /// give it (<see cref="HarnessExit.FileFailed"/>) - either never taken for one that is not there.
+    /// </exception>
     private T? Read<T>(string file, string what)
         where T : class
-        => MachineWideFile.TryRead<T>(_fileSystem, file, out var value, out var unread)
-            ? value
-            : throw new HarnessException(
-                FailedExit,
-                $"the workflow cache's {what} '{file}' could not be read: {unread.Message.TrimEnd('.')}; it is not taken for one that is not there",
-                unread);
+    {
+        if (MachineWideFile.TryRead<T>(_fileSystem, file, out var value, out var unread))
+        {
+            return value;
+        }
+
+        string Words(string why) => $"the workflow cache's {what} '{file}' could not be read: {why.TrimEnd('.')}; it is not taken for one that is not there";
+
+        throw KnownCauses.FileFailure(unread) ? KnownCauses.UnplacedInOtherWords(unread, Words) : Unworked(Words(unread.Message), unread);
+    }
 
     /// <summary>
     /// The entry at <paramref name="file"/>, read strictly and held to the key it is filed under; null where nothing is
     /// there.
     /// </summary>
-    /// <exception cref="HarnessException">It is there and could not be read, or is not the entry of its key (<see cref="FailedExit"/>).</exception>
+    /// <exception cref="HarnessException">
+    /// It is there and does not read as an entry, or is not the entry of its key (<see cref="FailedExit"/>); or the disk would
+    /// not give it (<see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
     private WorkflowCacheEntry? Held(string file, string host, string owner, string repo, string commit, string path)
     {
         var entry = Read<WorkflowCacheEntry>(file, "entry");
@@ -911,21 +1135,8 @@ public sealed class WorkflowCache
         }
 
         return EntryProblem(entry, host, owner, repo, commit, path) is { } problem
-            ? throw new HarnessException(FailedExit, $"the workflow cache's entry '{file}' {problem}; it was not read, and a resolution of it fetches it again")
+            ? throw Unworked($"the workflow cache's entry '{file}' {problem}; it was not read, and a resolution of it fetches it again")
             : entry;
-    }
-
-    /// <summary>Whether the file <paramref name="path"/> of <paramref name="entry"/> reads whole: its blob there and hashing to what the entry names.</summary>
-    private bool Whole(WorkflowCacheEntry entry, string path)
-    {
-        try
-        {
-            return ReadBytes(entry, path) is not null;
-        }
-        catch (HarnessException)
-        {
-            return false;
-        }
     }
 
     /// <summary>Writes one blob, private to this user, by the git hash of its content; refused naming it where it could not be.</summary>
@@ -936,7 +1147,7 @@ public sealed class WorkflowCache
         Written(blob, "Nothing of the fetch was cached.", () =>
         {
             _fileSystem.CreateDirectory(System.IO.Path.GetDirectoryName(blob)!);
-            _fileSystem.WriteAtomic(blob, stream => stream.Write(content));
+            _fileSystem.WriteAtomic(blob, stream => stream.Write(content), CancellationToken.None);
             _fileSystem.ProtectSecretFile(blob);
         });
     }
@@ -948,7 +1159,7 @@ public sealed class WorkflowCache
         {
             return _fileSystem.KindOf(BlobFile(hash)) == PathKind.File;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
             return false;
         }
@@ -959,44 +1170,50 @@ public sealed class WorkflowCache
         => Written(file, consequence, () =>
         {
             _fileSystem.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
-            JsonStateFile.Write(_fileSystem, file, record);
+            JsonStateFile.Write(_fileSystem, file, record, CancellationToken.None);
             _fileSystem.ProtectSecretFile(file);
         });
 
     /// <summary>
     /// Does <paramref name="write"/>, refused naming <paramref name="file"/> and <paramref name="consequence"/> where it
-    /// could not be done - a disk that is full, a directory nobody may write - as the cache's own failure (<see cref="FailedExit"/>).
+    /// could not be done - a disk that is full, a directory nobody may write - as the file failure the harness met it is
+    /// (<see cref="HarnessExit.FileFailed"/>), in the one form a write of a machine-wide file fails in
+    /// (<see cref="MachineWideFile.Written"/>): never the cache's own failure.
     /// </summary>
     private static void Written(string file, string consequence, Action write)
-    {
-        try
-        {
-            MachineWideFile.Written($"The workflow cache's '{file}'", consequence, write);
-        }
-        catch (HarnessException unwritten)
-        {
-            throw new HarnessException(FailedExit, unwritten.Message, unwritten.InnerException);
-        }
-    }
+        => MachineWideFile.Written($"The workflow cache's '{file}'", consequence, write);
 
     /// <summary>
     /// Runs <paramref name="work"/> under the cache's one machine-wide lock, which every record of an entry, a use or a
     /// resolution, and every removal of a pruning's, takes - for one record or one batch, never for bulk work. A lock
-    /// another process holds is waited for while that process lives, the wait told every five minutes; a lock that could
-    /// not be taken is the cache's own failure (<see cref="FailedExit"/>), never a refusal of what was asked.
+    /// another process holds is waited for while that process lives, the wait told every five minutes, with no bound of
+    /// the cache's own (<see cref="MachineWideFile.Window"/>): so no lock is ever not taken in its time, and the lock is no
+    /// failure of the cache's own. A lock that could not be opened - another user's, one the system refused - ends in the
+    /// code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>), and what the
+    /// work itself raises goes on as it came - a file failure in its own code - never said as the lock's. A failure raised
+    /// before the work began is the lock's, raised in its place marked so by the mark's one maker
+    /// (<see cref="HarnessException.TheCachesLock"/>), its code, words and every other mark kept: so no reader takes another
+    /// user's lock (13) for the remote source's refusal.
     /// </summary>
     private T Locked<T>(Func<T> work)
     {
-        var path = System.IO.Path.Combine(Directory, "entries");
+        var begun = false;
 
         try
         {
-            return MachineWideFile.Update(path, MachineWideFile.Window, work);
+            return MachineWideFile.Update(
+                _fileSystem,
+                System.IO.Path.Combine(Directory, "entries"),
+                MachineWideFile.Window,
+                () =>
+                {
+                    begun = true;
+                    return work();
+                });
         }
-        catch (HarnessException held) when (held.ExitCode != FailedExit)
+        catch (HarnessException locked) when (KnownCauses.Answerable(locked) && !begun)
         {
-            // Everything the work itself raises is the cache's own code already; what is left is the lock's own failure.
-            throw new HarnessException(FailedExit, $"{held.Message.TrimEnd('.')}: the workflow cache's lock could not be taken, so nothing it orders was written, and the command run again finishes", held);
+            throw locked.TheCachesLock();
         }
     }
 
@@ -1009,7 +1226,7 @@ public sealed class WorkflowCache
         => System.IO.Path.Combine(Directory, "resolutions", $"{KeySha(host.ToLowerInvariant(), owner, repo, path, @ref)}.json");
 
     private static string KeySha(params string[] parts)
-        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', parts))));
+        => FileContentHash.OfText(string.Join('\0', parts));
 
     /// <summary>The cache's directory, as <paramref name="root"/> names it; refused with why where no directory can be named.</summary>
     private static string Named(Func<string> root)
@@ -1020,8 +1237,7 @@ public sealed class WorkflowCache
         }
         catch (DirectoryNotFoundException ex)
         {
-            throw new HarnessException(
-                FailedExit,
+            throw Unworked(
                 $"the workflow cache has nowhere to be kept: {ex.Message.TrimEnd('.')}; a remote workflow is neither fetched nor read, and a workflow that names none runs as it would",
                 ex);
         }

@@ -1,6 +1,6 @@
 namespace DssHarness.Core.FileSystem;
 
-/// <summary>What is at a path itself, as <see cref="IFileSystem.KindOf"/> answers.</summary>
+/// <summary>What is at a path itself, as <see cref="IFileSystem.KindOf(string)"/> answers.</summary>
 public enum PathKind
 {
     /// <summary>Nothing.</summary>

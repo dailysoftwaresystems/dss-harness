@@ -5,12 +5,12 @@ using DssHarness.Core.Agents.Loop;
 namespace DssHarness.Core.Agents.ZaiApi;
 
 /// <summary>
-/// What each failure of Z.AI is, as the loop acts on it (part 03, "The loop for the two APIs"): the one table of its
+/// What each failure of Z.AI is, as the loop acts on it: the one table of its
 /// codes - its body's <c>error.code</c>, a string - and of its statuses where it names none, said in Z.AI's own words.
 /// </summary>
 /// <remarks>
 /// A usage limit names when it resets in its own sentence; a plan without the model (1311) is a model the provider will
-/// not serve the account (the user, 2026-10-26); a code the table does not hold is read by its status, and fails the
+/// not serve the account; a code the table does not hold is read by its status, and fails the
 /// step where that says nothing more.
 /// </remarks>
 public static class ZaiApiFailures

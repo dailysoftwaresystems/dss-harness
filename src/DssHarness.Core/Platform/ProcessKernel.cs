@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -118,7 +119,7 @@ public sealed class ProcessKernel : IProcessKernel
 
             return line.Length == 0 ? null : line;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -133,6 +134,43 @@ public sealed class ProcessKernel : IProcessKernel
             _ => throw new PlatformNotSupportedException("Windows names the program a process runs through WMI, beside its command line."),
         };
 
+    /// <summary>
+    /// The memory the process holds that no other shares, in bytes: on Linux what of it is resident less what is of a file or
+    /// shared (<c>/proc/&lt;id&gt;/statm</c>), on macOS its footprint, what the system itself weighs a process by;
+    /// <see langword="null"/> where it ended or will not say.
+    /// </summary>
+    /// <param name="id">The process.</param>
+    internal long? OwnMemory(int id)
+    {
+        if (_platform.Current == PlatformId.MacOs)
+        {
+            var usage = new byte[ResourceUsageSize];
+
+            return ProcPidResourceUsage(id, 0, usage) == 0 ? BitConverter.ToInt64(usage, FootprintOffset) : null;
+        }
+
+        try
+        {
+            var pages = File.ReadAllText(Path.Combine(Of(id), "statm")).Split(' ');
+
+            return pages.Length > 2
+                && long.TryParse(pages[1], NumberStyles.None, CultureInfo.InvariantCulture, out var resident)
+                && long.TryParse(pages[2], NumberStyles.None, CultureInfo.InvariantCulture, out var shared)
+                    ? Math.Max(0, resident - shared) * Environment.SystemPageSize
+                    : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The bytes of libproc's <c>rusage_info_v0</c>: a uuid of 16, then ten counts of 8.</summary>
+    private const int ResourceUsageSize = 16 + (10 * sizeof(long));
+
+    /// <summary>Where <c>ri_phys_footprint</c> stands in it: the eighth of the counts.</summary>
+    private const int FootprintOffset = 16 + (7 * sizeof(long));
+
     /// <summary>The directory of the process's own files under <c>/proc</c>.</summary>
     private string Of(int id) => Path.Combine(_proc, id.ToString(CultureInfo.InvariantCulture));
 
@@ -145,7 +183,7 @@ public sealed class ProcessKernel : IProcessKernel
         {
             return new FileInfo(Path.Combine(Of(id), "exe")).LinkTarget is { Length: > 0 } target ? Unmarked(target) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -159,6 +197,10 @@ public sealed class ProcessKernel : IProcessKernel
 
         return length > 0 ? Encoding.UTF8.GetString(buffer, 0, length) : null;
     }
+
+    [DllImport("libc", EntryPoint = "proc_pid_rusage", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int ProcPidResourceUsage(int pid, int flavor, byte[] buffer);
 
     [DllImport("libc", EntryPoint = "proc_pidpath", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

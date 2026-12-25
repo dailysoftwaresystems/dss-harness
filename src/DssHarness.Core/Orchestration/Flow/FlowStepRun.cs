@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Results;
 
@@ -21,14 +22,42 @@ public sealed record FlowAnswerGiven(string Question, string Answer, string? Tex
 /// <param name="Title">What it is, in a line.</param>
 /// <param name="Description">What it is, in the words the reporting agent gave.</param>
 /// <param name="Where">The paths or the command it is in, as the repository spells them.</param>
-/// <param name="Evidence">What the agent read or ran and saw: a file and line it quotes, a command and the output.</param>
+/// <param name="Evidence">What showed it to the agent: the calls it made, each with what it asked and found, or the words it was shown.</param>
 /// <param name="Blocks">Whether the issue stops the reporting step's own work.</param>
 public sealed record FlowPreExistingReport(string Title, string Description, string Where, string Evidence, bool Blocks)
 {
     /// <summary>
+    /// The issue this report is of: its title at its place, as each was written - two reports are of one issue where their
+    /// keys are equal, however else their words differ. The one reading of an issue's identity, which the engine compares,
+    /// finds and indexes issues by; a method, so the record's own fields alone are written.
+    /// </summary>
+    public (string Title, string Where) Key() => (Title, Where);
+
+    /// <summary>What <c>issue</c> holds: each member's name, its kind, and what it is of an issue - the one table the value and its typing are both made from.</summary>
+    private static readonly IReadOnlyList<(string Name, string Kind, Func<FlowPreExistingReport, JsonNode?> Of)> Members =
+    [
+        ("title", "string", issue => issue.Title),
+        ("description", "string", issue => issue.Description),
+        ("where", "string", issue => issue.Where),
+        ("evidence", "string", issue => issue.Evidence),
+        ("blocks", "boolean", issue => issue.Blocks),
+    ];
+
+    /// <summary>The issue as an expression and a template read it, by <c>issue</c>; a method, as <see cref="Key"/> is.</summary>
+    internal JsonObject Value() => new(Members.Select(member => KeyValuePair.Create(member.Name, member.Of(this))));
+
+    /// <summary>What <c>issue</c> is, as a read of it is typed: the members <see cref="Value"/> gives, and no other.</summary>
+    internal static Schemas.JsonSchemaSubset.Reading ValueReading { get; } = Schemas.JsonSchemaSubset.Read(new JsonObject
+    {
+        ["type"] = "object",
+        ["additionalProperties"] = false,
+        ["properties"] = new JsonObject(Members.Select(member => KeyValuePair.Create(member.Name, (JsonNode?)new JsonObject { ["type"] = member.Kind }))),
+    });
+
+    /// <summary>
     /// The issues a reason step's output reports under <c>preExisting</c>, in the order it gives them, each as the shipped
     /// schemas spell one - its <c>title</c>, <c>description</c>, <c>where</c> (the paths or the command, a list or one
-    /// text), <c>evidence</c> and <c>blocks</c> - a member the output leaves out read as empty, or false. Empty where the
+    /// text), <c>evidence</c> (the calls that showed it, each as <see cref="Agents.AgentCitations.SaidOf"/> says it, or its words) and <c>blocks</c> - a member the output leaves out read as empty, or false. Empty where the
     /// output reports none; an entry that is no object holding a title names no issue, and is none.
     /// </summary>
     /// <param name="output">The step's output, as its schema held it; null where it gave none.</param>
@@ -43,7 +72,7 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
             => node switch
             {
                 JsonValue value when value.TryGetValue<string>(out var text) => text,
-                JsonArray list => string.Join(", ", list.OfType<JsonValue>().Select(item => item.TryGetValue<string>(out var text) ? text : null).OfType<string>()),
+                JsonArray list => string.Join(", ", list.Select(item => item is JsonValue said && said.TryGetValue<string>(out var text) ? text : Agents.AgentCitations.SaidOf(item)).OfType<string>()),
                 _ => string.Empty,
             };
 
@@ -60,41 +89,33 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
         ];
     }
 
-    /// <summary>The tag the part of a reporting step's prompt that names the issues the run holds already is wrapped in, as the first user message wraps its own parts.</summary>
+    /// <summary>The tag the part of a reporting step's or a triage's prompt that sends it to look up the issues the run holds is wrapped in, as the first user message wraps its own parts.</summary>
     public const string KnownTag = "pre-existing";
 
     /// <summary>
-    /// The part a reason step that reports issues - its <c>onPreExisting</c> names a triage - is given at the end of
-    /// its prompt: the issues that were there before the run which its steps reported already, each line one's id, what
-    /// became of it, its title and where it is, so the step reports again only one that stops its own work, and a
-    /// repeat worded differently raises no triage of its own. A triage is given those it may name - each taken before its
-    /// own - with the ids of those it may join - being triaged, being fixed or fixed already - so it names the issue its
-    /// own repeats in <c>duplicates</c>, or the one whose root cause its own shares in <c>joins</c>, by its id, and never
-    /// one its answer would be refused for: told, as the engine settles it, that what becomes of the issue it repeats
-    /// settles its own - its reporter running again once that issue's fix ends - and which of them were fixed before its
-    /// issue was met, a fix that did not hold, whose repeat is fixed again rather than a duplicate. Null where the run
-    /// holds none it may be told, and the prompt is as its template fills.
+    /// The part a reason step that reports issues - its <c>onPreExisting</c> names a triage - or a triage is given at the
+    /// end of its prompt where a look may find an issue the run holds: fixed words, the same however many issues the run
+    /// holds, naming <c>search_issues</c>, with which it looks them up as it works - each one's id, what became of it, its
+    /// title and where it is - and none of the issues themselves, so no prompt grows with the issues taken before it. A
+    /// step that reports issues reports one again only where it stops its own work, so a repeat worded differently raises
+    /// no triage of its own. A triage names the issue its own repeats in <c>duplicates</c>, or the one whose root cause its
+    /// own shares in <c>joins</c>, by its id, told as the engine settles it that what becomes of the issue it repeats
+    /// settles its own - its reporter running again once that issue's fix ends - that a line marked
+    /// <c>[fixed before yours was met]</c> is a fix that did not hold, whose repeat is fixed again rather than a duplicate,
+    /// that one marked <c>[worked around before yours was met]</c> is still open and its repeat a duplicate,
+    /// that one only listed may be asked about after all, named so, and that it may join one marked <c>[may join]</c> alone: the marks the tool gives from the rules its answer is
+    /// refused by, so it never names one its answer would be refused for.
     /// </summary>
-    /// <param name="held">Each issue the step may be told, as <c>{run.preExisting}</c> words it: its id, what became of it, then its title and where it is.</param>
-    /// <param name="joinable">For a triage, the ids of the issues it may join; null for a step that reports issues.</param>
-    /// <param name="fixedBefore">For a triage, the ids of the issues among those it is told whose fix was done before its issue was met; none for a step that reports issues.</param>
-    public static string? Known(IReadOnlyList<string> held, IReadOnlyList<string>? joinable = null, IReadOnlyList<string>? fixedBefore = null)
-        => held.Count == 0
-            ? null
-            : joinable is null
-                ? $"\n\n<{KnownTag}>\nThe issues that were there before this run which its steps have reported already, each with its id, what became of it, its title and where it is:\n\n"
-                    + string.Concat(held.Select(line => $"- {line}\n"))
-                    + $"\nReport none of these again under preExisting, however you would word it, unless it stops your own work: a step of the run holds each one already.\n</{KnownTag}>\n"
-                : $"\n\n<{KnownTag}>\nThe issues that were there before this run which it took before yours, each with its id, what became of it, its title and where it is - one taken after yours is triaged after it, and names yours where it repeats it:\n\n"
-                    + string.Concat(held.Select(line => $"- {line}\n"))
-                    + "\nWhere yours is one of these, the course is duplicate, and duplicates names its id: what that one's triage decides settles yours, and where it fixes it, a step yours stops runs again once that fix has ended. "
-                    + (fixedBefore is not { Count: > 0 }
-                        ? string.Empty
-                        : $"The fix of {string.Join(", ", fixedBefore)} was done before yours was met: where yours is one of those, that fix did not hold, and the course is fix, never duplicate - the run fixes it again. ")
-                    + (joinable.Count == 0
-                        ? "No issue taken before yours is being triaged, being fixed or fixed, so yours joins none."
-                        : $"Where yours is another issue whose root cause is that of one taken before it that is being triaged, being fixed or fixed - {string.Join(", ", joinable)} - the course is join, and joins names that one's id: its fix is that issue's, which settles both; where that fix is done already, yours is given a fix of its own, told what that one did.")
-                    + $"\n</{KnownTag}>\n";
+    /// <param name="triage">Whether the step is a triage; false for a step that reports issues.</param>
+    public static string Known(bool triage)
+        => triage
+            ? $"\n\n<{KnownTag}>\nThe issues that were there before this run which it took before yours are looked up with search_issues, each with its id, what became of it, its title and where it is - one taken after yours is not among them: it is triaged after yours, and names yours where it repeats it.\n\n"
+                + "Where yours is one of these, the course is duplicate, and duplicates names its id: what that one's triage decides settles yours, and where it fixes it, a step yours stops runs again once that fix has ended - save one marked [fixed before yours was met]: its fix was done before yours was met, and where yours is that one, that fix did not hold, and the course is fix, never duplicate - the run fixes it again. One marked [worked around before yours was met] is still open, by a person's choice, and is no fix that failed: the course is duplicate, and what was decided stands - unless yours stops a step or is critical, where the answer says so and that one's long-term solution is built. One that is only listed was asked of nobody: where yours is that one, and blocks, is critical or is worth asking a person about, the course is fix, or ask where your task has you answer that, and duplicates names its id. "
+                + "Where yours is another issue whose root cause is that of one marked [may join] - being triaged, being fixed or fixed - the course is join, and joins names that one's id: its fix is that issue's, which settles both; where that fix is done already, yours is given a fix of its own, told what that one did. Yours joins no other."
+                + $"\n</{KnownTag}>\n"
+            : $"\n\n<{KnownTag}>\nThe issues that were there before this run which its steps have reported already are looked up with search_issues, each with its id, what became of it, its title and where it is. "
+                + "Report none of these again under preExisting, however you would word it, unless it stops your own work: a step of the run holds each one already."
+                + $"\n</{KnownTag}>\n";
 }
 
 /// <summary>
@@ -119,6 +140,9 @@ public sealed record FlowRunPlace(string Repository, string Run, string? StartCo
     /// for what reads none of those lists.
     /// </summary>
     public DssHarness.Core.Repository.TreeDirectories? StartTree { get; init; }
+
+    /// <summary>The values the run was started with, by input name, as its records keep them: none for a place made for what reads none of them.</summary>
+    public IReadOnlyDictionary<string, string> Inputs { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
     /// The directories every reader of the run's lists of paths asks (<see cref="StartTree"/>): those the session read, or,
@@ -154,12 +178,17 @@ public sealed record FlowRunPlace(string Repository, string Run, string? StartCo
 /// <param name="Model">The model it is made for; null where none resolved for the step, which its runner refuses.</param>
 public sealed record FlowMadeAgent(string Name, string? Model);
 
+/// <summary>The round of a review before the one a <c>review-delta</c> step tells, as the run holds it.</summary>
+/// <param name="Aspects">Each step of the review, in the order declared: its name, and the agent it read the change as in the round before, where it ended done there.</param>
+/// <param name="Told">What the step answered in the round before; null in a first round.</param>
+public sealed record FlowReviewBefore(IReadOnlyList<(string Aspect, string? Agent)> Aspects, System.Text.Json.Nodes.JsonObject? Told);
+
 /// <summary>
 /// What one step is asked to run: its definition, the instance of it that runs, the scope the instance sits in, and
 /// the answers this visit's questions were given.
 /// </summary>
 /// <param name="Step">The step as it was declared.</param>
-/// <param name="Instance">The instance's id, as <see cref="FlowInstanceId"/> spells it.</param>
+/// <param name="Instance">The instance's id: a key in a run this build began, its dotted spelling in one an earlier release began (<see cref="FlowInstanceTree"/>).</param>
 /// <param name="Attempt">Which attempt of the visit this is: 1 for the first, one more for each retry.</param>
 /// <param name="Item">The work item of the <c>forEach</c> this step is an instance of, or Missing outside every one.</param>
 /// <param name="Index">The item's index, from 0, or <see langword="null"/> outside every <c>forEach</c>.</param>
@@ -181,7 +210,7 @@ public sealed record FlowMadeAgent(string Name, string? Model);
     /// the commit the run last pushed; a <c>commit</c> step's <c>folds</c>, the instances of the fold and delete-agent steps
     /// upstream of it that fold; a <c>pull-request</c> step's <c>body</c>, the text of the file it names, filled; a
     /// <c>reason</c> step's <c>writes</c>, the names its expression yielded, narrowed as a written-out list narrows
-    /// before its runner is asked; and a reason step's <c>classes</c>, where its prompt reads the classes of the work
+    /// before its runner is asked; and a reason step's <c>classes</c>, where its prompt shows the classes of the work
     /// item it is an instance of (<c>{input.item.classes}</c>): the classes as the item declares them, for its pack to be
     /// seeded from (<see cref="FlowStepGraph"/>). Empty for every other step.
     /// </param>
@@ -193,7 +222,8 @@ public sealed record FlowMadeAgent(string Name, string? Model);
     /// step's records; null for a step that names none.
     /// </param>
 /// <param name="Target">
-/// The agent a refresh or a rebase of <c>others</c> works on in this attempt: each of its targets in turn, one at a time,
+/// The agent a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>) - a refresh or a rebase of <c>others</c>, or of the
+/// recovery's <c>source</c> - works on in this attempt: each of its targets in turn, one at a time,
 /// each kept in the step's directory under <c>targets/&lt;agent&gt;/</c>; null for every other step.
 /// </param>
 /// <param name="WorkedFrom">
@@ -209,8 +239,7 @@ public sealed record FlowMadeAgent(string Name, string? Model);
 /// <param name="PlanTold">
 /// What a plan update that told this work said, with what raised it: the part of its own (<c>&lt;plan-updates&gt;</c>)
 /// that an attempt's first message holds, so a step that starts or goes on later in work a <c>told</c> piece named
-/// reads it whole. Null where no update told this work, and for a step that carries a piece out, which its own prompt
-/// reads as <c>{piece.*}</c>.
+/// reads it whole. Null where no update told this work, and for a step an update itself raised.
 /// </param>
 /// <param name="Prompts">
 /// A reason step's <c>prompt</c> and <c>resumePrompt</c>, by key, each the text of the file it names filled with every
@@ -225,16 +254,21 @@ public sealed record FlowMadeAgent(string Name, string? Model);
 /// own words, which every run of the workflow is given alike. What its context pack is seeded from. Null where
 /// <see cref="Prompts"/> is.
 /// </param>
+/// <param name="Issues">
+/// Looks up the issues that were there before the run which the run holds - for a triage, those taken before its own -
+/// each as a line, those whose line holds the text given where one is: what a reason step that reports issues and a
+/// triage hand their agent as <c>search_issues</c>. Null for every other step.
+/// </param>
 /// <param name="BudgetLeftUsd">
 /// What is left of the run's budget in dollars before its reserve, as the attempt starts: a reason step's agent is held to
 /// it where it is less than its own bound, or where it names none (<see cref="FlowRunBudget.Bound"/>), so one long attempt
 /// cannot run through the reserve. Null where the run budgets no dollars.
 /// </param>
-/// <param name="Path">
-/// The declaration's path among the flow, as the engine holds the instance's (<see cref="FlowInstance.Path"/>): a visit of
+/// <param name="Declared">
+/// The declared step it is a run of, as the engine holds the instance's (<see cref="FlowInstance.Place"/>): a visit of
 /// the recovery taken for a failure inside a group is declared at <c>recover.&lt;step&gt;</c> though its id nests in the
-/// failing scope, so its id's path is no declaration's. Null for a run made outside the engine, whose id names its
-/// declaration (<see cref="DeclarationPath"/>).
+/// failing scope, so its id names no declaration. Null for a run made outside the engine, whose id names its
+/// declaration (<see cref="DeclaredIn"/>).
 /// </param>
 public sealed record FlowStepRun(
     WorkflowStep Step,
@@ -258,15 +292,68 @@ public sealed record FlowStepRun(
     string? PlanTold = null,
     IReadOnlyDictionary<string, IReadOnlyList<FlowTemplate.Piece>>? Prompts = null,
     double? BudgetLeftUsd = null,
-    string? Path = null,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? PromptValues = null)
+    FlowScope.Placed? Declared = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? PromptValues = null,
+    Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues = null)
 {
     /// <summary>
-    /// Where the step is declared among the flow, which every reading of its declaration - the work it goes on with, the
-    /// graphify steps upstream of it, a step a key of its names - starts from: <see cref="Path"/> as the engine gave it,
-    /// else the path its id spells.
+    /// The agent a reason step works as, whose directory keeps its conversation's records: the one it works in
+    /// (<see cref="WorksIn"/>), else the one the engine made for it (<see cref="Made"/>); null where neither is named.
     /// </summary>
-    public string DeclarationPath => Path ?? FlowInstanceId.PathOf(Instance);
+    public string? WorksAs => WorksIn ?? Made?.Name;
+
+    /// <summary>
+    /// Where the step is declared in <paramref name="definition"/>, which every reading of its declaration - the work it goes
+    /// on with, the graphify steps upstream of it, the use that governs it, a step a key of its names - starts from:
+    /// <see cref="Declared"/> as the engine gave it, else the declaration its instance is of
+    /// (<see cref="FlowInstanceTree.PathOf"/>). A place of another reading of the definition is found again in this one by its
+    /// path, so what is kept by place for <paramref name="definition"/> is never asked for a place it does not hold. Null
+    /// where the definition declares no such step.
+    /// </summary>
+    /// <param name="definition">The definition the run holds.</param>
+    public FlowScope.Placed? DeclaredIn(WorkflowDefinition definition)
+    {
+        var tree = FlowScope.Of(definition);
+
+        return Declared is not { } placed ? tree.At(Ids.PathOf(Instance))
+            : tree.Holds(placed) ? placed
+            : tree.At(placed.Path);
+    }
+
+    /// <summary>
+    /// The run's instances as the engine holds them (<see cref="FlowInstanceTree"/>), the one owner every question of where
+    /// <see cref="Instance"/> stands is asked of, and what spells it: no run of a step is made without them.
+    /// </summary>
+    public FlowInstanceTree Ids => Held.Items.Ids;
+
+    /// <summary>
+    /// What the run holds of its own steps, as the engine holds it, which no runner reads the run's record of its steps for.
+    /// Each time it is asked for it is one reading, whole, of what the run says then (<see cref="FlowRunHeld.Now"/>). A run made
+    /// outside the engine is given what the run's record says (<see cref="FlowRunHeld.Of"/>), read by whoever makes it.
+    /// </summary>
+    public required FlowRunHeld Held { get => field.Now(); init; }
+
+    /// <summary>Whether the attempt holds the main tree whole, to write into config.json (<see cref="FlowStepResult.ThenWrites"/>).</summary>
+    public bool WritesConfig { get; init; }
+
+    /// <summary>What each workaround the run built leaves of its issue that no step filed yet: what a step that takes the run's issues files; none for every other step.</summary>
+    public IReadOnlyList<FlowIssueToFile> ToFile { get; init; } = [];
+
+    /// <summary>The run's work items, and whose each agent's work is, as the run says it now (<see cref="Held"/>).</summary>
+    public FlowItems Items => Held.Items;
+
+    /// <summary>
+    /// The instance's whole spelling, as every message, listing and answer names it (<see cref="FlowInstanceTree.Spelt"/>):
+    /// <see cref="Instance"/> itself in a run an earlier release began, whose ids are their spellings; in a run this build
+    /// began, whose ids are keys, made when asked, linear in the instance's depth.
+    /// </summary>
+    public string Spelling => Ids.Spelt(Instance);
+
+    /// <summary>
+    /// How many of the run's parallel processes the step holds while it runs: one, and for a test step in shards as many
+    /// as its legs together may run at once.
+    /// </summary>
+    public int Processes { get; init; } = 1;
 
     /// <summary>
     /// A reason step's: the earlier work its conversation goes on with, in the order that work went, oldest first - the
@@ -280,12 +367,57 @@ public sealed record FlowStepRun(
     public IReadOnlyList<FlowWorkedFrom> GoesOnWith { get; init; } = [];
 
     /// <summary>
+    /// A reason step's own earlier visits of the same work item, oldest first, with what they left read once for the whole
+    /// thread of its visits (<see cref="FlowEarlierVisits"/>): the tail of <see cref="WorkedFrom"/> and of
+    /// <see cref="GoesOnWith"/>, so its pack's seeds, the pages its graph tool reads and its continuation record read no
+    /// visit again that an earlier visit read. None for every other step.
+    /// </summary>
+    public FlowEarlierVisits Earlier { get; init; } = FlowEarlierVisits.None;
+
+    /// <summary>
+    /// A reason step's: the red entries its prompts hand, each by the id the prompt says, whatever step made it and whatever
+    /// route brought it there, for its runner to keep each one's digest whole under its id before its agent is launched - as
+    /// filled, and, once its runner has told them (<see cref="RedHands.Told(FlowStepRun)"/>), as told. Empty for every other step, and for a
+    /// prompt that hands none, whatever else of a red step it reads.
+    /// </summary>
+    public IReadOnlyList<RedRead> RedReads { get; init; } = [];
+
+    /// <summary>
+    /// A reason step's: each of <see cref="Prompts"/> whose names read a red entry's log, by its key, with what they read and
+    /// the entries whose logs those are, for its runner - which alone knows what the step's policy keeps it from - to fill it
+    /// again with each entry as the step is told it (<see cref="RedLogs.Said"/>). Empty for every other step and prompt, which
+    /// stand as filled.
+    /// </summary>
+    public IReadOnlyDictionary<string, FlowPromptFilled> PromptFills { get; init; } = new Dictionary<string, FlowPromptFilled>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A reason step's, set by its runner: of each prompt filled again (<see cref="PromptFills"/>), by its key, why a value is
+    /// told as null for what the step is not told (<see cref="FlowOriginsTold.Untold"/>), a sentence each.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> PromptUntold { get; init; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+    /// <summary>
     /// A reason step's: what its answer's output is held to beyond its schema, where a step of the flow reads it by rules
     /// of its own - a reviewer whose findings a <c>route-findings</c> step routes is held to the classes the item closes
     /// (<see cref="FindingRoutes.HeldTo"/>) - asked again in its own conversation where it does not hold. Null for every
     /// other step.
     /// </summary>
     public Func<JsonNode, IReadOnlyList<string>>? AnswerHolds { get; init; }
+
+    /// <summary>
+    /// The step's that plans an update of a person's disagreement with a work item: whether its answer turns the person's way
+    /// down, so nothing of the plan beside it is read and none of <see cref="AnswerChecks"/> judges it. Null for every other
+    /// step.
+    /// </summary>
+    public Func<JsonNode, bool>? AnswerTurnsDown { get; init; }
+
+    /// <summary>
+    /// A triage's: the issue its answer would have a step of the run file, were a person it asks to choose its workaround, judged
+    /// by the registries' own door at the answer (<see cref="Agents.IAgentIssues.RefusalsAsync"/>) and handed back with what it
+    /// finds, so nobody is asked about an issue that could not be filed; null of an answer that asks nobody. Null for every
+    /// other step, and where the run files no issue.
+    /// </summary>
+    public Func<JsonNode, FlowIssueToFile?>? MayFile { get; init; }
 
     /// <summary>
     /// A reason step's: the checks of the flow that will judge its answer - each step declared beside it of a type that
@@ -304,58 +436,143 @@ public sealed record FlowStepRun(
     /// the step (<see cref="Agents.AgentOutput.Corrections"/>). Null where no check judges the answer.
     /// </summary>
     public Func<JsonNode, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
+
+    /// <summary>
+    /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
+    /// leg where the step started (<see cref="FlowAffectedTestsFile.Together"/>), each leg asked of as it runs. And one's
+    /// whose filter yielded that which tests it reads is not known - <c>run.affectedTests</c> while the record held units of
+    /// no known giver, a run a release from 0.6.21 to 0.7.2 began, or what an entry's filter read so: each leg whole for it
+    /// (<see cref="FlowAffectedTestsFile.Unsourced"/>). Null for every other step.
+    /// </summary>
+    public FlowAffectedTogether? Together { get; init; }
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>): the units named for
+    /// the item, each once - its filter's expression's names under both, then those a check named - which run beside what
+    /// its changes affect, each leg's runner listing them; a filter as a person wrote it - written out as a list, or read
+    /// back from the run's record by its expression - is carried by the ask as written
+    /// (<see cref="Testing.Affected.AffectedAsk.Filters"/>). Empty for every other step.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// A test step's whose filter is an expression under <c>filterFrom: named</c>: the names it read where the step started -
+    /// an agent's, a plan's or a builder's - each once, each found in each leg's listing as the gate finds a name given every
+    /// leg (<see cref="Testing.Affected.AffectedTogether.Given"/>), never handed to a runner as its filter. Empty for every
+    /// other step: a filter as a person wrote it - out as a list, or read back from the run's record by an expression - is the
+    /// step's <see cref="WorkflowStep.Filter"/>, given as written: beside these names, each leg is given it with them.
+    /// </summary>
+    public IReadOnlyList<string> Names { get; init; } = [];
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes': what the item's changes affect, asked by the step's own runner
+    /// before any of its legs runs and handed on to them. Null for every other step, and before the ask.
+    /// </summary>
+    public Testing.Affected.AffectedAsk? Asked { get; init; }
+
+    /// <summary>
+    /// The key of the entry of the run's record of affected tests a work item's test step's runner answers how what it was
+    /// given came out under, as the engine says it, which kept that entry as the step started: for one given its filter's
+    /// units (<c>filterFrom: named</c>) its <c>affected</c>, as the engine filled it, whatever it ran of them - what it was
+    /// given, or every leg whole where its filter read <c>run.affectedTests</c> while the record held units of no known giver
+    /// (<see cref="FlowAffectedTestsFile.Unsourced"/>, which it is handed as <see cref="Together"/>); for one whose units are
+    /// its item's changes' given none - its filterWhen read false, so every test of its legs runs - the item, under which
+    /// each leg it ran is kept as that leg's whole choice (<see cref="FlowAffectedTests.Unfiltered"/>), as a step given no
+    /// filter keeps them under its key. Null for every other step, for which no such entry was kept: one that asks what its
+    /// item's changes reach keeps its choice under the item, one whose units are its item's changes' that runs every leg
+    /// whole for units of no known giver asks nothing and leaves its item's choice owed, one of no work item keeps no result
+    /// of its own, and one that runs what the run's work items kept (<c>filterFrom: items</c>) keeps nothing. Never worked
+    /// out again from the step, which is handed on as given its units by name where it asks nothing: read by the step's runner
+    /// as it keeps them and by the engine as it tells what the step's answer keeps (<see cref="AnswerKeeps"/>).
+    /// </summary>
+    public string? KeptUnder { get; init; }
+
+    /// <summary>
+    /// Whether this run asks what its work item's changes reach - a step whose units are its item's changes'
+    /// (<c>filterFrom: changes</c> or <c>both</c>) of a step that has changes of its own to ask of
+    /// (<see cref="ItemChanges.HasOwn"/>), which one of no work item has not. The one rule of it, read by a test step's
+    /// runner as what it asks by (<see cref="TestStepRunner"/>) and by the engine as it tells what the step's answer keeps
+    /// (<see cref="AnswerKeeps"/>).
+    /// </summary>
+    public bool AsksItsChanges => Step.FiltersByChanges && ItemChanges.HasOwn(Ids, Instance);
+
+    /// <summary>What a work item's test step that asks its item's changes answers for the run's record of affected tests, as a reader is told it is kept nowhere.</summary>
+    public const string ChoiceKept = "what it chose of its work item's tests";
+
+    /// <summary>What a test step that keeps its filter's units under a key answers for the run's record of affected tests, as a reader is told it is kept nowhere.</summary>
+    public const string OutcomeKept = "how the units it was given came out";
+
+    /// <summary>What the round of the review before the one a <c>review-delta</c> step tells was; null for a step of any other type.</summary>
+    public FlowReviewBefore? ReviewBefore { get; init; }
+
+    /// <summary>What a <c>route-findings</c> step answers for the run's record of affected tests - the units its check names - as a reader is told it is kept nowhere.</summary>
+    public const string NamesKept = "whatever its check names";
+
+    /// <summary>
+    /// What this run's answer keeps in the run's record of affected tests, as the attempt's own entry says it where it is
+    /// kept nowhere: the choice of a work item's test step whose units are its item's changes' (<see cref="ChoiceKept"/>,
+    /// where it asks them, <see cref="AsksItsChanges"/>) - one of no work item has no changes of its own to ask of, and
+    /// keeps nothing - how the units a step keeps under a key
+    /// came out (<see cref="OutcomeKept"/>, <see cref="KeptUnder"/>), every leg a step under <c>changes</c> or <c>both</c>
+    /// whose filterWhen read false ran whole among them, for it is handed as given no filter, and whatever a
+    /// <c>route-findings</c> step's check names (<see cref="NamesKept"/>); null where its answer keeps nothing there. Where
+    /// the runner never answers - it does not end within the drain's bound of a stop or of its time limit - the attempt's
+    /// own entry says this is kept nowhere.
+    /// </summary>
+    public string? AnswerKeeps
+        => Step.Type == "route-findings" ? NamesKept
+            : Step.Type != "test" ? null
+            : KeptUnder is not null ? OutcomeKept
+            : AsksItsChanges ? ChoiceKept
+            : null;
 }
 
 /// <summary>
 /// A step of the flow that judges a reason step's answer - a plan check whose <c>items</c> read it, a class closure whose
 /// <c>record</c> does - as the engine would run it at its own moment, as far as the run knows that moment where the reason
 /// step starts: the check's run, its read holding everything the engine hands the check but what it reads of the answer,
-/// and the members of the answer's output each key it reads of the answer names.
+/// and each key it reads of the answer, to be read of the answer's output once it is given.
 /// </summary>
 /// <param name="Run">The check's run, its read without the keys the answer fills.</param>
 /// <param name="Answered">
-/// Each key of the check's read that reads the answer, with the names that lead to what it reads in the answer's output,
-/// outermost first: a plan check's <c>items</c> under the plan's <c>items</c> and its <c>scope</c> under the plan's
-/// <c>scope</c>; a class closure's <c>record</c> under the builder's <c>closure</c> and its <c>arms</c> under its
-/// <c>arms</c>.
+/// Each key of the check's read that reads the answer: a plan check's <c>items</c> and its <c>scope</c>, a class closure's
+/// <c>record</c> and its <c>arms</c>, a shard form's <c>form</c>.
 /// </param>
-public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyDictionary<string, IReadOnlyList<string>> Answered)
+public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyList<FlowAnswerRead> Answered)
 {
     /// <summary>
     /// What the check reads where the answer's output is <paramref name="output"/>: its run's read, and each key the answer
-    /// fills read from the output - Missing where the output holds nothing there.
+    /// fills, as the check's own start will read it (<see cref="FlowAnswerRead.Of"/>). Null where the answer does not decide
+    /// one of them: the check is then left to its own moment, never judged on a part of what it will read.
     /// </summary>
     /// <param name="output">The answer's output, as its schema held it.</param>
-    public IReadOnlyDictionary<string, FlowValue> ReadOf(JsonNode output)
+    public IReadOnlyDictionary<string, FlowValue>? ReadOf(JsonNode output)
     {
         ArgumentNullException.ThrowIfNull(output);
 
         var read = new Dictionary<string, FlowValue>(Run.Read ?? new Dictionary<string, FlowValue>(), StringComparer.Ordinal);
 
-        foreach (var (key, names) in Answered)
+        foreach (var key in Answered)
         {
-            JsonNode? at = output;
-            var there = true;
-
-            foreach (var name in names)
+            if (key.Of(output) is not { } value)
             {
-                if (at is JsonObject members && members.TryGetPropertyValue(name, out var member))
-                {
-                    at = member;
-                }
-                else
-                {
-                    there = false;
-                    break;
-                }
+                return null;
             }
 
-            read[key] = there ? FlowValue.Of(at) : FlowValue.Missing;
+            read[key.Key] = value;
         }
 
         return read;
     }
 }
+
+/// <summary>One key a check reads of the answer it judges.</summary>
+/// <param name="Key">The key, as the check's runner reads it.</param>
+/// <param name="Of">
+/// What the key reads where the answer's output is the one given: its own expression, evaluated as the check's start
+/// evaluates it, over the output. Null where it reads anything the answer does not decide, or cannot be read.
+/// </param>
+public sealed record FlowAnswerRead(string Key, Func<JsonNode, FlowValue?> Of);
 
 /// <summary>
 /// The one who runs a step: the code a step type calls - a machine step's service, a reason step's client runner - asked
@@ -385,7 +602,8 @@ public interface IFlowStepRunner
 /// safe pause or a plan update ends the step in order, a plan update's lead telling the piece before the agent is asked
 /// where the work stands.
 /// Made where the attempt starts, one per attempt: a telling of an attempt that is over says nothing about the one the
-/// run is on now, and nothing posted to one is lost unsaid, for the channel of an ended attempt takes nothing.
+/// run is on now, and nothing posted to one is lost unsaid, for the channel of an ended attempt takes nothing, and what
+/// its run never took is handed back and named (<see cref="Untold"/>).
 /// </summary>
 public sealed class FlowTelling(int attempt, TimeSpan handoffBound)
 {
@@ -410,14 +628,24 @@ public sealed class FlowTelling(int attempt, TimeSpan handoffBound)
     /// the client gives it to the agent when the calls it is running have finished, and its turn is not cut for it.
     /// </summary>
     /// <param name="attempt">The attempt the engine would tell.</param>
+    /// <param name="update">The plan update the message tells.</param>
     /// <param name="message">The message, whole.</param>
     /// <returns>Whether the attempt's conversation holds it now.</returns>
-    public bool Post(int attempt, string message)
+    public bool Post(int attempt, string update, string message)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(update);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-        return For(attempt) && Messages.Post(message);
+        // Posted under the update's id, kept with the message to the end, so what was never taken names its update itself.
+        return For(attempt) && Messages.Post(message, update);
     }
+
+    /// <summary>
+    /// The plan updates whose messages the attempt's run handed back untaken (<see cref="Agents.AgentMessages.Untaken"/>),
+    /// in the order posted, each by the id it was posted under: none reached the agent, so each is told in a later prompt,
+    /// never by a message.
+    /// </summary>
+    public IReadOnlyList<string> Untold() => [.. Messages.Untaken.Select(message => message.Id).OfType<string>()];
 
     /// <summary>
     /// Raises the handoff for the attempt's own agent - its turn ended where it stands, one more asked of it, the
@@ -497,11 +725,30 @@ public interface IFlowRunEvents
     void Held(IReadOnlyList<string> on, IReadOnlyList<QueueAhead> ahead);
 
     /// <summary>
-    /// The prompt that holds this attempt's <see cref="FlowStepRun.Handoff"/> is written: the handoff is spent, and its
-    /// file goes. Until it is said - or the attempt ends done - the step keeps it, so a crash between the two leaves it
-    /// in one place or the other and never in neither.
+    /// The prompt that holds this attempt's <see cref="FlowStepRun.Handoff"/> is written and was given to its agent: the
+    /// handoff is spent, and its file goes - said of every such attempt, whether its run answered or raised. Until it is
+    /// said - or the attempt ends done - the step keeps it, so a crash between the two leaves it in one place or the other
+    /// and never in neither.
     /// </summary>
     void HandoffTaken();
+
+    /// <summary>
+    /// The prompt that holds this attempt's <see cref="FlowStepRun.PlanTold"/> was given to its agent: a launch of its run
+    /// began on it - said of every such attempt, whether its run answered or raised, as <see cref="HandoffTaken"/> is - so the
+    /// plan updates it holds are recorded as told the step in a prompt. A run no launch of which began - refused before its
+    /// agent, its providers unresolved, stopped at its client's gate - never says it, for no prompt was sent.
+    /// </summary>
+    void PlanToldTaken();
+
+    /// <summary>
+    /// Whether a launch of this run of the attempt has begun, said each time that turns - a session opened, or one that
+    /// turned out to be none its agent began in - on the thread it turns on: what tells an attempt whose conversation nothing
+    /// touched since the answer it goes on with from one whose was (<see cref="FlowStepAttempt.GoesOn"/>).
+    /// </summary>
+    /// <param name="began">Whether one has begun.</param>
+    void LaunchBegan(bool began)
+    {
+    }
 }
 
 /// <summary>
@@ -551,6 +798,11 @@ public sealed class FlowRunEvents : IFlowRunEvents
     public void HandoffTaken()
     {
     }
+
+    /// <inheritdoc/>
+    public void PlanToldTaken()
+    {
+    }
 }
 
 /// <summary>What one consent a fold family step's dry run lacks is about: its kind, and the rows, the cells or the paths it names.</summary>
@@ -593,7 +845,7 @@ public sealed record FlowDryRun(
     /// <summary>The agent the step works on, as its questions name it; null where a test says none.</summary>
     public string? Agent { get; init; }
 
-    /// <summary>The target a step of <c>others</c> works on now, which its questions name beside the step; null for every other step.</summary>
+    /// <summary>The target a step of targets works on now, which its questions name beside the step; null for every other step.</summary>
     public string? Target { get; init; }
 
     /// <summary>What the consent of <paramref name="kind"/> is about; nothing where the dry run lacks no such consent.</summary>
@@ -608,7 +860,7 @@ public sealed record FlowDryRun(
     /// <param name="dry">What the dry run answered with; its standing weighed.</param>
     /// <param name="outside">The paths it would write that the step's <c>within</c> leaves out.</param>
     /// <param name="agent">The agent the step works on.</param>
-    /// <param name="target">The target a step of <c>others</c> works on now; null for every other step.</param>
+    /// <param name="target">The target a step of targets works on now; null for every other step.</param>
     /// <exception cref="ArgumentException">The dry run's standing could not be weighed: no question is asked of it.</exception>
     public static FlowDryRun Of(AgentVerbFacts dry, IReadOnlyList<string> outside, string agent, string? target)
     {
@@ -657,6 +909,15 @@ public sealed record FlowStepResult
     public JsonNode? Output { get; init; }
 
     /// <summary>
+    /// The typed digest of each entry of <see cref="Output"/>'s <c>red</c>, one for each in its order, null for one none was
+    /// read of: what the entry's own text was made from (<see cref="ResultDigest.Handed"/>), so what the engine says of a
+    /// red entry - its attempt's first error (<see cref="FlowStepAttempt.FirstErrorOf"/>), its line of what is red
+    /// (<see cref="FlowStepAttempt.RedFirsts"/>) - is read from the digest whatever the entry hands its reader, the root or
+    /// the whole log alone. Empty where the output holds no red entry.
+    /// </summary>
+    public IReadOnlyList<ResultDigest?> RedDigests { get; init; } = [];
+
+    /// <summary>
     /// The issues a reason step's answer reports having met that were there before the run's changes: each raises one
     /// instance of the step its <c>onPreExisting</c> names, which triages it. Empty for every other step.
     /// </summary>
@@ -675,6 +936,66 @@ public sealed record FlowStepResult
 
     /// <summary>The typed cause, where the exit code alone cannot say which kind of refusal it was.</summary>
     public OutcomeCause Cause { get; init; }
+
+    /// <summary>
+    /// The step found it had nothing to run and ended skipped, saying why - a work item's test step whose changes reach no
+    /// test and leave nothing in doubt, and whose item is named no unit - as a filter that reads no unit ends one. Never set
+    /// together with an ending; <see langword="null"/> for every other result.
+    /// </summary>
+    public string? Skipped { get; init; }
+
+    /// <summary>
+    /// What a work item's test step chose of its tests, leg by leg, under the item; or how the units a step of a work item
+    /// was given by its filter came out, under the key it kept them in as it started: for the run's record of affected
+    /// tests, whatever the step then ends with, merged into what the key kept before and never smaller
+    /// (<see cref="FlowAffectedTests.With"/>). Its keeper, its work item and its time, and each result's place in the
+    /// record's own order (<see cref="FlowAffectedRan.Order"/>), are the engine's to say. Where it is kept nowhere - the
+    /// entry taken out while the step ran, or the key another owner's since - the attempt's own entry says so and why
+    /// (<see cref="FlowStepAttempt.KeptNowhere"/>), beside <see cref="Output"/> and never in it, whatever ends the step once
+    /// its runner has answered: skipped, drained by a stop, past its time limit or brought to rest by a plan update among
+    /// them. A runner that does not end within the drain's bound gives none: the entry says what it would keep is kept
+    /// nowhere (<see cref="FlowStepRun.AnswerKeeps"/>), and an answer it gives later is not read.
+    /// <see langword="null"/> for every other result.
+    /// </summary>
+    public FlowAffectedTests? Affected { get; init; }
+
+    /// <summary>
+    /// What a test step's red legs were proved of - who broke each red test (<see cref="RedProof"/>) - read by the one owner
+    /// of a step's ending from its legs, and by nothing else for it: a leg whose every red test is red without the work
+    /// item's own changes too (<see cref="FlowProof.HeldOnly"/>) does not fail the step. <see langword="null"/> where no
+    /// proof was made, and every red leg is read as it stands.
+    /// </summary>
+    public FlowProof? Proof { get; init; }
+
+    /// <summary>
+    /// The units a check named for the work item the step is of - each test a review's finding names - kept in the run's
+    /// record of affected tests under the item, whatever the step then ends with: each runs in the item's next test step
+    /// that chooses by its changes, and at the run's gate, every leg given it (<see cref="FlowAffectedTests.Naming"/>). A
+    /// step of no work item keeps them under itself, given every leg at the gate. Where that key holds another owner's
+    /// entry none is kept, and the step fails 12 saying so, whatever it answered - or, where a plan update, a stop's drain
+    /// or its time limit ends it in their own words, the attempt's own entry says it beside them
+    /// (<see cref="FlowStepAttempt.KeptNowhere"/>). Empty for every other result.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// The step put right what kept it from its verdict - a value of the configuration it filled in and committed - and says
+    /// so here: its attempt ends failed saying it, and the step runs again at once as a new attempt, whatever its retries.
+    /// <see langword="null"/> for every other result.
+    /// </summary>
+    public string? Again { get; init; }
+
+    /// <summary>
+    /// Whether the attempt <see cref="Again"/> makes writes into config.json: it is admitted holding the main tree whole, as a
+    /// commit step is, for a leg reading the tree meanwhile would end <c>inputs-moved</c>.
+    /// </summary>
+    public bool ThenWrites { get; init; }
+
+    /// <summary>
+    /// The instances of other steps that asked what <see cref="Asked"/> would: this step waits with the one whose question is
+    /// open still, and its answer is theirs both. The question is the step's own where none is - each withdrawn, or answered.
+    /// </summary>
+    public IReadOnlyList<string> AskedBy { get; init; } = [];
 
     /// <summary>
     /// The step's dry run stood short of applying: it lacks a consent, or it stands refused for conflicting merges
@@ -708,6 +1029,26 @@ public sealed record FlowStepResult
     public bool NameSpent { get; init; }
 
     /// <summary>
+    /// Whether the machine did not answer what the step asked it for itself (<see cref="Results.HarnessException.NotAnswered"/>):
+    /// read by a runner that tries again. False for every other result.
+    /// </summary>
+    public bool NotAnswered { get; init; }
+
+    /// <summary>
+    /// Nothing of a reasoning step's work had begun as it ended - no launch of its attempt ever began, not before an answer
+    /// it goes on with either - said by its runner alone, so the retry table runs it again as a new attempt. False for every
+    /// other result.
+    /// </summary>
+    public bool NothingBegan { get; init; }
+
+    /// <summary>
+    /// The machine did not answer a reasoning step that goes on with an answer, before a launch of its work began since that
+    /// answer: said by its runner alone, so the engine waits as the retry table waits and runs the same attempt again, its
+    /// conversation kept (<see cref="FlowStepAttempt.GoesOn"/>). False for every other result.
+    /// </summary>
+    public bool GoesOn { get; init; }
+
+    /// <summary>
     /// The run must pause safely and this step runs again at the resume, never a failure: every account a reason step
     /// could use is at its limit, or its provider's service failed past the client's own tries - the run's own answer,
     /// for every model the step could move to would meet the same - or its agent spent what was left of the run's budget
@@ -731,7 +1072,8 @@ public sealed record FlowStepResult
     /// <summary>
     /// Every skill the attempt's agent was given - its name, the place it was found, its <c>SKILL.md</c>, the SHA-256 of
     /// the file and of the folder, and where the folder was handed over - kept for the step's record whatever the attempt
-    /// ended by; empty where its prompt named none, or its agent never started.
+    /// ended by, what its run raised - a stop, its time limit - among it; empty where its prompt named none, or its agent
+    /// never started.
     /// </summary>
     public IReadOnlyList<Agents.AgentSkill> Skills { get; init; } = [];
 
@@ -739,16 +1081,115 @@ public sealed record FlowStepResult
     /// The attempt's own account, as its runner hands it back: what served it and what that cost - the provider, the
     /// model, the effort, where a fallback moved it from and why, and the price copied as its cost was counted - with
     /// the turns it took, the tools it called and how often its conversation was compacted - or, for a machine step, what
-    /// each of its legs did. Its spend is not here: the engine counts that turn by turn as each was reported, the one
-    /// place a token is counted. Null for a step that neither an agent served nor ran legs.
+    /// each of its legs did - handed back whatever the attempt ended by, what its run raised among it. Its spend is not
+    /// here: the engine counts that turn by turn as each was reported, the one place a token is counted. Null for a step
+    /// that neither an agent served nor ran legs.
     /// </summary>
     public FlowStepAttempt? Attempt { get; init; }
 
     /// <summary>
-    /// Where the attempt ended in an error the engine did not expect - an exception out of its runner, not a verdict:
-    /// its record, with the harness's own stack trace and causes. Null for every other ending.
+    /// Where the attempt ended in an error the engine did not expect - an exception out of its runner, not a verdict
+    /// (<see cref="Crashed"/>) - or in a refusal that carries what caused it (<see cref="Refused"/>): its record, with the
+    /// harness's own stack trace and causes, a refusal's cause a level below it (<see cref="Results.ExceptionRecord.Causes"/>).
+    /// Null for every other ending, a refusal that
+    /// carries no cause among them.
     /// </summary>
     public Results.ExceptionRecord? Thrown { get; init; }
+
+    /// <summary>
+    /// What a stop that ended the attempt said it left - of the work's own making and not taken away, or undone
+    /// (<see cref="Results.StoppedLeavingException.Said"/>), the stop raised or carried inside a refusal or a defect raised
+    /// beside it (<see cref="Results.StoppedLeavingException.SaidOf"/>), or carried beside the place an answer in the stop's
+    /// own words was made from (<see cref="CommandOutcome.StopLeft"/>, carried on by <see cref="Failed"/>) - which the step's
+    /// end says after its own words where the stop drains it, its time limit passes or a handoff ended it (<see cref="EndedByTheStop"/>); null
+    /// where no such stop ended it.
+    /// </summary>
+    public string? StopLeft { get; init; }
+
+    /// <summary>
+    /// Whether the attempt answered the stop that ended it, in the stop's own words: by what its runner says the answer is -
+    /// a reason step whose agent's run the stop or a pause's handoff ended, answered incomplete so it runs again - and an
+    /// answer that failed in the stop's own code (<see cref="Results.HarnessExit.Cancelled"/>), whatever runner made it. The
+    /// one reading of a stop's own answer, for what an end that replaces the answer says beside its own words
+    /// (<see cref="BesideTheStop"/>) and what of the stop an answer made from an outcome carries on (<see cref="Failed"/>):
+    /// such an answer's words are the stop's, said by the end that replaces them, never again as something met beside it;
+    /// what the stop left is said once, after them (<see cref="StopLeft"/>).
+    /// </summary>
+    public bool AnswersTheStop
+    {
+        get => _answersTheStop || (!Passed && Exit == Results.HarnessExit.Cancelled);
+        init => _answersTheStop = value;
+    }
+
+    /// <summary>Whether the runner said its answer is the stop's own, whatever its code (<see cref="AnswersTheStop"/>).</summary>
+    private readonly bool _answersTheStop;
+
+    /// <summary>
+    /// The place the walk could not see past that stopped the step's work part way, where the outcome the answer was made
+    /// from carries one (<see cref="CommandOutcome.Untold"/>, carried on by <see cref="Failed"/>): so it is found as a place
+    /// however the answer was worded, never only in its words - above all an answer in the stop's own code
+    /// (<see cref="Results.HarnessExit.Cancelled"/>), whose words are the stop's and whose place is said apart from them
+    /// (<see cref="BesideTheStop"/>). Null where it carries none.
+    /// </summary>
+    public UntoldPathException? Untold { get; init; }
+
+    /// <summary>What the step is said to have done where it reached a limit of its own, with what was spent against it where its runner says it, as its question and an end that takes the question's place say it; null where it reached none.</summary>
+    public string? LimitSaid => Limit is null ? null : $"reached its {Limit}{(LimitDetail is { } detail ? $" ({detail})" : string.Empty)}";
+
+    /// <summary>What the step is said to have found where its wait for checks came to nothing it could end on, as its question and an end that takes the question's place say it; null for every other answer.</summary>
+    public string? ChecksSaid => Checks is null ? null : $"found what it cannot end on: {ChecksDetail ?? Checks}";
+
+    /// <summary>
+    /// The words the answer ended in, whichever way it ended: its error; the question it asked; why the run pauses for it; the
+    /// limit of its own it reached; what its wait for checks found; what its dry run, stood short of applying, said. The one
+    /// owner of which words an answer has, for an end that takes its place (<see cref="BesideTheStop"/>) and one that says
+    /// what was met after it; null where it ended saying nothing.
+    /// </summary>
+    public string? EndedIn => Error ?? Asked?.Problem ?? Pauses ?? LimitSaid ?? ChecksSaid ?? DryRun?.Summary;
+
+    /// <summary>
+    /// What the attempt answered apart from a stop that ended it, in its own words: a failure its runner met beside the stop
+    /// on its way out - a refusal of a place the walk could not see past above all - read off what it raised
+    /// (<see cref="Results.KnownCauses.ApartFromTheStop"/>); a refusal or a defect it raised of its own, whole; the words it
+    /// answered in - a failure's, a question's, a pause's, a limit's (<see cref="EndedIn"/>) - where it did not pass, answering
+    /// anything but the stop (<see cref="AnswersTheStop"/>); and where it answered
+    /// the stop, whose words are the stop's, the place it carries (<see cref="Untold"/>), said as the place
+    /// (<see cref="Results.KnownCauses.Meaning"/>), never taken for the stop's own words. Said after the step's end where a
+    /// stop drains the attempt, its time limit passes or a handoff ended it (<see cref="EndedByTheStop"/>), for that end replaces the answer;
+    /// null where it answered nothing but the stop, or passed.
+    /// </summary>
+    public string? BesideTheStop
+    {
+        get => _besideTold ? _beside
+            : Passed ? null
+            : !AnswersTheStop ? EndedIn
+            : Untold is { } place ? Results.KnownCauses.Meaning(place).Message : null;
+        init => (_beside, _besideTold) = (value, true);
+    }
+
+    /// <summary>What <see cref="BesideTheStop"/> was told, where the answer was raised rather than answered.</summary>
+    private readonly string? _beside;
+
+    /// <summary>Whether <see cref="BesideTheStop"/> was told, rather than read off the answer's code and error.</summary>
+    private readonly bool _besideTold;
+
+    /// <summary>
+    /// <paramref name="words"/>, the step's own end where a stop drained the attempt, its time limit passed or a handoff ended
+    /// it - an end that replaces what the attempt answered - with what the stop left after them (<see cref="StopLeft"/>,
+    /// <see cref="Results.StoppedLeavingException.Told(string, string?)"/>), then what the attempt answered apart from the
+    /// stop (<see cref="BesideTheStop"/>), as every end and what was met beside it are said
+    /// (<see cref="Results.KnownCauses.Then"/>): the one saying of such an end, so neither is dropped with the answer it
+    /// replaces, nor said twice; the words as they are where the answer gives neither.
+    /// </summary>
+    /// <param name="words">The step's own end.</param>
+    public string EndedByTheStop(string words)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(words);
+
+        var said = Results.StoppedLeavingException.Told(words, StopLeft);
+
+        return BesideTheStop is { } beside ? Results.KnownCauses.Then(said, beside) : said;
+    }
 
     /// <summary>
     /// What the step's codebase graph gave and what it saved, as its <c>step.json</c> holds it: its mode, its view, what
@@ -770,16 +1211,112 @@ public sealed record FlowStepResult
 
     /// <summary>
     /// A result for a step whose call of a service ended as <paramref name="outcome"/> did, short of success: its code, its
-    /// cause - a held lock, which the retry table waits out - and its words, or <paramref name="error"/> where the step says
-    /// them itself. The one way a runner hands on a failed outcome, so none drops the cause the code alone cannot say.
+    /// cause - a held lock, which the retry table waits out - its words, or <paramref name="error"/> where the step says
+    /// them itself, the place it carries (<see cref="Untold"/>), and, where it answers the stop (<see cref="AnswersTheStop"/>),
+    /// what a stop beside that place left (<see cref="CommandOutcome.StopLeft"/>, <see cref="StopLeft"/>): an end that
+    /// replaces the stop's words says it after its own. An answer in words of its own, any other code, says it in those
+    /// words, once - the stop's words its maker gave it say it - so it is carried on there alone. The one way a runner hands
+    /// on a failed outcome, so none drops the cause the code alone cannot say, nor the place or what the stop left its words
+    /// alone would.
     /// </summary>
     /// <param name="outcome">How the call ended.</param>
     /// <param name="error">The step's own words for it; null for the outcome's.</param>
     public static FlowStepResult Failed(CommandOutcome outcome, string? error = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        return Ended(passed: false, outcome.ExitCode, error ?? outcome.Message) with { Cause = outcome.Cause };
+        var failed = Ended(passed: false, outcome.ExitCode, error ?? outcome.Message) with { Cause = outcome.Cause, Untold = outcome.Untold };
+
+        return failed.AnswersTheStop ? failed with { StopLeft = outcome.StopLeft } : failed;
     }
+
+    /// <summary>
+    /// A result for a step a refusal ended, <paramref name="refused"/>: its code and its words - or <paramref name="error"/>
+    /// where the step says them itself - and, where the refusal carries what caused it, its record with that cause a level
+    /// below it (<see cref="Thrown"/>), as a crash keeps its own, so the cause reaches whoever reads the attempt's record.
+    /// The one way a runner, or the engine, hands on a refusal raised, so none drops the cause the words alone cannot say -
+    /// nor, where it was raised beside a stop, what the stop left (<see cref="StopLeft"/>) and what was met beside it
+    /// (<see cref="BesideTheStop"/>), for an end that replaces the answer to say.
+    /// </summary>
+    /// <param name="refused">The refusal.</param>
+    /// <param name="error">The step's own words for it; null for the refusal's.</param>
+    /// <param name="output">What the step leaves of itself beside the refusal; null for nothing.</param>
+    public static FlowStepResult Refused(Results.HarnessException refused, string? error = null, JsonNode? output = null)
+    {
+        ArgumentNullException.ThrowIfNull(refused);
+        return Ended(passed: false, refused.ExitCode, error ?? refused.Message, output) with
+        {
+            Thrown = refused.InnerException is null ? null : Results.ExceptionRecord.Of(refused),
+            StopLeft = Results.StoppedLeavingException.SaidOf(refused),
+            BesideTheStop = error ?? Results.KnownCauses.ApartFromTheStop(refused),
+            NotAnswered = refused.NotAnswered,
+        };
+    }
+
+    /// <summary>
+    /// A result for a step whose work raised <paramref name="raised"/>: a refusal's (<see cref="Refused"/>) where it is one -
+    /// never an end of this tool's raised in a defect's code (70), which the one reader of an end reads as the defect it is
+    /// wherever it is raised (<see cref="Results.KnownCauses.Meaning"/>), so its record is kept as every defect's is -
+    /// or the place the walk could not see past, which is no fault of the engine's, refused as every untold path is
+    /// (<see cref="Results.KnownCauses.Refusal"/>); else what it means, read by the one reader of what was raised, by itself
+    /// or together with more (<see cref="Results.KnownCauses.MeaningAmong"/>): a defect's (<see cref="Crashed"/>) where it is
+    /// one, and anything else a refusal in the code it means, in its own words, kept as the cause
+    /// (<see cref="Results.KnownCauses.InOtherWords"/>) - a stop's own, a program's that could not start, and a failure no
+    /// place made in the code its one owner gives it (<see cref="Results.KnownCauses.UnplacedCode"/>: a file's
+    /// <see cref="Results.HarnessExit.FileFailed"/>, a child's unread output's <see cref="Execution.LegExit.InputsMoved"/>),
+    /// never a defect of the engine's. The one reading of what a
+    /// step's work raised, for the engine, which ends the step with what its runner raised, and for a runner that answers it
+    /// itself, with what the attempt made before it.
+    /// </summary>
+    /// <param name="raised">What the step's work raised.</param>
+    public static FlowStepResult Raised(Exception raised)
+    {
+        ArgumentNullException.ThrowIfNull(raised);
+
+        return raised switch
+        {
+            Results.HarnessException refused when Results.KnownCauses.Answerable(refused) => Refused(refused),
+            UntoldPathException untold => Refused(Results.KnownCauses.Refusal(untold)),
+            _ when !Results.KnownCauses.MeaningAmong(raised).Defect => Refused(Results.KnownCauses.InOtherWords(raised, said => said)),
+            _ => Crashed(raised),
+        };
+    }
+
+    /// <summary>
+    /// A result for a step whose runner raised <paramref name="raised"/>, which no runner answers - the engine's own fault,
+    /// ended <see cref="Results.HarnessExit.InternalError"/> in its words, its record kept (<see cref="Thrown"/>) - and, where
+    /// it is a stop or carries one, what the stop left (<see cref="StopLeft"/>) and what was met beside it
+    /// (<see cref="BesideTheStop"/>), for an end that replaces the answer to say.
+    /// </summary>
+    /// <param name="raised">What the runner raised.</param>
+    private static FlowStepResult Crashed(Exception raised)
+        => Ended(passed: false, Results.HarnessExit.InternalError, raised.Message) with
+        {
+            Thrown = Results.ExceptionRecord.Of(raised),
+            StopLeft = Results.StoppedLeavingException.SaidOf(raised),
+            BesideTheStop = Results.KnownCauses.ApartFromTheStop(raised),
+        };
+
+    /// <summary>
+    /// A result for a step that found it had nothing to run (<see cref="Skipped"/>): it ends skipped, saying
+    /// <paramref name="why"/>, with what a work item's test step chose for the run's record.
+    /// </summary>
+    /// <param name="why">Why it ran nothing, whole.</param>
+    /// <param name="affected">What a work item's test step chose; <see langword="null"/> for every other step.</param>
+    public static FlowStepResult SkippedFor(string why, FlowAffectedTests? affected = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+        return new() { Asked = null, Passed = true, Exit = HarnessExit.Success, Skipped = why, Affected = affected };
+    }
+
+    /// <summary>
+    /// Why a test step that runs no test ends skipped: what it read none of, <paramref name="none"/>, and its <c>noTests</c>
+    /// where it fills to something, else that none of its legs' tests ran - the one wording of every such skip, the
+    /// engine's where a filter reads no unit and its runner's where an ask selects nothing.
+    /// </summary>
+    /// <param name="none">What it read none of, as a clause.</param>
+    /// <param name="noTests">Its <c>noTests</c>, filled; <see langword="null"/> where it gives none.</param>
+    public static string NoTestsReason(string none, string? noTests)
+        => noTests is { Length: > 0 } ? $"{none}: {noTests}" : $"{none}, so none of its legs' tests ran";
 
     /// <summary>A result for a step that asks: no ending, the question open.</summary>
     public static FlowStepResult Asking(FlowQuestion question)
@@ -831,14 +1368,16 @@ public sealed record FlowStepResult
 /// <param name="Answers">The answers it takes, each with what it does and whether it takes a text.</param>
 /// <param name="Agent">The agent the asking step works as, whose directory and workspace the advice shares; null where it names none, and for the run's own question.</param>
 /// <param name="Instance">
-/// The asking step's instance id, as its records name it: the step the prompt's <c>{question.step}</c> reads, and the one
-/// under whose own directory each advice keeps its records in <c>advice/&lt;n&gt;/</c>, numbered after those already there.
+/// The asking step's instance id, as its records name it - said, in the prompt's <c>{question.step}</c> and everywhere
+/// else, by its spelling (<see cref="Spelling"/>): the step under whose own directory each advice keeps its records in
+/// <c>advice/&lt;n&gt;/</c>, numbered after those already there.
 /// <see cref="FlowQuestions.RunsOwn"/> for the run's own question, its budget's, which no step asked - a name no step may
 /// have, so its advices sit beside the steps' and never among one's.
 /// </param>
 /// <param name="Inputs">
 /// The inputs of the workflow whose advisor is asked, as its prompt reads them by <c>{input.&lt;name&gt;}</c>: what the use
-/// filled where a use that governs itself declares the advisor, and else the run's own, as its person gave them.
+/// filled where a use that governs itself declares the advisor, and else the run's own, as its person gave them; none where
+/// the prompt reads no input, for none is made for it.
 /// </param>
 /// <param name="Record">What the run stored of the asking step, rendered as a continuation record renders a step - for the run's own question, the run's facts; null where the advisor's runner renders it.</param>
 /// <param name="Bar">The repository's bar for a recommendation, read where the question was raised.</param>
@@ -849,7 +1388,6 @@ public sealed record FlowStepResult
 /// it holds none of is refused, naming the workflow.
 /// </param>
 /// <param name="Place">Where the run works; null for a run held in memory alone.</param>
-/// <param name="RunValues">The run as its own <c>run</c> root reads it, as the asking left it: its name, what it has checked and what it knows to be red among it; null where the asking was made from no run.</param>
 public sealed record FlowAdvisorCall(
     FlowAdvisor Advisor,
     string Run,
@@ -866,8 +1404,56 @@ public sealed record FlowAdvisorCall(
     string? Record,
     string Bar,
     IReadOnlyDictionary<string, FlowAdvisorText>? Texts = null,
-    FlowRunPlace? Place = null,
-    System.Text.Json.Nodes.JsonObject? RunValues = null);
+    FlowRunPlace? Place = null)
+{
+    /// <summary>
+    /// The advisor's prompt as the asking read it where the question was raised, and the run's own values it reads, made
+    /// there as the asking left the run (<see cref="FlowAdvisorPrompt"/>, made by <see cref="FlowRunValues.KeptFor"/> alone):
+    /// no asking is made without them.
+    /// </summary>
+    public required FlowAdvisorPrompt Prompt { get; init; }
+
+    /// <summary>The person's idea the advisor weighs; null where it is asked for the question's recommendation.</summary>
+    public FlowIdeaAsked? Idea { get; init; }
+
+    /// <summary>The questions an agent or a step's output wrote into this one, which a person's idea answers; empty for the engine's own.</summary>
+    public IReadOnlyList<Agents.AgentQuestion> AgentQuestions { get; init; } = [];
+
+    /// <summary>The answers that can carry a quick win out beside the solution (<see cref="FlowQuestions.CarriesAWorkaround"/>); empty where none is asked for.</summary>
+    public IReadOnlyList<string> Workarounds { get; init; } = [];
+
+    /// <summary>The directory of every asking of the question's that the question says already, with its cost (<see cref="FlowAsking"/>).</summary>
+    public IReadOnlyList<string> Charged { get; init; } = [];
+
+    /// <summary>The advices the run's steps hold, as the engine that asks knows them (<see cref="FlowAdvicesLeft"/>).</summary>
+    internal FlowAdvicesLeft Left { get; init; } = new();
+
+    /// <summary>Where the words of <see cref="Problem"/> came from, where they read a red entry's log or a part of one - a pause step's question alone; null for every other.</summary>
+    internal FlowOrigin? ProblemFrom { get; init; }
+
+    /// <summary>Where each of <see cref="Inputs"/> came from that read a red entry's log or a part of one, by its name; null where none did.</summary>
+    internal IReadOnlyDictionary<string, FlowOrigin>? InputsFrom { get; init; }
+
+    /// <summary>
+    /// The red entries the problem, the inputs and what the loops left name, by a log or by an id, for the advisor's runner to
+    /// say each as the advisor's own policy lets it be told, and to keep its digest where the advisor reads it, as a reason
+    /// step's prompt is (<see cref="RedHands"/>).
+    /// </summary>
+    public IReadOnlyList<RedRead> Reds { get; init; } = [];
+
+    /// <summary>
+    /// The run's instances as the engine holds them (<see cref="FlowInstanceTree"/>), which spell <see cref="Instance"/>: no
+    /// asking is made without them.
+    /// </summary>
+    public required FlowInstanceTree Ids { get; init; }
+
+    /// <summary>
+    /// The asking step's whole spelling, as the prompt's <c>{question.step}</c> and its record read it
+    /// (<see cref="FlowInstanceTree.Spelt"/>): <see cref="Instance"/> itself for the run's own question and in a run an
+    /// earlier release began; made when asked, linear in its depth, in a run this build began.
+    /// </summary>
+    public string Spelling => Instance == FlowQuestions.RunsOwn ? Instance : Ids.Spelt(Instance);
+}
 
 /// <summary>One text an advisor's prompt reads by its name: the workflow whose directory holds it, and its file there.</summary>
 /// <param name="Workflow">The workflow that declares the text, by its name.</param>
@@ -887,6 +1473,8 @@ public sealed record FlowAdvisorText(string Workflow, string File);
 /// <param name="Usd">What the advice's turns cost at the configuration's prices, as far as each could be counted, counted as they were reported - an asking ended part way among them (<see cref="AgentRunSpend.Spent"/>); null where none was reported.</param>
 /// <param name="Tokens">Every token its turns used, of every kind; null where none was reported.</param>
 /// <param name="Uncounted">Why a turn's cost could not be counted, so the advice's dollars are not known past <paramref name="Usd"/>; null where every turn's was.</param>
+/// <param name="Days">What the answer takes, in a person's working days; null where it makes no work.</param>
+/// <param name="Workaround">A quick win beside it; null where none is sensible.</param>
 public sealed record FlowAdvice(
     string? Answer,
     string? Why,
@@ -896,10 +1484,69 @@ public sealed record FlowAdvice(
     string? NotObtained = null,
     double? Usd = null,
     long? Tokens = null,
-    string? Uncounted = null)
+    string? Uncounted = null,
+    decimal? Days = null,
+    FlowWorkaround? Workaround = null)
 {
+    /// <summary>What the advisor says of the person's idea it weighed; null where it weighed none, or gave no answer.</summary>
+    public FlowIdeaWeighed? Idea { get; init; }
+
+    /// <summary>
+    /// Why no advice was obtained where the asking was ended before its advisor answered - a person answered, or the run
+    /// stopped - which the stop that ended it says what it left after (<see cref="StoppedNotObtained"/>).
+    /// </summary>
+    public const string AskingEnded = "the asking was ended before the advisor answered";
+
+    /// <summary>
+    /// <see cref="AskingEnded"/>, with what was met beside <paramref name="stopped"/>, the stop that ended the asking, after it
+    /// (<see cref="KnownCauses.StopWords"/>), and what the stop says it left of the asking's making after that
+    /// (<see cref="StoppedLeavingException.Told(string, Exception)"/>) - the one saying of an asking a stop ended, for the
+    /// advisor that answers it and for the engine that reads an asking whose runner raised its stop.
+    /// </summary>
+    /// <param name="stopped">The stop, as it was caught: one <see cref="KnownCauses.Stopped"/> answers is a stop.</param>
+    public static string StoppedNotObtained(Exception stopped) => StoppedLeavingException.Told(KnownCauses.StopWords(AskingEnded, stopped), stopped);
+
+    /// <summary>
+    /// The advice of an asking a stop that is no defect ended (<see cref="KnownCauses.StoppedWithoutDefect"/>): none
+    /// obtained, said as <see cref="StoppedNotObtained"/> says it - what was met beside the stop, then what the stop left -
+    /// and a place met beside the stop carried (<see cref="KnownCauses.PlaceAmong"/>, <see cref="Untold"/>), for the engine
+    /// to raise once the asking is recorded. The one maker of it, for the advisor that answers its own stop
+    /// (<see cref="AdvisorRunner"/>) and for the engine that reads an asking whose runner raised it
+    /// (<see cref="FlowCoordinator"/>).
+    /// </summary>
+    /// <param name="stopped">The stop, as it was caught.</param>
+    /// <param name="directory">Where the asking's records are; null where none were kept.</param>
+    public static FlowAdvice OfStop(Exception stopped, string? directory)
+        => new(Answer: null, Why: null, Text: null, Directory: directory, NotObtained: StoppedNotObtained(stopped)) { Untold = KnownCauses.PlaceAmong(stopped) };
+
+    /// <summary>
+    /// The advice of an asking that failed - a refusal, a failure of a file, a place it could not see past, raised as it
+    /// came, carried by a refusal or beside another - read by the one reader of what was met (<see cref="KnownCauses.MeaningAmong"/>):
+    /// none obtained, said in what failed alone (<see cref="HarnessException.CauseOf"/>), for the run goes on past it - never
+    /// what a refusal says became of the command it would have ended - and the first place among it carried
+    /// (<see cref="Untold"/>), for the engine to raise once the asking is recorded; <see langword="null"/> where what was met
+    /// is a defect of this tool's, or memory that ran out, which no run goes on past (<see cref="KnownCauses.EndsTheWork"/>): raised as it is, the session ending 70, or 16. The one reader of a failed asking, for
+    /// the advisor (<see cref="AdvisorRunner"/>) and the engine (<see cref="FlowCoordinator"/>) alike.
+    /// </summary>
+    /// <param name="failed">What the asking met.</param>
+    /// <param name="directory">Where the asking's records are; null where none were kept.</param>
+    public static FlowAdvice? OfFailure(Exception failed, string? directory)
+        => KnownCauses.EndsTheWork(failed)
+            ? null
+            : new(Answer: null, Why: null, Text: null, Directory: directory, NotObtained: HarnessException.CauseOf(failed)) { Untold = KnownCauses.MeaningAmong(failed).Untold };
+
+    /// <summary>Whether <see cref="Uncounted"/> says of nothing but an answer cut before all it used was said, each turn's cost counted as far as it was.</summary>
+    public bool CutShort { get; init; }
+
     /// <summary>What the advice spent in dollars, as the run's budget folds it: nothing where no turn was reported.</summary>
     public FlowDollars Dollars => new(Usd ?? 0, Uncounted);
+
+    /// <summary>
+    /// A place the asking could not see past, where one stopped it or was met beside the stop that ended it: carried beside
+    /// what it spent, so the engine charges the call and records the asking before it raises the place, ending the session 13
+    /// naming it; null otherwise.
+    /// </summary>
+    public UntoldPathException? Untold { get; init; }
 }
 
 /// <summary>
@@ -916,7 +1563,25 @@ public interface IFlowAdvisorRunner
     /// <param name="call">The asking: the question, its texts, and the asking step's place.</param>
     /// <param name="cancellationToken">Ends the asking: a person answered, or the run stopped.</param>
     Task<FlowAdvice> AdviseAsync(FlowAdvisorCall call, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What each asking kept under <paramref name="steps"/> cost that no question says: one a crash cut its session off from,
+    /// whatever became of its question since. None where the runner keeps no records of its askings.
+    /// </summary>
+    /// <param name="place">Where the run works; null for a run held in memory alone.</param>
+    /// <param name="steps">Each step that was asked about, with the agent whose tree its advices worked in.</param>
+    /// <param name="said">The directory of every asking the questions say.</param>
+    /// <param name="left">The advices the steps hold, as the engine that asks knows them.</param>
+    /// <param name="cancellationToken">Stops the session's start.</param>
+    internal Task<IReadOnlyList<FlowAskingLeft>> LeftAsync(FlowRunPlace? place, IReadOnlyList<(string Instance, string? Agent)> steps, IReadOnlySet<string> said, FlowAdvicesLeft left, CancellationToken cancellationToken)
+        => Task.FromResult<IReadOnlyList<FlowAskingLeft>>([]);
 }
+
+/// <summary>An asking found on the disk that no question says (<see cref="IFlowAdvisorRunner.LeftAsync"/>).</summary>
+/// <param name="Instance">The step it was asked about; the run's own name for the run's own question.</param>
+/// <param name="Question">The question it was asked for; null where its records do not say.</param>
+/// <param name="Asking">What it cost.</param>
+internal sealed record FlowAskingLeft(string Instance, string? Question, FlowAsking Asking);
 
 /// <summary>
 /// One asking of a run about itself, as the two commands put it (<c>ask-orchestrator-status</c> and
@@ -926,7 +1591,7 @@ public interface IFlowAdvisorRunner
 /// <param name="Run">The run's name.</param>
 /// <param name="Workflow">The workflow's name, whose folder holds the reporter's agent and prompts.</param>
 /// <param name="Reporter">The orchestrator's reporter block, as the definition declares it.</param>
-/// <param name="Facts">The engine's facts, as text - what the status prompt and the ask prompt read as <c>{status.facts}</c>.</param>
+/// <param name="Facts">The engine's facts, as text, as the person reads them - what the call keeps (<c>facts.md</c>) and answers in <c>--json</c>; the reporter is given them with <see cref="Keys"/> after them (<see cref="Given"/>).</param>
 /// <param name="Question">The person's question; null for the status, the tool's own.</param>
 /// <param name="Records">Where the run's records are, as <c>{status.records}</c> reads it: the run's directory, and the only place the reporter may read.</param>
 /// <param name="Stamp">The call's own stamp: the name of its directory under the run's <c>asks/</c>.</param>
@@ -939,34 +1604,138 @@ public sealed record FlowReporterCall(
     string? Question,
     string Records,
     string Stamp,
-    FlowRunPlace? Place = null);
+    FlowRunPlace? Place = null)
+{
+    /// <summary>
+    /// Gives the hold of the call's own place, made once and held made from inside the ask's one door before any model
+    /// (<see cref="FileSystem.IFileSystem.MadeOnce"/>), which the reporter's runner lets go as its work ends: every call gives
+    /// it, so no writer of the reporter's run makes its place or the run's directory again, and no door is entered between
+    /// the ask's facts and its model.
+    /// </summary>
+    public required Func<IDisposable> Placed { get; init; }
+
+    /// <summary>
+    /// Each step of the run by the path of the directory its records are kept in, from the run's, whatever release began the run, with its
+    /// name after it, one line each (<see cref="FlowStatus.Keys"/>): given to the reporter after the facts, and
+    /// never to the person, whose facts hold no key; empty where the run holds no step.
+    /// </summary>
+    public required string Keys { get; init; }
+
+    /// <summary>
+    /// What the status prompt and the ask prompt read as <c>{status.facts}</c>: the facts, then the keys row where it has a
+    /// line - the one text the reporter is given them in.
+    /// </summary>
+    public string Given => Keys.Length == 0 ? Facts : $"{Facts}\n{Keys}";
+}
+
+/// <summary>
+/// What one run of an agent over a run's records - the reporter's, the analyst's - cost the person who asked it, read from
+/// that run's spend alone: the one reading of such a spend into a cost. A run was made only where a launch of it began
+/// (<see cref="AgentRunSpend.Began"/>, its session started) - one refused before, stopped before its launch, or whose own
+/// end says it never started asked no model and spent nothing - and only then is a model said to have served it, the one
+/// its spend's own account names (<see cref="AgentRunSpend.Account"/>), or a cost of it said: what the turns it reported
+/// came to, none where none was reported.
+/// </summary>
+public sealed record FlowAskedCost
+{
+    /// <summary>The cost of the run whose spend is <paramref name="spend"/>.</summary>
+    /// <param name="spend">What the run spent, as its turns were reported; null where no run of it was begun.</param>
+    public FlowAskedCost(AgentRunSpend? spend)
+    {
+        var made = spend is { Began: true } ? spend : null;
+
+        Ran = made is not null;
+        Model = made?.Account().Model;
+        Usd = made?.Spent?.Dollars.Counted;
+        Tokens = made?.Spent?.Tokens;
+        Uncounted = made?.Spent?.Dollars.Uncounted;
+    }
+
+    /// <summary>
+    /// Whether the run was made: a launch of it began, a model was asked and paid, whatever it answered - false where it
+    /// was refused before any was (no tier to run on, a key not there, a Claude Code not found) or never started.
+    /// </summary>
+    public bool Ran { get; }
+
+    /// <summary>The model that served the run, as its spend's own account says; null where no run was made.</summary>
+    public string? Model { get; }
+
+    /// <summary>What the run cost at the configuration's prices, as far as each turn could be counted (<see cref="AgentRunSpend.Spent"/>); null where no turn was reported.</summary>
+    public double? Usd { get; }
+
+    /// <summary>Every token of every kind the run used; null where none was reported.</summary>
+    public long? Tokens { get; }
+
+    /// <summary>Why a turn's cost could not be counted, so the run's dollars are not known past <see cref="Usd"/>; null where every turn's was.</summary>
+    public string? Uncounted { get; }
+
+    /// <summary>What the run spent in dollars, as the one fold holds them: nothing where no turn was reported.</summary>
+    public FlowDollars Dollars => new(Usd ?? 0, Uncounted);
+
+    /// <summary>What the run spent as an answer says it - its dollars and every token - or null where no turn was reported.</summary>
+    public (FlowDollars Dollars, long Tokens)? Spent => Tokens is { } used ? (Dollars, used) : null;
+}
 
 /// <summary>
 /// What one asking of a run about itself was answered with: the reporter's words, masked - or why no model worded it,
-/// which <c>ask-orchestrator-status</c> still answers with the facts and <c>ask-orchestrator</c> is refused over - and
-/// what the words cost, which is the person's and not the run's.
+/// which <c>ask-orchestrator-status</c> still answers with the facts and <c>ask-orchestrator</c> is refused over, never
+/// both, each made by its one factory (<see cref="Worded"/>, <see cref="Unworded"/>) - and what the words cost, which is
+/// the person's and not the run's: read from the reporter's spend alone (<see cref="FlowAskedCost"/>).
 /// </summary>
-/// <param name="Answer">The reporter's answer, masked; null where no model worded it.</param>
-/// <param name="WhyNot">Why no model worded it; null where one did.</param>
-/// <param name="ExitCode">
-/// The code the asking ends with where no model worded it: the mapping every agent run answers by, and a failed
-/// command's for a run that completed without a word - never a code that says it passed.
-/// </param>
-/// <param name="Model">The model that served the reporter, where one did.</param>
-/// <param name="Usd">What the answer cost at the configuration's prices, as far as each turn could be counted (<see cref="AgentRunSpend.Spent"/>); null where no turn was reported.</param>
-/// <param name="Tokens">Every token of every kind the reporter's run used (<see cref="AgentRunSpend.Spent"/>); null where none was reported.</param>
-/// <param name="Uncounted">Why a turn's cost could not be counted, so the answer's dollars are not known past <paramref name="Usd"/>; null where every turn's was.</param>
-public sealed record FlowReported(
-    string? Answer,
-    string? WhyNot = null,
-    int? ExitCode = null,
-    string? Model = null,
-    double? Usd = null,
-    long? Tokens = null,
-    string? Uncounted = null)
+public sealed record FlowReported
 {
-    /// <summary>What the answer spent in dollars, as the one fold holds them: nothing where no turn was reported.</summary>
-    public FlowDollars Dollars => new(Usd ?? 0, Uncounted);
+    private FlowReported(string? answer, string? whyNot, int? exitCode, AgentRunSpend? spend)
+    {
+        Answer = answer;
+        WhyNot = whyNot;
+        ExitCode = exitCode;
+        Cost = new FlowAskedCost(spend);
+    }
+
+    /// <summary>The reporter's answer, masked; null where no model worded it.</summary>
+    public string? Answer { get; }
+
+    /// <summary>Why no model worded it; null where one did.</summary>
+    public string? WhyNot { get; }
+
+    /// <summary>
+    /// The code the asking ends with where no model worded it: the mapping every agent run answers by, and a failed
+    /// command's for a run that completed without a word - never a code that says it passed; null where a model worded it.
+    /// </summary>
+    public int? ExitCode { get; }
+
+    /// <summary>What the reporter's run cost, and whether one was made, read from its spend (<see cref="FlowAskedCost"/>).</summary>
+    public FlowAskedCost Cost { get; }
+
+    /// <summary>
+    /// Memory that ran out, which ended the reporter's call (<see cref="KnownCauses.OutOfMemory(Exception)"/>): raised by whoever asked
+    /// once the call's record is kept, for no answer stands on it, the facts' own among them. Null for every other end.
+    /// </summary>
+    public Exception? OutOfMemory { get; init; }
+
+    /// <summary>The model that served the reporter, where a run of it was made.</summary>
+    public string? Model => Cost.Model;
+
+    /// <summary>The reporter's words, masked, with what its run cost: no reason and no code beside them.</summary>
+    /// <param name="answer">The reporter's answer, masked.</param>
+    /// <param name="spend">What the reporter's run spent, as its turns were reported; null where none was begun.</param>
+    public static FlowReported Worded(string answer, AgentRunSpend? spend)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(answer);
+        return new(answer, whyNot: null, exitCode: null, spend);
+    }
+
+    /// <summary>Why no model worded the asking and the code it ends with, with what the reporter's run cost where one was made: no answer beside them.</summary>
+    /// <param name="whyNot">Why no model worded it.</param>
+    /// <param name="exitCode">The code the asking ends with - never one that says it passed.</param>
+    /// <param name="spend">What the reporter's run spent, as its turns were reported; null where none was begun.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="exitCode"/> says it passed (<see cref="HarnessExit.Success"/>).</exception>
+    public static FlowReported Unworded(string whyNot, int exitCode, AgentRunSpend? spend)
+    {
+        ArgumentNullException.ThrowIfNull(whyNot);
+        ArgumentOutOfRangeException.ThrowIfEqual(exitCode, HarnessExit.Success);
+        return new(answer: null, whyNot, exitCode, spend);
+    }
 }
 
 /// <summary>
@@ -982,8 +1751,8 @@ public interface IFlowReporterRunner
 }
 
 /// <summary>
-/// One analysis of a run's report, asked of the run's analyst: the deterministic report it reads, whole, and where
-/// the run's records are - the only things its prompt reads.
+/// One analysis of a run's report, asked of the run's analyst: the deterministic report it reads, whole, each step's
+/// directory with its name, and where the run's records are - the only things its prompt reads.
 /// </summary>
 /// <param name="Run">The run's name.</param>
 /// <param name="Report">The report it reads, as the builder answered it.</param>
@@ -995,36 +1764,84 @@ public sealed record FlowAnalystCall(
     System.Text.Json.Nodes.JsonNode Report,
     string Records,
     string Stamp,
-    FlowRunPlace? Place = null);
+    FlowRunPlace? Place = null)
+{
+    /// <summary>
+    /// Makes the analysis's own place once through the door of the run it lies in, and holds it made while the analyst
+    /// works (<see cref="FileSystem.IFileSystem.MadeOnce"/>): every call gives it, so no writer of the analyst's run makes
+    /// its place or the run's directory again.
+    /// </summary>
+    public required Func<IDisposable> Placed { get; init; }
+
+    /// <summary>
+    /// Each step of the run by the path of the directory its records are kept in, from the run's, whatever release began the run, with its
+    /// name after it, one line each (<see cref="FlowStatus.Keys"/>), as <c>{analysis.keys}</c> reads it - given
+    /// beside the report, whose rows name each step by its name alone whatever form the run's records name it in; empty
+    /// where the run holds no step. Every call gives it.
+    /// </summary>
+    public required string Keys { get; init; }
+}
 
 /// <summary>
 /// What one analysis of a run's report was answered with: the analyst's answer, held to its schema and to the report's
-/// own numbers - or why no model analysed it - and what the analysis cost, which is the person's and not the run's.
+/// own numbers - or why no model analysed it and the code that ends with, never both, each made by its one factory
+/// (<see cref="Given"/>, <see cref="Ungiven"/>) - and what the analysis cost, which is the person's and not the run's:
+/// whether a run was made, the model that served it and its cost, read from the run's spend each factory is handed
+/// (<see cref="FlowAskedCost"/>).
 /// </summary>
-/// <param name="Analysis">The analysis, where one was given; null where none was.</param>
-/// <param name="WhyNot">Why no analysis was given; null where one was.</param>
-/// <param name="ExitCode">The code the analysis ends with where none was given.</param>
-/// <param name="Model">The model that served the analyst, where one did.</param>
-/// <param name="Usd">What the analysis cost at the configuration's prices, as far as each turn could be counted (<see cref="AgentRunSpend.Spent"/>); null where no turn was reported.</param>
-/// <param name="Tokens">Every token of every kind the analyst's run used; null where none was reported.</param>
-/// <param name="Uncounted">Why a turn's cost could not be counted, so the analysis's dollars are not known past <paramref name="Usd"/>; null where every turn's was.</param>
-public sealed record FlowAnalysed(
-    FlowAnalysis? Analysis,
-    string? WhyNot = null,
-    int? ExitCode = null,
-    string? Model = null,
-    double? Usd = null,
-    long? Tokens = null,
-    string? Uncounted = null)
+public sealed record FlowAnalysed
 {
-    /// <summary>What the analysis spent in dollars, as the one fold holds them: nothing where no turn was reported.</summary>
-    public FlowDollars Dollars => new(Usd ?? 0, Uncounted);
+    private FlowAnalysed(FlowAnalysis? analysis, string? whyNot, int exitCode, AgentRunSpend? spend)
+    {
+        Analysis = analysis;
+        WhyNot = whyNot;
+        ExitCode = exitCode;
+        Cost = new FlowAskedCost(spend);
+    }
+
+    /// <summary>The analysis, where one was given; null where none was.</summary>
+    public FlowAnalysis? Analysis { get; }
+
+    /// <summary>Why no analysis was given; null where one was.</summary>
+    public string? WhyNot { get; }
+
+    /// <summary>The code the analysis ends with: <see cref="HarnessExit.Success"/> where one was given, and never that where none was.</summary>
+    public int ExitCode { get; }
+
+    /// <summary>What the analyst's run cost, and whether one was made, read from its spend (<see cref="FlowAskedCost"/>).</summary>
+    public FlowAskedCost Cost { get; }
 
     /// <summary>
-    /// Whether an analyst's run was made: a model was asked and paid, whatever it answered - false where the analysis was
-    /// refused before any was (no <c>reporting</c> tier, a key not there, a Claude Code not found).
+    /// The analysis the analyst gave, held to its schema and the report, with what its run cost: no reason beside it, and the
+    /// code that says it passed. An analysis given is always a run made, so its spend is always one whose launch began.
     /// </summary>
-    public bool Ran { get; init; }
+    /// <param name="analysis">The analysis.</param>
+    /// <param name="spend">What the analyst's run spent, as its turns were reported.</param>
+    /// <exception cref="ArgumentException">No launch of the run <paramref name="spend"/> counts began.</exception>
+    public static FlowAnalysed Given(FlowAnalysis analysis, AgentRunSpend spend)
+    {
+        ArgumentNullException.ThrowIfNull(analysis);
+        ArgumentNullException.ThrowIfNull(spend);
+
+        if (!spend.Began)
+        {
+            throw new ArgumentException("An analysis given is a run made, and no launch of this one began.", nameof(spend));
+        }
+
+        return new(analysis, whyNot: null, HarnessExit.Success, spend);
+    }
+
+    /// <summary>Why no analysis was given and the code that ends with, with what the analyst's run cost where one was made: no analysis beside them.</summary>
+    /// <param name="whyNot">Why no analysis was given.</param>
+    /// <param name="exitCode">The code the analysis ends with - never one that says it passed.</param>
+    /// <param name="spend">What the analyst's run spent, as its turns were reported; null where none was begun.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="exitCode"/> says it passed (<see cref="HarnessExit.Success"/>).</exception>
+    public static FlowAnalysed Ungiven(string whyNot, int exitCode, AgentRunSpend? spend)
+    {
+        ArgumentNullException.ThrowIfNull(whyNot);
+        ArgumentOutOfRangeException.ThrowIfEqual(exitCode, HarnessExit.Success);
+        return new(analysis: null, whyNot, exitCode, spend);
+    }
 }
 
 /// <summary>
@@ -1038,4 +1855,30 @@ public interface IFlowAnalystRunner
     /// <param name="call">The analysis asked: the report, and where the run's records are.</param>
     /// <param name="cancellationToken">Ends the analysis.</param>
     Task<FlowAnalysed> AnalyzeAsync(FlowAnalystCall call, CancellationToken cancellationToken);
+}
+
+/// <summary>What a workaround the run built leaves of an issue that was there before it, as the issue's triage gave it: what a step of the run files.</summary>
+/// <param name="Issue">Its id in the run: its triage's spelling.</param>
+/// <param name="Title">It in one line.</param>
+/// <param name="Problem">What is wrong, what the workaround does and what it leaves.</param>
+/// <param name="Solution">The best solution of it.</param>
+/// <param name="Priority">How much it matters, one of <see cref="Anchors.AnchorPriority.Bands"/>.</param>
+/// <param name="Places">Where it is.</param>
+public sealed record FlowIssueToFile(string Issue, string Title, string Problem, string Solution, string Priority, IReadOnlyList<string> Places)
+{
+    /// <summary>It as an agent files it (<see cref="Agents.IAgentIssues.FileAsync"/>).</summary>
+    public Agents.AgentIssueFields Filed => new()
+    {
+        Title = Title,
+        Problem = Problem,
+        Remaining = Solution,
+        Priority = Priority,
+        WasThereBefore = true,
+        Places = Places,
+    };
+
+    /// <summary>What the run knows of it, added to the issue the repository keeps of its title, opened again where that one is closed.</summary>
+    /// <param name="closed">Whether that one is closed.</param>
+    public Agents.AgentIssueFields Added(bool closed)
+        => Filed with { Title = null, Priority = null, OpenAgain = closed ? "it was found again, and what was built of it is a workaround, which leaves the rest open" : null };
 }

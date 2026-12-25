@@ -77,9 +77,8 @@ public sealed class HostAgentServiceTests
 
         var info = JsonSerializer.Deserialize<HostAgentInfo>(output.ToString(), HostAgentProtocol.JsonOptions)!;
 
-        Assert.NotNull(info.Space);
-        Assert.True(info.Space.TotalBytes > 0);
-        Assert.Null(info.SpaceUnmeasured);
+        var space = Assert.IsType<RoomReading.Measured>(info.Space).Disk;
+        Assert.True(space.TotalBytes > 0);
 
         Assert.Equal(
             [
@@ -89,7 +88,7 @@ public sealed class HostAgentServiceTests
                 ("~/repo.worktree-x/build/arm64-gcc-debug", false, null),
             ],
             info.Builds.Select(room => (room.Path, room.Exists, room.RecordedBytes)));
-        Assert.All(info.Builds, room => Assert.Equal(info.Space.Filesystem, room.Disk?.Filesystem));
+        Assert.All(info.Builds, room => Assert.Equal(space.Filesystem, Assert.IsType<RoomReading.Measured>(room.Room).Disk.Filesystem));
     }
 
     [Fact]
@@ -127,16 +126,18 @@ public sealed class HostAgentServiceTests
     }
 
     /// <summary>
-    /// What a request says of the command it asks for beside its line - the run it is a leg of, that run's priority, the
-    /// drive its WSL disk grows on - is handed to the command, never added to its arguments; a run that is not a run id, a
-    /// priority below the least a run has, and a blank drive, are refused, and nothing runs.
+    /// What a request says of the command it asks for beside its line - the run it is a leg of, that run's priority, how
+    /// many of its shards run at once, the drive its WSL disk grows on - is handed to the command, never added to its
+    /// arguments; a run that is not a run id, a priority below the least a run has, no shard at once, and a blank drive,
+    /// are refused, and nothing runs.
     /// </summary>
     [Theory]
-    [InlineData("20261008-120000-0a1b2c3d", 8, "C:\\", null)]
-    [InlineData("../../somewhere", 8, "C:\\", "the request names its run as '../../somewhere', which is not a run id")]
-    [InlineData("20261008-120000-0a1b2c3d", 0, "C:\\", "the request names its run's priority as 0, below the least a run has, 1")]
-    [InlineData("20261008-120000-0a1b2c3d", 8, " ", "the request names a blank drive as where WSL keeps the distribution's disk")]
-    public async Task Run_HandsTheCommandWhatTheRequestSaysOfIt_AndRefusesARunThatIsNotARunId(string run, int priority, string drive, string? refusal)
+    [InlineData("20261008-120000-0a1b2c3d", 8, 3, "C:\\", null)]
+    [InlineData("../../somewhere", 8, 3, "C:\\", "the request names its run as '../../somewhere', which is not a run id")]
+    [InlineData("20261008-120000-0a1b2c3d", 0, 3, "C:\\", "the request names its run's priority as 0, below the least a run has, 1")]
+    [InlineData("20261008-120000-0a1b2c3d", 8, 0, "C:\\", "the request names its leg's shards at once as 0, and at least one always may run")]
+    [InlineData("20261008-120000-0a1b2c3d", 8, 3, " ", "the request names a blank drive as where WSL keeps the distribution's disk")]
+    public async Task Run_HandsTheCommandWhatTheRequestSaysOfIt_AndRefusesARunThatIsNotARunId(string run, int priority, int shards, string drive, string? refusal)
     {
         using var copy = new TempDirectory();
         using var error = new StringWriter();
@@ -151,6 +152,8 @@ public sealed class HostAgentServiceTests
                 Nonce = Nonce,
                 RunId = run,
                 Priority = priority,
+                ShardsAtOnce = shards,
+                AsksForShards = true,
                 DiskImageDrive = drive,
             },
             HostAgentProtocol.JsonOptions);
@@ -170,7 +173,8 @@ public sealed class HostAgentServiceTests
         {
             Assert.Equal(HarnessExit.Success, exitCode);
             Assert.NotNull(ranFor);
-            Assert.Equal((run, (int?)priority, drive, Nonce), (ranFor.RunId?.ToString(), ranFor.Priority, ranFor.DiskImageDrive, ranFor.Nonce));
+            Assert.Equal((run, (int?)priority, (int?)shards, drive, Nonce), (ranFor.RunId?.ToString(), ranFor.Priority, ranFor.ShardsAtOnce, ranFor.DiskImageDrive, ranFor.Nonce));
+            Assert.True(ranFor.AsksForShards);
             Assert.Equal(["build", "--json"], ranWith!);
         }
         else
@@ -178,6 +182,77 @@ public sealed class HostAgentServiceTests
             Assert.Equal(HarnessExit.UsageError, exitCode);
             Assert.Null(ranWith);
             Assert.Contains(refusal, error.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// An answer written on the input held open reaches the command that asked, however the line comes: behind beats, in
+    /// pieces, longer than one read, and with the next thing written after it. One of another request, one cut short or
+    /// damaged, one to what was never asked, and any after the first is passed over, and the command runs on.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerOnTheInputHeldOpen_ReachesTheCommandThatAsked()
+    {
+        using var copy = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answered = new string('a', 1000);
+        using var input = new BeatingReader(JsonSerializer.Serialize(
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = copy.Path, Arguments = ["test"], Nonce = Nonce },
+            HostAgentProtocol.JsonOptions));
+        string[]? read = null;
+
+        var serving = Service().ServeAsync(
+            input,
+            new StringWriter(),
+            new StringWriter(),
+            async (_, _, dispatched, stopped) =>
+            {
+                var (first, second) = (dispatched.Answers.To("first"), dispatched.Answers.To("second"));
+
+                asked.SetResult();
+                read = [await first.WaitAsync(stopped), await second.WaitAsync(stopped)];
+                return 0;
+            },
+            token);
+
+        await asked.Task.WaitAsync(token);
+
+        var line = HostAgentProtocol.AnswerLine(Nonce, "first", answered);
+
+        // One whose write the system cut right after its question, ended as the machine that asked ends what its input took.
+        var cut = HostAgentProtocol.AnswerLine(Nonce, "second", "lost")[..^(Convert.ToBase64String("lost"u8).Length + 1)];
+
+        input.Beat();
+        input.Write(HostAgentProtocol.AnswerLine("another", "first", "another request's") + "\n");
+        input.Write(HostAgentProtocol.AnswerLine(Nonce, "first", "cut short")[..^3] + "\n");
+        input.Write(HostAgentProtocol.AnswerLine(Nonce, "never", "asked by nobody") + "\n" + line[..20]);
+        input.Write(line[20..] + "\r\n" + HostAgentProtocol.AnswerLine(Nonce, "first", "too late") + "\n" + HostAgentProtocol.BeatLine);
+        input.Write("\n" + cut + " \n" + HostAgentProtocol.AnswerLine(Nonce, "second", "told again") + "\n");
+
+        // Its answers are all it waits for, so one that never reached it fails here rather than hang the suite.
+        Assert.Equal(HarnessExit.Success, await serving.WaitAsync(TimeSpan.FromMinutes(1), token));
+        Assert.Equal([answered, "told again"], read!);
+    }
+
+    /// <summary>An answer's line reads back as it was written, whatever the answer holds, and no other line reads as one.</summary>
+    [Theory]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmVz", true, "ask", "two\nlines")]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmVz\r", true, "ask", "two\nlines")]
+    [InlineData("host-agent: answer nonce ask ", false, "", "")]
+    [InlineData("host-agent: answer other ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmV", false, "", "")]
+    [InlineData("host-agent: answer nonce ask", false, "", "")]
+    [InlineData("host-agent: note nonce ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("beathost-agent: answer nonce ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("host-agent: beat", false, "", "")]
+    public void AnAnswersLine_IsReadAsItWasWritten_AndNoOtherIs(string line, bool reads, string question, string text)
+    {
+        Assert.Equal((reads, question, text), (HostAgentProtocol.TryReadAnswerLine(line, "nonce", out var asked, out var answer), asked, answer));
+
+        if (reads)
+        {
+            Assert.Equal(line.TrimEnd('\r'), HostAgentProtocol.AnswerLine("nonce", question, text));
         }
     }
 
@@ -276,6 +351,10 @@ public sealed class HostAgentServiceTests
         }
 
         public void Ended(LegEntry line)
+        {
+        }
+
+        public void OutagesKept(string leg, string record)
         {
         }
 
@@ -442,6 +521,73 @@ public sealed class HostAgentServiceTests
     }
 
     /// <summary>
+    /// A host that cannot tell whether it has the copy a request names never says it has none, nor ends the request unsaid: a
+    /// link past a directory it may not look in is refused naming the place (13), and a look that failed ends in the code of
+    /// a file failure (16) with why - each said from the host's home and carried by the completion line. Red where the place
+    /// is raised out of the request, and where the failed look is answered as no copy.
+    /// </summary>
+    /// <param name="untold">Whether the copy leads past a place; else the look at it fails.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_OfACopyThatCannotBeLookedAt_SaysWhy_InItsCompletionLineToo(bool untold)
+    {
+        using var home = new TempDirectory();
+        using var error = new StringWriter();
+        var copy = Directory.CreateDirectory(home.Combine("repo")).FullName;
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+
+        var exitCode = await Service(home.Path, current: ThisPlatform, files: untold ? new LinkToUntold(files, copy, home.Combine("locked")) : new UnlookedAt(files, copy)).ServeAsync(
+            new StringReader(RunRequest(copy, "verify-git")),
+            new StringWriter(),
+            error,
+            NothingRuns,
+            TestContext.Current.CancellationToken);
+
+        var shown = Path.Combine("~", "repo");
+        var expected = untold ? HarnessExit.Refused : HarnessExit.FileFailed;
+
+        Assert.Equal(expected, exitCode);
+        Assert.Equal(
+            [
+                HostAgentProtocol.StartedLine(Nonce),
+                FailureLine.For(
+                    HostAgentProtocol.CommandName,
+                    untold
+                        ? KnownCauses.Refusal(new UntoldPathException(shown, Path.Combine("~", "locked"), UntoldPast.Why)).Message
+                        : $"this host's copy of the repository at '{shown}' could not be looked at: {UnlookedAt.Why}"),
+                HostAgentProtocol.CompletionLine(Nonce, expected),
+            ],
+            LineSplitter.LinesOf(error.ToString()).Where(line => line.Length > 0));
+    }
+
+    /// <summary>
+    /// A copy asked for by a name this host's system takes nothing by is none it has, as at a name nothing stands at: no
+    /// directory is there for any process, so the request ends with the host unavailable (15), never in a file failure's
+    /// code. Red where every look that failed is said as a copy that could not be looked at.
+    /// </summary>
+    [Fact]
+    public async Task Run_OfACopyWhoseNameTheSystemRefuses_SaysTheHostHasNone()
+    {
+        using var home = new TempDirectory();
+        using var error = new StringWriter();
+        var copy = home.Combine("repo");
+        var files = new LookRaising(new PhysicalFileSystem(FilePermissionsFactory.Create()), copy, new PathTooLongException("the name is longer than this system holds."));
+
+        var exitCode = await Service(home.Path, current: ThisPlatform, files: files).ServeAsync(
+            new StringReader(RunRequest(copy, "verify-git")),
+            new StringWriter(),
+            error,
+            NothingRuns,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.HostUnavailable, exitCode);
+        Assert.Contains(
+            FailureLine.For(HostAgentProtocol.CommandName, $"this host has no copy of the repository at '{Path.Combine("~", "repo")}'"),
+            LineSplitter.LinesOf(error.ToString()));
+    }
+
+    /// <summary>
     /// An answer about the host names from its home every place it only describes - where each program is, and
     /// where the filesystem its copies are on is mounted - and names in full the directories the programs were
     /// found in, which the machine that asked hands back for a hold here to look for its command in.
@@ -472,7 +618,7 @@ public sealed class HostAgentServiceTests
 
         var info = JsonSerializer.Deserialize<HostAgentInfo>(output.ToString(), HostAgentProtocol.JsonOptions)!;
 
-        Assert.Equal("~", info.Space?.Filesystem);
+        Assert.Equal("~", Assert.IsType<RoomReading.Measured>(info.Space).Disk.Filesystem);
         Assert.Equal("~" + tool[home.Path.Length..], Assert.Single(info.Programs).Path);
         Assert.Equal([Path.GetDirectoryName(tool)!], info.AppendedDirectories);
     }
@@ -528,6 +674,26 @@ public sealed class HostAgentServiceTests
     }
 
     /// <summary>
+    /// A reading that tells the room answers for both its cases, each its own (<see cref="RoomReading.Told.IsMeasured"/>):
+    /// the room where it was measured, why not where it was not - one of the two, never both, never neither - and so do the
+    /// room alone (<see cref="RoomReading.Told.Space"/>) and why it was not measured alone
+    /// (<see cref="RoomReading.Told.Unread"/>), which every reader reads in place of a cast to a case.
+    /// </summary>
+    [Fact]
+    public void ARoomReadingThatTellsTheRoom_AnswersForBothItsCases_EachItsOwn()
+    {
+        var disk = new DiskSpace(1, 2, "/srv");
+        RoomReading.Told[] readings = [new RoomReading.Measured(disk), new RoomReading.Unmeasured("the volume is gone")];
+
+        Assert.Equal(
+            [(true, disk, (string?)null), (false, (DiskSpace?)null, "the volume is gone")],
+            readings.Select(reading => (reading.IsMeasured(out var room, out var why), room, why)));
+        Assert.Equal(
+            [(disk, (string?)null), ((DiskSpace?)null, "the volume is gone")],
+            readings.Select(reading => (reading.Space, reading.Unread)));
+    }
+
+    /// <summary>
     /// Every reason an answer gives names the host's home as <c>~</c> - why the room here, or a build
     /// directory's, could not be measured, and why an emulator cannot run - while each build directory is named
     /// as the machine that asked named it, which it matches the answer to its question by.
@@ -571,10 +737,98 @@ public sealed class HostAgentServiceTests
         var info = JsonSerializer.Deserialize<HostAgentInfo>(output.ToString(), HostAgentProtocol.JsonOptions)!;
         var room = Assert.Single(info.Builds);
 
-        Assert.Equal($"'{Path.Combine("~", "repo")}' cannot be measured", info.SpaceUnmeasured);
+        Assert.Equal($"'{Path.Combine("~", "repo")}' cannot be measured", Assert.IsType<RoomReading.Unmeasured>(info.Space).Why);
         Assert.Equal(build, room.Path);
-        Assert.Equal($"'{Path.Combine("~", "repo", "build", "x")}' cannot be measured", room.Unmeasured);
+        Assert.Equal($"'{Path.Combine("~", "repo", "build", "x")}' cannot be measured", Assert.IsType<RoomReading.Unmeasured>(room.Room).Why);
         Assert.Equal($"{Path.Combine("~", "bin", "absent")} is missing", info.Emulators["qemu"].Reason);
+    }
+
+    /// <summary>
+    /// A room here - where copies are kept, or where a build directory is - whose path leads past a place the walk could not
+    /// see past is carried in the answer, path and place with the host's home written '~', for the machine that asked to
+    /// raise: raised here, it would reach that machine as no answer at all, and it is no room that could not be measured.
+    /// </summary>
+    [Fact]
+    public async Task Info_CarriesAPlaceItsRoomsWalkCouldNotSeePast_WithItsHomeWrittenAsTilde()
+    {
+        using var home = new TempDirectory();
+        var build = home.Combine("repo", "build", "x");
+        using var output = new StringWriter();
+
+        var request = JsonSerializer.Serialize(
+            new HostAgentRequest { Kind = HostAgentRequestKind.Info, SpaceAt = "~/repo", Builds = [build] },
+            HostAgentProtocol.JsonOptions);
+
+        await Service(home.Path, current: ThisPlatform, files: new UntoldRoom(home.Combine("locked"))).ServeAsync(
+            new StringReader(request),
+            output,
+            new StringWriter(),
+            NothingRuns,
+            TestContext.Current.CancellationToken);
+
+        var info = JsonSerializer.Deserialize<HostAgentInfo>(output.ToString(), HostAgentProtocol.JsonOptions)!;
+        var room = Assert.Single(info.Builds);
+
+        Assert.Equal(new UntoldPlace(Path.Combine("~", "repo"), Path.Combine("~", "locked"), UntoldPast.Why), Assert.IsType<RoomReading.Untold>(info.Space).Place);
+        Assert.Equal(build, room.Path);
+        Assert.Equal(new UntoldPlace(Path.Combine("~", "repo", "build", "x"), Path.Combine("~", "locked"), UntoldPast.Why), Assert.IsType<RoomReading.Untold>(room.Room).Place);
+    }
+
+    /// <summary>
+    /// A build directory here that is a link, its way past a directory this user may not look in, is carried in the answer
+    /// as that place, said neither there nor to hold anything - whichever look of it met the place - and the host still
+    /// answers of every other directory it was asked about: raised here, the machine that asked would read a host that did
+    /// not answer at all.
+    /// </summary>
+    [Fact]
+    public async Task Info_CarriesABuildDirectoryWhoseLinkLeadsPastAPlace_AndAnswersOfEveryOther()
+    {
+        using var home = new TempDirectory();
+        var linked = home.Combine("repo", "build", "x");
+        var other = home.Combine("repo", "build", "y");
+        Directory.CreateDirectory(other);
+        using var output = new StringWriter();
+
+        var exitCode = await Service(home.Path, current: ThisPlatform, files: new LinkToUntold(new PhysicalFileSystem(FilePermissionsFactory.Create()), linked, home.Combine("locked"))).ServeAsync(
+            new StringReader(JsonSerializer.Serialize(
+                new HostAgentRequest { Kind = HostAgentRequestKind.Info, SpaceAt = "~/repo", Builds = [linked, other] },
+                HostAgentProtocol.JsonOptions)),
+            output,
+            new StringWriter(),
+            NothingRuns,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.Success, exitCode);
+
+        var info = JsonSerializer.Deserialize<HostAgentInfo>(output.ToString(), HostAgentProtocol.JsonOptions)!;
+
+        Assert.IsType<RoomReading.Measured>(info.Space);
+        Assert.Equal([(linked, false, null), (other, true, null)], info.Builds.Select(build => (build.Path, build.Exists, build.RecordedBytes)));
+        Assert.Equal(new UntoldPlace(Path.Combine("~", "repo", "build", "x"), Path.Combine("~", "locked"), UntoldPast.Why), Assert.IsType<RoomReading.Untold>(info.Builds[0].Room).Place);
+        Assert.IsType<RoomReading.Measured>(info.Builds[1].Room);
+        Assert.Contains(
+            "A build directory is read once for all its answer says - whether it is there, what it recorded, its room - so a place any of "
+            + "those looks could not see past is carried as that third, and never keeps the host from answering of everything else it was "
+            + "asked (`HostAgentService`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A room reading on the wire says its case and what that case holds, and nothing a reader works out of it: a measured
+    /// room its disk alone, an unmeasured one why alone - each read back as it was.
+    /// </summary>
+    [Fact]
+    public void ARoomReading_IsWrittenAsItsCaseHoldsIt_AndNothingElse()
+    {
+        RoomReading measured = new RoomReading.Measured(new DiskSpace(1, 2, "/"));
+        RoomReading unmeasured = new RoomReading.Unmeasured("the disk would not say");
+
+        Assert.Equal(
+            ("""{"kind":"measured","disk":{"freeBytes":1,"totalBytes":2,"filesystem":"/"}}""", """{"kind":"unmeasured","why":"the disk would not say"}"""),
+            (JsonSerializer.Serialize(measured, HostAgentProtocol.JsonOptions), JsonSerializer.Serialize(unmeasured, HostAgentProtocol.JsonOptions)));
+        Assert.Equal(measured, JsonSerializer.Deserialize<RoomReading>(JsonSerializer.Serialize(measured, HostAgentProtocol.JsonOptions), HostAgentProtocol.JsonOptions));
+        Assert.Equal(unmeasured, JsonSerializer.Deserialize<RoomReading>(JsonSerializer.Serialize(unmeasured, HostAgentProtocol.JsonOptions), HostAgentProtocol.JsonOptions));
     }
 
     /// <summary>
@@ -606,13 +860,18 @@ public sealed class HostAgentServiceTests
         Assert.DoesNotContain(home.Path, answered.Problem ?? string.Empty, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A copy the host cannot enter is reported as a host that is not there to run it, in one whole failure line among what
+    /// it writes - read by the one owner of where a line ends - naming the copy and the system's words, without their stop.
+    /// </summary>
     [Fact]
     public async Task Run_ReportsACopyThatCannotBeEntered_AsUnavailable()
     {
         using var copy = new TempDirectory();
+        using var home = new TempDirectory();
         using var error = new StringWriter();
 
-        var exitCode = await Service().ServeAsync(
+        var exitCode = await Service(home: home.Path).ServeAsync(
             new StringReader(RunRequest(copy.Path, "verify-git")),
             new StringWriter(),
             error,
@@ -620,7 +879,9 @@ public sealed class HostAgentServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(HarnessExit.HostUnavailable, exitCode);
-        Assert.Contains("could not be entered: Access to the path is denied.", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(
+            FailureLine.For(HostAgentProtocol.CommandName, $"this host's copy of the repository at '{copy.Path}' could not be entered: Access to the path is denied"),
+            LineSplitter.LinesOf(error.ToString()));
     }
 
     [Fact]
@@ -651,10 +912,10 @@ public sealed class HostAgentServiceTests
             },
             cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
-        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
     }
 
     [Fact]
@@ -721,7 +982,7 @@ public sealed class HostAgentServiceTests
                     return HarnessExit.Cancelled;
                 }
             },
-            cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            cancellationToken).WaitAsync(TestBound.Hang, cancellationToken);
 
         Assert.Equal(HarnessExit.Cancelled, exitCode);
         Assert.False(cancelledEarly, "The run was cancelled before eight beats had gone unheard.");
@@ -763,7 +1024,7 @@ public sealed class HostAgentServiceTests
                 cancelled = token.IsCancellationRequested;
                 return HarnessExit.Success;
             },
-            cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            cancellationToken).WaitAsync(TestBound.Hang, cancellationToken);
 
         Assert.Equal(HarnessExit.Success, exitCode);
         Assert.Equal(TimeSpan.FromSeconds(64), stepped.Clock.Moved);
@@ -839,10 +1100,10 @@ public sealed class HostAgentServiceTests
             },
             cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.Fail((Exception)Activator.CreateInstance(failure, "the input broke.")!);
 
-        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
 
         // Said, where an input that ended is not: this host's own fault as likely as the other machine's going, and a
         // machine still reading is owed why its run stopped.
@@ -889,7 +1150,7 @@ public sealed class HostAgentServiceTests
                     return HarnessExit.Cancelled;
                 }
             },
-            cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            cancellationToken).WaitAsync(TestBound.Hang, cancellationToken);
 
         Assert.Equal(HarnessExit.Cancelled, exitCode);
         Assert.Equal(
@@ -989,10 +1250,10 @@ public sealed class HostAgentServiceTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
             input.End();
 
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
             Assert.True(lastResort.Asked);
         }
         finally
@@ -1001,7 +1262,7 @@ public sealed class HostAgentServiceTests
         }
 
         // The failure is the agent's own to raise, once it has asked to end: nothing reads it where the process is gone.
-        await Assert.ThrowsAsync<InvalidOperationException>(() => serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => serving.WaitAsync(TestBound.Hang, cancellationToken));
     }
 
     /// <summary>
@@ -1038,18 +1299,18 @@ public sealed class HostAgentServiceTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
             input.End();
 
             // Three looks find what it started still running, and the run is waited for through each of them.
             for (var look = 0; look < 4; look++)
             {
                 Assert.False(lastResort.Asked, $"what the run started was ended while it still ran, at look {look}");
-                await stepped.StepAsync(meanwhile: null, cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+                await stepped.StepAsync(meanwhile: null, cancellationToken).WaitAsync(TestBound.Hang, cancellationToken);
             }
 
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
-            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
             Assert.Equal(4, lastResort.Looks);
 
             // What was ended, as the last resort found it: said once it was tried, never before.
@@ -1094,12 +1355,12 @@ public sealed class HostAgentServiceTests
             },
             cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
         for (var look = 0; look < 10; look++)
         {
-            await stepped.StepAsync(meanwhile: null, cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await stepped.StepAsync(meanwhile: null, cancellationToken).WaitAsync(TestBound.Hang, cancellationToken);
         }
 
         // The look of a step lands as the step ends, after it: waited for, so the ten steps were all looked at before
@@ -1108,15 +1369,15 @@ public sealed class HostAgentServiceTests
 
         release.SetResult(HarnessExit.Cancelled);
 
-        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         Assert.False(lastResort.Asked, "What the run started was ended while it still stopped.");
         Assert.True(lastResort.Looks >= 10);
     }
 
-    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it does not within thirty seconds.</summary>
+    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it never does (<see cref="TestBound.Hang"/>).</summary>
     private static async Task Until(Func<bool> condition)
     {
-        var bound = DateTime.UtcNow.AddSeconds(30);
+        var bound = DateTime.UtcNow + TestBound.Hang;
 
         while (!condition())
         {
@@ -1170,6 +1431,7 @@ public sealed class HostAgentServiceTests
                 DssHarness.Core.Processes.ContainExec.CommandName,
                 DssHarness.Core.Processes.MxcProcessContainer.CommandName,
                 HostAgentProtocol.CommandName,
+                HostAgentProtocol.KeeperCommandName,
                 HostExecService.CommandName,
                 DssHarness.Core.Execution.HoldAwakeService.CommandName,
                 FlowService.PauseCommand,
@@ -1218,10 +1480,10 @@ public sealed class HostAgentServiceTests
                 },
                 cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
-        Assert.Equal(9, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(9, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         Assert.False(lastResort.Asked, "What the command started was ended while it finished what it began.");
         Assert.EndsWith(HostAgentProtocol.CompletionLine(Nonce, 9) + Environment.NewLine, error.ToString(), StringComparison.Ordinal);
     }
@@ -1262,10 +1524,10 @@ public sealed class HostAgentServiceTests
                 },
                 cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
-        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         Assert.False(lastResort.Asked, "What the run started was ended while its legs brought their set-ups down.");
     }
 
@@ -1299,7 +1561,7 @@ public sealed class HostAgentServiceTests
                 },
                 cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
         for (var told = 0; told < 12; told++)
@@ -1313,7 +1575,7 @@ public sealed class HostAgentServiceTests
 
         release.SetResult(9);
 
-        Assert.Equal(9, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(9, await serving.WaitAsync(TestBound.Hang, cancellationToken));
 
         var said = await SaidAsync(error, written, HostAgentProtocol.CompletionLine(Nonce, 9), cancellationToken);
         Assert.Contains("has waited 5m00s for what the request started here to stop", said, StringComparison.Ordinal);
@@ -1366,16 +1628,18 @@ public sealed class HostAgentServiceTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
 
             // The sign that is said, to a machine that reads nothing any more, and is still unwritten; then the agent stopped
             // meanwhile, where the lines it says as it ends would be waited for on any other stream.
             error.Stall();
             input.Fail(new IOException("the input broke."));
-            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
-            stopped.Cancel();
+            await cancelled.Task.WaitAsync(TestBound.Hang, cancellationToken);
 
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            // On another thread: what hears the stop may write on the thread that raises it, and the writer holds it there.
+            _ = stopped.CancelAsync();
+
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
             Assert.True(lastResort.Asked);
         }
         finally
@@ -1383,7 +1647,7 @@ public sealed class HostAgentServiceTests
             error.Release();
         }
 
-        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
     }
 
     /// <summary>
@@ -1420,20 +1684,21 @@ public sealed class HostAgentServiceTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
 
-            // The agent is stopped, as the hang-up of its session stops it, its run still going.
-            stopped.Cancel();
+            // The agent is stopped, as the hang-up of its session stops it, its run still going - on another thread: what hears
+            // the stop may write on the thread that raises it, and the writer holds it there.
+            _ = stopped.CancelAsync();
 
             // The agent's last lines are handed to the machine that asked, both as one write, and it holds them.
-            await error.Held.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await error.Held.WaitAsync(TestBound.Hang, cancellationToken);
             Assert.Empty(error.Notes);
 
             // The machine takes them, and only then does the agent ask to end.
             error.Take();
 
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
-            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         }
         finally
         {
@@ -1485,19 +1750,19 @@ public sealed class HostAgentServiceTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
             input.End();
 
             // The agent's last lines are handed over and held, and the agent asks to end without waiting for them.
-            await error.Held.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            await error.Held.WaitAsync(TestBound.Hang, cancellationToken);
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
             Assert.Equal(["ended"], error.Notes);
 
             // The stream takes them in its own time - the agent has not waited for it - and the test waits for the writer.
             error.Take();
-            await error.Taken.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            await error.Taken.WaitAsync(TestBound.Hang, cancellationToken);
 
-            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         }
         finally
         {
@@ -1551,13 +1816,13 @@ public sealed class HostAgentServiceTests
             },
             cancellationToken);
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
         input.End();
 
         try
         {
-            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
-            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
+            Assert.Equal(HarnessExit.Cancelled, await serving.WaitAsync(TestBound.Hang, cancellationToken));
         }
         finally
         {
@@ -1585,13 +1850,13 @@ public sealed class HostAgentServiceTests
 
         public override Task WriteAsync(string? value)
         {
-            _read.Wait();
+            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
             return base.WriteAsync(value);
         }
 
         public override Task FlushAsync(CancellationToken cancellationToken)
         {
-            _read.Wait();
+            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
             return base.FlushAsync(cancellationToken);
         }
     }
@@ -1676,7 +1941,7 @@ public sealed class HostAgentServiceTests
             }
 
             _held.TrySetResult();
-            _take.Wait();
+            Assert.True(_take.Wait(TestBound.Hang), "what was written was never taken");
             Note("taken");
             _taken.TrySetResult();
 
@@ -1685,16 +1950,18 @@ public sealed class HostAgentServiceTests
     }
 
     /// <summary>
-    /// Every request says the beat its asker writes, and the beat written for it is the one it says: a request that says
-    /// none is written none.
+    /// Every request says the beat its asker writes, in the protocol this build speaks, and the beat written for it is the
+    /// one it says: a request that says none is written none.
     /// </summary>
     [Fact]
     public void ARequest_SaysTheBeatItsAskerWrites_AndIsWrittenThatBeat()
     {
         var run = new HostAgentRequest { Kind = HostAgentRequestKind.Run };
-        var read = JsonSerializer.Deserialize<HostAgentRequest>(JsonSerializer.Serialize(run, HostAgentProtocol.JsonOptions), HostAgentProtocol.JsonOptions)!;
+        var written = JsonSerializer.Serialize(run, HostAgentProtocol.JsonOptions);
+        var read = JsonSerializer.Deserialize<HostAgentRequest>(written, HostAgentProtocol.JsonOptions)!;
 
-        Assert.Equal(16, HostAgentProtocol.Version);
+        // The protocol is read through its constant, which every change of shape raises; the beat's seconds are the wire's.
+        Assert.Equal(HostAgentProtocol.Version, System.Text.Json.Nodes.JsonNode.Parse(written)!["protocol"]!.GetValue<int>());
         Assert.Equal(15, read.BeatSeconds);
         Assert.Equal(new InputBeat(TimeSpan.FromSeconds(15), "host-agent: beat"), HostAgentProtocol.BeatOf(read));
         Assert.Null(HostAgentProtocol.BeatOf(new HostAgentRequest { Kind = HostAgentRequestKind.Run, BeatSeconds = 0 }));
@@ -1726,6 +1993,7 @@ public sealed class HostAgentServiceTests
     [Theory]
     [InlineData(HostExecService.CommandName)]
     [InlineData(HostAgentProtocol.CommandName)]
+    [InlineData(HostAgentProtocol.KeeperCommandName)]
     [InlineData(HoldAwakeService.CommandName)]
     [InlineData(ContainExec.CommandName)]
     [InlineData(MxcProcessContainer.CommandName)]
@@ -1768,6 +2036,28 @@ public sealed class HostAgentServiceTests
 
         Assert.Equal(HarnessExit.UsageError, exitCode);
         Assert.StartsWith("host-agent: FAIL - ", error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A request the host cannot read is refused saying where it stands in the request, as a file's refusal is
+    /// (<see cref="DssHarness.Core.Json.JsonRefusal.Said"/>): a list holding none, refused by the protocol's own reading, names
+    /// the item. Red where the refusal was the reading's words alone.
+    /// </summary>
+    [Fact]
+    public async Task ARequestHoldingAListWithNone_IsRefusedSayingWhereItStands()
+    {
+        using var error = new StringWriter();
+
+        var exitCode = await Service().ServeAsync(
+            new StringReader("""{"kind":"run","directory":"/r","arguments":["verify-git",null],"nonce":"0123456789abcdef0123456789abcdef"}"""),
+            new StringWriter(),
+            error,
+            NothingRuns,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (HarnessExit.UsageError, "host-agent: FAIL - the request is not valid: Item 1 of a list is null; a list in this file cannot contain null. (at $.arguments[1], line 1)" + Environment.NewLine),
+            (exitCode, error.ToString()));
     }
 
     [Fact]
@@ -1954,14 +2244,15 @@ public sealed class HostAgentServiceTests
             new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = directory, Arguments = [.. arguments], Nonce = Nonce, BeatSeconds = beatSeconds },
             HostAgentProtocol.JsonOptions);
 
-    private static HostAgentService Service(
+    internal static HostAgentService Service(
         string? home = null,
         IProcessRunner? keepingAwake = null,
         PlatformId current = PlatformId.Linux,
         IFileSystem? files = null,
         IHostAgentLastResort? lastResort = null,
         HostAgentPatience? patience = null,
-        MachineSettingsFile? machineSettings = null)
+        MachineSettingsFile? machineSettings = null,
+        HostHeldRuns? held = null)
     {
         var platform = HostDoubles.Platform(current, "arm64", home);
 
@@ -1985,7 +2276,8 @@ public sealed class HostAgentServiceTests
                 HomeShorthand.Of(platform, fileSystem),
                 lastResort ?? new RecordingLastResort(),
                 machineSettings ?? HostDoubles.MachineSettings(fileSystem),
-                patience);
+                patience,
+                held);
     }
 
     /// <summary>The real file system, except that every filesystem is mounted at <paramref name="mount"/>.</summary>
@@ -1998,5 +2290,11 @@ public sealed class HostAgentServiceTests
     private sealed class Unmeasurable() : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
     {
         public override DiskSpace SpaceAt(string path) => throw new IOException($"'{path}' cannot be measured.");
+    }
+
+    /// <summary>The real file system, except that the room at every path leads past <paramref name="place"/>, which the walk could not see past.</summary>
+    private sealed class UntoldRoom(string place) : PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+    {
+        public override DiskSpace SpaceAt(string path) => throw new UntoldPathException(path, place, UntoldPast.Why);
     }
 }

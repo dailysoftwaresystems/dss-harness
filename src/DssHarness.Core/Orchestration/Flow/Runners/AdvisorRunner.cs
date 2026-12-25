@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -29,7 +30,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="runner">Works the advice, whatever the client is.</param>
 /// <param name="fileSystem">The file system the workflow's files are read on.</param>
 /// <param name="keys">The slot the entry's keys are read from.</param>
-/// <param name="harnessOutput">Writes output the copies of a continuation record name.</param>
+/// <param name="harnessOutput">Writes output the copies of a continuation record name, and the warning of what a prompt is not told.</param>
 /// <param name="isolation">Decides the operating system's isolation the advice's agent runs under.</param>
 /// <param name="owner">Tells the run's engine, as the run's own question's record - the run's facts - says it.</param>
 /// <param name="updates">Finds the Claude Code the advice's order starts, where it holds the client that starts one; null where nothing does.</param>
@@ -51,7 +52,7 @@ public sealed class AdvisorRunner(
     public const string AdviceDirectoryName = "advice";
 
     /// <summary>Held while an advice's number is chosen and its directory made, so two askings at once never take one number.</summary>
-    private readonly Lock _numbering = new();
+    private static readonly Lock Numbering = new();
 
     /// <inheritdoc/>
     public async Task<FlowAdvice> AdviseAsync(FlowAdvisorCall call, CancellationToken cancellationToken)
@@ -67,11 +68,25 @@ public sealed class AdvisorRunner(
         {
             return await AdviseAsync(call, made => spend = made, made => directory = made, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception stopped) when (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
         {
-            return SpentBy(
-                new FlowAdvice(Answer: null, Why: null, Text: null, Directory: directory, NotObtained: "the asking was ended before the advisor answered"),
-                spend);
+            // A stop that is no defect (KnownCauses.StoppedWithoutDefect), read as what it began as - never by the type it was
+            // raised together with more as - answered as every asking a stop ended is, by the advisor and by the engine alike
+            // (FlowAdvice.OfStop), with what it had spent.
+            return SpentBy(FlowAdvice.OfStop(stopped, directory), spend);
+        }
+        catch (Exception failed) when (directory is not null && FlowAdvice.OfFailure(failed, directory) is { } failing)
+        {
+            // Whatever it met once its directory was made - a record of the run that does not read, a prompt that does not
+            // fill, the advisor's own run, a place it could not see past once it may have spent - is read as every failed asking
+            // is, by the advisor and by the engine alike (FlowAdvice.OfFailure): no advice obtained, with where the asking's
+            // records are and what it had spent, which the engine charges and records before it raises a place among it. A
+            // defect of this tool's is none of it: raised as it is, for the session to end 70.
+            return SpentBy(failing, spend);
+        }
+        finally
+        {
+            call.Left.Ended(directory);
         }
     }
 
@@ -83,7 +98,7 @@ public sealed class AdvisorRunner(
     /// <param name="spend">The asking's count; null where none was made.</param>
     private static FlowAdvice SpentBy(FlowAdvice advice, AgentRunSpend? spend)
         => spend?.Spent is { } spent
-            ? advice with { Usd = spent.Dollars.Counted, Tokens = spent.Tokens, Uncounted = spent.Dollars.Uncounted }
+            ? advice with { Usd = spent.Dollars.Counted, Tokens = spent.Tokens, Uncounted = spent.Dollars.Uncounted, CutShort = spent.Dollars.Uncounted is not null && !spend.Unpriced }
             : advice;
 
     /// <summary>The asking itself, saying the count of its spend and its directory as each is made, for an ending part way to read them.</summary>
@@ -93,29 +108,14 @@ public sealed class AdvisorRunner(
     /// <param name="cancellationToken">Ends the asking.</param>
     private async Task<FlowAdvice> AdviseAsync(FlowAdvisorCall call, Action<AgentRunSpend> counting, Action<string> made, CancellationToken cancellationToken)
     {
-        var (place, context) = await FlowStepRunners.PlaceOf(
-            new FlowStepRun(
-                new WorkflowStep { Name = "advisor", Type = "reason" },
-                call.Instance,
-                Attempt: 1,
-                FlowValue.Missing,
-                null,
-                null,
-                [],
-                FlowRunEvents.None,
-                Handoff: null,
-                Issue: null,
-                Visit: 1,
-                call.Place),
-            contextLoader,
-            platform,
-            cancellationToken).ConfigureAwait(false);
+        var (place, context) = await FlowStepRunners.PlaceOf(call.Place, () => $"the advisor asked question '{call.QuestionId}' is", contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
 
-        // The advisor's own definition and prompt, read as the definition's check reads them - the file the
-        // orchestrator names, which the check holds to be there.
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent);
+        // The advisor's own definition, read as the definition's check reads it - the file the orchestrator names, which
+        // the check holds to be there; a remote workflow's from the run's own copy, as an earlier release may have kept
+        // it. Its prompt was read where the question was raised, and is handed in the call (FlowAdvisorCall.Prompt).
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent, DefinitionReading.OfRun(call.Workflow));
 
         if (problems.Count > 0 || definition is null)
         {
@@ -127,6 +127,15 @@ public sealed class AdvisorRunner(
             return Unasked("the configuration's agent providers do not resolve, so the advisor has no model to run on");
         }
 
+        // An advisor an earlier session asked the same that answered is not asked again: looked for before anything a new
+        // asking needs is.
+        var advices = Path.Combine(layout.InstanceDirectory(fileSystem, call.Instance, call.Agent), AdviceDirectoryName);
+
+        if (AnsweredBefore(advices, call, providers) is { } answered)
+        {
+            return answered;
+        }
+
         var resolution = AgentResolution.Of(providers, call.Advisor.Tier, call.Advisor.Model, call.Advisor.Effort, call.Advisor.EffortByModel, call.Advisor.Client, definition);
 
         if (resolution is null)
@@ -134,8 +143,14 @@ public sealed class AdvisorRunner(
             return Unasked("the advisor has no model to run on: name a tier or a model on it, or a tier under defaults.agentTier");
         }
 
-        var launch = new ReasonLaunch(fileSystem, platform, keys, updates, isolation);
-        var order = launch.Order(providers, resolution, context.Layout);
+        var launch = new ReasonLaunch(fileSystem, keys, updates, isolation);
+        var refusedKeys = new FlowRefusedKeys(fileSystem, store, clock ?? TimeProvider.System);
+
+        // An asking ended meanwhile - its session is making its way out - reads no more of the run: what it would meet of the
+        // run's owner then is the letting go's to meet and to say, never one more place of the session's.
+        cancellationToken.ThrowIfCancellationRequested();
+        var session = owner.Live(layout);
+        var order = launch.Order(providers, resolution, context.Layout, refusedKeys: refusedKeys.Of(layout, session));
 
         // The advisor only reads, so a Claude Code its order starts is only found: one that is not there, or is too old,
         // is why no advice was obtained where the entry that would serve first needs it - and only passed over where a
@@ -153,12 +168,12 @@ public sealed class AdvisorRunner(
         // launch's is, an agent that only reads having one of its own as every agent has - else the advice's own work
         // directory; the advice only reads either way, the main checkout too, its own work directory the one place it
         // writes. The tree is never brought to the main checkout's HEAD here, and no step's start brings it elsewhere while
-        // the advice runs: the engine holds read on it for the advice until its runner ends (FlowClaims.OfAdvice). Its records sit under the asking step's own directory, whichever agent it names, in
+        // the advice runs: the engine holds read on it for the advice until the loop has read its end (Advising.Ended), or lets it go once it has read the bound's passing first (FlowClaims.OfAdvice). Its records sit under the asking step's own directory, whichever agent it names, in
         // the next number after the advices that directory holds already: a session before this one may have left some.
         var working = call.Agent;
         var agentRecord = working is null ? null : store.ReadAgent(layout, working);
-        var directory = NextAdviceDirectory(layout, call);
-        made(directory);
+
+        var directory = call.Left.Make(fileSystem, advices, new FlowAdviceAsked(1, call.QuestionId, call.Idea?.Place), made, cancellationToken);
         var workspace = launch.Workspace(agentRecord, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout.Directory);
         var ground = AgentStepGround.Of(
             context.Config,
@@ -166,18 +181,14 @@ public sealed class AdvisorRunner(
             new WorkflowStep { Name = "advisor", Type = "reason" },
             workspace,
             webSearchGiven: false,
-            launch.ClaudeDirectories(context.Config, context.Layout),
-            launch.CredentialPlaces(context.Config),
+            await launch.HiddenAsync(context.Config, context.Layout, cancellationToken).ConfigureAwait(false),
             readsOnly: true);
 
-        // The advice's agent may run commands that only read: where agentPolicy.isolation is required and this machine has
-        // no isolation of them, no advice is obtained, and why is said.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal("the advisor") is { } unisolated)
-        {
-            return Unasked(unisolated);
-        }
+        // The advisor advises on any machine: a launch that starts Claude Code's process starts it inside the mechanism,
+        // or with none where this machine has none, said as it starts; one on an API client starts none, and nothing is
+        // probed. A repository's own definition that gives it run is given the leg tools, which refuse what they cannot
+        // isolate under required.
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, order, cancellationToken).ConfigureAwait(false);
 
         // What the run stored of the asking step, rendered as a continuation record renders a step and within the
         // same bounds - the question's own record, read by {question.record}; for the run's own question, which no step
@@ -186,10 +197,10 @@ public sealed class AdvisorRunner(
         {
             Record = call.Record ?? (call.Instance == FlowQuestions.RunsOwn
                 ? FactsOf(layout)
-                : await RecordOfAsync(layout, call, directory, cancellationToken).ConfigureAwait(false)),
+                : await RecordOfAsync(layout, call, directory, ground, cancellationToken).ConfigureAwait(false)),
         };
 
-        var prompt = PromptOf(files, context.Layout, call);
+        var prompt = PromptOf(files, context.Layout, call, new RedHands(fileSystem, platform, layout, directory, ground));
 
         // The advice's records and its own conversations are its directory's, named on the request, so no path is
         // spelt of an agent the asking step does not name: the request's agent is the asking step's, or the advisor's
@@ -229,6 +240,7 @@ public sealed class AdvisorRunner(
             Credential = order.FirstOrDefault(entry => entry.Usable)?.Credential,
             Withheld = [.. providers.Appointed().Select(appointed => appointed.Name)],
             Order = order,
+            RefusedKeys = refusedKeys.RecordingIn(layout, session),
             Retries = call.Advisor.Retries,
             BackoffSeconds = call.Advisor.BackoffSeconds,
             Program = program.Program,
@@ -240,63 +252,173 @@ public sealed class AdvisorRunner(
         var spend = new AgentRunSpend(providers, resolution.Serving.Model);
         counting(spend);
 
-        try
-        {
-            var result = await runner.RunAsync(request, spend, cancellationToken).ConfigureAwait(false);
+        var result = await runner.RunAsync(request, spend, cancellationToken).ConfigureAwait(false);
 
-            if (result.Problem() is { } wrong)
-            {
-                return NotObtained($"the advisor answered a result that does not hold together: {wrong}", result);
-            }
-
-            var advice = AdviceOf(result, call);
-
-            return advice is null
-                ? NotObtained(result.Error ?? "the advisor's run ended without an answer", result)
-                : SpentBy(advice with { Model = result.Model, Directory = directory }, spend);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        if (result.Problem() is { } wrong)
         {
-            throw;
-        }
-        catch (HarnessException refused)
-        {
-            return NotObtained(refused.Message, result: null);
-        }
-        catch (Exception failed)
-        {
-            return NotObtained(failed.Message, result: null);
+            return NotObtained($"the advisor answered a result that does not hold together: {wrong}");
         }
 
-        FlowAdvice NotObtained(string why, AgentRunResult? result)
-            => SpentBy(new(Answer: null, Why: null, Text: null, Model: result?.Model, Directory: directory, NotObtained: why), spend);
+        var advice = AdviceOf(result, call);
+
+        return advice is null
+            ? NotObtained(result.Error ?? "the advisor's run ended without an answer")
+            : SpentBy(advice with { Model = result.Model, Directory = directory }, spend);
+
+        FlowAdvice NotObtained(string why)
+            => SpentBy(new(Answer: null, Why: null, Text: null, Model: result.Model, Directory: directory, NotObtained: why), spend);
 
         // Before the advice has a directory or a model, nothing was made and nothing spent.
         static FlowAdvice Unasked(string why)
             => new(Answer: null, Why: null, Text: null, NotObtained: why);
     }
 
+    /// <summary>What an advice's directory says it was asked for, written before its advisor is asked: <see cref="FlowAdviceAsked"/>.</summary>
+    public const string AskedFileName = "asked.json";
+
     /// <summary>
-    /// The directory of a new advice, made: <c>advice/&lt;n&gt;/</c> under the asking step's own directory - spelt by the
-    /// one owner of where a step instance is kept, its item's brackets as the run's store writes them - numbered one
+    /// The advice of the newest asking for the very thing <paramref name="call"/> asks - its question's recommendation, or the
+    /// weighing of one idea - whose advisor answered, whether the run was charged for it or not; null where none did. What it
+    /// spent is said where its question does not say it yet. Whether one is charged is the engine's, whose measure says which
+    /// are (<see cref="FlowStepAdvice.Charged"/>), and what the others spent is counted as the run is taken up (<see cref="IFlowAdvisorRunner.LeftAsync"/>).
+    /// </summary>
+    /// <param name="advices">The directory that holds the asking step's advices.</param>
+    /// <param name="call">The asking.</param>
+    /// <param name="providers">The providers whose prices the turns are counted at.</param>
+    private FlowAdvice? AnsweredBefore(string advices, FlowAdvisorCall call, AgentProviders providers)
+    {
+        foreach (var directory in call.Left.Of(fileSystem, advices, call.QuestionId, call.Idea?.Place).Reverse())
+        {
+            try
+            {
+                if (ResultIn(directory) is { } result && result.Problem() is null && AdviceOf(result, call) is { } read)
+                {
+                    var advice = read with { Model = result.Model, Directory = directory };
+                    return call.Charged.Contains(directory, StringComparer.Ordinal) ? advice : SpentBy(advice, SpendIn(directory, providers));
+                }
+            }
+            catch (Exception failed) when (KnownCauses.Unplaced(failed) || failed is JsonException)
+            {
+                // It answers nothing that can be read: the advisor is asked.
+            }
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc/>
+    async Task<IReadOnlyList<FlowAskingLeft>> IFlowAdvisorRunner.LeftAsync(FlowRunPlace? place, IReadOnlyList<(string Instance, string? Agent)> steps, IReadOnlySet<string> said, FlowAdvicesLeft left, CancellationToken cancellationToken)
+    {
+        List<FlowAskingLeft> found = [];
+
+        try
+        {
+            var (run, context) = await FlowStepRunners.PlaceOf(place, () => "what the advisor spent is", contextLoader, platform, cancellationToken).ConfigureAwait(false);
+            var layout = OrchestratorLayout.Of(context.Layout, run.Run);
+
+            if (AgentProviders.Resolve(context.Config) is not { Providers: { } providers })
+            {
+                throw new HarnessException(HarnessExit.ConfigInvalid, "the configuration's agent providers do not resolve, so nothing prices them");
+            }
+
+            foreach (var (instance, agent) in steps)
+            {
+                var (asked, unread) = left.Every(fileSystem, Path.Combine(layout.InstanceDirectory(fileSystem, instance, agent), AdviceDirectoryName));
+                found.AddRange(unread.Where(one => !said.Contains(one.Directory)).Select(one => new FlowAskingLeft(instance, null, Unread(one.Directory, null, agent, one.Why))));
+                found.AddRange(asked.Where(one => !said.Contains(one.Directory)).Select(one => new FlowAskingLeft(instance, one.Asked.Question, SpentIn(one.Directory, one.Asked.Idea, agent, providers))));
+            }
+        }
+        catch (Exception failed) when (KnownCauses.Unplaced(failed) || KnownCauses.Answerable(failed))
+        {
+            // What was read is counted; the rest is left on the disk as it was, for the next session that takes the run up.
+            harnessOutput.Warn("advisor", $"what advices an earlier session left cost is not all counted yet: {HarnessException.CauseOf(failed)}");
+        }
+
+        return found;
+
+        FlowAsking SpentIn(string directory, int? idea, string? agent, AgentProviders providers)
+        {
+            try
+            {
+                var spent = SpentBy(new FlowAdvice(null, null, null), SpendIn(directory, providers));
+                return new(directory, idea, spent.Usd, spent.Tokens, spent.Uncounted, agent, ResultIn(directory)?.Model);
+            }
+            catch (Exception failed) when (KnownCauses.Unplaced(failed) || failed is JsonException)
+            {
+                return Unread(directory, idea, agent, HarnessException.CauseOf(failed));
+            }
+        }
+
+        static FlowAsking Unread(string directory, int? idea, string? agent, string why) => new(directory, idea, Uncounted: $"its records do not read: {why}", Agent: agent);
+    }
+
+    /// <summary>How the advisor's run in <paramref name="directory"/> ended; null where it did not.</summary>
+    /// <param name="directory">The advice's directory.</param>
+    private AgentRunResult? ResultIn(string directory)
+    {
+        var file = Path.Combine(directory, AgentRunner.ResultFileName);
+        return fileSystem.IsFileOrUnlooked(file) ? JsonStateFile.Read<AgentRunResult>(fileSystem, file) : null;
+    }
+
+    /// <summary>What the advisor's run in <paramref name="directory"/> spent, counted again from its stored stream as an attempt a crash cut off is.</summary>
+    /// <param name="directory">The advice's directory.</param>
+    /// <param name="providers">The providers whose prices the turns are counted at.</param>
+    private AgentRunSpend SpendIn(string directory, AgentProviders providers)
+    {
+        var spend = new AgentRunSpend(providers, serving: null);
+
+        foreach (var happened in store.ReadStepStream(directory))
+        {
+            _ = spend.EmitAsync(happened);
+        }
+
+        spend.LeftWithItsProcess();
+
+        return spend;
+    }
+
+    /// <summary>
+    /// The directory of a new advice, made: <c>advice/&lt;n&gt;/</c> under the asking step's own directory - where the one
+    /// owner of where a step is kept finds it (<see cref="OrchestratorLayout.InstanceDirectory(IFileSystem, string, string?)"/>):
+    /// under its key, or its dotted instance id in a run an earlier release began that kept it there - numbered one
     /// past the highest number already there, so an advice a session before this one left, or another step's question
     /// of the same step, is never written over.
     /// </summary>
+    /// <param name="fileSystem">Lists those there, and makes it.</param>
     /// <param name="layout">The run's own paths.</param>
-    /// <param name="call">The asking.</param>
-    private string NextAdviceDirectory(OrchestratorLayout layout, FlowAdvisorCall call)
+    /// <param name="instance">The asking step's instance.</param>
+    /// <param name="agent">The agent it works as; null where it names none.</param>
+    internal static string NextAdviceDirectory(IFileSystem fileSystem, OrchestratorLayout layout, string instance, string? agent)
     {
-        var advices = Path.Combine(layout.InstanceDirectory(call.Instance, call.Agent), AdviceDirectoryName);
+        var advices = Path.Combine(layout.InstanceDirectory(fileSystem, instance, agent), AdviceDirectoryName);
 
-        lock (_numbering)
+        return NextAdviceDirectory(
+            fileSystem,
+            advices,
+            fileSystem.IsDirectoryOrUnlooked(advices)
+                ? fileSystem.EnumerateDirectories(advices).Select(taken => FlowAdvicesLeft.NumberOf(taken) ?? 0).DefaultIfEmpty(0).Max()
+                : 0);
+    }
+
+    /// <summary>
+    /// The directory of a new advice in <paramref name="advices"/>, made: one past <paramref name="highest"/>, the highest
+    /// number the asker knows there, and past any another asker made since.
+    /// </summary>
+    /// <param name="fileSystem">Looks at those there, and makes it.</param>
+    /// <param name="advices">The directory that holds the step's advices.</param>
+    /// <param name="highest">The highest number known there; 0 for none.</param>
+    internal static string NextAdviceDirectory(IFileSystem fileSystem, string advices, int highest)
+    {
+        lock (Numbering)
         {
-            var highest = fileSystem.DirectoryExists(advices)
-                ? fileSystem.EnumerateDirectories(advices)
-                    .Select(taken => int.TryParse(Path.GetFileName(taken), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0)
-                    .DefaultIfEmpty(0)
-                    .Max()
-                : 0;
-            var directory = Path.Combine(advices, (highest + 1).ToString(CultureInfo.InvariantCulture));
+            string directory;
+
+            do
+            {
+                highest++;
+                directory = Path.Combine(advices, highest.ToString(CultureInfo.InvariantCulture));
+            }
+            while (fileSystem.IsDirectoryOrUnlooked(directory));
 
             fileSystem.CreateDirectory(directory);
             return directory;
@@ -305,26 +427,28 @@ public sealed class AdvisorRunner(
 
     /// <summary>
     /// What the run stored of the asking step, rendered as a continuation record renders a step - the question's own
-    /// record, read by <c>{question.record}</c>: whole where it is one page, else its first page and how
-    /// <c>read_result</c> gives the rest, from the advisor's own results.
+    /// record, read by <c>{question.record}</c>: whole where it is one page, else its first page and how <c>read_result</c>
+    /// gives the rest, from the advisor's own results - every advisor's alike, for every step is offered <c>read_result</c>.
     /// </summary>
     /// <param name="layout">The run's own paths.</param>
     /// <param name="call">The asking.</param>
     /// <param name="directory">The advice's own directory - the advisor's run's - whose work directory holds the record's copies and whose results hold it whole.</param>
+    /// <param name="ground">The advisor's ground.</param>
     /// <param name="cancellationToken">Stops the laying of the record's pages.</param>
-    private async Task<string?> RecordOfAsync(OrchestratorLayout layout, FlowAdvisorCall call, string directory, CancellationToken cancellationToken)
+    private async Task<string?> RecordOfAsync(OrchestratorLayout layout, FlowAdvisorCall call, string directory, Agents.Policy.AgentPolicyGround ground, CancellationToken cancellationToken)
     {
         var work = new AgentContinuationWork(
-            call.Instance,
-            [new AgentContinuedStep(call.Instance, "done", layout.InstanceDirectory(call.Instance, call.Agent))],
+            call.Spelling,
+            [AgentContinuedStep.Read(fileSystem, call.Instance, call.Spelling, "done", layout.InstanceDirectory(fileSystem, call.Instance, call.Agent))],
             ChangedPaths: [],
             RedLegs: [],
             CutOff: false);
 
-        return await new AgentContinuation(fileSystem, harnessOutput).RenderAsync(
+        return await new AgentContinuation(fileSystem, harnessOutput, clock ?? TimeProvider.System).RenderAsync(
             work,
             Path.Combine(directory, OrchestratorLayout.WorkDirectoryName),
             directory,
+            ground,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -344,8 +468,7 @@ public sealed class AdvisorRunner(
         }
 
         var facts = FlowStatus.Facts(
-            definition,
-            read.Flow,
+            FlowPlaced.Of(read.Flow, definition, layout),
             store.ReadFlowQuestions(layout),
             store.ReadFlowUpdates(layout),
             read.Engine,
@@ -367,101 +490,134 @@ public sealed class AdvisorRunner(
             return null;
         }
 
-        string? Member(string name)
-            => read[name] is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+        string? Member(string name) => TextIn(read, name);
 
-        return new FlowAdvice(Member("answer"), Member("why"), Member("text"));
-    }
-
-    /// <summary>
-    /// The output the advice is held to: the engine's own schema, in the subset every answer is held to - its
-    /// <c>answer</c> one of the question's own, the schema itself refusing any other, with <c>why</c> - one closed
-    /// shape for the answers that take a text, which it requires, and one for those that take none, which has no
-    /// <c>text</c> at all; <c>anyOf</c> the two where the question has both kinds, the one shape where it has one.
-    /// </summary>
-    /// <param name="call">The asking, whose answers name the enum and whose options say which takes a text.</param>
-    private static AgentOutput OutputOf(FlowAdvisorCall call)
-    {
-        var shapes = call.Answers
-            .GroupBy(option => option.Text)
-            .OrderByDescending(group => group.Key)
-            .Select(group => ShapeOf([.. group.Select(option => option.Answer)], takesText: group.Key))
-            .ToList();
-        var schema = shapes.Count == 1 ? shapes[0] : new JsonObject { ["anyOf"] = new JsonArray([.. shapes]) };
-
-        return new AgentOutput(call.QuestionId, schema.ToJsonString(JsonStateFile.LineOptions));
-
-        static JsonObject ShapeOf(IReadOnlyList<string> answers, bool takesText)
+        if (call.Idea is not null)
         {
-            var properties = new JsonObject
-            {
-                ["answer"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray([.. answers.Select(answer => (JsonNode?)answer)]) },
-                ["why"] = new JsonObject { ["type"] = "string" },
-            };
-            var required = new JsonArray("answer", "why");
-
-            if (takesText)
-            {
-                properties["text"] = new JsonObject { ["type"] = "string" };
-                required.Add("text");
-            }
-
-            return new JsonObject
-            {
-                ["type"] = "object",
-                ["properties"] = properties,
-                ["required"] = required,
-                ["additionalProperties"] = false,
-            };
+            return Member("outcome") is { } outcome && FlowAdviceWords.StateOf(outcome) is { } state
+                ? new FlowAdvice(state == FlowIdea.Taken ? Member("answer") : null, Member("why"), Member("text"))
+                {
+                    Idea = new FlowIdeaWeighed(state, [.. (read["shown"] as JsonArray ?? []).Select(place => place is JsonValue value && value.TryGetValue<string>(out var text) ? text : null).OfType<string>()]),
+                }
+                : null;
         }
+
+        var workaround = read["workaround"] is JsonObject quick
+            ? new FlowWorkaround(TextIn(quick, "answer") ?? string.Empty, TextIn(quick, "does") ?? string.Empty, DaysIn(quick) ?? 0, TextIn(quick, "leaves") ?? string.Empty)
+            : null;
+
+        // A quick win that does not hold together - no days, nothing it leaves - is none, never the recommendation's to lose.
+        return new FlowAdvice(
+            Member("answer"),
+            Member("why"),
+            Member("text"),
+            Days: DaysIn(read) is > 0 and var days ? days : null,
+            Workaround: workaround?.Problem() is null ? workaround : null);
+
+        static string? TextIn(JsonObject held, string name)
+            => held[name] is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text : null;
+
+        static decimal? DaysIn(JsonObject held)
+            => held["days"] is JsonValue value && value.TryGetValue<decimal>(out var days) ? days : null;
     }
 
+    /// <summary>The output the advice is held to: the engine's own schema (<see cref="FlowAdviceWords.SchemaOf"/>), and what that cannot say of it (<see cref="FlowAdviceWords.Problems"/>), sent back alike.</summary>
+    /// <param name="call">The asking.</param>
+    private static AgentOutput OutputOf(FlowAdvisorCall call)
+        => new(call.QuestionId, FlowAdviceWords.SchemaOf(call).ToJsonString(JsonStateFile.LineOptions)) { Holds = said => FlowAdviceWords.Problems(call, said) };
+
     /// <summary>
-    /// The advisor's prompt, filled with what it reads: the question - the step that asks, its kind, the problem as the
-    /// engine states it, each answer with what it does, and what the run stored of the asking step - the inputs of the
-    /// workflow it recommends for (the run's, or those the use that governs the asking step filled), the bar, and each
-    /// text the call names, read in the directory of the workflow that declares it. A text the call names none for is
-    /// refused saying so, never read as nothing.
+    /// The advisor's prompt, as the asking read it where the question was raised (<see cref="FlowAdvisorCall.Prompt"/>),
+    /// filled with what it reads: the question - the step that asks, its kind, the problem as the engine states it, each
+    /// answer with what it does, and what the run stored of the asking step - the inputs of the workflow it recommends for
+    /// (the run's, or those the use that governs the asking step filled), the bar, the run's own values it reads, made
+    /// where the question was raised (<see cref="FlowAdvisorPrompt.Values"/>), and each text the call names, read in the
+    /// directory of the workflow that declares it. A text the call names none for is refused saying so, never read as
+    /// nothing. Where what it reads of the run names a red entry's log, or was carried on from one, each is said as the advisor's own
+    /// policy lets it be told, as a reason step's prompt says it (<see cref="RedHands.Told(FlowStepRun)"/>), the entries it hands kept
+    /// where the advisor reads them; and why a value or an entry is not told is said after the prompt's words, and as a warning
+    /// (<see cref="RedHands.Said"/>).
     /// </summary>
     /// <param name="files">Reads the files the workflow names.</param>
     /// <param name="layout">The repository's layout.</param>
     /// <param name="call">The asking.</param>
-    private static string PromptOf(WorkflowNamedFiles files, HarnessLayout layout, FlowAdvisorCall call)
+    /// <param name="hands">How the advisor's conversation is handed red entries.</param>
+    private string PromptOf(WorkflowNamedFiles files, HarnessLayout layout, FlowAdvisorCall call, RedHands hands)
     {
-        var template = files.ReadText(layout, call.Workflow, call.Advisor.Prompt, "an advisor prompt");
+        var template = call.Prompt.Text
+            ?? throw new HarnessException(HarnessExit.ConfigInvalid, $"the advisor's prompt '{call.Advisor.Prompt}' was not read where question '{call.QuestionId}' was raised: the run reads no workflow files");
 
-        return FlowTemplate.Fill(
+        const string Key = "prompt";
+
+        // A text of a name the workflow around the question declares none of is refused for what it is, as the run's own with
+        // no name is: before anything of the placeholder that reads it is read, and where it is read - the run looked at too.
+        const string Beyond = ", and the run declares none either";
+
+        string? Undeclared(string name)
+            => call.Texts?.ContainsKey(name) is true ? null : call.Workflow;
+
+        // A text the workflow declares, read live from its file, as the engine reads one.
+        FlowExpression.PathRead Text(FlowExpression.Path path)
+        {
+            FlowRefusedReads.Refuse(path, Undeclared, Beyond);
+
+            var name = path.Steps[0].Key!;
+            var text = call.Texts![name];
+
+            return new(FlowValue.Of(files.ReadText(layout, text.Workflow, text.File, $"the text '{name}'")), 1);
+        }
+
+        var fill = new FlowPromptFill(
             template,
-            path => path.Root switch
+            path => FlowPromptRoots.Advisor.Read(path, given => given.Root switch
             {
-                "question" => new(QuestionOf(call), 0),
-                "input" => new(FlowValue.Of(call.Inputs), 0),
+                "question" => QuestionOf(call),
+                "input" => new(FlowValue.Of(call.Inputs), 0) { From = call.InputsFrom },
                 "recommendations" => new(FlowValue.Of(call.Bar), 0),
-                "text" => path.Steps is [{ Key: { } named }]
-                    ? call.Texts?.TryGetValue(named, out var text) is true
-                        ? new(FlowValue.Of(files.ReadText(layout, text.Workflow, text.File, $"the text '{named}'")), 1)
-                        : throw new UnresolvedReadException($"the workflow '{call.Workflow}' declares no text '{named}', and the run declares none either")
-                    : throw new UnresolvedReadException("a text is read by its name alone: {text.<name>} with nothing under it"),
-                "run" => new(call.RunValues is { } run ? FlowValue.Of(run) : FlowValue.Missing, 0),
-                _ => new(FlowValue.Missing, 0),
-            },
-            out var problem)
-            ?? throw new HarnessException(HarnessExit.ConfigInvalid, problem!);
+                FlowRefusedReads.TextRoot => Text(given),
+                FlowRunValues.Root => call.Prompt.Values.Read(given),
+                _ => throw new UnreachableException($"the advisor's prompt is given '{given.Root}', and nothing reads it."),
+            }),
+            _ => null,
+            expression => FlowRefusedReads.Checked(expression, Undeclared, Beyond));
+        var values = new List<string>();
+        var pieces = fill.Fill(values, out var problem) ?? throw new HarnessException(HarnessExit.ConfigInvalid, problem!);
+        var fills = new Dictionary<string, FlowPromptFilled>(StringComparer.Ordinal);
+
+        if (fill.Retold(new RedLogs(call.Reds)) is { } closed)
+        {
+            fills[Key] = closed;
+        }
+
+        var told = hands.Told(fills, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [Key] = values }, call.Reds);
+
+        return RedHands.Said(
+            $"{FlowTemplate.Joined(told.Prompts.GetValueOrDefault(Key) ?? pieces).TrimEnd()}\n\n{FlowAdviceWords.After(call)}",
+            [.. hands.Keep(told.Reds), .. told.Untold.GetValueOrDefault(Key) ?? []],
+            why => harnessOutput.Warn("advisor", $"question '{call.QuestionId}' of '{call.Spelling}': {why}"));
     }
 
     /// <summary>
     /// One of the question's texts, as the advisor's prompt reads it: the step that asks, its kind, the problem as the
     /// engine states it with what was tried and what the answer changes, each answer with what it does, and what the
-    /// run stored of the asking step - the path's own walker reading each member.
+    /// run stored of the asking step - the path's own walker reading each member, the problem with where it came from.
     /// </summary>
     /// <param name="call">The asking.</param>
-    private static FlowValue QuestionOf(FlowAdvisorCall call)
-        => FlowValue.Of(new JsonObject
+    private static FlowExpression.PathRead QuestionOf(FlowAdvisorCall call)
+    {
+        var after = (call.Tried is { Length: > 0 } tried ? $"\nTried: {tried}" : string.Empty) + (call.Means is { Length: > 0 } means ? $"\nMeans: {means}" : string.Empty);
+        var question = new JsonObject
         {
-            ["step"] = call.Instance,
+            ["step"] = call.Spelling,
             ["kind"] = call.Kind,
-            ["problem"] = call.Problem + (call.Tried is { Length: > 0 } tried ? $"\nTried: {tried}" : string.Empty) + (call.Means is { Length: > 0 } means ? $"\nMeans: {means}" : string.Empty),
-            ["answers"] = string.Join("\n", call.Answers.Select(option => $"- {option.Answer}: {option.Does}{(option.Text ? " (takes a text)" : string.Empty)}")),
+            ["problem"] = call.Problem + after,
+            ["answers"] = string.Join("\n", FlowAdviceWords.Answers(call).Select(option => $"- {option.Said()}{(option.Text ? " (takes a text)" : option.TextOptional ? " (may take a text)" : string.Empty)}")),
             ["record"] = call.Record ?? string.Empty,
-        });
+        };
+
+        return new(FlowValue.Of(question), 0)
+        {
+            From = call.ProblemFrom is { } from ? new Dictionary<string, FlowOrigin>(StringComparer.Ordinal) { ["problem"] = FlowOrigin.Followed(from, after) } : null,
+        };
+    }
 }

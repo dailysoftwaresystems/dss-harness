@@ -25,7 +25,10 @@ internal sealed record ClaimTerms
     /// <summary>What may happen until the owner file can be written, as a refusal to write it ends.</summary>
     public required string Unwritten { get; init; }
 
-    /// <summary>What to do where the owner file cannot be read, after why.</summary>
+    /// <summary>
+    /// What to do where the owner file does not read as this build's JSON, after why - never where the disk would not give
+    /// it (<see cref="MachineWideFile.Read{T}"/>).
+    /// </summary>
     public required string Unreadable { get; init; }
 
     /// <summary>
@@ -81,13 +84,28 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     }
 
     /// <summary>
+    /// The way out a command asking with <paramref name="force"/> has of an owner recorded in <paramref name="ownerFile"/>
+    /// this process cannot ask after (<see cref="WayOut"/>): <c>--force-lock</c> where that command has it, else the owner
+    /// file removed once that owner has ended, as removing it does (<see cref="Removing"/>). The one owner of which way out
+    /// a directory's claim names, whoever reads it - a claim, a clean, a stop.
+    /// </summary>
+    /// <param name="force">What the asking command's <c>--force-lock</c> comes to.</param>
+    /// <param name="ownerFile">Where the ownership is recorded.</param>
+    public static WayOut WayOutOf(LockForce force, string ownerFile)
+        => WayOut.Of(force, [ownerFile], Removing);
+
+    /// <summary>What removing a directory's owner file does, as a way out of an owner this process cannot ask after says it (<see cref="WayOut"/>).</summary>
+    internal const string Removing = "Removing it lets the next run claim the directory it is beside; removed while the run that owns it still runs, two runs would write into one directory.";
+
+    /// <summary>
     /// Claims <paramref name="directory"/> for <paramref name="runId"/>: an owner whose process has gone is reclaimed and
-    /// said, and a live one refused, unless <paramref name="force"/> takes it.
+    /// said, and a live one refused, unless <paramref name="force"/> takes it - its refusal naming the way out the asking
+    /// command has (<see cref="WayOutOf"/>).
     /// </summary>
     /// <param name="directory">The directory.</param>
     /// <param name="runId">The run claiming it.</param>
-    /// <param name="force">Whether to take one a live owner still holds.</param>
-    public LogClaim Claim(string directory, RunId runId, bool force)
+    /// <param name="force">What the asking command's <c>--force-lock</c> takes: an owner, live or not, that had the directory as the command began.</param>
+    public LogClaim Claim(string directory, RunId runId, LockForcing force)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(runId);
@@ -99,23 +117,25 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
         // this tool.
         Written(file, () => _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!));
 
-        return MachineWideFile.Update(file, MachineWideFile.Window, afterwards =>
+        var wayOut = WayOutOf(force.Asked, file);
+
+        return MachineWideFile.Update(_fileSystem, file, MachineWideFile.Window, afterwards =>
         {
             if (Read(file) is { } existing && !Mine(existing, runId))
             {
-                var held = _identity.Stands(existing.Machine, existing.ProcessId, existing.ProcessStamp);
+                var held = _identity.Stands(existing);
 
-                if (held && !force)
+                if (held && !force.Takes(file, existing))
                 {
                     // A holder on another machine cannot be asked whether it is still running, so it stands. Liveness,
                     // never a timeout, is what decides for one on this machine.
-                    return new LogClaim(false, existing, file) { HeldBy = existing.Describe(_identity) + _identity.ElsewhereNote(existing.Machine) };
+                    return new LogClaim(false, existing, file) { HeldBy = existing.Describe(_identity, wayOut) + _identity.ElsewhereNote(existing, wayOut) };
                 }
 
                 // Said once the owner file is let go, as every line about a machine-wide file is.
                 afterwards(held
-                    ? () => _output.Warn(_terms.CommandName, ProcessHolders.TakenByForce(_terms.Directory(directory), existing.Describe(_identity)))
-                    : () => _output.Info(_terms.CommandName, ProcessHolders.Reclaimed(_terms.Directory(directory), existing.Describe(_identity))));
+                    ? () => _output.Warn(_terms.CommandName, ProcessHolders.TakenByForce(_terms.Directory(directory), existing.Describe(_identity, wayOut)))
+                    : () => _output.Info(_terms.CommandName, ProcessHolders.Reclaimed(_terms.Directory(directory), existing.Describe(_identity, wayOut))));
             }
 
             var owner = new LogOwner(
@@ -123,9 +143,18 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
                 _identity.CurrentId,
                 runId.Value,
                 DateTimeOffset.UtcNow,
-                _identity.Current);
+                _identity.Current)
+            {
+                System = _identity.CurrentSystem,
+            };
 
-            Written(file, () => JsonStateFile.Write(_fileSystem, file, owner));
+            // Its system beside it first, never in it: a build before this one reads the owner file strictly.
+            Written(file, () => RecordedSystems.Write(
+                _fileSystem,
+                file,
+                [owner],
+                () => JsonStateFile.Write(_fileSystem, file, owner, CancellationToken.None),
+                CancellationToken.None));
 
             // Made as it is claimed, where claiming makes it: a run names its log directory as where its records are, and
             // one whose legs wrote nothing would otherwise have named a directory that did not exist.
@@ -135,6 +164,15 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
             }
 
             return new LogClaim(true, owner, file);
+        },
+        giveBack: claim =>
+        {
+            // Its run is never told it owns the directory, so it gives it up here: the owner file would else name this
+            // process, alive, for as long as it runs.
+            if (claim.Taken)
+            {
+                Release(directory, runId);
+            }
         });
     }
 
@@ -154,17 +192,17 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
 
         try
         {
-            MachineWideFile.Update<object?>(file, MachineWideFile.Window, () =>
+            MachineWideFile.Update<object?>(_fileSystem, file, MachineWideFile.Window, () =>
             {
                 if (Read(file) is { } existing && Mine(existing, runId))
                 {
-                    _fileSystem.DeleteFile(file);
+                    Remove(file);
                 }
 
                 return null;
             });
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.Answerable(ex) || KnownCauses.FileFailureOrUntoldPlace(ex))
         {
             _output.Warn(_terms.CommandName, $"'{directory}' could not be given up: {ex.Message} It is reclaimed once this run has ended.");
         }
@@ -178,8 +216,9 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     /// <returns>The runs found abandoned, in the order their owner files sort.</returns>
     /// <remarks>
     /// Only a claim this machine can judge is released: one recorded on another machine stands. One this build cannot
-    /// read, or cannot reach in the window, is left as it is, and said. No failure expected here fails the run that found
-    /// them: a directory that cannot be listed is said, and nothing in it is released.
+    /// read, or whose mutex could not be opened, is left as it is, and said; another process's change of one is waited for
+    /// as long as that process holds it (<see cref="MachineWideFile.Window"/>). No failure expected here fails the run that
+    /// found them: a directory that cannot be listed is said, and nothing in it is released.
     /// </remarks>
     public IReadOnlyList<LogOwner> ReleaseAbandonedBeside(string directory)
     {
@@ -195,11 +234,11 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
                     && !string.Equals(Path.GetFullPath(file), own, StringComparison.OrdinalIgnoreCase))
                 .Order(StringComparer.Ordinal)];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
             _output.Warn(
                 _terms.CommandName,
-                $"{_terms.Beside} '{directory}' could not be listed: {ex.Message.TrimEnd('.')}. Any of them that was abandoned is said, and released, by a later run.");
+                $"{_terms.Beside} '{directory}' could not be listed: {ReportText.Sentence(ex.Message)} Any of them that was abandoned is said, and released, by a later run.");
             return [];
         }
 
@@ -217,13 +256,71 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     /// <param name="directory">The directory.</param>
     public LogOwner? Owner(string directory) => Read(OwnerFile(directory));
 
+    /// <summary>
+    /// Who owns <paramref name="directory"/> now, by its owner file: what a <c>--force-lock</c> given to a command that begins
+    /// now takes of it (<see cref="LockForcing"/>). None where nobody does, or where that cannot be read, which the claim says.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    internal IEnumerable<(string File, LogOwner Owner)> Stood(string directory) => StoodIn([OwnerFile(directory)]);
+
+    /// <summary>
+    /// Who owns <paramref name="directory"/> and each directory beside it now, as <see cref="Stood"/> tells one. Where they
+    /// cannot be listed that is said and none is told: whose they are is not known, so none is taken, and a claim another run
+    /// holds is refused as without the option. Where the directory they stand in is not there, nobody owns any.
+    /// </summary>
+    /// <param name="directory">A directory a claim may be taken of, there or not.</param>
+    internal IEnumerable<(string File, LogOwner Owner)> StoodBeside(string directory)
+    {
+        var within = Path.GetDirectoryName(OwnerFile(directory))!;
+
+        try
+        {
+            return StoodIn([.. _fileSystem.EnumerateFiles(within, recursive: false)
+                .Where(file => file.EndsWith(_terms.OwnerSuffix, StringComparison.OrdinalIgnoreCase))
+                .Select(Path.GetFullPath)]);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            _output.Warn(
+                _terms.CommandName,
+                $"'{within}' could not be listed: {ReportText.Sentence(ex.Message)} Nothing another run claimed there is taken by --force-lock.");
+            return [];
+        }
+    }
+
+    private List<(string File, LogOwner Owner)> StoodIn(IReadOnlyList<string> files)
+    {
+        var stood = new List<(string File, LogOwner Owner)>();
+
+        foreach (var file in files)
+        {
+            try
+            {
+                if (Read(file) is { } owner)
+                {
+                    stood.Add((file, owner));
+                }
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+            {
+                // Whose it is cannot be told, so it is never taken: the claim that needs it says so.
+            }
+        }
+
+        return stood;
+    }
+
     /// <summary>Whether <paramref name="owner"/>'s process still stands, as a claim it holds is judged.</summary>
     /// <param name="owner">The owner.</param>
     public bool Stands(LogOwner owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
 
-        return _identity.Stands(owner.Machine, owner.ProcessId, owner.ProcessStamp);
+        return _identity.Stands(owner);
     }
 
     /// <summary>
@@ -234,15 +331,16 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     {
         try
         {
-            return MachineWideFile.Update(file, MachineWideFile.Window, afterwards => Abandoned(file, afterwards));
+            return MachineWideFile.Update(_fileSystem, file, MachineWideFile.Window, afterwards => Abandoned(file, afterwards), giveBack: null);
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.Answerable(ex) || KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            // Unreadable, held past the window by another process, or its mutex could not be opened. Said once the file
-            // is let go, as everything said here is.
+            // Unreadable - a damaged claim refused (13), or one the disk would not give - or its mutex could not be opened;
+            // another process's update of it is waited for as long as that process holds it, never refused for the wait.
+            // Said once the file is let go, as everything said here is.
             _output.Warn(
                 _terms.CommandName,
-                $"Whether the run that claimed '{file[..^_terms.OwnerSuffix.Length]}' was abandoned could not be judged, so its claim is left as it is: {ex.Message}");
+                $"Whether the run that claimed '{file[..^_terms.OwnerSuffix.Length]}' was abandoned could not be judged, so its claim is left as it is: {ReportText.Sentence(ex.Message)}");
             return null;
         }
     }
@@ -255,13 +353,13 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     {
         // A holder on another machine stands, since nothing here can ask that machine; one on this machine, this run
         // among them, while its process runs.
-        if (Read(file) is not { } owner || _identity.Stands(owner.Machine, owner.ProcessId, owner.ProcessStamp))
+        if (Read(file) is not { } owner || _identity.Stands(owner))
         {
             return null;
         }
 
         var directory = file[..^_terms.OwnerSuffix.Length];
-        var held = _fileSystem.DirectoryExists(directory) ? _terms.Held(directory) : $"'{directory}', which is gone";
+        var held = _fileSystem.IsDirectoryOrUnlooked(directory) ? _terms.Held(directory) : $"'{directory}', which is gone";
         var holder = ProcessHolders.Describe(owner.ProcessId, owner.RunId, owner.TakenUtc);
         var abandoned = $"An earlier run was abandoned: {holder}, is no longer running, and never gave up {held} - "
             + "most likely it was killed, or stopped with its machine, before it finished, unless it said as it ended that its "
@@ -269,11 +367,11 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
 
         try
         {
-            _fileSystem.DeleteFile(file);
+            Remove(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            afterwards(() => _output.Warn(_terms.CommandName, $"{abandoned} Its owner file '{file}' could not be removed: {ex.Message}"));
+            afterwards(() => _output.Warn(_terms.CommandName, $"{abandoned} Its owner file '{file}' could not be removed: {ReportText.Sentence(ex.Message)}"));
             return owner;
         }
 
@@ -281,23 +379,53 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
         return owner;
     }
 
+    /// <summary>
+    /// Removes the owner file <paramref name="file"/>, then the file beside it that tells its owner's system
+    /// (<see cref="RecordedSystems"/>): the one removal of an owner file, so neither is left without the other.
+    /// </summary>
+    /// <param name="file">The owner file.</param>
+    public void Remove(string file)
+        => RecordedSystems.RemoveWithRecord(_fileSystem, file);
+
     /// <summary>Does <paramref name="write"/>, and refuses, naming the owner file, when it could not be done.</summary>
     private void Written(string file, Action write) => MachineWideFile.Written($"{_terms.OwnerFile} '{file}'", _terms.Unwritten, write);
 
+    /// <summary>
+    /// Whether <paramref name="owner"/> is <paramref name="runId"/>'s claim by this very process
+    /// (<see cref="ProcessHolders.IsThisProcess(IProcessIdentity, IRecordedProcess)"/>): one of that run by an ended process
+    /// whose id this one now has is never read as this one's.
+    /// </summary>
     private bool Mine(LogOwner owner, RunId runId)
-        => string.Equals(owner.RunId, runId.Value, StringComparison.Ordinal)
-            && owner.ProcessId == _identity.CurrentId
-            && _identity.IsHere(owner.Machine);
+        => string.Equals(owner.RunId, runId.Value, StringComparison.Ordinal) && _identity.IsThisProcess(owner);
 
     /// <summary>
     /// The owner <paramref name="file"/> records, by every state file's rules: an owner file that cannot be read says a
-    /// run claimed this directory and nothing more, so the claim is refused rather than granted - never read as free, the
-    /// one reading that lets two runs work in one directory. The one field an older build wrote is declared, so upgrading
-    /// reads its own owner file rather than refusing it.
+    /// run claimed this directory and nothing more, so the claim is never granted - ended in the code of a file failure the
+    /// harness met where the disk would not give it, refused where it does not read as this build's JSON - never read as
+    /// free, the one reading that lets two runs work in one directory. Its owner's system is read from the file beside it
+    /// (<see cref="RecordedSystems"/>), refused alike where that cannot be read.
     /// </summary>
     private LogOwner? Read(string file)
-        => MachineWideFile.Read<LogOwner>(
-            _fileSystem,
-            file,
-            ex => $"{_terms.OwnerFile} '{file}' could not be read: {ex.Message.TrimEnd('.')}. {_terms.Unreadable}");
+    {
+        if (MachineWideFile.Read<LogOwner>(_fileSystem, file, Unreadable(file), _terms.Unreadable) is not { } owner)
+        {
+            return null;
+        }
+
+        return RecordedSystems.Read(_fileSystem, file, BesideUnreadable(file)).Of(owner) is { } system
+            ? owner with { System = system }
+            : owner;
+    }
+
+    /// <summary>The refusal of <paramref name="file"/> - an owner file or the one beside it - where it cannot be read; what to do about one that does not read is said after it, by the reader.</summary>
+    private Func<Exception, string> Unreadable(string file)
+        => ex => $"{_terms.OwnerFile} '{file}' could not be read: {ReportText.Sentence(ex.Message)}";
+
+    /// <summary>
+    /// The refusal of the file beside the owner file <paramref name="file"/> that tells its owner's system, where it cannot be
+    /// read: named itself, as the file beside it, never as the owner file; what removing it does is said after it.
+    /// </summary>
+    private Func<Exception, string> BesideUnreadable(string file)
+        => ex => $"The file beside {char.ToLowerInvariant(_terms.OwnerFile[0])}{_terms.OwnerFile[1..]} '{file}' that tells the system of its owner, "
+            + $"'{RecordedSystems.FileOf(file)}', could not be read: {ReportText.Sentence(ex.Message)}";
 }

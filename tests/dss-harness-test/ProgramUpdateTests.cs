@@ -173,14 +173,13 @@ public sealed class ProgramUpdateTests
         using var kept = MachineWideMutex.Open(update.LockName(place), "a test's place");
         using var taken = new ManualResetEventSlim();
         using var end = new ManualResetEventSlim();
-        var holder = new Thread(() =>
+        var holder = TestThread.Start(() =>
         {
             kept.WaitOne();
             taken.Set();
             end.Wait();
         });
 
-        holder.Start();
         taken.Wait(TestContext.Current.CancellationToken);
 
         Assert.Null(update.TryHold(place));
@@ -220,7 +219,9 @@ public sealed class ProgramUpdateTests
     {
         public List<string> Ran { get; } = [];
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

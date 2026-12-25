@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -13,18 +14,24 @@ public static class OrchestrationReports
 {
     /// <summary>What list-orchestrator reports.</summary>
     /// <param name="orchestrators">The orchestrators listed.</param>
-    /// <param name="steps">Whether to list each step instance of a run, with its state, its visit, its attempt, its agent and its own directory.</param>
     /// <param name="questions">Whether to list every question a run raised and what became of it.</param>
     /// <param name="json">Whether to answer with one JSON document rather than lines.</param>
-    public static CommandOutcome List(IReadOnlyList<OrchestratorInventory> orchestrators, bool steps, bool questions, bool json)
+    /// <param name="unread">Those a listing of every run could not read, each named with why and the way on, the listing ending in their code (<see cref="ListedUnread"/>); null for none.</param>
+    /// <remarks>
+    /// Each step instance of a run is listed, with its state, its visit, its attempt, its agent and its own directory, where
+    /// the run was read with where each is kept (<see cref="FlowRunInventory.Steps"/>) - one fact, never a flag beside it.
+    /// </remarks>
+    public static CommandOutcome List(IReadOnlyList<OrchestratorInventory> orchestrators, bool questions, bool json, IReadOnlyList<ListedUnread>? unread = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrators);
 
-        var message = orchestrators.Count == 0 ? "no orchestrators" : ReportText.Counted(orchestrators.Count, "orchestrator");
+        var untold = unread ?? [];
+        var message = ListedUnread.Said(orchestrators.Count == 0 ? "no orchestrators" : ReportText.Counted(orchestrators.Count, "orchestrator"), untold, "orchestrator");
+        var code = ListedUnread.CodeOf(untold);
 
         return json
-            ? CommandOutcome.Ok(message) with { Data = [Document(orchestrators, steps, questions).ToJsonString(ReportJson.Options)], Quiet = true }
-            : CommandOutcome.Ok(message, [.. Lines(orchestrators, steps, questions)]);
+            ? new CommandOutcome(code, message) { Data = [ListedUnread.Into(Document(orchestrators, questions), untold).ToJsonString(ReportJson.Options)], Quiet = true }
+            : new CommandOutcome(code, message, [.. Lines(orchestrators, questions), .. untold.Select(one => one.Line)]);
     }
 
     /// <summary>
@@ -34,7 +41,7 @@ public static class OrchestrationReports
     /// </summary>
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line it ends on.</param>
-    public static string ListStopped(int exitCode, string summary) => ReportJson.Stopped(exitCode, summary, Document([], false, false));
+    public static string ListStopped(int exitCode, string summary) => ReportJson.Stopped(exitCode, summary, Document([], false));
 
     /// <summary>
     /// The flow document a run verb answers with where it stops before its session - a bad name, a --directory that is
@@ -46,33 +53,41 @@ public static class OrchestrationReports
     public static string FlowStopped(int exitCode, string summary)
         => Flow.FlowReports.Document(Flow.FlowRunResult.Empty(exitCode, summary));
 
-    private static IEnumerable<string> Lines(IReadOnlyList<OrchestratorInventory> orchestrators, bool steps, bool questions)
+    private static IEnumerable<string> Lines(IReadOnlyList<OrchestratorInventory> orchestrators, bool questions)
     {
         foreach (var orchestrator in orchestrators)
         {
             var record = orchestrator.Record;
 
-            yield return $"{record.Name}  model {record.Model}, {orchestrator.Open.Count} of at most {ReportText.Counted(record.Parallel, "agent")} open{Session(record.Session)}";
+            // What counts against the limit is each open agent but the paused ones and those a use counts itself, named beside them.
+            var (paused, ownPool) = FlowStatus.CountsBeside(orchestrator.Run?.Flow, orchestrator.Open);
 
-            foreach (var line in RunLines(orchestrator, steps, questions))
+            yield return $"{record.Name}  model {record.Model}, {orchestrator.Open.Count - paused.Count - ownPool.Count} of at most {ReportText.Counted(record.Parallel, "agent")} open{(paused.Count > 0 ? $", and paused beside them: {string.Join(", ", paused)}" : string.Empty)}{(ownPool.Count > 0 ? $", and counted by a use's own maxOpenAgents: {string.Join(", ", ownPool)}" : string.Empty)}{Session(record.Session)}";
+
+            foreach (var line in RunLines(orchestrator, questions))
             {
                 yield return $"  {line}";
             }
 
             foreach (var agent in orchestrator.Agents)
             {
-                yield return $"  {Line(agent)}";
+                yield return $"  {Line(orchestrator.Layout.Name, agent)}";
             }
 
             foreach (var worktree in orchestrator.WorktreesWithoutAgent)
             {
                 yield return $"  worktree {worktree.Name} at '{worktree.Path}' has no agent of this orchestrator's recording it";
             }
+
+            foreach (var link in orchestrator.AgentLinks ?? [])
+            {
+                yield return $"  no agent, nothing looked at: {link.Why}";
+            }
         }
     }
 
-    /// <summary>A run's own lines, from <c>flow.json</c> and <c>questions.json</c>: its definition, its status, what runs next, its open question - and with <paramref name="steps"/> each step instance, with <paramref name="questions"/> every question it raised.</summary>
-    private static IEnumerable<string> RunLines(OrchestratorInventory orchestrator, bool steps, bool questions)
+    /// <summary>A run's own lines, from <c>flow.json</c>, <c>steps.jsonl</c> and <c>questions.jsonl</c>: its definition, its status, what runs next, its open question, the file of each fix plan made - and each step instance where the run was read with them, with <paramref name="questions"/> every question it raised.</summary>
+    private static IEnumerable<string> RunLines(OrchestratorInventory orchestrator, bool questions)
     {
         if (orchestrator.Run is not { } run)
         {
@@ -80,12 +95,20 @@ public static class OrchestrationReports
         }
 
         var flow = run.Flow;
+        // Every instance the lines name is said by its whole spelling, the run's instances - and what its plan updates
+        // link - read once.
+        var ids = Flow.FlowInstanceTree.Of(flow, run.Updates);
 
         yield return $"run of '{flow.Definition}': {run.Status}, {run.Engine.Said}";
 
+        foreach (var blocker in Flow.FlowBlocker.Holding(flow, ids).Concat(Flow.FlowBlocker.Critical(flow)))
+        {
+            yield return blocker.Whole();
+        }
+
         if (flow.Next.Count > 0)
         {
-            yield return $"runs next: {string.Join(", ", flow.Next)}";
+            yield return $"runs next: {string.Join(", ", flow.Next.Select(ids.Spelt))}";
         }
 
         if (run.Questions?.Open is { Count: > 0 } open)
@@ -96,25 +119,32 @@ public static class OrchestrationReports
             }
         }
 
+        // Where every question is listed, each says its own plan.
+        foreach (var plan in questions ? [] : Flow.FlowReports.PlansOf(run.Questions, orchestrator.Layout))
+        {
+            yield return plan.Said;
+        }
+
         foreach (var update in run.Updates?.Updates ?? [])
         {
-            foreach (var line in UpdateLines(update))
+            foreach (var line in UpdateLines(update, ids))
             {
                 yield return line;
             }
         }
 
-        if (steps)
+        if (run.Steps is { } kept)
         {
-            foreach (var step in flow.Steps)
+            foreach (var (step, directory, behind) in kept)
             {
-                yield return $"step {step.Instance}: {step.State.ToLower(CultureInfo.InvariantCulture)} (visit {step.Visit.ToString(CultureInfo.InvariantCulture)}, attempt {step.Attempt.ToString(CultureInfo.InvariantCulture)}){(step.Agent is { } agent ? $", agent {agent}" : string.Empty)} at '{orchestrator.Layout.InstanceDirectory(step.Instance, step.Agent)}'";
+                yield return $"step {ids.Spelt(step.Instance)}: {step.State.ToLower(CultureInfo.InvariantCulture)} (visit {step.Visit.ToString(CultureInfo.InvariantCulture)}, attempt {step.Attempt.ToString(CultureInfo.InvariantCulture)}){(step.Agent is { } agent ? $", agent {agent}" : string.Empty)}"
+                    + (directory is not null ? $" at '{directory}'" : $", nothing looked at: {behind}");
             }
         }
 
         if (questions && run.Questions is { } held)
         {
-            foreach (var line in Flow.QuestionsText.Of(held))
+            foreach (var line in Flow.QuestionsText.Of(held, orchestrator.Layout))
             {
                 yield return line;
             }
@@ -123,15 +153,12 @@ public static class OrchestrationReports
 
     /// <summary>
     /// Where one plan update stands, as the listing says it: what raised it, what became of it - and, of one that is
-    /// done, each piece that has not ended yet with the step that carries it, and the iteration it added.
+    /// done, each piece that has not ended yet with the step that carries it, and the iteration it added - each instance by
+    /// its spelling (<paramref name="ids"/>).
     /// </summary>
-    private static IEnumerable<string> UpdateLines(Flow.FlowUpdateEntry update)
+    private static IEnumerable<string> UpdateLines(Flow.FlowUpdateEntry update, Flow.FlowInstanceTree ids)
     {
-        var raised = update.Cause == Flow.FlowUpdateCauses.ChangedAnswer
-            ? $"changed answer of {update.Question}, '{update.FromAnswer}' to '{update.ToAnswer}'"
-            : "amendment";
-
-        yield return $"plan update {update.Id} ({raised}): {update.State}{(update.State == Flow.FlowUpdateStates.UnderWay && update.Step is { } planning ? $" - the run is held while '{planning}' plans it" : update.Why is { } why ? $" - {why}" : string.Empty)}";
+        yield return $"plan update {update.Id} ({Flow.FlowReports.RaisedSaidOf(ids, update)}): {update.State}{(update.State == Flow.FlowUpdateStates.UnderWay ? $" - {update.HoldSaid(ids)}" : update.Why is { } why ? $" - {why}" : string.Empty)}";
 
         if (update.State != Flow.FlowUpdateStates.Done)
         {
@@ -141,9 +168,9 @@ public static class OrchestrationReports
         foreach (var piece in update.ThePieces.Where(piece => piece.Kind != Flow.FlowUpdatePieceKinds.Told && piece.Ended is null))
         {
             yield return piece.CarriedBy is { } carried
-                ? $"  piece {piece.Kind} '{piece.ItemName()}' is carried out by '{carried}'"
+                ? $"  piece {piece.Kind} '{piece.ItemName()}' is carried out by '{ids.Spelt(carried)}'"
                 : piece.Placed is { } placed
-                    ? $"  piece {piece.Kind} '{piece.ItemName()}' is placed in '{placed}' and not drawn yet"
+                    ? $"  piece {piece.Kind} '{piece.ItemName()}' is placed in '{ids.Spelt(placed)}' and not drawn yet"
                     : piece.Withdrawal == true
                         ? $"  piece {piece.Kind} '{piece.ItemName()}' is taken out of the work items of {piece.OwedTo}"
                         : $"  piece {piece.Kind} '{piece.ItemName()}' is owed to {piece.OwedTo}";
@@ -152,26 +179,28 @@ public static class OrchestrationReports
         if (update.AddedIteration is { } added)
         {
             yield return update.AddedWithdrawnBy is { } by
-                ? $"  {Flow.FlowReports.TakenBackSaidOf(added, update.Id, by)}"
-                : $"  {Flow.FlowReports.IterationSaidOf(added)} was added for update {update.Id}";
+                ? $"  {Flow.FlowReports.TakenBackSaidOf(ids, added, update.Id, by)}"
+                : $"  {Flow.FlowReports.IterationSaidOf(ids, added)} was added for update {update.Id}";
         }
 
         if (update.AskedAtBound is { } asked)
         {
-            yield return $"  {Flow.FlowReports.AskedAtBoundSaidOf(asked, update.Id)}";
+            yield return $"  {Flow.FlowReports.AskedAtBoundSaidOf(ids, asked, update.Id)}";
         }
 
         if (update.CheckedAgain is { } again)
         {
-            yield return $"  {Flow.FlowReports.CheckedAgainSaidOf(again, update.Id)}";
+            yield return $"  {Flow.FlowReports.CheckedAgainSaidOf(ids, again, update.Id)}";
         }
     }
 
-    private static string Line(AgentInventory agent)
+    private static string Line(string orchestrator, AgentInventory agent)
     {
         if (agent.Entry.Record is not { } record)
         {
-            return $"{agent.Entry.Name}  unreadable: {agent.Entry.Problem}";
+            return agent.Entry.Unrecorded
+                ? $"{agent.Entry.Name}  no agent: {agent.Entry.Problem}, so its folder names none; {DeleteAgentLine(orchestrator, agent.Entry.Name)} takes it away"
+                : $"{agent.Entry.Name}  unreadable: {agent.Entry.Problem}";
         }
 
         var kept = agent.Evidence.Count == 0 && agent.Transcripts == 0
@@ -192,7 +221,7 @@ public static class OrchestrationReports
         };
     }
 
-    private static JsonObject Document(IReadOnlyList<OrchestratorInventory> orchestrators, bool steps, bool questions)
+    private static JsonObject Document(IReadOnlyList<OrchestratorInventory> orchestrators, bool questions)
     {
         var list = new JsonArray();
 
@@ -225,48 +254,93 @@ public static class OrchestrationReports
                 ["log"] = orchestrator.Layout.LogFile(record.Name),
                 ["agents"] = agents,
                 ["worktreesWithoutAgent"] = worktrees,
-                ["run"] = RunNode(orchestrator.Layout, orchestrator.Run, steps, questions),
+                ["run"] = RunNode(orchestrator.Layout, orchestrator.Run, questions),
             });
+
+            // A link among the run's agents is named where one stands: no agent, nothing looked at through it.
+            if (orchestrator.AgentLinks is { Count: > 0 } links)
+            {
+                ((JsonObject)list[^1]!)["agentLinks"] = new JsonArray([.. links.Select(link => (JsonNode?)new JsonObject { ["path"] = link.Path, ["why"] = link.Why })]);
+            }
         }
 
         return new JsonObject { ["orchestrators"] = list };
     }
 
-    /// <summary>A run as the listing's document holds it: its definition, its status, its engine, what runs next, its open questions - and each step instance and every question where asked for.</summary>
-    private static JsonNode? RunNode(OrchestratorLayout layout, FlowRunInventory? run, bool steps, bool questions)
+    /// <summary>
+    /// One step of a run as the listing's document, and its state's, hold it: its instance by its spelling, how it stands and
+    /// where it is kept - where it is behind a link, that link's refusal too.
+    /// </summary>
+    /// <param name="held">The step.</param>
+    /// <param name="ids">The run's instances.</param>
+    internal static JsonObject StepNode(FlowRunStepKept held, Flow.FlowInstanceTree ids)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        ArgumentNullException.ThrowIfNull(ids);
+
+        var node = new JsonObject
+        {
+            ["instance"] = ids.Spelt(held.Step.Instance),
+            ["state"] = held.Step.State,
+            ["visit"] = held.Step.Visit,
+            ["attempt"] = held.Step.Attempt,
+            ["agent"] = held.Step.Agent,
+            ["directory"] = held.Directory,
+        };
+
+        if (held.Behind is { } behind)
+        {
+            node["behind"] = behind;
+        }
+
+        return node;
+    }
+
+    /// <summary>What a run's engine is doing, as the listing's document, and its state's, hold it.</summary>
+    /// <param name="engine">What it is doing.</param>
+    internal static JsonObject EngineNode(FlowEngineState engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+
+        return new JsonObject
+        {
+            ["state"] = engine.State,
+            ["process"] = engine.Process,
+            ["leftRunning"] = new JsonArray([.. engine.LeftRunning.Select(id => (JsonNode?)id)]),
+        };
+    }
+
+    /// <summary>A run as the listing's document holds it: its definition, its status, its engine, what runs next, its open questions, each fix plan made, its plan updates as its report's document holds them - and each step instance where the run was read with them, and every question where asked for.</summary>
+    private static JsonNode? RunNode(OrchestratorLayout layout, FlowRunInventory? run, bool questions)
     {
         if (run is null)
         {
             return null;
         }
 
+        // Every instance the document names is said by its whole spelling, as the lines say it: the run's instances, and
+        // what its plan updates link, read once.
+        var ids = Flow.FlowInstanceTree.Of(run.Flow, run.Updates);
+
         return new JsonObject
         {
             ["definition"] = run.Flow.Definition,
             ["status"] = run.Flow.Status,
-            ["engine"] = new JsonObject
-            {
-                ["state"] = run.Engine.State,
-                ["process"] = run.Engine.Process,
-                ["leftRunning"] = new JsonArray([.. run.Engine.LeftRunning.Select(id => (JsonNode?)id)]),
-            },
-            ["next"] = new JsonArray([.. run.Flow.Next.Select(next => (JsonNode?)next)]),
+            ["blocking"] = new JsonArray([.. Flow.FlowBlocker.Holding(run.Flow, ids).Select(blocker => blocker.ToJson())]),
+            ["critical"] = new JsonArray([.. Flow.FlowBlocker.Critical(run.Flow).Select(critical => critical.ToJson())]),
+            ["engine"] = EngineNode(run.Engine),
+            ["next"] = new JsonArray([.. run.Flow.Next.Select(next => (JsonNode?)ids.Spelt(next))]),
             ["openQuestions"] = new JsonArray([.. (run.Questions?.Open ?? []).Select(question => (JsonNode?)question.Id)]),
-            ["steps"] = steps ? new JsonArray([.. run.Flow.Steps.Select(step => new JsonObject
-            {
-                ["instance"] = step.Instance,
-                ["state"] = step.State,
-                ["visit"] = step.Visit,
-                ["attempt"] = step.Attempt,
-                ["agent"] = step.Agent,
-                ["directory"] = layout.InstanceDirectory(step.Instance, step.Agent),
-            })]) : null,
+            ["plans"] = new JsonArray([.. Flow.FlowReports.PlansOf(run.Questions, layout).Select(plan => plan.ToJson())]),
+            ["updates"] = new JsonArray([.. (run.Updates?.Updates ?? []).Select(update => Flow.FlowReports.UpdateOf(update, ids))]),
+            ["steps"] = run.Steps is { } kept ? new JsonArray([.. kept.Select(held => StepNode(held, ids))]) : null,
             ["questions"] = questions && run.Questions is { } held ? new JsonArray([.. held.Questions.Select(question => new JsonObject
             {
                 ["id"] = question.Id,
                 ["state"] = question.State,
                 ["kind"] = question.Kind,
                 ["problem"] = question.ProblemShown?.Happened,
+                ["plan"] = Flow.FlowReports.PlanOf(question, layout),
             })]) : null,
         };
     }
@@ -285,7 +359,7 @@ public static class OrchestrationReports
 
         foreach (var directory in agent.Evidence)
         {
-            evidence.Add(Path.Combine(layout.AgentDirectory(name), directory));
+            evidence.Add(Path.Combine(agent.Place.Directory, directory));
         }
 
         var node = new JsonObject
@@ -304,13 +378,13 @@ public static class OrchestrationReports
             ["closedAt"] = record.Closing is { } closing ? Moment(closing.At) : null,
             ["deletedAt"] = record.DeletedAt is { } deleted ? Moment(deleted) : null,
             ["abandoned"] = record.Abandoned,
-            ["record"] = layout.AgentRecordFile(name),
-            ["seed"] = layout.SeedFile(name),
-            ["shared"] = layout.SharedDirectory(name),
-            ["appliedRows"] = layout.AppliedRowsFile(name),
+            ["record"] = agent.Place.RecordFile,
+            ["seed"] = agent.Place.SeedFile,
+            ["shared"] = agent.Place.SharedDirectory,
+            ["appliedRows"] = agent.Place.AppliedRowsFile,
             ["log"] = layout.LogFile(name),
-            ["plans"] = layout.PlansDirectory(name),
-            ["work"] = layout.WorkDirectory(name),
+            ["plans"] = agent.Place.PlansDirectory,
+            ["work"] = agent.Place.WorkDirectory,
             ["evidence"] = evidence,
             ["transcripts"] = agent.Transcripts == 0 ? null : layout.TranscriptsDirectory(name),
         };
@@ -503,7 +577,9 @@ public static class OrchestrationReports
             yield break;
         }
 
-        yield return $"rows filed in '{rowsDirectory}':";
+        yield return batch.Rows.Count > 0 && batch.Rows.All(row => rows.Issues.Contains(row.Id)) ? "the issues it filed, changed or closed:"
+            : rows.Issues.Count > 0 ? $"rows filed in '{rowsDirectory}', and the issues it filed, changed or closed:"
+            : $"rows filed in '{rowsDirectory}':";
 
         foreach (var line in RowLines(batch))
         {
@@ -620,9 +696,67 @@ public static class OrchestrationReports
         => $"No orchestrator named '{name}'. Create it with {Line(OrchestratorService.CreateCommand, name, "--model", "<model>")}.";
 
     /// <summary>
+    /// What is said of an orchestrator whose deletion has begun (<see cref="OrchestratorDeletion"/>): gone to every
+    /// reader of its name, with the line that finishes a deletion that stopped part way.
+    /// </summary>
+    /// <param name="name">The orchestrator's name.</param>
+    internal static string BeingDeleted(string name)
+        => $"Orchestrator '{name}' is being deleted: its deletion began and removes its record, then the mark beside it ({OrchestratorLayout.DeletionMarkFileName}), last, so {Line(OrchestratorService.DeleteCommand, name)} run again finishes a deletion that stopped part way.";
+
+    /// <summary>
+    /// <see cref="BeingDeleted(string)"/>, for the orchestrator whose mark says it so (<see cref="OrchestrationStore.DeletionMark"/>):
+    /// where the mark there does not read (<paramref name="unread"/>), its file and why are said with it, and that the
+    /// deletion run again decides what of the evidence goes, as the mark cannot say what the deletion that began decided.
+    /// </summary>
+    /// <param name="orchestrator">The orchestrator.</param>
+    /// <param name="unread">Why its mark does not read as one; null where it reads.</param>
+    internal static string BeingDeleted(OrchestratorLayout orchestrator, string? unread)
+        => unread is null
+            ? BeingDeleted(orchestrator.Name)
+            : $"Orchestrator '{orchestrator.Name}' is being deleted: the mark of its deletion begun, '{orchestrator.DeletionMarkFile}', is there and does not read: "
+                + $"{ReportText.Sentence(unread)} It is taken as down, so {Line(OrchestratorService.DeleteCommand, orchestrator.Name)} run again finishes the deletion "
+                + "once it passes every refusal a first deletion asks, the evidence going as that run's --delete-evidence decides.";
+
+    /// <summary>
+    /// What is said of an orchestrator whose record does not read as one, or could not be read at all, where the mark of a
+    /// deletion begun is down beside it (<see cref="OrchestrationStore.ReadOrchestrator"/>): the record's own failure
+    /// (<paramref name="cause"/>), the mark named - and why, where it does not read either - and that whether the run stands or
+    /// is being deleted cannot be told until its record reads, so nothing reads or writes it as either; then the way on that
+    /// is not refused in turn: the record mended (or, where it could not be read, this process let read it), so
+    /// <c>delete-orchestrator</c> reads the run by its mark and finishes a deletion the mark began for it - or, where the
+    /// folder holds nothing but the record and the mark, the record removed, so <c>delete-orchestrator</c> removes the folder
+    /// a deletion left holding only the mark. Where this process could not read the mark at all, whether one is down cannot
+    /// be told either: the way on that works there lets this process read the mark first, then the record's own. Never said
+    /// as being deleted: the one wording of such a record, for every reader.
+    /// </summary>
+    /// <param name="orchestrator">The orchestrator.</param>
+    /// <param name="cause">The record's own failure, as whole sentences.</param>
+    /// <param name="asOne">Whether the record is there and does not read as one; false where it could not be read at all.</param>
+    /// <param name="markUnread">Why the mark does not read as one; null where it reads, or could not be read at all.</param>
+    /// <param name="markUnseen">Whether this process could not read the mark at all, so whether one is down cannot be told.</param>
+    internal static string RecordUnreadBesideMark(OrchestratorLayout orchestrator, string cause, bool asOne, string? markUnread, bool markUnseen = false)
+        => $"{ReportText.Sentence(cause)} "
+            + (markUnseen
+                ? $"Whether the mark of a deletion begun is down beside it, '{orchestrator.DeletionMarkFile}', cannot be told: this process could not read it."
+                : $"The mark of a deletion begun is down beside it, '{orchestrator.DeletionMarkFile}'"
+                    + (markUnread is { } mark ? $", and it does not read either: {ReportText.Sentence(mark)}" : "."))
+            + $" Whether the run stands or is being deleted cannot be told until its {(markUnseen ? "mark and its record read" : "record reads")}, so nothing reads or writes it as either: "
+            + (markUnseen ? "let this process read the mark, then " : string.Empty)
+            + (asOne ? "mend the record so it reads" : "let this process read the record")
+            + $", and {Line(OrchestratorService.DeleteCommand, orchestrator.Name)} reads the run by its mark and finishes a deletion the mark began for it; "
+            + $"or, where its folder holds nothing but the record and the mark, remove the record, and {Line(OrchestratorService.DeleteCommand, orchestrator.Name)} "
+            + "removes the folder a deletion left holding only the mark.";
+
+    /// <summary>What is said of an orchestrator deleted since a command read it, where another was made by its name.</summary>
+    /// <param name="name">The name both were made by.</param>
+    internal static string AnotherMade(string name)
+        => $"Orchestrator '{name}' was deleted since this command read it, and the one by its name now is another.";
+
+    /// <summary>
     /// What is said where a new run - an orchestrator that must be new (<see cref="OrchestratorCreateRequest.MustBeNew"/>)
-    /// - is asked by a name that is taken: its record named, the way on with that one, and that nothing was changed. The
-    /// one wording, for <c>run-orchestrator --run</c> and the use case alike.
+    /// - is asked by a name a run that stands holds: its record named, the way on with that one, and that nothing was
+    /// changed. The one wording, for <c>run-orchestrator --run</c> and the use case alike, said by the one owner of a name
+    /// taken (<see cref="OrchestrationStore.NameTaken"/>), which says one being deleted as being deleted.
     /// </summary>
     /// <param name="orchestrator">The run whose name is taken.</param>
     public static string RunExists(OrchestratorLayout orchestrator)
@@ -678,16 +812,19 @@ public static class OrchestrationReports
         ArgumentNullException.ThrowIfNull(facts);
 
         var holders = facts.Holders;
-        var heldNow = new JsonArray();
 
-        foreach (var holder in holders?.Holders ?? [])
+        // Null where nobody is named and not all was asked and told - heldUnread saying why where something could not be - and an
+        // empty array only where all was, and nobody held. Who is named is named, whatever else could not be told.
+        var heldNow = holders is null or { Holders.Count: 0, Whole: false } ? null : new JsonArray();
+
+        foreach (var holder in heldNow is null ? [] : holders!.Holders)
         {
             // A copy kept in the worktree that a claim of its family's own names the holder of has no entry of the lock: its
             // process, its run and since when are what the claim records, and what only an entry says - the command, the
             // variant and where a leg stands - is null.
             var since = holder.Entry?.Holder.TakenUtc ?? holder.Claim?.TakenUtc;
 
-            heldNow.Add(new JsonObject
+            heldNow!.Add(new JsonObject
             {
                 ["holds"] = holder.Copy ? "copy" : "tree",
                 ["path"] = holder.Path,
@@ -718,15 +855,13 @@ public static class OrchestrationReports
             lines.Add(line);
         }
 
-        // Null where the lock file could not be read - nobody was named, and heldUnread says why - and an empty array
-        // where it was read and nobody held.
         var document = AgentDocument(
             facts.ExitCode,
             facts.Summary,
             facts.Applied,
             facts.Standing,
-            holders is { Unread: not null } ? null : heldNow,
-            holders?.Unread,
+            heldNow,
+            holders is { Untold: { Count: > 0 } untold } ? ReportText.Apart(untold.Select(each => each.Said)) : null,
             lines,
             facts.Needs,
             facts.Refusals,

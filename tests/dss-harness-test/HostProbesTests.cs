@@ -108,15 +108,40 @@ public sealed class HostProbesTests
         Assert.False(HostProbes.IsMissingProgramInWsl(Output, "uname"));
     }
 
+    /// <summary>
+    /// A listing names the tool where a line names its program: a line of <c>ps</c> by its last name after the last
+    /// <c>/</c> of the POSIX path it gives - a backslash there a character of a name, so <c>x\DssHarness</c> is none -
+    /// and a line of <c>tasklist</c> by the image it begins with.
+    /// </summary>
     [Theory]
     [InlineData("bash\nsshd\nDssHarness\n", true)]
     [InlineData("/Users/dev/.dotnet/tools/dssharness\n", true)]
     [InlineData("\"svchost.exe\",\"1234\",\"Services\",\"0\",\"10,000 K\"\r\n\"DssHarness.exe\",\"4321\",\"Console\",\"1\",\"50,000 K\"\r\n", true)]
     [InlineData("bash\nDssHarness-helper\nsshd\n", false)]
+    [InlineData("/usr/local/bin/x\\DssHarness\n", false)]
     [InlineData("\"svchost.exe\",\"1234\",\"Services\",\"0\",\"10,000 K\"\r\n", false)]
     public void ListsProcess_FindsTheTool_InEitherKindOfListing(string listing, bool expected)
     {
         Assert.Equal(expected, HostProbes.ListsProcess(listing, "DssHarness"));
+    }
+
+    /// <summary>
+    /// A program's whole path - this process's own, or one a process table gives - names the tool by its last name as the
+    /// system that gave it spells the path, never as a listing's line reads: on Windows after either slash, so the
+    /// installed tool's own program is the tool's and an update run from it is refused there; on Linux and macOS after
+    /// <c>/</c> alone, a backslash a character of a name.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\Users\dev\.dotnet\tools\dssharness.exe", true, true)]
+    [InlineData(@"C:\Users\dev\.dotnet\tools/DssHarness", true, true)]
+    [InlineData("dssharness.exe", true, true)]
+    [InlineData(@"C:\Users\dev\.dotnet\tools\dssharness-helper.exe", true, false)]
+    [InlineData("/home/dev/.dotnet/tools/dssharness", false, true)]
+    [InlineData(@"/usr/local/bin/x\dssharness", false, false)]
+    [InlineData(@"C:\Users\dev\.dotnet\tools\dssharness.exe", false, false)]
+    public void AProgramsWholePath_NamesTheTool_ByTheSystemThatGaveIt(string program, bool windows, bool expected)
+    {
+        Assert.Equal(expected, ToolPackage.IsCommand(program, windows));
     }
 
     /// <summary>
@@ -154,33 +179,6 @@ public sealed class HostProbesTests
     }
 
     /// <summary>
-    /// ssh's own words for never having connected, as each client measured says them - a name that did not
-    /// resolve, an address where nothing answered, one that refused, one where what took the connection never
-    /// said it was an ssh server - read out of whatever else it printed. What it fails over after the host
-    /// answered is not among them: there the host was reached.
-    /// </summary>
-    [Theory]
-    [InlineData("Connection timed out during banner exchange\r\nConnection to 192.0.2.10 port 22 timed out\r\n", "Connection timed out during banner exchange")]
-    [InlineData("ssh: Could not resolve hostname mac.local: No such host is known. \r\n", "ssh: Could not resolve hostname mac.local: No such host is known.")]
-    [InlineData("ssh: Could not resolve hostname nosuchhost.invalid: Name or service not known\n", "ssh: Could not resolve hostname nosuchhost.invalid: Name or service not known")]
-    [InlineData("ssh: connect to host 192.0.2.10 port 22: Connection timed out\n", "ssh: connect to host 192.0.2.10 port 22: Connection timed out")]
-    [InlineData("ssh: connect to host 127.0.0.1 port 1: Connection refused\n", "ssh: connect to host 127.0.0.1 port 1: Connection refused")]
-    [InlineData("banner exchange: Connection to UNKNOWN port -1: Connection refused\r\n", "banner exchange: Connection to UNKNOWN port -1: Connection refused")]
-    [InlineData("Pseudo-terminal will not be allocated because stdin is not a terminal.\nssh: connect to host fe80::1%12 port 22: Network is unreachable\n", "ssh: connect to host fe80::1%12 port 22: Network is unreachable")]
-    [InlineData("Connection to vps.example closed by remote host.\n", null)]
-    [InlineData("Host key verification failed.\n", null)]
-    [InlineData("harness@vps.example: Permission denied (publickey).\n", null)]
-    [InlineData("kex_exchange_identification: read: Connection reset by peer\n", null)]
-    [InlineData("banner exchange: Connection to 192.0.2.10 port 22: invalid format\n", null)]
-    [InlineData("Timeout, server vps.example not responding.\n", null)]
-    [InlineData("the build said: ssh: connect to host 192.0.2.10 port 22: Connection refused\n", null)]
-    [InlineData("", null)]
-    public void NeverConnected_ReadsSshsOwnWordsForNeverHavingConnected_AndNothingElse(string standardError, string? line)
-    {
-        Assert.Equal(line, HostProbes.NeverConnected(standardError));
-    }
-
-    /// <summary>
     /// Only ssh failing to connect reads as a host that could not be reached: not the same words from a
     /// program that ran and exited otherwise, from one that ran out of time, from WSL, whose programs keep
     /// their own exit codes, or from a program this machine ran itself.
@@ -197,7 +195,7 @@ public sealed class HostProbesTests
         var result = new ProcessResult(exitCode, string.Empty, "ssh: Could not resolve hostname mac.local: No such host is known.\n", TimeSpan.Zero, timedOut);
         var through = transport switch
         {
-            "ssh" => new HostConnection { Host = HostId.Ssh("mac") },
+            "ssh" => new HostConnection { Host = HostId.Ssh("mac"), Address = "mac.local" },
             "wsl" => new HostConnection { Host = HostId.Wsl("Example-Linux"), Distribution = "Example-Linux" },
             _ => null,
         };
@@ -409,6 +407,25 @@ public sealed class HostProbesTests
     }
 
     /// <summary>
+    /// What a call made before the last said - a pinned call that reached nothing, before the one made again - is said ahead
+    /// of the last call's words, both where the program failed there and where the host could not be reached. Red where the
+    /// last call's words alone were said.
+    /// </summary>
+    [Fact]
+    public void WhatAnEarlierCallSaid_IsSaidAheadOfTheLastCallsWords()
+    {
+        const string earlier = "ssh: connect to host mac.invalid port 22: Connection timed out\n";
+        var connection = new HostConnection { Host = HostId.Ssh("mac"), Address = "mac.invalid" };
+
+        Assert.Equal(
+            "'build' (exit 1): ssh: connect to host mac.invalid port 22: Connection timed out / build: not found",
+            HostProbes.Failure("'build'", HostResults.Failed(1, "build: not found\n") with { EarlierError = earlier }, connection));
+        Assert.Equal(
+            "the host could not be reached: ssh said ssh: connect to host mac.invalid port 22: Connection timed out / Connection closed by mac.invalid port 22",
+            HostProbes.CouldNotReach(HostResults.Failed(255, "Connection closed by mac.invalid port 22\n") with { EarlierError = earlier }, connection));
+    }
+
+    /// <summary>
     /// A connection that was never pinned still has the addresses its name resolved to written as declared: ssh,
     /// looking the name up itself, names whichever it dialled.
     /// </summary>
@@ -454,7 +471,7 @@ public sealed class HostProbesTests
     [InlineData("", "'build' never reported how it finished, so it may not have run, or run only in part; the connection ended with exit 255")]
     public void NeverFinished_SaysTheHostWasNotReached_OnlyWhereSshNeverConnected(string standardError, string expected)
     {
-        var said = HostProbes.NeverFinished("'build'", HostResults.Failed(255, standardError), new HostConnection { Host = HostId.Ssh("mac") });
+        var said = HostProbes.NeverFinished("'build'", HostResults.Failed(255, standardError), new HostConnection { Host = HostId.Ssh("mac"), Address = "mac.local" });
 
         Assert.Equal(expected, said);
     }

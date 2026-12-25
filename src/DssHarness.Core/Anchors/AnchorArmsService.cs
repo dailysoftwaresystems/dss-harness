@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -26,8 +28,9 @@ public interface IAnchorArmsService : IUseCase
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <exception cref="HarnessException">
     /// The arms registry is refused as a listing refuses it (<see cref="HarnessExit.ConfigInvalid"/>), <c>--legs</c> names
-    /// no leg (<see cref="HarnessExit.UsageError"/>), or the anchor registries' lock is held past its wait
-    /// (<see cref="HarnessExit.Refused"/>) or cannot be opened (<see cref="HarnessExit.HostUnavailable"/>).
+    /// no leg (<see cref="HarnessExit.UsageError"/>), or the anchor registries' lock belongs to another user
+    /// (<see cref="HarnessExit.Refused"/>) or could not be opened (<see cref="HarnessExit.FileFailed"/>) - one another process
+    /// holds is waited for while that process lives.
     /// </exception>
     Task<AnchorArmsReport> CheckAsync(string startDirectory, IReadOnlyList<string>? legNames, CancellationToken cancellationToken = default);
 }
@@ -51,14 +54,12 @@ public sealed partial class AnchorArmsService : IAnchorArmsService
     public const string CommandName = "check-anchor-arms";
 
     /// <summary>
-    /// A commit as a row spells it in history: its hex, abbreviated to as few as git's own least abbreviation - four
-    /// characters - or whole - forty for a SHA-1 repository, sixty-four for a SHA-256 one - in either case. Both bounds are
-    /// git's facts.
+    /// A commit as a row spells it in history: its hex, abbreviated to as few as git's own least abbreviation or whole - the
+    /// bounds of a commit's id or its start, <see cref="AgentCommit.Shortest"/> to <see cref="AgentCommit.Longest"/>, git's
+    /// facts kept there alone - in either case.
     /// </summary>
-    private const string CommitText = "[0-9a-fA-F]{4,64}";
-
-    /// <summary>A run id as a citation's tail could spell it, wider than a run id, for <see cref="RunId.TryParse"/> to judge.</summary>
-    private const string RunIdPattern = "[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{8}";
+    private static readonly string CommitText =
+        $"[0-9a-fA-F]{{{AgentCommit.Shortest.ToString(CultureInfo.InvariantCulture)},{AgentCommit.Longest.ToString(CultureInfo.InvariantCulture)}}}";
 
     /// <summary>The arm ids a row may name in a cell: a backticked token of the characters an arm's id takes, as the registry's own rule spells them.</summary>
     private static readonly Regex NamedIds = LinearRegex.Compile("`(" + MutationRegistryParser.IdCharacterClass + "+)`", RegexOptions.CultureInvariant);
@@ -285,10 +286,11 @@ public sealed partial class AnchorArmsService : IAnchorArmsService
 
     /// <summary>
     /// The citation of a pass word: the word - matched ignoring case - then only whitespace and brackets or punctuation,
-    /// as much of it as stands there, then a run id. Matched in linear time (<see cref="LinearRegex"/>), whatever the gap.
+    /// as much of it as stands there, then a run id as its one owner spells one (<see cref="RunId.Pattern"/>). Matched in
+    /// linear time (<see cref="LinearRegex"/>), whatever the gap.
     /// </summary>
     private static Regex CitationOf(string word)
-        => LinearRegex.Compile($"(?i:{word})[\\s\\p{{P}}\\p{{S}}]*(?<run>{RunIdPattern})", RegexOptions.CultureInvariant);
+        => LinearRegex.Compile($"(?i:{word})[\\s\\p{{P}}\\p{{S}}]*(?<run>{RunId.Pattern})", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Each citation <paramref name="pattern"/> finds in <paramref name="cell"/> whose word no word character runs into
@@ -312,7 +314,7 @@ public sealed partial class AnchorArmsService : IAnchorArmsService
 
     /// <summary>
     /// The spans of history a cell holds for a form: the form with its <c>{commit}</c> and <c>{run}</c> placeholders
-    /// standing for a commit's hex and a run id.
+    /// standing for a commit's hex and a run id, as its one owner spells one (<see cref="RunId.Pattern"/>).
     /// </summary>
     private static Func<string, IReadOnlyList<(int From, int To)>> HistorySpansOf(string form)
     {
@@ -332,7 +334,7 @@ public sealed partial class AnchorArmsService : IAnchorArmsService
             }
 
             pattern.Append(Regex.Escape(form[at..next]));
-            pattern.Append(next == commit ? CommitText : RunIdPattern);
+            pattern.Append(next == commit ? CommitText : RunId.Pattern);
             at = next + (next == commit ? "{commit}".Length : "{run}".Length);
         }
 
@@ -359,7 +361,7 @@ public sealed partial class AnchorArmsService : IAnchorArmsService
     {
         var root = context.Layout.RepositoryRoot;
         var named = context.Config.Mutations.Registry!;
-        var registry = AnchorRegistryLocator.Normalize(named);
+        var registry = PathPatterns.Normalize(named);
         var renames = await _gitClient.ListRenamesAsync(root, "HEAD", registry, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<string> names = [.. new[] { registry }.Concat(renames.Select(rename => rename.From)).Distinct(StringComparer.Ordinal)];
         var history = await _gitClient.ListHeldInHistoryAsync(root, "HEAD", names, cancellationToken).ConfigureAwait(false);

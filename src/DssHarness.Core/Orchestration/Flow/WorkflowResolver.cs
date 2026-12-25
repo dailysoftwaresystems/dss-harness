@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
@@ -19,7 +20,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// workflows only, so a remote source is refused saying that - or left as written, where
 /// <paramref name="RemoteLeftAsWritten"/> says so. A refusal of the source itself (<see cref="RefusesTheSource"/>) is the
 /// use's problem; any other failure - the forge's tool missing, the forge not reached with nothing standing in, an answer
-/// of the forge's that does not read, the workflow cache that could not be worked on - is no problem of the definition's,
+/// of the forge's that does not read, a file of the workflow cache the disk would not give or write (16), the cache's own
+/// work that could not be done (<see cref="WorkflowCache.FailedExit"/>) - is no problem of the definition's,
 /// and goes on with its own code.
 /// </param>
 /// <param name="ReadCached">
@@ -47,19 +49,44 @@ public sealed record WorkflowResolution(
     bool RemoteLeftAsWritten = false)
 {
     /// <summary>
-    /// Whether a fetch's failure is a refusal of the source itself, said as the use's problem: a refusal
+    /// Whether a fetch's failure - or what a read of the file a use names raised (<see cref="Read"/>,
+    /// <see cref="ReadCached"/>) - is a refusal of the source itself, said as the use's problem: a refusal
     /// (<see cref="HarnessExit.Refused"/>) - not allowed, a host or credential not named, a ref the pin refuses or that is
     /// not the repository's own, a file not in the directory, a forge that answered and refused - or a workflow file that
-    /// is no text (<see cref="HarnessExit.ConfigInvalid"/>). Every other code is a fetch that could not run, which the
-    /// fetcher raises with a code of its own (<see cref="WorkflowRemoteFetcher.ResolveAsync"/>): the one line between the
-    /// two, which the resolution and every command that resolves a remote use read.
+    /// is no text (<see cref="HarnessExit.ConfigInvalid"/>) - save one that names a place the walk could not see past
+    /// (<see cref="KnownCauses.Meaning"/>), which refuses where the fetch read or wrote, never the source, and save the
+    /// workflow cache's lock that could not be taken (<see cref="HarnessException.CachesLock"/>), another user's refused in
+    /// the lock's code, never the source's. Every other
+    /// failure is a fetch that could not run, which the fetcher raises with a code of its own
+    /// (<see cref="WorkflowRemoteFetcher.ResolveAsync"/>): the one line between the two, which the resolution and every
+    /// command that resolves a remote use read.
     /// </summary>
     /// <param name="failed">What the fetch raised.</param>
     public static bool RefusesTheSource(HarnessException failed)
     {
         ArgumentNullException.ThrowIfNull(failed);
 
-        return failed.ExitCode is HarnessExit.Refused or HarnessExit.ConfigInvalid;
+        return !failed.CachesLock && failed.ExitCode is HarnessExit.Refused or HarnessExit.ConfigInvalid && KnownCauses.Meaning(failed).Untold is null;
+    }
+
+    /// <summary>
+    /// Whether what a fetch raised is a fetch that could not run, which every command that resolves a remote use says with
+    /// the workflow cache it fetches into: a failure that does not refuse the source (<see cref="RefusesTheSource"/>), or a
+    /// place the walk could not see past (<see cref="UntoldPathException"/>), met where the fetch read or wrote, which ends
+    /// it as the place's refusal (<see cref="KnownCauses.Meaning"/>). Anything else - a defect, an end of this tool's raised in
+    /// a defect's code among them as that one reader reads it, a cancellation - is raised as it came.
+    /// </summary>
+    /// <param name="failed">What the fetch raised.</param>
+    public static bool CouldNotRun(Exception failed)
+    {
+        ArgumentNullException.ThrowIfNull(failed);
+
+        return failed switch
+        {
+            HarnessException harness when KnownCauses.Answerable(harness) => !RefusesTheSource(harness),
+            UntoldPathException => true,
+            _ => false,
+        };
     }
 }
 
@@ -86,10 +113,9 @@ public sealed record WorkflowResolution(
 /// name under <c>remote/</c> is the cache's reserved place, so a local use that resolves there is refused, and a used
 /// workflow lives in a directory of its own, as every workflow does. V58, the cycle rule: a workflow file that uses
 /// itself, directly or through others, is refused with the circle of the files that close it, told apart by the
-/// machine's path comparison, the calling workflow's own file the first. V59, the depth rule: steps nest at most
-/// <see cref="WorkflowFileParser.MaxDepth"/> levels deep in all, a used workflow's own counted below the step that uses
-/// it - the reader's own bound held across the uses of others, so that no definition that holds is deeper than the
-/// run's records can be written.
+/// machine's path comparison, the calling workflow's own file the first. Steps nest as deep as they are written, a used
+/// workflow's own below the step that uses it, with no bound on the depth: the resolution walks groups and uses alike
+/// on a stack of its own, recursing through neither.
 /// </para>
 /// </remarks>
 public static class WorkflowResolver
@@ -153,14 +179,14 @@ public static class WorkflowResolver
 
         // The circle a use closes is found by files, the calling workflow's own the first: a use of it from anywhere
         // in the tree is a use of itself.
-        IReadOnlyList<string> chain = [$"{directory}/{directory[(directory.LastIndexOf('/') + 1)..]}{HarnessLayout.WorkflowFileExtension}"];
+        var chain = Entering(walk, outer: null, $"{directory}/{directory[(directory.LastIndexOf('/') + 1)..]}{HarnessLayout.WorkflowFileExtension}");
         var place = new Place(directory, Remote: null);
-        var resolved = await ResolveStepsAsync(definition.Steps, place, scope: null, depth: 1, chain, walk).ConfigureAwait(false);
+        var resolved = await ResolveStepsAsync(definition.Steps, place, scope: null, chain, walk).ConfigureAwait(false);
         var recovery = definition.Recover is null
             ? null
             : definition.Recover with
             {
-                Steps = [.. await ResolveStepsAsync(definition.Recover.Steps, place, FlowScope.Recovery, depth: 1, chain, walk).ConfigureAwait(false)],
+                Steps = [.. await ResolveStepsAsync(definition.Recover.Steps, place, new StepAt(null, FlowScope.Recovery), chain, walk).ConfigureAwait(false)],
             };
         var root = definition with { Steps = [.. resolved], Recover = recovery };
 
@@ -180,7 +206,87 @@ public static class WorkflowResolver
     /// Whether the run's own workflow declares a <c>codebaseGraph</c>, whose shape the run's one graph then has
     /// (<see cref="FlowUse.GraphOf"/>), whatever a use that governs itself declares.
     /// </param>
-    private sealed record Walk(WorkflowResolution Reads, List<string> Problems, List<WorkflowRemoteResolution> Remotes, bool RunShapesTheGraph);
+    private sealed record Walk(WorkflowResolution Reads, List<string> Problems, List<WorkflowRemoteResolution> Remotes, bool RunShapesTheGraph)
+    {
+        /// <summary>
+        /// Each workflow file entered around the step the walk is at, by how many times - compared as the files are, by the
+        /// machine's paths: a use of one of them closes a circle (<see cref="Circle"/>), told by one look however long the
+        /// chain of uses is.
+        /// </summary>
+        public Dictionary<string, int> Entered { get; } = new(StringComparer.FromComparison(Reads.PathComparison));
+    }
+
+    /// <summary>
+    /// Where a step stands: its name under the group it is a member of - a use's own steps under the use, a recovery's under
+    /// its word - none at the top. Its dotted path is made only where it is said (<see cref="ToString"/>), in a problem, so a
+    /// walk however deep makes no path it does not say.
+    /// </summary>
+    private sealed class StepAt(StepAt? group, string name)
+    {
+        /// <summary>Where the group the step is a member of stands; null at the top.</summary>
+        private StepAt? Group { get; } = group;
+
+        /// <summary>The step's own name.</summary>
+        private string Name { get; } = name;
+
+        /// <summary>The step's path, dotted from the flow's root: made by walking up, once for each time it is said.</summary>
+        public override string ToString()
+        {
+            var names = new List<string>();
+
+            for (var at = this; at is not null; at = at.Group)
+            {
+                names.Add(at.Name);
+            }
+
+            names.Reverse();
+            return string.Join('.', names);
+        }
+    }
+
+    /// <summary>
+    /// The workflow files entered around a step, the last entered first: each use's file below the one it is used in, the
+    /// calling workflow's own at the root. Shared by every list under it, never copied, so a chain of uses however long is
+    /// held once.
+    /// </summary>
+    private sealed class UseChain(UseChain? outer, string file)
+    {
+        /// <summary>The chain the file was entered under; null for the calling workflow's own.</summary>
+        public UseChain? Outer { get; } = outer;
+
+        /// <summary>The file entered.</summary>
+        public string File { get; } = file;
+
+        /// <summary>Each file of the chain, the first entered first.</summary>
+        public IReadOnlyList<string> Files()
+        {
+            var files = new List<string>();
+
+            for (var at = this; at is not null; at = at.Outer)
+            {
+                files.Add(at.File);
+            }
+
+            files.Reverse();
+            return files;
+        }
+    }
+
+    /// <summary>The chain <paramref name="file"/> is entered with, below <paramref name="outer"/>, counted entered (<see cref="Walk.Entered"/>).</summary>
+    private static UseChain Entering(Walk walk, UseChain? outer, string file)
+    {
+        walk.Entered[file] = walk.Entered.GetValueOrDefault(file) + 1;
+        return new UseChain(outer, file);
+    }
+
+    /// <summary>The file <paramref name="chain"/> entered last, left: its use's steps and recovery are resolved.</summary>
+    private static void Left(Walk walk, UseChain chain)
+    {
+        if (--walk.Entered[chain.File] == 0)
+        {
+            walk.Entered.Remove(chain.File);
+        }
+    }
 
     /// <summary>
     /// Where a level of steps is resolved: the directory its workflow sits in, forward slashes - under the repository's
@@ -194,47 +300,148 @@ public static class WorkflowResolver
     /// <summary>
     /// Resolves the use steps among <paramref name="steps"/>, leaving every other step as it is but for the workflow
     /// mark a used workflow's members carry; a group's own steps are walked whatever the group is, so a use nested in a
-    /// group of the caller's resolves as a top-level one does.
+    /// group of the caller's resolves as a top-level one does, and a used workflow's steps are resolved in their turn
+    /// where the use is placed. On a stack of the lists still to resolve, each with how far along it the walk is and what
+    /// is done with it once resolved (<see cref="StepsResolving"/>), so no nesting - of groups, or of uses - is recursed
+    /// through, however deep, and each step is resolved once.
     /// </summary>
     /// <param name="steps">The steps as parsed.</param>
     /// <param name="place">Where the steps' workflow sits.</param>
-    /// <param name="scope">The path of the group the steps are members of, dotted from the flow's root; null at the top.</param>
-    /// <param name="depth">How deep the steps sit, counting every level from the flow's top, the top's own the first.</param>
-    /// <param name="chain">The workflow files already entered, outermost first, to refuse a use that closes a circle.</param>
+    /// <param name="scope">Where the group the steps are members of stands; null at the top.</param>
+    /// <param name="chain">The workflow files already entered, to refuse a use that closes a circle.</param>
     /// <param name="walk">What the resolution reads by and gathers.</param>
     private static async Task<List<WorkflowStep>> ResolveStepsAsync(
         IReadOnlyList<WorkflowStep> steps,
         Place place,
-        string? scope,
-        int depth,
-        IReadOnlyList<string> chain,
+        StepAt? scope,
+        UseChain chain,
         Walk walk)
     {
-        var resolved = new List<WorkflowStep>();
+        var top = new StepsResolving(steps, place, scope, chain, Mark: null, Owner: null);
+        var lists = new Stack<StepsResolving>();
+        lists.Push(top);
 
-        foreach (var step in steps)
+        while (lists.TryPeek(out var list))
         {
-            var path = scope is null ? step.Name : $"{scope}.{step.Name}";
-
-            if (step.UseSource is not null)
+            if (list.Next == list.Steps.Count)
             {
-                resolved.Add(await ResolveUseAsync(step, path, place, depth, chain, walk).ConfigureAwait(false) ?? step);
+                lists.Pop();
+                list.Owner?.Ended(list.Resolved, lists, walk);
                 continue;
             }
 
-            resolved.Add(step.Steps.Count == 0 ? step : step with { Steps = [.. await ResolveStepsAsync(step.Steps, place, path, depth + 1, chain, walk).ConfigureAwait(false)] });
+            var step = list.Steps[list.Next++];
+            var path = new StepAt(list.Scope, step.Name);
+
+            // One step of the resolution: each step is resolved once, however deep it stands.
+            Work.Step();
+
+            if (step.UseSource is not null)
+            {
+                // A use read and parsed is placed once its workflow's steps are resolved in their turn; one that is not
+                // stays as it was written, its problem said.
+                if (await ResolveUseAsync(step, path, list.Place, list.Chain, walk).ConfigureAwait(false) is { } placing)
+                {
+                    lists.Push(new StepsResolving(placing.Called.Steps, placing.Place, path, placing.Chain, placing.Name, new UsePlaced(placing, list)));
+                }
+                else
+                {
+                    list.Add(step);
+                }
+
+                continue;
+            }
+
+            if (step.Steps.Count == 0)
+            {
+                list.Add(step);
+                continue;
+            }
+
+            lists.Push(new StepsResolving(step.Steps, list.Place, path, list.Chain, list.Mark, new GroupResolved(step, list)));
         }
 
-        return resolved;
+        return top.Resolved;
     }
 
-    /// <summary>Resolves one use step: its workflow read, parsed, resolved in its turn and placed in the step.</summary>
-    private static async Task<WorkflowStep?> ResolveUseAsync(
+    /// <summary>
+    /// One list of steps being resolved: its steps as parsed, where its workflow sits, the path of the group it is the
+    /// members of, the workflow files entered around it, the workflow its members are marked with where they are a used
+    /// one's (<see cref="Add"/>), and what is done with it once resolved - none for a list at the top.
+    /// </summary>
+    private sealed record StepsResolving(IReadOnlyList<WorkflowStep> Steps, Place Place, StepAt? Scope, UseChain Chain, string? Mark, IStepsResolved? Owner)
+    {
+        /// <summary>Its steps resolved so far.</summary>
+        public List<WorkflowStep> Resolved { get; } = [];
+
+        /// <summary>Which of its steps is resolved next.</summary>
+        public int Next { get; set; }
+
+        /// <summary>
+        /// Adds a resolved member: a member of a used workflow marked with the workflow its files are read under - a
+        /// group's members as much as the workflow's own, each marked as it is added to its own list; a member a nested
+        /// use marked already, of a workflow deeper still, keeps the mark of that one.
+        /// </summary>
+        public void Add(WorkflowStep step) => Resolved.Add(Mark is null || step.WorkflowOf is not null ? step : step with { WorkflowOf = Mark });
+    }
+
+    /// <summary>What is done with a list of steps once it is resolved: its owner, which takes the steps.</summary>
+    private interface IStepsResolved
+    {
+        /// <summary>Takes <paramref name="resolved"/>, the list's steps resolved, pushing what is resolved next where it is.</summary>
+        void Ended(List<WorkflowStep> resolved, Stack<StepsResolving> lists, Walk walk);
+    }
+
+    /// <summary>A group of a list: its members resolved, it joins the list that holds it.</summary>
+    private sealed record GroupResolved(WorkflowStep Group, StepsResolving Holder) : IStepsResolved
+    {
+        /// <inheritdoc/>
+        public void Ended(List<WorkflowStep> resolved, Stack<StepsResolving> lists, Walk walk) => Holder.Add(Group with { Steps = resolved });
+    }
+
+    /// <summary>
+    /// A use step read and parsed (<see cref="UsePlacing"/>): its workflow's steps resolved, then its recovery's where it
+    /// declares one, and then the step placed - joining the list that holds it.
+    /// </summary>
+    private sealed class UsePlaced(UsePlacing placing, StepsResolving holder) : IStepsResolved
+    {
+        /// <summary>The called workflow's steps, resolved; none until they are.</summary>
+        private List<WorkflowStep>? _calledSteps;
+
+        /// <inheritdoc/>
+        public void Ended(List<WorkflowStep> resolved, Stack<StepsResolving> lists, Walk walk)
+        {
+            var called = placing.Called;
+
+            if (_calledSteps is null)
+            {
+                _calledSteps = resolved;
+
+                if (called.Recover is { } recover)
+                {
+                    lists.Push(new StepsResolving(recover.Steps, placing.Place, new StepAt(placing.Where, FlowScope.Recovery), placing.Chain, placing.Name, this));
+                    return;
+                }
+
+                holder.Add(Placed(placing, _calledSteps, null, walk));
+                Left(walk, placing.Chain);
+                return;
+            }
+
+            holder.Add(Placed(placing, _calledSteps, called.Recover! with { Steps = resolved }, walk));
+            Left(walk, placing.Chain);
+        }
+    }
+
+    /// <summary>
+    /// Reads and parses the workflow one use step names, to be placed in the step once its steps are resolved in their
+    /// turn; null where it cannot be, said why.
+    /// </summary>
+    private static async Task<UsePlacing?> ResolveUseAsync(
         WorkflowStep step,
-        string where,
+        StepAt where,
         Place place,
-        int depth,
-        IReadOnlyList<string> chain,
+        UseChain chain,
         Walk walk)
     {
         var source = step.UseSource!;
@@ -247,7 +454,7 @@ public static class WorkflowResolver
 
         if (WorkflowRemote.Source(source) is { } remote)
         {
-            return await ResolveRemoteAsync(step, where, remote, depth, chain, walk).ConfigureAwait(false);
+            return await ResolveRemoteAsync(step, where, remote, chain, walk).ConfigureAwait(false);
         }
 
         if (SpellingProblem(source) is { } misspelt)
@@ -294,7 +501,7 @@ public static class WorkflowResolver
             : path[..path.LastIndexOf('/')];
         var file = place.Remote is null ? path : $"{name}/{path[(path.LastIndexOf('/') + 1)..]}";
 
-        if (Circle(chain, file, walk.Reads.PathComparison) is { } circle)
+        if (Circle(chain, file, walk) is { } circle)
         {
             // V58, said with the circle: each workflow file from the first that is used again, closed by that one.
             walk.Problems.Add($"step '{where}' uses '{source}', the workflow '{name}', which is already in use around it: {circle}. A workflow that uses itself, directly or through others, would run its own steps without end");
@@ -311,8 +518,11 @@ public static class WorkflowResolver
                     : throw new HarnessException(HarnessExit.ConfigInvalid, $"it is a workflow inside the remote workflow '{WorkflowRemote.Name(held.Source, held.Commit)}', and no resolution of this kind reads the cache entry that holds it")
                 : walk.Reads.Read(path);
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && WorkflowResolution.RefusesTheSource(refused))
         {
+            // Only what the use names being wrong - out of the workflows directory, links that lead nowhere, a cache entry's
+            // file not whole - is the definition's problem; a file failure the harness met (16), the workflow cache's own
+            // failure and a place the walk could not see past go on in their own code.
             walk.Problems.Add($"step '{where}' uses '{source}', which could not be read: {refused.Message.TrimEnd('.')}");
             return null;
         }
@@ -329,17 +539,13 @@ public static class WorkflowResolver
 
         try
         {
-            called = WorkflowFileParser.Parse(path, text);
+            // A workflow inside a remote one the run began with is one an earlier release may have kept, read as one: what it
+            // drops is said where the run's frozen definition, which holds the same steps, is read (FrozenDefinition.Read).
+            called = WorkflowFileParser.Parse(path, text, place.Remote?.Reading);
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
             walk.Problems.Add($"step '{where}' uses '{source}', whose file does not read: {refused.Message}");
-            return null;
-        }
-
-        if (DepthProblem(where, source, called, depth) is { } deep)
-        {
-            walk.Problems.Add(deep);
             return null;
         }
 
@@ -349,16 +555,18 @@ public static class WorkflowResolver
         // the run, never the fingerprint (FlowResume.Said).
         var fingerprint = place.Remote?.Commit ?? FlowRunContext.DigestOf(called);
 
-        return await PlaceAsync(step, where, called, name, new Place(path[..path.LastIndexOf('/')], place.Remote), depth, [.. chain, file], walk, fingerprint).ConfigureAwait(false);
+        return new UsePlacing(step, where, called, name, new Place(path[..path.LastIndexOf('/')], place.Remote), Entering(walk, chain, file), fingerprint);
     }
 
-    /// <summary>Resolves one use step that names a remote workflow: fetched, or read from the cache at its recorded commit.</summary>
-    private static async Task<WorkflowStep?> ResolveRemoteAsync(
+    /// <summary>
+    /// Reads one use step that names a remote workflow - fetched, or read from the cache at its recorded commit - and
+    /// parses it, to be placed as a local one is (<see cref="ResolveUseAsync"/>); null where it cannot be, said why.
+    /// </summary>
+    private static async Task<UsePlacing?> ResolveRemoteAsync(
         WorkflowStep step,
-        string where,
+        StepAt where,
         WorkflowRemoteSource source,
-        int depth,
-        IReadOnlyList<string> chain,
+        UseChain chain,
         Walk walk)
     {
         if (walk.Reads.Fetch is null)
@@ -377,11 +585,13 @@ public static class WorkflowResolver
         {
             resolution = await walk.Reads.Fetch(step.UseSource!).ConfigureAwait(false);
         }
-        catch (HarnessException refused) when (WorkflowResolution.RefusesTheSource(refused))
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && WorkflowResolution.RefusesTheSource(refused))
         {
-            // Only a refusal of the source itself is the definition's problem; a fetch that could not run - gh missing
-            // (14), the forge not reached with nothing standing in (21, or 20 where gh said no connection was made), an
-            // answer that does not read (20), the workflow cache that could not be worked on (21) - goes on with its own code.
+            // Only a refusal of the source itself is the definition's problem; a fetch that could not run - git missing
+            // (14), the forge not reached with nothing standing in, git failing otherwise or answering what does not read
+            // (20), the scratch directory its clone is made in that could not be made (16), a file of the workflow cache the
+            // disk would not give or write (16), the cache's own work that could not be done (WorkflowCache.FailedExit) -
+            // goes on with its own code.
             walk.Problems.Add($"step '{where}' uses '{step.UseSource}', which could not be resolved: {refused.Message}");
             return null;
         }
@@ -389,7 +599,7 @@ public static class WorkflowResolver
         var name = WorkflowRemote.Name(source, resolution.Commit);
         var file = $"{name}/{source.File[(source.File.LastIndexOf('/') + 1)..]}";
 
-        if (Circle(chain, file, walk.Reads.PathComparison) is { } circle)
+        if (Circle(chain, file, walk) is { } circle)
         {
             // V58, said with the circle: each workflow file from the first that is used again, closed by that one.
             walk.Problems.Add($"step '{where}' uses '{step.UseSource}', the workflow '{source.Repository}' at '{resolution.Commit}', which is already in use around it: {circle}. A workflow that uses itself, directly or through others, would run its own steps without end");
@@ -400,60 +610,42 @@ public static class WorkflowResolver
 
         try
         {
-            called = WorkflowFileParser.Parse(source.File, resolution.Definition);
+            // A remote workflow the run began with is one an earlier release may have kept, read as one: what it drops is
+            // said where the run's frozen definition, which holds the same steps, is read (FrozenDefinition.Read).
+            called = WorkflowFileParser.Parse(source.File, resolution.Definition, resolution.Reading);
         }
-        catch (HarnessException refused)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
             walk.Problems.Add($"step '{where}' uses '{step.UseSource}', whose file does not read: {refused.Message}");
             return null;
         }
 
-        if (DepthProblem(where, step.UseSource!, called, depth) is { } deep)
-        {
-            walk.Problems.Add(deep);
-            return null;
-        }
-
         walk.Remotes.Add(resolution);
 
-        return await PlaceAsync(step, where, called, name, new Place(source.Directory, resolution), depth, [.. chain, file], walk, resolution.Commit).ConfigureAwait(false);
+        return new UsePlacing(step, where, called, name, new Place(source.Directory, resolution), Entering(walk, chain, file), resolution.Commit);
     }
 
     /// <summary>
-    /// Places a called workflow's steps in the use step's own: its members resolved in their turn - inside the
-    /// repository's own workflows directory, or inside a remote one's cache entry - marked with the workflow their
-    /// files are read under, and the <see cref="FlowUse"/> the step becomes holding everything of it the run keeps.
+    /// A use step whose workflow is read and parsed, to be placed once its steps are resolved: the step as parsed, its
+    /// path, the called workflow, its name - its directory under the repository's root, or its cache place - where it
+    /// sits, which its own uses resolve against, the workflow files entered with it the last, and its fingerprint - the
+    /// digest of a local called workflow's parsed definition, or the commit a remote one resolved to.
     /// </summary>
-    /// <param name="step">The use step as parsed.</param>
-    /// <param name="where">The use step's path, dotted from the flow's root.</param>
-    /// <param name="called">The called workflow, parsed.</param>
-    /// <param name="name">The called workflow's name: its directory under the repository's root, or its cache place.</param>
-    /// <param name="place">Where the called workflow sits, which its own uses resolve against.</param>
-    /// <param name="depth">How deep the use step sits; its members sit one level below it.</param>
-    /// <param name="chain">The workflow files already entered, outermost first, the called one's last.</param>
+    private sealed record UsePlacing(WorkflowStep Step, StepAt Where, WorkflowDefinition Called, string Name, Place Place, UseChain Chain, string Fingerprint);
+
+    /// <summary>
+    /// Places a called workflow's steps in the use step's own: its members and its recovery's resolved in their turn -
+    /// inside the repository's own workflows directory, or inside a remote one's cache entry - and marked with the
+    /// workflow their files are read under, and the <see cref="FlowUse"/> the step becomes holding everything of it the
+    /// run keeps.
+    /// </summary>
+    /// <param name="placing">The use step and its workflow, read and parsed.</param>
+    /// <param name="calledSteps">The called workflow's steps, resolved and marked.</param>
+    /// <param name="calledRecover">The called workflow's recovery, its steps resolved and marked; none where it declares none.</param>
     /// <param name="walk">What the resolution reads by and gathers.</param>
-    /// <param name="fingerprint">
-    /// The digest of a local called workflow's parsed definition, or the commit a remote one resolved to.
-    /// </param>
-    private static async Task<WorkflowStep?> PlaceAsync(
-        WorkflowStep step,
-        string where,
-        WorkflowDefinition called,
-        string name,
-        Place place,
-        int depth,
-        IReadOnlyList<string> chain,
-        Walk walk,
-        string fingerprint)
+    private static WorkflowStep Placed(UsePlacing placing, List<WorkflowStep> calledSteps, FlowRecover? calledRecover, Walk walk)
     {
-        var calledSteps = (await ResolveStepsAsync(called.Steps, place, where, depth + 1, chain, walk).ConfigureAwait(false))
-            .Select(member => Marked(member, name))
-            .ToList();
-        var calledRecover = called.Recover is null ? null : called.Recover with
-        {
-            Steps = [.. (await ResolveStepsAsync(called.Recover.Steps, place, $"{where}.{FlowScope.Recovery}", depth + 1, chain, walk).ConfigureAwait(false))
-                .Select(member => Marked(member, name))],
-        };
+        var (step, where, called, name, _, _, fingerprint) = placing;
 
         foreach (var parameter in called.Params.Where(parameter => parameter.Required && parameter.Default is null))
         {
@@ -571,52 +763,27 @@ public static class WorkflowResolver
             called.Priority);
 
     /// <summary>
-    /// V59: why a use at <paramref name="depth"/> places the steps of <paramref name="called"/> deeper than steps nest at
-    /// all - its members a level below it, and every level of its own below them, its recovery's as much as its flow's -
-    /// or null where they fit. Each use is held to it where it is placed, so the whole resolved tree is, and no
-    /// definition that holds reaches the run's records deeper than they can be written.
-    /// </summary>
-    private static string? DepthProblem(string where, string source, WorkflowDefinition called, int depth)
-    {
-        var levels = Math.Max(DepthOf(called.Steps), DepthOf(called.Recover?.Steps ?? []));
-
-        return depth + levels > WorkflowFileParser.MaxDepth
-            ? $"step '{where}' uses '{source}' {depth} level{(depth == 1 ? string.Empty : "s")} deep, and the workflow it uses nests its steps {levels} level{(levels == 1 ? string.Empty : "s")} below it, {depth + levels} in all; steps nest at most {WorkflowFileParser.MaxDepth} deep in all, a used workflow's own counted below the step that uses it"
-            : null;
-    }
-
-    /// <summary>How many levels <paramref name="steps"/> nest, the steps themselves the first; none where there are none.</summary>
-    private static int DepthOf(IReadOnlyList<WorkflowStep> steps)
-        => steps.Count == 0 ? 0 : 1 + steps.Max(step => DepthOf(step.Steps));
-
-    /// <summary>
     /// The circle <paramref name="file"/> closes where the chain already holds it - each file from the first time it was
-    /// entered, then the file again - or null where it holds none: compared as the files are, by the machine's paths.
+    /// entered, then the file again - or null where it holds none: compared as the files are, by the machine's paths. Told
+    /// by one look (<see cref="Walk.Entered"/>); the chain is gone through only to say a circle found.
     /// </summary>
-    private static string? Circle(IReadOnlyList<string> chain, string file, StringComparison comparison)
+    private static string? Circle(UseChain chain, string file, Walk walk)
     {
-        for (var at = 0; at < chain.Count; at++)
+        if (!walk.Entered.ContainsKey(file))
         {
-            if (string.Equals(chain[at], file, comparison))
-            {
-                return string.Join(" -> ", [.. chain.Skip(at), file]);
-            }
+            return null;
         }
 
-        return null;
-    }
+        var files = chain.Files();
+        var first = 0;
 
-    /// <summary>
-    /// A member of a used workflow, marked with the workflow its files are read under - it and every step nested in
-    /// it, a group's members as much as the workflow's own; a member a nested use marked already, of a workflow deeper
-    /// still, keeps the mark of that one.
-    /// </summary>
-    private static WorkflowStep Marked(WorkflowStep step, string name)
-        => step with
+        while (!string.Equals(files[first], file, walk.Reads.PathComparison))
         {
-            WorkflowOf = step.WorkflowOf ?? name,
-            Steps = [.. step.Steps.Select(member => Marked(member, name))],
-        };
+            first++;
+        }
+
+        return string.Join(" -> ", [.. files.Skip(first), file]);
+    }
 
     /// <summary>
     /// Why <paramref name="source"/> is no relative path a use may name, or null where it is one: a path that every

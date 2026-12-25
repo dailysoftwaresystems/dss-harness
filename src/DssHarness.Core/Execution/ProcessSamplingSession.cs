@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using System.Diagnostics;
 using System.Globalization;
@@ -92,7 +93,7 @@ public sealed class ProcessSamplingSession : IAsyncDisposable
                 Add(await _sampler.SampleAsync(Next(), _elapsed.Elapsed, _stop.Token).ConfigureAwait(false));
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
         {
             // The leg finished; StopAsync takes the closing sample.
         }
@@ -289,7 +290,7 @@ public sealed class ProcessSamplingSession : IAsyncDisposable
 
         var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(buildDirectory));
 
-        return new[] { directory, directory.Replace('\\', '/'), directory.Replace('/', '\\') }
+        return new[] { directory, PathContainment.Forward(directory), directory.Replace('/', '\\') }
             .Distinct(StringComparer.Ordinal)
             .Any(spelled => NamesAt(commandLine, spelled, pathComparison));
     }

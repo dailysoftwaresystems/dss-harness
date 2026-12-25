@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Worktrees;
 
@@ -37,6 +38,7 @@ public static class WorktreeEvidence
     /// <param name="comparison">How this machine compares paths.</param>
     /// <param name="worktree">The worktree, or what is left of it.</param>
     /// <param name="roots">The declared roots, relative to it.</param>
+    /// <exception cref="UntoldPathException">Where a root leads cannot be told past a place, which is named: never listed as a root that could not be read.</exception>
     public static EvidenceFiles Find(IFileSystem fileSystem, StringComparison comparison, string worktree, IReadOnlyList<string> roots)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -79,7 +81,7 @@ public static class WorktreeEvidence
                         {
                             // Spelt with forward slashes where the platform separates, never by rewriting a backslash: on
                             // Linux a backslash is part of a name, and rewritten it would name another file.
-                            var relative = Path.GetRelativePath(worktree, file).Replace(Path.DirectorySeparatorChar, '/');
+                            var relative = PathContainment.Forward(Path.GetRelativePath(worktree, file));
                             (fileSystem.KindOf(file) == PathKind.Link ? linked : found).Add(relative);
                         }
 
@@ -94,7 +96,7 @@ public static class WorktreeEvidence
                     files[root] = [.. found.Order(StringComparer.Ordinal)];
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 unreadable.Add((root, ex.Message.TrimEnd('.')));
             }

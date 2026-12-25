@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace DssHarness.Core.Execution;
 
 /// <summary>
@@ -14,12 +12,17 @@ internal interface IInotifyCalls
     /// <param name="error">Why it failed, where it did.</param>
     int Init(int flags, out int error);
 
-    /// <summary><c>inotify_add_watch</c>: the watch's descriptor - the one the instance already has for the directory, where it has one - or -1.</summary>
+    /// <summary>
+    /// <c>inotify_add_watch</c>: the watch's descriptor - the one the instance already has for the directory, where it has
+    /// one - or -1. No link below <paramref name="root"/> is followed to the directory, one put there meanwhile among them:
+    /// it is refused as one the system would not follow (<see cref="Platform.UnixErrors.Loop"/>).
+    /// </summary>
     /// <param name="instance">The instance.</param>
+    /// <param name="root">The directory it is reached from, itself or one above it, taken as it is.</param>
     /// <param name="path">The directory.</param>
     /// <param name="mask">What to be told of.</param>
     /// <param name="error">Why it failed, where it did.</param>
-    int AddWatch(int instance, string path, uint mask, out int error);
+    int AddWatch(int instance, string root, string path, uint mask, out int error);
 
     /// <summary><c>inotify_rm_watch</c>: 0, or -1.</summary>
     /// <param name="instance">The instance.</param>
@@ -36,21 +39,4 @@ internal interface IInotifyCalls
     /// <summary><c>close</c>: the instance let go, with every watch it held.</summary>
     /// <param name="instance">The instance.</param>
     void Close(int instance);
-}
-
-/// <summary>The numbers of the errors the calls answer that are told apart: the same on every Linux this tool runs on.</summary>
-internal static class InotifyErrors
-{
-    /// <summary><c>EINTR</c>: a signal came first; the call is made again.</summary>
-    public const int Interrupted = 4;
-
-    /// <summary><c>EMFILE</c>: at <c>inotify_init1</c>, this user's instances are all taken.</summary>
-    public const int InstancesTaken = 24;
-
-    /// <summary><c>ENOSPC</c>: at <c>inotify_add_watch</c>, this user's watches ran out.</summary>
-    public const int WatchesRanOut = 28;
-
-    /// <summary>The system's own words for <paramref name="error"/>.</summary>
-    /// <param name="error">An error number a call answered.</param>
-    public static string Said(int error) => Marshal.GetPInvokeErrorMessage(error);
 }

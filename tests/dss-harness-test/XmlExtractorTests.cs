@@ -71,6 +71,34 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
 
     private const string Nuspec = """<package><metadata id="billing" version="1.0" /></package>""";
 
+    private const string Axaml = """<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Shop.Main"><Button x:Name="Go" /></Window>""";
+
+    private const string Order = """
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:include schemaLocation="money.xsd" />
+          <xs:element name="order" />
+        </xs:schema>
+        """;
+
+    private const string Sheet = """
+        <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:import href="base.xslt" />
+        </xsl:stylesheet>
+        """;
+
+    private const string Service = """
+        <definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+          <types><xsd:schema><xsd:import namespace="urn:shop" schemaLocation="../schemas/order.xsd" /></xsd:schema></types>
+        </definitions>
+        """;
+
+    private const string Installer = """
+        <?include Variables.wxi ?>
+        <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+          <File Source="$(var.Views)\Views\Cart.xaml" />
+        </Wix>
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
@@ -126,6 +154,39 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
         },
         new("app.manifest", Manifest),
         new("billing.nuspec", Nuspec),
+        new("Views/Main.axaml", Axaml)
+        {
+            Nodes =
+            [
+                new("xml:Shop.Main", CodeNodeKinds.Type, (1, 1)),
+                new("xml:Shop.Main.Go", CodeNodeKinds.Member, (1, 1)),
+            ],
+        },
+        new("schemas/order.xsd", Order)
+        {
+            Nodes = [new("xml:schemas/order.xsd#schema/element/order", CodeNodeKinds.Member, (3, 3))],
+            Edges = [new("file:schemas/order.xsd", "file:schemas/money.xsd", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact)],
+        },
+        new("schemas/money.xsd", """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" />"""),
+        new("schemas/order.rng", """<grammar xmlns="http://relaxng.org/ns/structure/1.0"><include href="money.rng" /></grammar>"""),
+        new("sheets/order.xsl", Sheet)
+        {
+            Edges = [new("file:sheets/order.xsl", "file:sheets/base.xslt", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact)],
+        },
+        new("sheets/base.xslt", """<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" />"""),
+        new("service/shop.wsdl", Service)
+        {
+            Edges = [new("file:service/shop.wsdl", "file:schemas/order.xsd", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact)],
+        },
+        new("setup/Product.wxs", Installer)
+        {
+            Edges =
+            [
+                new("file:setup/Product.wxs", "file:setup/Variables.wxi", CodeEdgeKinds.Reads, 1, CodeConfidences.Unique),
+                new("file:setup/Product.wxs", "file:Views/Cart.xaml", CodeEdgeKinds.Reads, 3, CodeConfidences.Doubted),
+            ],
+        },
+        new("setup/Variables.wxi", """<Include><?define Views = ".." ?></Include>"""),
         new("web.config", Web)
         {
             Nodes = [new("xml:web.config#appSettings[\"Serilog.MinimumLevel\"]", CodeNodeKinds.Member, (3, 3))],
@@ -138,6 +199,14 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
                 new("xml:Form1.resx#[\"Line\\nBreak\"]", CodeNodeKinds.Member, (5, 7)),
             ],
         },
+        new("phpunit.xml.dist", "<phpunit bootstrap=\"tests/bootstrap.php\">\n  <testsuites>\n    <testsuite name=\"unit\">\n      <directory>tests</directory>\n    </testsuite>\n  </testsuites>\n</phpunit>\n")
+        {
+            Nodes = [new("xml:phpunit.xml.dist#phpunit", CodeNodeKinds.Section)],
+        },
+
+        // A PHPUnit configuration the reader stops in - a DOCTYPE it refuses - so a change of what it says of such a stop is
+        // a change of its stored extract.
+        new("legacy/phpunit.xml", "<?xml version=\"1.0\"?>\n<!DOCTYPE phpunit>\n<phpunit bootstrap=\"tests/bootstrap.php\">\n</phpunit>\n"),
     ];
 
     /// <summary>A configuration file whose appSettings hold a key with a dot of its own beside one with a colon of its own.</summary>
@@ -201,10 +270,11 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
     /// <summary>
     /// A <c>.config</c>'s <c>appSettings</c> <c>&lt;add key&gt;</c> and <c>connectionStrings</c> <c>&lt;add name&gt;</c>
     /// are keys named by the key they are, inside the section they are read from, their value or connection string as their
-    /// summary - so .NET's read of one by its key, <c>AppSettings["Main"]</c>, is joined to it as any key's literal is.
+    /// summary - and a string of a key's name, <c>AppSettings["Main"]</c>, is joined to none: no read there binds the file to a
+    /// type, and a key is joined to nothing by a name alone.
     /// </summary>
     [Fact]
-    public void AConfigsAppSettingsAndConnectionStrings_AreKeys_WhichItsReadsAreJoinedTo()
+    public void AConfigsAppSettingsAndConnectionStrings_AreKeys_WhichAStringOfTheirNameIsJoinedToNone()
     {
         var extract = Read("app.config", Config);
 
@@ -229,14 +299,15 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
             }
             """;
         var code = new CSharpExtractor().Extract(new CodeFileInput("src/Settings.cs", Reader));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("app.config", "xml", extract), new CodeGraphFile("src/Settings.cs", "csharp", code)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("app.config", "xml", extract), new CodeGraphFile("src/Settings.cs", "csharp", code)], TreeRoots.Any);
 
-        Assert.Equal(
-            [("xml:app.config#appSettings.Main", 7), ("xml:app.config#connectionStrings.Orders", 9)],
-            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates } && edge.To.StartsWith("xml:", StringComparison.Ordinal)).Select(edge => (edge.To, edge.Line)).Order());
+        Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.StartsWith("xml:", StringComparison.Ordinal));
     }
 
-    /// <summary>A <c>.resx</c>'s <c>data name=</c> are keys named by the name they carry; its <c>resheader</c> is an element like any other.</summary>
+    /// <summary>
+    /// A <c>.resx</c>'s <c>data name=</c> are keys named by the name they carry, each with the first text it holds as its
+    /// summary, character data too; its <c>resheader</c> is an element like any other.
+    /// </summary>
     [Fact]
     public void AResxsDataNamesAreKeys()
     {
@@ -245,6 +316,7 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
 
         Assert.Equal(("Greeting", "key", "Hello"), (greeting.Name, greeting.SubKind, greeting.Summary));
         Assert.Equal("resmimetype", Assert.Single(extract.Nodes, node => node.SubKind == "element").Name);
+        Assert.Equal("a < b", Read("Strings.resx", "<root><data name=\"a\"><value><![CDATA[a < b]]></value></data></root>").Nodes[^1].Summary);
     }
 
     /// <summary>
@@ -266,6 +338,11 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
             ],
             extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member).Select(node => (node.Id.Whole(), node.Name, node.Qualified, node.SubKind, node.Scope, node.Parent, node.ValueType)));
 
+        // A field's names hold its type's as the one before theirs: no more than a dot and its own name each.
+        Assert.All(
+            extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member),
+            node => Assert.Equal((node.Name.Length + 1, node.Name.Length + 1), (node.Id.Held, node.Qualified.Held)));
+
         const string CodeBehind = """
             namespace Shop;
 
@@ -283,7 +360,7 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
             }
             """;
         var code = new CSharpExtractor().Extract(new CodeFileInput("Views/Cart.xaml.cs", CodeBehind));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("Views/Cart.xaml", "xml", extract), new CodeGraphFile("Views/Cart.xaml.cs", "csharp", code)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("Views/Cart.xaml", "xml", extract), new CodeGraphFile("Views/Cart.xaml.cs", "csharp", code)], TreeRoots.Any);
         var wire = Assert.Single(code.Nodes, node => node.Name == "Wire");
 
         Assert.Equal(
@@ -293,12 +370,37 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
         var refused = Read("doc.xml", "<!DOCTYPE root [<!ENTITY x \"y\">]>\n<root>&x;</root>");
 
         Assert.Empty(refused.Nodes);
-        Assert.Equal([new ExtractDynamic(1, "the file declares a DTD, which is never read, and nothing after it is read", XmlExtractor.RefusedDtd)], refused.Dynamic);
+        Assert.Equal([new ExtractDynamic(1, "the file declares a DTD, which is never read, and nothing after it is read", XmlExtractor.RefusedDtd) { Unread = true }], refused.Dynamic);
 
         // A root whose x:Class names no type - one ending in a dot - is a section, as every other root is.
         Assert.Equal(
             [("xml:Views/Odd.xaml#Window", CodeNodeKinds.Section)],
             Read("Views/Odd.xaml", "<Window x:Class=\"Shop.\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" />").Nodes.Select(node => (node.Id.Whole(), node.Kind)));
+    }
+
+    /// <summary>
+    /// What a project imports is read as MSBuild reads it: a DTD it declares is read past, the files that names no
+    /// reference of it, and a character written by its number is taken; an entity it declares is none, at which MSBuild
+    /// loads no more of the file, so the mark there says it stops reading as XML, on the DTD's own line too.
+    /// </summary>
+    [Theory]
+    [InlineData("Directory.Build.props")]
+    [InlineData("eng/common.TARGETS")]
+    public void AFileAProjectImports_IsReadPastItsDtd(string path)
+    {
+        const string Declares = "<!DOCTYPE Project SYSTEM \"never.dtd\" [<!ENTITY x \"y\">]>";
+        const string Holds = "\n<Project>\n<PropertyGroup><Seen>a&#1;</Seen></PropertyGroup>\n<Import Project=\"more.props\" />\n";
+        var whole = Read(path, Declares + Holds + "</Project>");
+
+        Assert.Equal([$"xml:{path}#Project", $"xml:{path}#Seen"], whole.Nodes.Select(node => node.Id.Whole()));
+        Assert.Equal(["4: more.props"], ProjectExtracts.Imports(whole.Imports));
+        Assert.DoesNotContain(whole.Dynamic, mark => mark.Unread);
+
+        var stopped = Read(path, Declares + Holds + "<Import Project=\"&x;\" />\n<Import Project=\"never.props\" />\n</Project>");
+
+        Assert.Equal(["4: more.props"], ProjectExtracts.Imports(stopped.Imports));
+        Assert.Equal([(5, DataNodes.Stop)], stopped.Dynamic.Where(mark => mark.Unread).Select(mark => (mark.Line, mark.Kind)));
+        Assert.Equal([(1, DataNodes.Stop)], Read(path, Declares + "<Project>&x;</Project>").Dynamic.Where(mark => mark.Unread).Select(mark => (mark.Line, mark.Kind)));
     }
 
     /// <summary>
@@ -310,26 +412,26 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
     [Fact]
     public void AFileNestedHoweverDeep_IsReadWhole()
     {
-        const int Depth = 100_000;
-        var text = "<root>\n" + string.Concat(Enumerable.Repeat("<a>", Depth)) + "<item name=\"inside\" />" + string.Concat(Enumerable.Repeat("</a>", Depth)) + "\n<item name=\"after\" />\n</root>\n";
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        FileExtract? extract = null;
-        var thread = new Thread(() => extract = Read("deep.xml", text), 256 * 1024);
+        static string Nested(int depth) => "<root>\n" + string.Concat(Enumerable.Repeat("<a>", depth)) + "<item name=\"inside\" />" + string.Concat(Enumerable.Repeat("</a>", depth)) + "\n<item name=\"after\" />\n</root>\n";
 
-        thread.Start();
-        thread.Join();
+        // Each element read is a step, however deep it nests: linear in the file, never by a clock.
+        LinearWork.Holds(depth => () => Read("deep.xml", Nested(depth)), 2_000, "a file nested deep");
+
+        const int Depth = 100_000;
+        var text = Nested(Depth);
+        var extract = TestThread.Run(() => Read("deep.xml", text), 256 * 1024);
 
         Assert.Equal(
             ["xml:deep.xml#root", $"xml:deep.xml#root/{string.Join('/', Enumerable.Repeat("a", Depth))}/item/inside", "xml:deep.xml#root/item/after"],
-            extract!.Nodes.Select(node => node.Id.Whole()));
+            extract.Nodes.Select(node => node.Id.Whole()));
         Assert.Empty(extract.Dynamic);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
     /// Every node an XML file gives is one the core holds: an element's long path is whole in its id and in its signature
-    /// alike; an id-like attribute of white space names nothing; every element is a
-    /// node, however many; and where the file stops reading as XML, the reader's reason is said.
+    /// alike; an id-like attribute of white space names nothing; every element is a node, however many; a line break a
+    /// character reference writes is a space in the name of an element, of a view's type and of its fields; and where the
+    /// file stops reading as XML, the reader's reason is said, whole whatever of the file it repeats.
     /// </summary>
     [Fact]
     public void EveryNodeAnXmlFileGives_IsOneTheCoreHolds()
@@ -351,17 +453,31 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
         var broken = Read("broken.xml", "<root>\n  <item name=\"a\">\n</root>\n");
 
         Assert.Equal(["xml:broken.xml#root", "xml:broken.xml#root/item/a"], broken.Nodes.Select(node => node.Id.Whole()));
-        Assert.Equal([new ExtractDynamic(3, "the file stops reading as XML here (The 'item' start tag on line 2 position 4 does not match the end tag of 'root'), and nothing after it is read", DataNodes.Stop)], broken.Dynamic);
+        Assert.Equal([new ExtractDynamic(3, "the file stops reading as XML here (The 'item' start tag on line 2 position 4 does not match the end tag of 'root'), and nothing after it is read", DataNodes.Stop) { Unread = true }], broken.Dynamic);
+
+        var cut = $"<root>{(char)0xDC00}</root>";
+        var unread = Read("cut.xml", cut);
+
+        Assert.Contains($"'{(char)0xFFFD}'", Assert.Single(unread.Dynamic).Why, StringComparison.Ordinal);
+        Assert.Null(unread.WithDigests(cut).Problem("xml", 1));
+
+        const string Lines = "<Window x:Class=\"Shop.Ma&#10;in\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"><Button x:Name=\"a&#13;&#10;b\" /></Window>";
+        const string Named = "<root><item name=\"a&#10;b\" /></root>";
+
+        Assert.Equal(["xml:Shop.Ma in", "xml:Shop.Ma in.a b"], Read("Views/Main.xaml", Lines).Nodes.Select(node => node.Id.Whole()));
+        Assert.Null(Read("Views/Main.xaml", Lines).WithDigests(Lines).Problem("xml", 1));
+        Assert.Equal(["xml:named.xml#root", "xml:named.xml#root/item/a b"], Read("named.xml", Named).Nodes.Select(node => node.Id.Whole()));
+        Assert.Null(Read("named.xml", Named).WithDigests(Named).Problem("xml", 1));
     }
 
     /// <summary>
     /// A configuration file's key or a <c>.resx</c>'s name holding a dot is one place of its path, quoted in brackets and
     /// written by the one owner of the join - which the XML reader once bypassed, so <c>Serilog.MinimumLevel</c> under
     /// <c>appSettings</c> read as three places, and a name holding a line break, as .NET's resources write one, made an
-    /// extract the core refused. A literal reading the key by its name is joined to it.
+    /// extract the core refused. A string reading the key by its name is joined to none, as no read binds the file to a type.
     /// </summary>
     [Fact]
-    public void AConfigKeyOrAResxNameHoldingADotOrALineBreak_IsOnePlaceQuotedInBrackets_AndCodeReadingItIsJoinedToIt()
+    public void AConfigKeyOrAResxNameHoldingADotOrALineBreak_IsOnePlaceQuotedInBrackets_AndAStringOfItsNameIsJoinedToNone()
     {
         var config = Read("web.config", Web);
         var resx = Read("Form1.resx", Form);
@@ -395,11 +511,9 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
             }
             """;
         var code = new CSharpExtractor().Extract(new CodeFileInput("src/Logs.cs", Logs));
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("web.config", "xml", config), new CodeGraphFile("Form1.resx", "xml", resx), new CodeGraphFile("src/Logs.cs", "csharp", code)]);
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("web.config", "xml", config), new CodeGraphFile("Form1.resx", "xml", resx), new CodeGraphFile("src/Logs.cs", "csharp", code)], TreeRoots.Any);
 
-        Assert.Equal(
-            [("xml:Form1.resx#[\"button1.Text\"]", 9), ("xml:web.config#appSettings[\"Serilog.MinimumLevel\"]", 7)],
-            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates } && edge.To.StartsWith("xml:", StringComparison.Ordinal)).Select(edge => (edge.To, edge.Line)).Order());
+        Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.StartsWith("xml:", StringComparison.Ordinal));
     }
 
     /// <summary>

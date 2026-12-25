@@ -5,7 +5,9 @@ using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Web;
 
 namespace DssHarness.Tests;
@@ -77,6 +79,309 @@ public sealed class AgentFallbackTests : IDisposable
         // The declined turn was stored never: the conversation holds the first message and the taking model's answer.
         Assert.Equal(["user", "assistant"], [.. ReadConversation().Select(message => (string)System.Text.Json.Nodes.JsonNode.Parse(message)!["role"]!)]);
         Assert.DoesNotContain("thrown", string.Concat(ReadConversation()), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An entry the run moved to that the provider does not serve is passed over, as the runner passes over one that cannot be
+    /// started: the move that brought the run there goes on to the entry after it, in the same conversation, whether or not
+    /// the run had an answer before.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEntryMovedToThatIsNotServed_IsPassedOver_AndTheMoveGoesOnToTheNext(bool declined)
+    {
+        _ = declined
+            ? _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            : _chat.Fail(new ChatFailure(ChatFailureKind.AccountLimit, "the plan is spent"));
+        _chat
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization by hidden-value"))
+            .Answer(FakeChat.Said("done", model: "claude-haiku-5-5"));
+
+        var result = await Ran(Run() with
+        {
+            Mask = new Masking("hidden-value"),
+            Fallback =
+            [
+                Entry("claude-opus-4-8", key: "SPARE_KEY", credential: new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")])),
+                Entry("claude-haiku-5-5", key: "SPARE_KEY", credential: new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")])),
+            ],
+        });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(["claude-opus-5-5", "claude-opus-4-8", "claude-haiku-5-5"], _chat.Requests.Select(request => request.Model));
+        Assert.Equal(_chat.Requests[0].Messages, _chat.Requests[2].Messages);
+        Assert.Equal(new FallbackPassedOver("claude-opus-4-8", "the model is not given this organization by ***", Unserved: true, Provider: "anthropic", Client: "claude-api", Key: "SPARE_KEY"), Assert.Single(_events.All.OfType<FallbackPassedOver>()));
+
+        var why = declined ? "declined (cyber)" : "limit: the plan is spent";
+        Assert.Equal(
+            [("claude-opus-5-5", "claude-opus-4-8", why), ("claude-opus-5-5", "claude-haiku-5-5", why)],
+            _events.All.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.Why)));
+    }
+
+    /// <summary>
+    /// Where no entry is left after one the provider does not serve, the ending the run moved on from stands - the decline
+    /// with its category, for the runner to go on from - and never the unserved model's.
+    /// </summary>
+    [Fact]
+    public async Task AnEntryMovedToThatIsNotServed_WithNoneAfterIt_LeavesTheEndingMovedOnFrom()
+    {
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8")] });
+
+        Assert.Equal((AgentRunStatus.Refused, "cyber", (AgentNotStartedBecause?)null), (result.Status, result.DeclinedFor, result.NotStartedBecause));
+        Assert.Equal(new FallbackPassedOver("claude-opus-4-8", "the model is not given this organization", Unserved: true, Provider: "anthropic", Client: "claude-api", Key: "WORK_KEY"), Assert.Single(_events.All.OfType<FallbackPassedOver>()));
+        Assert.Equal(2, _chat.Requests.Count);
+    }
+
+    /// <summary>
+    /// A run whose client moved to an entry its provider does not serve began and stands: the loop's own events, counted as a
+    /// step's spend is, leave its launch begun as its session opened, and put back the model, effort and fallback that move
+    /// changed alone - the run goes on to the model that answers, moved from the first, or ends on the model that declined
+    /// where none is left. Red where the entry not served is said as one the walk tried (ToolLoop.SendAsync), and where the
+    /// spend takes the launch back for it or leaves the run on the entry that answered nothing (AgentRunSpend.EmitAsync).
+    /// </summary>
+    /// <param name="answers">Whether an entry after the one not served answers.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunWhoseClientMovedToAnEntryNotServed_BeganAndStandsOnWhatServedIt(bool answers)
+    {
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        if (answers)
+        {
+            _chat.Answer(FakeChat.Said("done", model: "claude-fable-5-1"));
+        }
+
+        var result = await Ran(Run() with
+        {
+            Effort = "low",
+            Fallback = [Entry("claude-opus-4-8", effort: "high"), .. answers ? [Entry("claude-fable-5-1", effort: "max")] : Array.Empty<AgentRunEntry>()],
+        });
+        var spend = new AgentRunSpend(AgentRunSpendTests.Anthropic(), FakeChat.Model, effort: "low");
+
+        foreach (var happened in _events.All)
+        {
+            await spend.EmitAsync(happened);
+        }
+
+        var began = _events.All.OfType<SessionStarted>().Single().At;
+        var account = spend.Account();
+
+        Assert.Equal(answers ? AgentRunStatus.Completed : AgentRunStatus.Refused, result.Status);
+        Assert.Equal((true, (DateTimeOffset?)began, true), (spend.Began, spend.BeganAt, new FlowAskedCost(spend).Ran));
+        Assert.Equal(answers ? ("claude-fable-5-1", "max") : (FakeChat.Model, "low"), (account.Model!, account.Effort!));
+        Assert.Equal(answers ? FakeChat.Model : null, account.FallbackFrom);
+        Assert.Equal(answers ? "declined (cyber)" : null, account.FallbackReason);
+    }
+
+    /// <summary>
+    /// The move past an entry its provider does not serve carries what the move there did: the credit the declined request
+    /// left goes with the same request to the entry after it. Red where the move onward drops it (ToolLoop.PlannedFor).
+    /// </summary>
+    [Fact]
+    public async Task TheCreditOfADeclinedRequest_GoesPastAnEntryNotServed_ToTheOneThatAnswers()
+    {
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber") with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) })
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"))
+            .Answer(FakeChat.Said("done", model: "claude-haiku-5-5"));
+
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8"), Entry("claude-haiku-5-5")] });
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal([null, "tok-1", "tok-1"], _chat.Requests.Select(request => request.CreditToken?.Token));
+        Assert.Equal([true, true], _events.All.OfType<FallbackStarted>().Select(moved => moved.CreditAsked));
+    }
+
+    /// <summary>
+    /// A model not served on one key is asked on its next, which may be another organization's: the move past it is no
+    /// decline of that model's. Red where the move onward passes the unserved model's other keys (ToolLoop.PlannedFor).
+    /// </summary>
+    [Fact]
+    public async Task AModelNotServedOnOneKey_IsAskedOnItsNext()
+    {
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"))
+            .Answer(FakeChat.Said("done", model: "claude-opus-4-8"));
+
+        var spare = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")]);
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8"), Entry("claude-opus-4-8", key: "SPARE_KEY", credential: spare)] });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(
+            [(FakeChat.Model, "WORK_KEY"), ("claude-opus-4-8", "WORK_KEY"), ("claude-opus-4-8", "SPARE_KEY")],
+            _chat.Requests.Select(request => (request.Model, request.Key!.Name)));
+    }
+
+    /// <summary>
+    /// A paused piece a move threw away is said by that move and by the one onward from an entry not served alike, each made
+    /// from the entry whose answer it was. Red where the move onward says what was planned before the piece was known
+    /// (ToolLoop.Take).
+    /// </summary>
+    [Fact]
+    public async Task APausedPieceThrownAwayByAMove_IsSaidByTheMovePastAnEntryNotServedToo()
+    {
+        _chat
+            .Answer(FakeChat.Said("paused ", stop: ChatStop.Paused))
+            .Fail(new ChatFailure(ChatFailureKind.AccountLimit, "the plan is spent"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"))
+            .Answer(FakeChat.Said("done", model: "claude-haiku-5-5"));
+
+        var spare = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")]);
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8", key: "SPARE_KEY", credential: spare), Entry("claude-haiku-5-5", key: "SPARE_KEY", credential: spare)] });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(
+            [(FakeChat.Model, "claude-opus-4-8", true), (FakeChat.Model, "claude-haiku-5-5", true)],
+            _events.All.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.ThrewAway)));
+    }
+
+    /// <summary>
+    /// A move after an answer cut off at its length keeps the pieces the conversation holds: the entry that takes over is
+    /// sent them and goes on from them, and the answer is every piece of it. Red where a move lets go of the stored pieces
+    /// (ToolLoop.LeavePaused).
+    /// </summary>
+    [Fact]
+    public async Task AMoveAfterACutOffAnswer_KeepsThePiecesStored()
+    {
+        _chat
+            .Answer(FakeChat.Said("first half, ", stop: ChatStop.CutOff))
+            .Fail(new ChatFailure(ChatFailureKind.AccountLimit, "the plan is spent"))
+            .Answer(FakeChat.Said("second half", model: "claude-opus-4-8"));
+
+        var spare = new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")]);
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8", key: "SPARE_KEY", credential: spare)] });
+
+        Assert.Equal((AgentRunStatus.Completed, "first half, second half"), (result.Status, result.FinalText));
+        Assert.Equal(_chat.Requests[1].Messages, _chat.Requests[2].Messages);
+        Assert.False(Assert.Single(_events.All.OfType<FallbackStarted>()).ThrewAway);
+    }
+
+    /// <summary>
+    /// A key refused, then the model's next key whose organization is not given it: the ending is the refused key's, naming
+    /// that key alone, and the walk goes on from it at once, whatever retries the step has - to the next provider's entry, the
+    /// move said from the first key as a key refused, the entry not served never launched again - and the run ends on the model
+    /// that answered. Red where the walk stands on the entry not served (AgentRunner's Watching), and where the ending says
+    /// every key was refused (ToolLoop.KeysRefusedSaid).
+    /// </summary>
+    /// <param name="retries">The step's retries.</param>
+    /// <param name="onward">Whether an entry of another provider follows.</param>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    public async Task AKeyRefusedThenAnEntryNotServed_MovesTheWalkFromTheRefusedKey_AtOnce(int retries, bool onward)
+    {
+        _chat
+            .Fail(new ChatFailure(ChatFailureKind.KeyRefused, "invalid x-api-key"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        var other = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var (result, seen) = await WalkedPastAsync(
+            [
+                Entry(FakeChat.Model, credential: Keys("WORK_KEY")),
+                Entry(FakeChat.Model, key: "SPARE_KEY", credential: Keys("SPARE_KEY")),
+                .. onward ? [Entry("glm-5.3", "zai", "glm", key: null)] : Array.Empty<AgentRunEntry>(),
+            ],
+            retries,
+            other);
+
+        Assert.Equal(2, _chat.Requests.Count);
+        Assert.Empty(seen.OfType<WaitingToRetry>());
+        Assert.Equal(["WORK_KEY"], result.KeysRefused);
+
+        if (!onward)
+        {
+            Assert.Equal((AgentRunStatus.Failed, "the provider refused WORK_KEY: invalid x-api-key", FakeChat.Model), (result.Status, result.Error, result.EndedOn));
+            return;
+        }
+
+        Assert.Equal((AgentRunStatus.Completed, "glm-5.3"), (result.Status, result.EndedOn));
+
+        var moved = seen.OfType<FallbackStarted>().Last();
+
+        Assert.Equal((FakeChat.Model, "WORK_KEY", "glm-5.3", "key refused"), (moved.FromModel, moved.FromKey, moved.ToModel, moved.Why));
+    }
+
+    /// <summary>
+    /// A decline, then an entry not served, with none left inside the client: the walk moves from the model that declined,
+    /// never from the one that answered nothing, past every entry asked and past the declining model's other entries alone -
+    /// one of the unserved model's on another client is asked - and a run that ends there ends on the model that declined.
+    /// Red where the walk names the entry not served (AgentRunner's Watching), and where the entries a decline passes over
+    /// are read of the last entry asked (AgentFallback.Next).
+    /// </summary>
+    /// <param name="onward">Whether an entry of another client follows.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADeclineThenAnEntryNotServed_MovesTheWalkFromTheModelThatDeclined(bool onward)
+    {
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        var other = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var (result, seen) = await WalkedPastAsync(
+            [
+                Entry(FakeChat.Model, credential: Keys("WORK_KEY")),
+                Entry("claude-opus-4-8", credential: Keys("WORK_KEY")),
+                .. onward ? [Entry("claude-opus-4-8", "anthropic", "glm", key: null)] : Array.Empty<AgentRunEntry>(),
+            ],
+            retries: 0,
+            other);
+
+        Assert.Equal(2, _chat.Requests.Count);
+        Assert.Equal(onward ? (AgentRunStatus.Completed, "claude-opus-4-8") : (AgentRunStatus.Refused, FakeChat.Model), (result.Status, result.EndedOn));
+        Assert.Equal(
+            [(FakeChat.Model, "claude-opus-4-8", "claude-api"), .. onward ? [(FakeChat.Model, "claude-opus-4-8", "glm")] : Array.Empty<(string, string, string)>()],
+            seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.ToClient)));
+        Assert.All(seen.OfType<FallbackStarted>(), moved => Assert.Equal("declined (cyber)", moved.Why));
+    }
+
+    /// <summary>
+    /// An entry the run moved to that began an answer is served: a request of its later refused as unserved fails the run, for
+    /// the run goes on from what that model did, never from the ending moved on from.
+    /// </summary>
+    [Fact]
+    public async Task AnEntryMovedToThatAnswered_ThenIsNotServed_FailsTheRun()
+    {
+        _chat
+            .Fail(new ChatFailure(ChatFailureKind.AccountLimit, "the plan is spent"))
+            .Fail(new ChatFailure(ChatFailureKind.Transient, "the stream broke"), written: "half")
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        var result = await Ran(Run() with { Credential = Keys("WORK_KEY", "SPARE_KEY"), Fallback = [Entry("claude-opus-4-8", key: "SPARE_KEY")] });
+
+        Assert.Equal((AgentRunStatus.Failed, "the model is not given this organization"), (result.Status, result.Error));
+    }
+
+    /// <summary>
+    /// What the provider paused of a turn is part of the answer a move throws away: the entry that takes over is sent the
+    /// conversation without it, its answer is the step's alone, and no credit goes with a request that is not the same.
+    /// </summary>
+    [Fact]
+    public async Task APausedPieceOfTheTurn_IsThrownAwayByAMove()
+    {
+        _chat
+            .Answer(FakeChat.Said("paused ", stop: ChatStop.Paused))
+            .Answer(FakeChat.Said(string.Empty, stop: ChatStop.Declined, category: "cyber") with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) })
+            .Answer(FakeChat.Said("done", model: "claude-opus-4-8"));
+
+        var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8")] });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(2, _chat.Requests[1].Messages.Count);
+        Assert.Equal(_chat.Requests[0].Messages, _chat.Requests[2].Messages);
+        Assert.Null(_chat.Requests[2].CreditToken);
+        Assert.False(Assert.Single(_events.All.OfType<FallbackStarted>()).CreditAsked);
     }
 
     /// <summary>
@@ -226,22 +531,333 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
-    /// A credit the provider refused - a failure naming the token - is answered by the same request sent again without
-    /// it, no try of the service's.
+    /// A credit the provider refused is answered by the same request sent again without it, no try of the service's, and the
+    /// model it was sent to neither failed nor passed over. Red where the refusal is any other failure (ToolLoop.SendAsync).
     /// </summary>
     [Fact]
     public async Task ACreditTheProviderRefuses_IsAnsweredByTheSameRequestWithoutIt()
     {
         _chat
             .Answer(FakeChat.Said("no", stop: ChatStop.Declined) with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) })
-            .Fail(new ChatFailure(ChatFailureKind.Fatal, "the fallback_credit_token tok-1 is not valid for this model"))
+            .Fail(new ChatFailure(ChatFailureKind.CreditRefused, "fallback_credit_token: has expired; retry without it"))
             .Answer(FakeChat.Said("done", model: "claude-opus-4-8"));
 
         var result = await Ran(Run() with { Fallback = [Entry("claude-opus-4-8", "anthropic")] });
 
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Equal(["tok-1", null], [.. _chat.Requests.Skip(1).Select(request => request.CreditToken?.Token)]);
-        Assert.Contains(_events.All.OfType<Notice>(), notice => notice.Text.StartsWith("The provider refused the credit token", StringComparison.Ordinal));
+        Assert.Equal(_chat.Requests[1].Messages, _chat.Requests[2].Messages);
+        Assert.Empty(_events.All.OfType<WaitingToRetry>());
+        Assert.Empty(_events.All.OfType<FallbackPassedOver>());
+        Assert.Contains(
+            "The provider refused the credit token the declined request left (fallback_credit_token: has expired; retry without it); the same request is sent again without it.",
+            _events.All.OfType<Notice>().Select(notice => notice.Text));
+    }
+
+    /// <summary>
+    /// The credit a declined request left goes with that request and no other: sent again with it while no answer to it
+    /// began, and never once one did - neither with the request the answer's call makes nor with the same request after the
+    /// answer broke. Red where the credit outlives the answer begun (ToolLoop.BegunAsync) and where it goes with any request
+    /// (ToolLoop.Redeemable).
+    /// </summary>
+    /// <param name="how">What the first request that carries the credit comes to.</param>
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("not begun")]
+    [InlineData("broken")]
+    public async Task ACredit_GoesWithTheDeclinedRequestAlone(string how)
+    {
+        const string Next = "claude-opus-4-8";
+        var broken = new ChatFailure(ChatFailureKind.Transient, "overloaded");
+        _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined) with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) });
+        _ = how switch
+        {
+            "answered" => _chat.Answer(FakeChat.Calling(new ChatCall("c1", "view_file", """{"path":"a.txt"}""")) with { Model = Next }),
+            "not begun" => _chat.Fail(broken),
+            _ => _chat.Reply(new ChatPart.Began(Next), new ChatPart.Text("half"), new ChatPart.Failed(broken)),
+        };
+        _chat.Answer(FakeChat.Said("done", model: Next));
+
+        var result = await Ran(Run() with { Fallback = [Entry(Next)] });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal([null, "tok-1", how == "not begun" ? "tok-1" : null], _chat.Requests.Select(request => request.CreditToken?.Token));
+    }
+
+    /// <summary>
+    /// A credit the provider cannot read for now is waited out with the request that carries it, as any failure of the
+    /// service's is; the tries for it spent, the same request goes on without it, with tries of its own, for nothing but the
+    /// credit failed. Red where the spent tries end the run (ToolLoop.SendAsync).
+    /// </summary>
+    [Fact]
+    public async Task ACreditTheProviderCannotRead_IsWaitedOut_ThenLeftOut()
+    {
+        const string Next = "claude-opus-4-8";
+        var unread = new ChatFailure(ChatFailureKind.Transient, "fallback_credit_token: redemption temporarily unavailable", CreditUnread: true);
+        var tries = Terms().MaxRetries;
+        _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined) with { Credit = new AgentFallbackCredit("tok-1", PrefillClaim: false) });
+
+        for (var at = 0; at <= tries; at++)
+        {
+            _chat.Fail(unread);
+        }
+
+        _chat.Fail(new ChatFailure(ChatFailureKind.Transient, "overloaded")).Answer(FakeChat.Said("done", model: Next));
+
+        var result = await Ran(Run() with { Fallback = [Entry(Next)] });
+
+        Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
+        Assert.Equal(
+            [null, .. Enumerable.Repeat("tok-1", tries + 1), null, null],
+            _chat.Requests.Select(request => request.CreditToken?.Token));
+        Assert.Contains(_events.All.OfType<Notice>(), notice => notice.Text.StartsWith("The provider could not read the credit token", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The turn a run ends in the middle of is said to be served by the model that served it: the one the last move left,
+    /// where the one it moved to is not served. Red where it names the entry asked last (ToolLoop.LeaveTurnAsync).
+    /// </summary>
+    [Fact]
+    public async Task ATurnLeftOnAnEntryNotServed_IsTheModelsThatServedIt()
+    {
+        _chat
+            .Answer(FakeChat.Said("paused ", stop: ChatStop.Paused))
+            .Fail(new ChatFailure(ChatFailureKind.AccountLimit, "the plan is spent"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        await Ran(Run() with { Fallback = [Entry("claude-opus-4-8", key: "SPARE_KEY", credential: Keys("SPARE_KEY"))] });
+
+        Assert.Equal(["claude-opus-5-5", "claude-opus-5-5", "claude-opus-4-8"], _chat.Requests.Select(request => request.Model));
+        Assert.Equal(FakeChat.Model, Assert.Single(_events.All.OfType<TurnFinished>()).Model);
+    }
+
+    /// <summary>
+    /// The model a turn is said to end on is the one the run ends on, whether it served anything or not: a decline, then the
+    /// next model's service failing past its tries before any answer, end both on that next model. Red where the turn goes
+    /// back to the model that declined (ToolLoop.StandsOn).
+    /// </summary>
+    [Fact]
+    public async Task ATurnTheNextModelFailed_EndsOnIt_AsTheRunDoes()
+    {
+        const string Next = "claude-opus-4-8";
+        _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"));
+
+        for (var at = 0; at <= ToolLoopTerms.DefaultMaxRetries; at++)
+        {
+            _chat.Fail(new ChatFailure(ChatFailureKind.Transient, "overloaded"));
+        }
+
+        var (result, seen) = await WalkedPastAsync(
+            [Entry(FakeChat.Model, credential: Keys("WORK_KEY")), Entry(Next, credential: Keys("WORK_KEY"))],
+            retries: 0,
+            new Scripted("glm"));
+
+        Assert.Equal((AgentRunStatus.Failed, Next), (result.Status, result.EndedOn));
+        Assert.Equal([FakeChat.Model, Next], seen.OfType<TurnFinished>().Select(turn => turn.Model));
+    }
+
+    /// <summary>
+    /// A move is said once the new entry's lane lets its request in: a run cut while it waits there says none, and ends its
+    /// turn on the model that served it, the wait alone told. Red where the move is said as it is taken
+    /// (ToolLoop.SayMoveAsync).
+    /// </summary>
+    [Fact]
+    public async Task AMoveWhoseLaneNeverLetsItIn_IsNotSaid()
+    {
+        var run = Run() with { Entries = LaneEntries(null), Interrupt = new AgentTurnInterrupt(), Fallback = [Entry("claude-opus-4-8", key: "SPARE_KEY", credential: new AgentCredential(AgentAuth.ApiKey, [new AgentKey("SPARE_KEY", "sk-2")]))] };
+        var gates = new ClientGates(new ManualClock(), (_, cancellationToken) =>
+        {
+            run.Interrupt!.Interrupt();
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        });
+        gates.LaneOf("anthropic", "claude-api", null, new AgentKey("SPARE_KEY", "sk-2")).RateLimited(TimeSpan.FromSeconds(5));
+        _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"));
+
+        var result = await Ran(run with { Gates = gates }).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(AgentRunStatus.Cancelled, result.Status);
+        Assert.Single(_chat.Requests);
+        Assert.Single(_events.All.OfType<WaitingToRetry>());
+        Assert.Empty(_events.All.OfType<FallbackStarted>());
+        Assert.All(_events.All.OfType<TurnFinished>(), turn => Assert.Equal(FakeChat.Model, turn.Model));
+    }
+
+    /// <summary>
+    /// An entry a move reaches whose lane holds it past the longest wait is passed over, never asked, and no move to it said:
+    /// the move goes on to the entry after it, from the model it left - and where none is left the ending it moved on from
+    /// stands, the walk looking on past the held entry, never beginning a launch on it. Red where the held entry's limit is
+    /// taken as a move made to it (ToolLoop.PlannedFor), and where the walk asks it again (AgentRunner's Watching).
+    /// </summary>
+    /// <param name="inside">Whether an entry of the client's follows the held one; else one of another client does.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEntryWhoseLaneIsHeldPastTheLongestWait_IsPassedOver_AndNoMoveToItSaid(bool inside)
+    {
+        const string Held = "claude-opus-4-8";
+        const string After = "claude-haiku-5-5";
+        var (gates, waits) = Gates();
+        gates.LaneOf("anthropic", "claude-api", null, new AgentKey("HELD_KEY", "sk-9")).RateLimited(TimeSpan.FromHours(1));
+        _chat.Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber")).Answer(FakeChat.Said("done", model: After));
+
+        var other = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var (result, seen) = await WalkedPastAsync(
+            [
+                Entry(FakeChat.Model, credential: Keys("WORK_KEY")),
+                Entry(Held, key: "HELD_KEY", credential: new AgentCredential(AgentAuth.ApiKey, [new AgentKey("HELD_KEY", "sk-9")])),
+                inside ? Entry(After, credential: Keys("WORK_KEY")) : Entry(After, "anthropic", "glm", key: null),
+            ],
+            retries: 0,
+            other,
+            gates);
+
+        Assert.Equal((AgentRunStatus.Completed, After), (result.Status, result.EndedOn));
+        Assert.Equal(inside ? [FakeChat.Model, After] : [FakeChat.Model], _chat.Requests.Select(request => request.Model));
+        Assert.Empty(waits);
+        Assert.Equal([(FakeChat.Model, After, "declined (cyber)")], seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.Why)));
+
+        var passed = Assert.Single(seen.OfType<FallbackPassedOver>());
+
+        Assert.Equal((Held, false, false), (passed.Model, passed.Tried, passed.Unserved));
+        Assert.StartsWith("the lane of HELD_KEY is held by a 429's cool-down until ", passed.Why, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An entry held past the longest wait is passed over by the walk too where a key of the serving model between two it may
+    /// take is unset, or refused by an earlier launch - the client holds that key after the model's others, so it says the
+    /// entries it passes over in another order than the step's: the walk goes on past the held entry, and where none is left
+    /// the decline stands. Red where the walk reads the entries passed over in the step's order (AgentRunner's
+    /// Watching.LookedPast), or where one is said by its model alone (FallbackPassedOver.Of).
+    /// </summary>
+    /// <param name="unset">Whether the middle key is unset; else an earlier launch's provider refused it.</param>
+    /// <param name="onward">Whether an entry of another client follows the held one.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AHeldEntryAfterAKeyThatMayNotBeTaken_BetweenTwoThatMay_IsPassedOverByTheWalk(bool unset, bool onward)
+    {
+        const string Held = "claude-opus-4-8";
+        const string After = "claude-haiku-5-5";
+        const string Before = "glm-5.3";
+        static AgentCredential Of(string key, string value) => new(AgentAuth.ApiKey, [new AgentKey(key, value)]);
+
+        var (gates, waits) = Gates();
+        gates.LaneOf("anthropic", "claude-api", null, new AgentKey("HELD_KEY", "sk-9")).RateLimited(TimeSpan.FromHours(1));
+        _chat
+            .Fail(new ChatFailure(ChatFailureKind.KeyRefused, "the key was refused"))
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"));
+
+        var other = new Scripted("glm")
+        {
+            Script = (run, events, _) => run.Model == Before
+                ? Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "the key was refused") { KeysRefused = ["MIDDLE_KEY"] })
+                : Completed(run, events, run.Model!, turns: 1),
+        };
+        var (result, seen) = await WalkedPastAsync(
+            [
+                .. unset ? Array.Empty<AgentRunEntry>() : [Entry(Before, "anthropic", "glm", key: "MIDDLE_KEY", credential: Of("MIDDLE_KEY", "sk-2"))],
+                Entry(FakeChat.Model, credential: Of("WORK_KEY", "sk-1")),
+                unset ? Entry(FakeChat.Model, key: "MIDDLE_KEY", usable: false) : Entry(FakeChat.Model, key: "MIDDLE_KEY", credential: Of("MIDDLE_KEY", "sk-2")),
+                Entry(FakeChat.Model, key: "LAST_KEY", credential: Of("LAST_KEY", "sk-3")),
+                Entry(Held, key: "HELD_KEY", credential: Of("HELD_KEY", "sk-9")),
+                .. onward ? [Entry(After, "anthropic", "glm", key: null)] : Array.Empty<AgentRunEntry>(),
+            ],
+            retries: 0,
+            other,
+            gates);
+
+        Assert.Equal(onward ? (AgentRunStatus.Completed, After) : (AgentRunStatus.Refused, FakeChat.Model), (result.Status, result.EndedOn));
+        Assert.Equal(onward ? null : "cyber", result.DeclinedFor);
+        Assert.Equal(["WORK_KEY", "LAST_KEY"], _chat.Requests.Select(request => request.Key!.Name));
+        Assert.Empty(waits);
+        Assert.Equal(
+            [
+                .. unset ? Array.Empty<(string, string?, string, string?)>() : [(Before, "MIDDLE_KEY", FakeChat.Model, "WORK_KEY")],
+                (FakeChat.Model, "WORK_KEY", FakeChat.Model, "LAST_KEY"),
+                .. onward ? [(FakeChat.Model, "LAST_KEY", After, null)] : Array.Empty<(string, string?, string, string?)>(),
+            ],
+            seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.FromKey, moved.ToModel, moved.ToKey)));
+        Assert.Equal(
+            [(FakeChat.Model, "anthropic", "claude-api", "MIDDLE_KEY"), (Held, "anthropic", "claude-api", "HELD_KEY")],
+            seen.OfType<FallbackPassedOver>().Select(passed => (passed.Model, passed.Provider, passed.Client, passed.Key)));
+    }
+
+    /// <summary>
+    /// Two models decline, then an entry is not served: the run stands on the second, which answered last and is paid, moved
+    /// from the first - the walk's next move said from it, past its own other entries, and the spend put back to it and to
+    /// the move that brought the run there. Red where either goes back to the first entry (AgentRunner's Watching,
+    /// AgentRunSpend.EmitAsync).
+    /// </summary>
+    /// <param name="onward">Whether entries of another client follow: the second model's, which its decline passes over, and one that answers.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TwoDeclinesThenAnEntryNotServed_StandOnTheSecond(bool onward)
+    {
+        const string Second = "claude-opus-4-8";
+        _chat
+            .Answer(FakeChat.Said("no", stop: ChatStop.Declined, category: "cyber"))
+            .Answer(FakeChat.Said("no", model: Second, stop: ChatStop.Declined, category: "bio"))
+            .Fail(new ChatFailure(ChatFailureKind.Unserved, "the model is not given this organization"));
+
+        var other = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var (result, seen) = await WalkedPastAsync(
+            [
+                Entry(FakeChat.Model, credential: Keys("WORK_KEY")),
+                Entry(Second, effort: "high", credential: Keys("WORK_KEY")),
+                Entry("claude-haiku-5-5", credential: Keys("WORK_KEY")),
+                .. onward ? [Entry(Second, "anthropic", "glm", key: null), Entry("glm-5.3", "zai", "glm", key: null)] : Array.Empty<AgentRunEntry>(),
+            ],
+            retries: 0,
+            other);
+
+        Assert.Equal(3, _chat.Requests.Count);
+        Assert.Equal(onward ? (AgentRunStatus.Completed, "glm-5.3") : (AgentRunStatus.Refused, Second), (result.Status, result.EndedOn));
+
+        if (onward)
+        {
+            var moved = seen.OfType<FallbackStarted>().Last();
+
+            Assert.Equal((Second, "glm-5.3", "declined (bio)"), (moved.FromModel, moved.ToModel, moved.Why));
+            Assert.Equal((Second, "a decline passes over the model's other keys"), (seen.OfType<FallbackPassedOver>().Last().Model, seen.OfType<FallbackPassedOver>().Last().Why));
+            return;
+        }
+
+        var spend = new AgentRunSpend(AgentRunSpendTests.Anthropic(), FakeChat.Model, effort: null);
+
+        foreach (var happened in seen)
+        {
+            await spend.EmitAsync(happened);
+        }
+
+        var account = spend.Account();
+
+        Assert.Equal((Second, "high", FakeChat.Model, "declined (cyber)"), (account.Model, account.Effort, account.FallbackFrom, account.FallbackReason));
+    }
+
+    /// <summary>
+    /// An agent that failed past its retries moves to the next model past its model's other keys, each passed over with that
+    /// cause and never a decline's. Red where the reason names a decline (AgentFallback.Next).
+    /// </summary>
+    [Fact]
+    public async Task AFailedAgent_PassesOverItsModelsOtherKeys_SayingWhy()
+    {
+        var failing = new Scripted("one") { Script = (run, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke")) };
+        var next = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, "glm-5.3", turns: 1) };
+        var seen = new Collecting();
+
+        var result = await new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one", key: "WORK_KEY"), Entry("claude-fable-5-1", "anthropic", "one", key: "SPARE_KEY"), Entry("glm-5.3", "zai", "glm", key: null)]),
+            seen,
+            Token);
+
+        Assert.Equal((AgentRunStatus.Completed, "glm-5.3"), (result.Status, result.EndedOn));
+
+        var passed = Assert.Single(seen.Seen.OfType<FallbackPassedOver>());
+
+        Assert.Equal(("claude-fable-5-1", "a failure past the retries passes over the model's other keys"), (passed.Model, passed.Why));
     }
 
     /// <summary>
@@ -268,7 +884,7 @@ public sealed class AgentFallbackTests : IDisposable
             Step(order:
             [
                 Entry("claude-fable-5-1", "anthropic", "one", key: "WORK_KEY"),
-                Entry("claude-opus-5-5", "anthropic", "two", key: "WORK_KEY"),
+                Entry("claude-haiku-5-5", "anthropic", "two", key: "WORK_KEY"),
                 Entry("glm-5.3", "zai", "glm", key: null),
             ]),
             seen,
@@ -280,7 +896,7 @@ public sealed class AgentFallbackTests : IDisposable
         // what its client said it moved to, the second from the entry its run began on, never the first run's said move.
         var moves = seen.Seen.OfType<FallbackStarted>().Where(moved => moved.How == AgentFallback.NewConversation).ToList();
 
-        Assert.Equal([("claude-opus-5-5", "claude-opus-5-5"), ("claude-opus-5-5", "glm-5.3")], [.. moves.Select(moved => (moved.FromModel, moved.ToModel))]);
+        Assert.Equal([("claude-opus-5-5", "claude-haiku-5-5"), ("claude-haiku-5-5", "glm-5.3")], [.. moves.Select(moved => (moved.FromModel, moved.ToModel))]);
         Assert.Equal(["SPARE_KEY", "WORK_KEY"], [.. moves.Select(moved => moved.FromKey)]);
     }
 
@@ -412,6 +1028,32 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// Where no entry is left to move to, each one looked at is said passed over all the same, with why: a step whose later
+    /// models' key cannot be used ends on its first model's answer, and its stream says why none took over. Red where the walk
+    /// ends saying nothing of them.
+    /// </summary>
+    [Fact]
+    public async Task WhereNoEntryIsLeft_EachPassedOverIsStillSaid()
+    {
+        const string Why = "other users can read 'keys.env', and it holds ZAI_API_KEY; make it private with: chmod 600 'keys.env'";
+        var first = new Scripted("claude-code") { Script = (run, events, _) => Refused(run, events, null, turns: 1) };
+        var runner = new AgentRunner([first, new Scripted("glm")], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step(order: [Entry("claude-fable-5-1", "anthropic", "claude-code", key: null), new AgentRunEntry("glm-5.3", "zai", "glm", "ZAI_API_KEY", null, Usable: false, Why)]),
+            seen,
+            Token);
+
+        Assert.Equal(AgentRunStatus.Refused, result.Status);
+
+        var passed = Assert.Single(seen.Seen.OfType<FallbackPassedOver>());
+
+        Assert.Equal(("glm-5.3", "ZAI_API_KEY", Why, false), (passed.Model, passed.Key, passed.Why, passed.Tried));
+        Assert.Empty(seen.Seen.OfType<FallbackStarted>());
+    }
+
+    /// <summary>
     /// The slot holds none of the first model's keys: the run never begins, refused as one that could not start. A
     /// later model's missing key is only said and passed over, and never refuses a run.
     /// </summary>
@@ -432,7 +1074,8 @@ public sealed class AgentFallbackTests : IDisposable
 
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.KeyMissing), (refused.Status, refused.NotStartedBecause));
         Assert.Equal(
-            "client 'claude-api' was not started: the slot holds none of the keys of the step's first model (ANTHROPIC_API_KEY, ANTHROPIC_SPARE)",
+            "client 'claude-api' was not started: none of the keys of the step's first model can be used (ANTHROPIC_API_KEY, ANTHROPIC_SPARE): "
+                + "no file under '.harness-config/workflows/.env/' declares 'ANTHROPIC_API_KEY'; no file under '.harness-config/workflows/.env/' declares 'ANTHROPIC_SPARE'",
             refused.Error);
         Assert.Null(other.Given);
 
@@ -446,6 +1089,33 @@ public sealed class AgentFallbackTests : IDisposable
             Token);
 
         Assert.Equal(AgentRunStatus.Completed, moved.Status);
+    }
+
+    /// <summary>
+    /// An entry whose key was refused earlier in the run is said and passed over, never asked: the run begins on the next
+    /// model where the first has no other key, and ends never started, saying how to go on, where nothing else can serve.
+    /// Red where every step of a run asks the refused key first again.
+    /// </summary>
+    [Fact]
+    public async Task AKeyRefusedEarlierInTheRun_IsPassedOver_AndTheNextModelBegins()
+    {
+        const string Why = "its key WORK_KEY was refused earlier in this run";
+        var other = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var refusedEarlier = Entry(FakeChat.Model, credential: Keys("WORK_KEY")) with { Key = "WORK_KEY", Usable = false, WhyNot = Why, KeyRefused = true };
+
+        var (result, seen) = await WalkedPastAsync([refusedEarlier, Entry("glm-5.3", "zai", "glm", key: null)], retries: 0, other);
+
+        Assert.Equal((AgentRunStatus.Completed, "glm-5.3"), (result.Status, result.EndedOn));
+        Assert.Empty(_chat.Requests);
+        Assert.Equal((FakeChat.Model, "WORK_KEY", Why), Assert.Single(seen.OfType<FallbackPassedOver>().Select(passed => (passed.Model, passed.Key!, passed.Why))));
+
+        var (none, _) = await WalkedPastAsync([refusedEarlier], retries: 0, other);
+
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.KeyMissing), (none.Status, none.NotStartedBecause));
+        Assert.EndsWith(
+            $"none of the keys of the step's first model can be used (WORK_KEY): {Why}, and no later model of it can serve; put a key its provider takes in .harness-config/workflows/.env/ and resume the run, which asks each key again",
+            none.Error,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -557,6 +1227,7 @@ public sealed class AgentFallbackTests : IDisposable
         return new ToolLoop(
             _harness.FileSystem,
             new AgentToolHost(_harness.FileSystem, _harness.Platform, _harness.GitClient, new PhaseRunner(_harness.ProcessRunner, _harness.FileSystem, _harness.Output), _harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System),
+            AgentConversationHandling.Handed,
             TimeProvider.System,
             (_, _) => Task.CompletedTask,
             () => 0);
@@ -682,6 +1353,553 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// A run whose first launch cannot begin makes no continuation, for no launch sends it: none of its first model's keys
+    /// held, its first usable entry's model priced at nothing under a budget, the one client it names not registered, a
+    /// refusal of the run's own (a process past a user's powers) - each ends the run never started, as it did, and the
+    /// record of the work is never written, its stream never copied. And each ends the run's messages, so what is posted
+    /// to it once it has ended is refused, never taken as told and lost. Red where the continuation is made for the order's
+    /// first usable entry, or the client the step names, whatever the gate a launch is held to says
+    /// (AgentRunner.FirstLaunchOf), or where a run that never began leaves its messages open (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseFirstLaunchCannotBegin_MakesNoContinuation()
+    {
+        var made = 0;
+        var continuation = AgentContinuationText.WhenRead(_ =>
+        {
+            made++;
+            return Task.FromResult<string?>("the record");
+        });
+        var client = new Scripted("claude-api") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var runner = new AgentRunner([client], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var unpriced = Entry("claude-opus-5-5") with
+        {
+            Entries = new AgentEntries(
+                new AgentProviderConfig { Name = "anthropic", Type = "anthropic", Currency = "USD" },
+                new AgentModelConfig { Code = "claude-opus-5-5", MaxOutputTokens = 64000, ContextTokens = 200000 },
+                null),
+        };
+
+        var messages = new[] { new AgentMessages(), new AgentMessages(), new AgentMessages(), new AgentMessages() };
+
+        var keyless = await runner.RunAsync(Step(order: [Entry("claude-opus-5-5", usable: false), Entry("claude-fable-5-1")]) with { Continuation = continuation, Messages = messages[0] }, events: null, Token);
+        var priceless = await runner.RunAsync(
+            Step(order: [unpriced]) with { Continuation = continuation, Limits = new AgentLimits(MaxTurns: 10, MaxBudgetUsd: 5m, MaxDuration: null, StallSeconds: 7), Messages = messages[1] },
+            events: null,
+            Token);
+        var unregistered = await runner.RunAsync(Step(order: [Entry("claude-opus-5-5")]) with { Order = null, Client = "nobody", Continuation = continuation, Messages = messages[2] }, events: null, Token);
+        var elevated = await new AgentRunner([client], _harness.FileSystem, new Elevation(elevated: true), TimeProvider.System)
+            .RunAsync(Step(order: [Entry("claude-opus-5-5")]) with { Continuation = continuation, Messages = messages[3] }, events: null, Token);
+
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.KeyMissing), (keyless.Status, keyless.NotStartedBecause));
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong), (priceless.Status, priceless.NotStartedBecause));
+        Assert.Equal((AgentRunStatus.NotStarted, "No agent client named 'nobody' is registered."), (unregistered.Status, unregistered.Error));
+        Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.Elevated), (elevated.Status, elevated.NotStartedBecause));
+        Assert.Equal(0, made);
+        Assert.Null(client.Given);
+        Assert.Equal([false, false, false, false], messages.Select(each => each.Post("the plan changed")));
+    }
+
+    /// <summary>
+    /// A run's messages are ended where its end is decided, before its result is written: a message posted while the result
+    /// is written - the write held, the post made inside it - answers that the run does not hold it, for no client will read
+    /// it again, so nothing posted to a run that has ended is taken as told and lost. Red where the messages are ended only
+    /// once the result is written (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedWhileARunsResultIsWritten_IsRefused()
+    {
+        var messages = new AgentMessages();
+        var client = new Scripted("claude-api") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var disk = new PostedAsTheResultIsWritten(_harness.FileSystem, messages);
+
+        var result = await new AgentRunner([client], disk, Elevation.User, TimeProvider.System)
+            .RunAsync(Step(order: [Entry("claude-opus-5-5")]) with { Messages = messages }, events: null, Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal([false], disk.Posted);
+        Assert.False(messages.TryTake(out _));
+    }
+
+    /// <summary>
+    /// A message posted after the client's last look at the run's messages - its client answered without ending them, and
+    /// the run's end is being made final, its last event handed to the listener - and before they are closed, is held by
+    /// the channel and never taken: the runner hands it back where the run's end is decided, and the messages keep it - their
+    /// one holder of what none took - so its poster records it as told elsewhere, never that the run held it. Red where the
+    /// runner ends the messages without handing back what none took (AgentRunner.RunAsync, AgentMessages.Close).
+    /// </summary>
+    [Fact]
+    public async Task AMessagePostedAfterTheClientsLastLook_IsHandedBackUntaken_ByTheRunsResult()
+    {
+        var messages = new AgentMessages();
+        var client = new Scripted("claude-api") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var listener = new PostedAtTheRunsEnd(messages);
+
+        var result = await new AgentRunner([client], _harness.FileSystem, Elevation.User, TimeProvider.System)
+            .RunAsync(Step(order: [Entry("claude-opus-5-5")]) with { Messages = messages }, listener, Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal([true], listener.Posted);
+        Assert.Equal(["the plan changed"], messages.Untaken.Select(message => message.Text));
+        Assert.False(messages.Post("the plan changed again"));
+        Assert.False(messages.TryTake(out _));
+    }
+
+    /// <summary>
+    /// A launch that gave back what it took takes nothing more, at the end it asks for past its answer too: a message
+    /// posted after waits for the run's next launch, never taken by one that has ended. Red where the end past an answer
+    /// takes what waits after the launch gave back (AgentMessageTaking.EndUnlessWaiting, its guard).
+    /// </summary>
+    [Fact]
+    public void ALaunchThatGaveBack_TakesNothingAtTheEndItAsksFor()
+    {
+        var messages = new AgentMessages();
+        var taking = new AgentMessageTaking(messages);
+        taking.GiveBack();
+
+        Assert.True(messages.Post("the plan changed"));
+        Assert.Empty(taking.EndUnlessWaiting());
+        Assert.True(messages.TryTake(out var waiting));
+        Assert.Equal(new AgentMessage("the plan changed"), waiting);
+    }
+
+    /// <summary>
+    /// A message marked as reaching the agent after an answer was set aside is given back where that answer stands, though
+    /// the run's stop, raised while its standing was decided, gave back what the launch took first: it lands among what is
+    /// untaken once the run's messages close, and the launch names it reached nowhere - never lost between the two, which
+    /// of them runs first changing nothing - and one taken that never reached the agent, given back at the stop, is given
+    /// back no second time. Red where a message reached no longer after the launch gave back is left to a give-back that
+    /// already ran, and where every message taken since is given back again (AgentMessageTaking.UnreachedSince).
+    /// </summary>
+    /// <param name="reach">How the message reached the agent: <c>named</c> by its echo, or <c>carried</c> in order by a request.</param>
+    [Theory]
+    [InlineData("named")]
+    [InlineData("carried")]
+    public async Task AMessageReachedNoLongerAsAnAnswerStands_IsUntaken_ThoughTheRunsStopGaveBackWhileItsStandingWasDecided(string reach)
+    {
+        var messages = new AgentMessages();
+        var taking = new AgentMessageTaking(messages);
+        var aside = new AgentAnswerAside();
+        Assert.True(messages.Post("the plan changed", "u2"));
+        Assert.True(taking.TryTake(out _, out var taken));
+        taking.Carrying(taken, "line-u2");
+        Assert.True(messages.Post("the plan changed again", "u3"));
+        Assert.True(taking.TryTake(out _, out _));
+
+        // The run's stop is raised as the gate reads the answer: the launch gives back at once, u2 still reached, u3 never.
+        aside.SetAside(
+            () =>
+            {
+                taking.GiveBack();
+                return Task.FromResult<AgentRunResult?>(new AgentRunResult(AgentRunStatus.Completed, FinalText: "first"));
+            },
+            taking);
+
+        if (reach == "named")
+        {
+            taking.Given("line-u2");
+        }
+        else
+        {
+            taking.GivenThrough(1);
+        }
+
+        var standing = await aside.StandingAsync();
+        messages.Close();
+
+        Assert.NotNull(standing);
+        Assert.Equal((AgentRunStatus.Completed, "first"), (standing.Status, standing.FinalText));
+        Assert.Empty(taking.Reached);
+        Assert.Equal([new AgentMessage("the plan changed", "u2"), new AgentMessage("the plan changed again", "u3")], messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message the launch gave back as the run's stop was raised, and that the agent is heard to have read only after - its
+    /// echo read late, or the request that carried it answered late - is given back once, and never said to have reached the
+    /// agent: whether or not an answer set aside stands after. Red where what is heard after the give-back still marks the
+    /// message reached, so it is handed back again beside the first (AgentMessageTaking.Given, GivenThrough).
+    /// </summary>
+    /// <param name="reach">How the message is heard to have reached the agent: <c>named</c> by its echo, or <c>carried</c> in order by a request.</param>
+    /// <param name="stands">Whether an answer set aside before it stands after it.</param>
+    [Theory]
+    [InlineData("named", true)]
+    [InlineData("carried", true)]
+    [InlineData("named", false)]
+    [InlineData("carried", false)]
+    public async Task AMessageGivenBackAtTheStop_AndHeardToHaveReachedTheAgentAfter_IsGivenBackOnce(string reach, bool stands)
+    {
+        var messages = new AgentMessages();
+        var taking = new AgentMessageTaking(messages);
+        var aside = new AgentAnswerAside();
+        aside.SetAside(() => Task.FromResult<AgentRunResult?>(new AgentRunResult(AgentRunStatus.Completed, FinalText: "first")), taking);
+
+        Assert.True(messages.Post("the plan changed", "u2"));
+        Assert.True(taking.TryTake(out _, out var taken));
+        taking.Carrying(taken, "line-u2");
+        taking.GiveBack();
+
+        if (reach == "named")
+        {
+            taking.Given("line-u2");
+        }
+        else
+        {
+            taking.GivenThrough(1);
+        }
+
+        Assert.Empty(taking.Reached);
+
+        if (stands)
+        {
+            Assert.NotNull(await aside.StandingAsync());
+        }
+
+        messages.Close();
+        Assert.Empty(taking.Reached);
+        Assert.Equal([new AgentMessage("the plan changed", "u2")], messages.Untaken);
+    }
+
+    /// <summary>
+    /// A message whose turn answered stays reached where a later answer set aside stands: only what was marked as reaching
+    /// the agent since that answer was set aside is reached no longer, and given back as the launch ends, so it lands among
+    /// what is untaken once the run's messages close while the earlier stays among what reached the agent. Red where an
+    /// answer standing un-marks every message the launch gave the agent, from its first (AgentAnswerAside.StandingAsync,
+    /// the mark it was set aside at).
+    /// </summary>
+    /// <param name="reach">How the messages reached the agent: <c>named</c> by their echoes, or <c>carried</c> in order by requests.</param>
+    [Theory]
+    [InlineData("named")]
+    [InlineData("carried")]
+    public async Task AMessageWhoseTurnAnswered_StaysReached_WhereALaterAnswerSetAsideStands(string reach)
+    {
+        var messages = new AgentMessages();
+        var taking = new AgentMessageTaking(messages);
+        var aside = new AgentAnswerAside();
+
+        // u1's turn answers: it reached the agent.
+        Assert.True(messages.Post("the plan changed", "u1"));
+        Assert.True(taking.TryTake(out _, out var first));
+        taking.Carrying(first, "line-u1");
+        Given(taking, reach, "line-u1", 1);
+
+        // u2 is taken as an answer is set aside, and reaches the agent after it.
+        Assert.True(messages.Post("the plan changed again", "u2"));
+        Assert.True(taking.TryTake(out _, out var second));
+        taking.Carrying(second, "line-u2");
+        aside.SetAside(() => Task.FromResult<AgentRunResult?>(new AgentRunResult(AgentRunStatus.Completed, FinalText: "first")), taking);
+        Given(taking, reach, "line-u2", 2);
+
+        var standing = await aside.StandingAsync();
+        taking.GiveBack();
+        messages.Close();
+
+        Assert.NotNull(standing);
+        Assert.Equal([new AgentMessage("the plan changed", "u1")], taking.Reached);
+        Assert.Equal([new AgentMessage("the plan changed again", "u2")], messages.Untaken);
+
+        static void Given(AgentMessageTaking taking, string reach, string line, int through)
+        {
+            if (reach == "named")
+            {
+                taking.Given(line);
+            }
+            else
+            {
+                taking.GivenThrough(through);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The end a client asks for where its answer is the step's ends the messages only where none waits: one waiting is
+    /// handed back and the messages stay open for it, and once none waits they end, every later post refused. Red where the
+    /// end takes nothing back, or ends the messages over what waits (AgentMessages.EndUnlessWaiting).
+    /// </summary>
+    [Fact]
+    public void TheEndAClientAsksFor_EndsTheMessagesOnlyWhereNoneWaits()
+    {
+        var messages = new AgentMessages();
+
+        Assert.True(messages.Post("the plan changed"));
+        Assert.Equal([new AgentMessage("the plan changed")], messages.EndUnlessWaiting());
+        Assert.True(messages.Post("and again"));
+        Assert.Equal([new AgentMessage("and again")], messages.EndUnlessWaiting());
+        Assert.Empty(messages.EndUnlessWaiting());
+        Assert.True(messages.Ended.IsCompleted);
+        Assert.False(messages.Post("too late"));
+        messages.Close();
+        Assert.Empty(messages.Untaken);
+    }
+
+    /// <summary>
+    /// What a client took and gives back unsaid waits ahead of every message posted after it, in the order posted, so the
+    /// run's next launch takes it first; given back once the messages were ended, it is kept as untaken ahead of what the
+    /// end handed back, for it was posted before all of that - each with the id it was posted under, so what was never taken
+    /// names what it told by its id alone. Two givings back with no take between - each launch's, the later one's taken
+    /// before the earlier's - wait in the order posted, the later one's ahead. Red where a giving back is put behind what
+    /// waits, or lost once the messages ended (AgentMessages.GiveBack).
+    /// </summary>
+    [Fact]
+    public void WhatAClientGivesBack_WaitsAheadOfWhatWasPostedAfter_OrIsUntakenOnceTheMessagesEnded()
+    {
+        var messages = new AgentMessages();
+
+        Assert.True(messages.Post("first", "u1"));
+        Assert.True(messages.Post("second", "u2"));
+        Assert.True(messages.TryTake(out var first));
+        Assert.True(messages.Post("third", "u3"));
+        messages.GiveBack([first]);
+
+        Assert.True(messages.WaitToReadAsync(TestContext.Current.CancellationToken).IsCompletedSuccessfully);
+        Assert.True(messages.TryTake(out var again));
+        Assert.True(messages.TryTake(out var then));
+        messages.GiveBack([again, then]);
+        Assert.Equal([new AgentMessage("first", "u1"), new AgentMessage("second", "u2"), new AgentMessage("third", "u3")], messages.EndUnlessWaiting());
+
+        Assert.False(messages.TryTake(out _));
+        Assert.True(messages.Post("fourth", "u4"));
+        Assert.True(messages.TryTake(out var taken));
+        Assert.Empty(messages.EndUnlessWaiting());
+        messages.GiveBack([taken]);
+        messages.Close();
+        Assert.Equal([new AgentMessage("fourth", "u4")], messages.Untaken);
+
+        var twice = new AgentMessages();
+        Assert.True(twice.Post("earlier", "e1"));
+        Assert.True(twice.Post("later", "l1"));
+        Assert.True(twice.TryTake(out var earlier));
+        Assert.True(twice.TryTake(out var later));
+        twice.GiveBack([later]);
+        twice.GiveBack([earlier]);
+        Assert.Equal([new AgentMessage("earlier", "e1"), new AgentMessage("later", "l1")], twice.EndUnlessWaiting());
+    }
+
+    /// <summary>
+    /// A plan update that reached the agent of a launch whose run goes on in a new conversation - a retry on its model, a
+    /// move to the next entry - is given back before that launch begins, for it begins with the step's prompt and its agent
+    /// never saw the update: the next launch takes it first, ahead of what was posted after. Where the retry goes on in the
+    /// stored conversation the step was handed, which holds it, nothing is given back; where a move goes on in a stored
+    /// conversation the step was handed that the launch the update reached never wrote into - it began one of its own -
+    /// it is given back. What was given back is given back once: a retry and then a move each begin a new conversation, and
+    /// the move gives back what reached the retry's agent alone, never again what the retry was given back. Red where the
+    /// walk drops what reached a launch's agent (AgentRunner's give-back, by the session what reached was stored in), or
+    /// keeps what it gave back as reached.
+    /// </summary>
+    /// <param name="how">How the walk goes on: "retry", "move", "handed" (a retry in the handed conversation), "new-then-handed" (a move from a new conversation to the handed one), or "retry-then-move" (a retry that fails too, then a move).</param>
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("move")]
+    [InlineData("handed")]
+    [InlineData("new-then-handed")]
+    [InlineData("retry-then-move")]
+    public async Task AMessageThatReachedALaunchsAgent_IsGivenBackWhereTheWalkBeginsANewConversation(string how)
+    {
+        var messages = new AgentMessages();
+        Assert.True(messages.Post("the plan changed", "u1"));
+        var taken = new List<string>();
+        var begun = 0;
+
+        // Each launch works as the session it goes on in, or as one of its own.
+        AgentRunResult Taking(AgentRun run, AgentRunResult result)
+        {
+            var took = new List<AgentMessage>();
+
+            while (run.Messages.TryTake(out var message))
+            {
+                took.Add(message);
+                taken.Add($"{run.Model}: {message.Id}");
+            }
+
+            return result with { Reached = took, Session = run.Conversation?.Id ?? $"begun-{++begun}" };
+        }
+
+        AgentClientCapabilities Going(bool handed) => new(
+            Streaming: true, Thinking: true, WritableWhileWorking: true, handed ? AgentConversationHandling.Handed : AgentConversationHandling.Rendered,
+            SchemaEnforcedOutput: false, AgentToolsOwner.Harness, AgentToolsOwner.Harness, ReportsCost: false, ["low", "high"], ProviderType: "none", ToldModelBy: "the test");
+
+        var asked = 0;
+        var failing = new Scripted("one")
+        {
+            Capabilities = Going(how == "handed"),
+            Script = (run, events, _) =>
+            {
+                // The update reached the first launch's agent; one is posted after it, for the next launch to take behind it.
+                var result = Taking(run, new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"));
+                Assert.True(++asked > 1 || messages.Post("posted after", "u2"));
+                return Task.FromResult(asked > (how == "retry-then-move" ? 2 : 1) ? result with { Status = AgentRunStatus.Completed, FinalText = "done", Error = null } : result);
+            },
+        };
+        var next = new Scripted("glm") { Capabilities = Going(how == "new-then-handed"), Script = (run, events, _) => Task.FromResult(Taking(run, new AgentRunResult(AgentRunStatus.Completed, FinalText: "done", Model: run.Model, Turns: 1))) };
+        var runner = new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var step = Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]) with
+        {
+            Retries = how is "move" or "new-then-handed" ? 0 : 1,
+            BackoffSeconds = 0,
+            Messages = messages,
+            Conversation = how switch
+            {
+                "handed" => new AgentSessionRef("one", "anthropic", "11111111-1111-1111-1111-111111111111"),
+                "new-then-handed" => new AgentSessionRef("glm", "zai", "11111111-1111-1111-1111-111111111111"),
+                _ => null,
+            },
+        };
+
+        var result = await runner.RunAsync(step, new Collecting(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal(
+            how switch
+            {
+                "retry" => ["claude-fable-5-1: u1", "claude-fable-5-1: u1", "claude-fable-5-1: u2"],
+                "move" or "new-then-handed" => ["claude-fable-5-1: u1", "glm-5.3: u1", "glm-5.3: u2"],
+                "retry-then-move" => ["claude-fable-5-1: u1", "claude-fable-5-1: u1", "claude-fable-5-1: u2", "glm-5.3: u1", "glm-5.3: u2"],
+                _ => ["claude-fable-5-1: u1", "claude-fable-5-1: u2"],
+            },
+            taken);
+        messages.Close();
+        Assert.Empty(messages.Untaken);
+    }
+
+    /// <summary>
+    /// A chat's end - the person leaving - stops the posts and nothing more: a line a launch gives back after it is taken
+    /// again, as every line still unread is, never named untaken; only an end that takes nothing more (Close, or a
+    /// client's end that found none waiting) keeps what is given back as untaken. Red where the giving back reads the end
+    /// of the posts as the end of the taking (AgentMessages.GiveBack).
+    /// </summary>
+    [Fact]
+    public void WhatALaunchGivesBackAfterAChatsEnd_IsTakenAgain_NeverUntaken()
+    {
+        var messages = new AgentMessages();
+
+        Assert.True(messages.Post("first line", "c1"));
+        Assert.True(messages.TryTake(out var taken));
+        messages.Complete();
+        Assert.False(messages.Post("too late"));
+        messages.GiveBack([taken]);
+
+        Assert.True(messages.TryTake(out var again));
+        Assert.Equal(new AgentMessage("first line", "c1"), again);
+        Assert.Empty(messages.Untaken);
+    }
+
+    /// <summary>A listener that posts a message to <paramref name="messages"/> as the run's last event reaches it, after its client answered.</summary>
+    /// <param name="messages">The run's messages.</param>
+    private sealed class PostedAtTheRunsEnd(AgentMessages messages) : IAgentEventSink
+    {
+        /// <summary>What each post answered, in order.</summary>
+        public List<bool> Posted { get; } = [];
+
+        public ValueTask EmitAsync(AgentEvent @event)
+        {
+            if (@event is RunFinished)
+            {
+                Posted.Add(messages.Post("the plan changed"));
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>A file system on which a message is posted to <paramref name="messages"/> as a run's result is written, the write held for it.</summary>
+    /// <param name="inner">The file system everything is done on.</param>
+    /// <param name="messages">The run's messages.</param>
+    private sealed class PostedAsTheResultIsWritten(IFileSystem inner, AgentMessages messages) : PassThroughFileSystem(inner)
+    {
+        /// <summary>What each post made as a result was written answered, in order.</summary>
+        public List<bool> Posted { get; } = [];
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Path.GetFileName(path) == AgentRunner.ResultFileName)
+            {
+                Posted.Add(messages.Post("the plan changed"));
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The continuation an ordered run's first launch sends is made before the run begins, for the launch the walk begins
+    /// at - the order's first usable entry, its first model's other entry where the first cannot be used - and only where
+    /// that launch's conversation is a new one: the stored conversation is handed only to its own client and provider, so
+    /// an entry of another begins anew and sends it, made before any event of the run; one of its own goes on in it and
+    /// makes none. And a later launch of another client, which begins a conversation of its own, makes it as its first
+    /// message is written, once the run began - a record it reads that does not read refusing the run there, its
+    /// <c>RunStarted</c> said: the edge a later fallback is held to. The walk begins at the entry the first launch was decided
+    /// on, each entry before it said passed over once. Red where the first launch's continuation is the order's first entry's,
+    /// or reads the conversation the step stored whatever entry serves, or where the walk finds its first entry again by a
+    /// rule of its own, the entries before it said twice or not at all (AgentRunner.FirstLaunchOf, OrderedAsync).
+    /// </summary>
+    [Fact]
+    public async Task TheFirstLaunchOfAnOrder_MakesItsContinuationBeforeTheRunBegins_OnlyWhereItsConversationIsNew()
+    {
+        var stored = new AgentSessionRef("claude-api", "anthropic", "s1");
+        var handed = new Scripted("glm").Capabilities with { GoesOnWith = AgentConversationHandling.Handed };
+        var seen = new Collecting();
+        var made = new List<int>();
+        AgentContinuationText Counted() => AgentContinuationText.WhenRead(_ =>
+        {
+            made.Add(seen.Seen.Count);
+            return Task.FromResult<string?>("the record");
+        });
+        var api = new Scripted("claude-api") { Capabilities = handed, Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var glm = new Scripted("glm") { Capabilities = handed, Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var runner = new AgentRunner([api, glm], _harness.FileSystem, Elevation.User, TimeProvider.System);
+
+        // The first model's first entry cannot be used; its other entry, of another client and provider, begins anew.
+        var anew = await runner.RunAsync(
+            Step(order: [Entry("claude-opus-5-5", usable: false), Entry("claude-opus-5-5", "zai", "glm")]) with { Conversation = stored, Continuation = Counted() },
+            seen,
+            Token);
+
+        Assert.Equal(AgentRunStatus.Completed, anew.Status);
+        Assert.Equal(0, Assert.Single(made));
+        Assert.Equal("the record", glm.Given?.Continuation?.Text);
+
+        // The walk begins at the entry the first launch was decided on, the one before it said passed over once.
+        Assert.Equal(
+            [("claude-opus-5-5", "no file under '.harness-config/workflows/.env/' declares 'WORK_KEY'")],
+            seen.Seen.OfType<FallbackPassedOver>().Select(passed => (passed.Model, passed.Why)));
+
+        // Its first usable entry is the conversation's own: it goes on in it, and nothing is made.
+        made.Clear();
+        seen.Seen.Clear();
+        var goingOn = await runner.RunAsync(
+            Step(order: [Entry("claude-opus-5-5", "zai", "glm", usable: false), Entry("claude-opus-5-5")]) with { Conversation = stored, Continuation = Counted() },
+            seen,
+            Token);
+
+        Assert.Equal(AgentRunStatus.Completed, goingOn.Status);
+        Assert.Empty(made);
+        Assert.Equal(stored, api.Given?.Conversation);
+
+        // The conversation's own entry declines, and the walk moves to another client: that launch makes it, the run begun.
+        made.Clear();
+        seen.Seen.Clear();
+        var unread = new HarnessException(HarnessExit.Refused, "'record' does not read.");
+        var declining = new Scripted("claude-api") { Capabilities = handed, Script = (run, events, _) => Refused(run, events, null, turns: 1) };
+        var moving = new AgentRunner([declining, glm], _harness.FileSystem, Elevation.User, TimeProvider.System);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => moving.RunAsync(
+            Step(order: [Entry("claude-opus-5-5"), Entry("glm-5.3", "zai", "glm")]) with
+            {
+                Conversation = stored,
+                Continuation = AgentContinuationText.WhenRead(_ =>
+                {
+                    made.Add(seen.Seen.Count);
+                    throw unread;
+                }),
+            },
+            seen,
+            Token));
+
+        Assert.Same(unread, raised);
+        Assert.Single(made);
+        Assert.IsType<RunStarted>(seen.Seen[0]);
+    }
+
+    /// <summary>
     /// A failed agent is tried again on its model - its retries, waiting its backoff doubled before each later ask,
     /// at most fifteen minutes - and only then does the step move to the next model, said so by the move its walk emits.
     /// </summary>
@@ -723,6 +1941,491 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// What a stop of a launch the walk moves past left - one that failed with no retries, stalled, met its account's
+    /// limit, was declined, or ended on a key the provider refused - is said by the move, once in the run's stream, and
+    /// carried by the walk's result, though the launch moved to completes and says no error: never dropped with the ending
+    /// the next one replaces.
+    /// </summary>
+    /// <param name="kind">How the launch moved past ended.</param>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("stalled")]
+    [InlineData("limit")]
+    [InlineData("declined")]
+    [InlineData("key")]
+    public async Task WhatALaunchTheWalkMovesPastLeft_IsSaidByTheMoveOnce_AndCarriedByTheWalksResult(string kind)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var ended = new Scripted("one")
+        {
+            Script = async (run, events, _) => Leaving(
+                kind switch
+                {
+                    "failed" => new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"),
+                    "stalled" => new AgentRunResult(AgentRunStatus.Stalled, Model: run.Model, Error: "it said nothing for 7 s"),
+                    "limit" => await AtLimit(run, events, "WORK_KEY"),
+                    "declined" => await Refused(run, events, "cyber", turns: 1),
+                    _ => new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "the provider refused WORK_KEY") { KeysRefused = ["WORK_KEY"] },
+                },
+                Left),
+        };
+        var next = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, "glm-5.3", turns: 1) };
+        var runner = new AgentRunner([ended, next], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]), seen, Token);
+
+        var moved = Assert.Single(seen.Seen.OfType<FallbackStarted>());
+
+        Assert.Equal((AgentRunStatus.Completed, null, null, Left, null), (result.Status, result.Error, result.StopLeft, result.EarlierLeft, result.Problem()));
+        Assert.Equal(("glm-5.3", Left), (moved.ToModel, moved.Left));
+        Assert.Equal(1, SaidIn(seen.Seen, Left));
+    }
+
+    /// <summary>
+    /// A failed launch's stop leftover is said once wherever the walk goes on past it: an earlier try's by the retry's
+    /// cause, the last try's - the one that spends the retries - by the move; and the walk's result carries both, in the
+    /// order they ended, though the launch moved to completes.
+    /// </summary>
+    [Fact]
+    public async Task WhatEachTryOfAFailedAgentLeft_IsSaidOnceWhereTheWalkGoesOnPastIt_TheLastTrysByTheMove()
+    {
+        const string First = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        const string Last = "'d.part-1', the temporary copy made for 'd', could not be removed: it is held";
+        var asked = 0;
+        var failing = new Scripted("one")
+        {
+            Script = (run, _, _) => Task.FromResult(Leaving(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"), ++asked == 1 ? First : Last)),
+        };
+        var next = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, "glm-5.3", turns: 1) };
+        var runner = new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]) with { Retries = 1, BackoffSeconds = 1 },
+            seen,
+            Token);
+
+        Assert.Equal((AgentRunStatus.Completed, 2, $"{First}; and {Last}", null), (result.Status, asked, result.EarlierLeft, result.Problem()));
+        Assert.Equal($"the agent failed: it broke. Then, met beside it: {First}.", Assert.Single(seen.Seen.OfType<WaitingToRetry>()).Cause);
+        Assert.Equal(("failed past its 1 retries", Last), (Assert.Single(seen.Seen.OfType<FallbackStarted>()).Why, seen.Seen.OfType<FallbackStarted>().Single().Left));
+        Assert.Equal((1, 1), (SaidIn(seen.Seen, First), SaidIn(seen.Seen, Last)));
+    }
+
+    /// <summary>
+    /// Where the entry the walk moved to cannot start and none is left, the ending that moved it is the step's after all -
+    /// and what its stop left, said by the move, is never said again: the run ends in that ending's own words, its leftover
+    /// carried with what the walk went on past and kept as its own no more.
+    /// </summary>
+    [Fact]
+    public async Task WhatALaunchTheWalkMovesPastLeft_IsNeverSaidAgain_WhereTheEntryMovedToCannotStart()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var failing = new Scripted("one") { Script = (run, _, _) => Task.FromResult(Leaving(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"), Left)) };
+        var unserved = new Scripted("glm") { Script = (run, _, _) => Task.FromResult(AgentEndings.NotStarted("glm", AgentNotStartedBecause.ConfigurationWrong, "the model has no prices", run.Model, run.Mask)) };
+        var runner = new AgentRunner([failing, unserved], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]), seen, Token);
+
+        Assert.Equal((AgentRunStatus.Failed, "it broke.", null, Left, null), (result.Status, result.Error, result.StopLeft, result.EarlierLeft, result.Problem()));
+        Assert.Equal("it broke.", Assert.Single(seen.Seen.OfType<RunFinished>()).Error);
+        Assert.Equal(("glm-5.3", Left), (Assert.Single(seen.Seen.OfType<FallbackStarted>()).ToModel, seen.Seen.OfType<FallbackStarted>().Single().Left));
+        Assert.Equal("client 'glm' was not started: the model has no prices", Assert.Single(seen.Seen.OfType<FallbackPassedOver>()).Why);
+        Assert.Equal(1, SaidIn(seen.Seen, Left));
+    }
+
+    /// <summary>
+    /// A failed launch tried again whose retry cannot start, with no entry left, is the step's ending after all - and what
+    /// its stop left, said by the retry's cause, is never said again: the run ends in that launch's own words, its leftover
+    /// carried after what the launch before it left, each said once.
+    /// </summary>
+    [Fact]
+    public async Task WhatAFailedAgentLeft_IsNeverSaidAgain_WhereItsRetryCannotStart()
+    {
+        const string First = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        const string Last = "'d.part-1', the temporary copy made for 'd', could not be removed: it is held";
+        var asked = 0;
+        var declining = new Scripted("one") { Script = async (run, events, _) => Leaving(await Refused(run, events, "cyber", turns: 1), First) };
+        var failing = new Scripted("glm")
+        {
+            Script = (run, _, _) => Task.FromResult(++asked == 1
+                ? Leaving(new AgentRunResult(AgentRunStatus.TimedOut, Model: run.Model, Error: "it ran past its time"), Last)
+                : AgentEndings.NotStarted("glm", AgentNotStartedBecause.ProgramMissing, "its program is gone", run.Model, run.Mask)),
+        };
+        var runner = new AgentRunner([declining, failing], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]) with { Retries = 1, BackoffSeconds = 1 },
+            seen,
+            Token);
+
+        Assert.Equal(
+            (AgentRunStatus.TimedOut, 2, "it ran past its time.", null, $"{First}; and {Last}", null),
+            (result.Status, asked, result.Error, result.StopLeft, result.EarlierLeft, result.Problem()));
+        Assert.Equal("it ran past its time.", Assert.Single(seen.Seen.OfType<RunFinished>()).Error);
+        Assert.Equal(First, Assert.Single(seen.Seen.OfType<FallbackStarted>()).Left);
+        Assert.Equal($"the agent failed: it ran past its time. Then, met beside it: {Last}.", Assert.Single(seen.Seen.OfType<WaitingToRetry>()).Cause);
+        Assert.Equal((1, 1), (SaidIn(seen.Seen, First), SaidIn(seen.Seen, Last)));
+    }
+
+    /// <summary>
+    /// A failed agent's retry that cannot be started never ends a step whose agent worked, no move before it: it is passed
+    /// over, said so, as an entry a move reaches is - the entry after it asked, from the launch that failed, and where none
+    /// is left that launch's ending the step's, what its stop left said by the retry's cause alone. Red where the walk
+    /// passes over only an entry a move brought it to (AgentRunner.OrderedAsync).
+    /// </summary>
+    /// <param name="another">Whether the order holds an entry after the one that failed.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARetryThatCannotStart_IsPassedOver_TheNextEntryAsked_ElseTheFailureStands(bool another)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var asked = 0;
+        var failing = new Scripted("glm")
+        {
+            Script = (run, _, _) => Task.FromResult(++asked == 1
+                ? Leaving(new AgentRunResult(AgentRunStatus.TimedOut, Model: run.Model, Error: "it ran past its time") { Turns = 1 }, Left)
+                : AgentEndings.NotStarted("glm", AgentNotStartedBecause.ProgramMissing, "its program is gone", run.Model, run.Mask)),
+        };
+        var next = new Scripted("one") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var runner = new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+        var last = Entry("glm-5.3", "zai", "glm", key: null);
+
+        var result = await runner.RunAsync(
+            Step(another ? [last, Entry("claude-fable-5-1", "anthropic", "one", key: null)] : [last]) with { Retries = 1, BackoffSeconds = 1 },
+            seen,
+            Token);
+
+        Assert.Equal(
+            another ? (AgentRunStatus.Completed, null, 2) : (AgentRunStatus.TimedOut, (string?)"it ran past its time.", 1),
+            (result.Status, result.Error, result.Turns));
+        Assert.Equal((2, null, Left, null), (asked, result.StopLeft, result.EarlierLeft, result.Problem()));
+        Assert.Equal("client 'glm' was not started: its program is gone", Assert.Single(seen.Seen.OfType<FallbackPassedOver>()).Why);
+        Assert.Equal(
+            another ? [("glm-5.3", "claude-fable-5-1", AgentRunner.RetryNotStarted, null)] : Array.Empty<(string, string, string, string?)>(),
+            seen.Seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.Why, moved.Left)));
+        Assert.Equal(1, SaidIn(seen.Seen, Left));
+    }
+
+    /// <summary>
+    /// A retry that cannot be started, of an agent the walk had moved to, moves the step on from the launch that failed and
+    /// for its failure, never from the launch the move before it left. Red where what the walk goes on from is the last
+    /// move's alone (AgentRunner.OrderedAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARetryThatCannotStart_PastAMove_MovesOnFromTheLaunchThatFailed()
+    {
+        var asked = 0;
+        var declining = new Scripted("one") { Script = (run, events, _) => Refused(run, events, "cyber", turns: 1) };
+        var failing = new Scripted("glm")
+        {
+            Script = (run, _, _) => Task.FromResult(++asked == 1
+                ? new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke") { Turns = 1 }
+                : AgentEndings.NotStarted("glm", AgentNotStartedBecause.ProgramMissing, "its program is gone", run.Model, run.Mask)),
+        };
+        var last = new Scripted("two") { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+        var runner = new AgentRunner([declining, failing, last], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one", key: null), Entry("glm-5.3", "zai", "glm", key: null), Entry("claude-opus-5-5", "anthropic", "two", key: null)]) with { Retries = 1, BackoffSeconds = 1 },
+            seen,
+            Token);
+
+        Assert.Equal((AgentRunStatus.Completed, 3), (result.Status, result.Turns));
+        Assert.Equal(
+            [("claude-fable-5-1", "glm-5.3", "declined (cyber)"), ("glm-5.3", "claude-opus-5-5", AgentRunner.RetryNotStarted)],
+            seen.Seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.Why)));
+    }
+
+    /// <summary>
+    /// The walk says which entries it tried: one the machine cannot use, passed over on the way to the entry a decline
+    /// moves to, untried; the entry moved to that could not be started, tried. So a run whose first launch began and paid,
+    /// then declined, is a run made over that whole walk - its model the one that served the paid turns, their cost its -
+    /// though an unusable entry stood between that launch and the one that could not start. Red where the walk says every
+    /// entry it passes over alike (AgentRunner.OrderedAsync, FallbackPassedOver.Tried), or the spend reads an untried one
+    /// as one tried (AgentRunSpend).
+    /// </summary>
+    [Fact]
+    public async Task AnUnusableEntryBetweenAPaidLaunchAndOneThatCannotStart_LeavesTheRunMade()
+    {
+        var turn = new AgentUsage(InputTokens: 1_000_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var declining = new Scripted("one")
+        {
+            Script = async (run, events, _) =>
+            {
+                await events.EmitAsync(new SessionStarted("one", run.Model!, "hash", [], [], HandedConversation: false, run.Provider));
+                await events.EmitAsync(new UsageReported(turn, turn));
+
+                return new AgentRunResult(AgentRunStatus.Refused, Model: run.Model, Turns: 1, Error: "the model declined the request (cyber)")
+                {
+                    DeclinedFor = "cyber",
+                    Served = [new AgentServedModel(run.Model!, 1)],
+                };
+            },
+        };
+        var unserved = new Scripted("two")
+        {
+            Script = (run, _, _) => Task.FromResult(AgentEndings.NotStarted("two", AgentNotStartedBecause.ConfigurationWrong, "no answer was served", run.Model, run.Mask)),
+        };
+        var runner = new AgentRunner([declining, unserved], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-opus-5-5", "anthropic", "one", key: null), Entry("glm-5.3", "zai", "glm", key: "ZAI_KEY", usable: false), Entry("claude-fable-5-1", "anthropic", "two", key: null)]),
+            seen,
+            Token);
+
+        var spend = new AgentRunSpend(AgentRunSpendTests.Anthropic(), "claude-opus-5-5");
+
+        foreach (var happened in seen.Seen)
+        {
+            await spend.EmitAsync(happened);
+        }
+
+        var cost = new FlowAskedCost(spend);
+
+        Assert.Equal(AgentRunStatus.Refused, result.Status);
+        Assert.Equal([("glm-5.3", false), ("claude-fable-5-1", true)], seen.Seen.OfType<FallbackPassedOver>().Select(passed => (passed.Model, passed.Tried)));
+        Assert.Equal((true, true, "claude-opus-5-5", (double?)5.0), (spend.Began, cost.Ran, cost.Model, cost.Usd));
+    }
+
+    /// <summary>
+    /// A retry is a launch of its own, and the walk says it leaves the one under way before its wait: a first launch that
+    /// began, paid and failed, then a retry that opened its session and could not start, is a run made - its cost said, its
+    /// model the one that served it, its beginning the first launch's session, never the retry's. Red where the walk says
+    /// no launch left at a retry (AgentRunner.OrderedAsync, LaunchLeft), or the spend reads where a launch ends from a move
+    /// alone (AgentRunSpend).
+    /// </summary>
+    [Fact]
+    public async Task APaidLaunchsRetryThatCannotStart_LeavesTheRunMade_BegunAsTheFirstLaunchBegan()
+    {
+        var turn = new AgentUsage(InputTokens: 1_000_000, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0, CacheWrite1hTokens: 0, Searches: 0);
+        var asked = 0;
+        var failing = new Scripted("one")
+        {
+            Script = async (run, events, _) =>
+            {
+                await events.EmitAsync(new SessionStarted("one", run.Model!, "hash", [], [], HandedConversation: false, run.Provider));
+
+                if (++asked > 1)
+                {
+                    return AgentEndings.NotStarted("one", AgentNotStartedBecause.ConfigurationWrong, "no answer was served", run.Model, run.Mask);
+                }
+
+                await events.EmitAsync(new UsageReported(turn, turn));
+
+                return new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke") { Turns = 1 };
+            },
+        };
+        var runner = new AgentRunner([failing], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(Step([Entry("claude-opus-5-5", "anthropic", "one", key: null)]) with { Retries = 1, BackoffSeconds = 1 }, seen, Token);
+
+        var spend = new AgentRunSpend(AgentRunSpendTests.Anthropic(), "claude-opus-5-5");
+
+        foreach (var happened in seen.Seen)
+        {
+            await spend.EmitAsync(happened);
+        }
+
+        var cost = new FlowAskedCost(spend);
+        var sessions = seen.Seen.OfType<SessionStarted>().Select(session => session.At).ToList();
+
+        Assert.Equal((AgentRunStatus.Failed, 2), (result.Status, asked));
+        Assert.Equal(2, sessions.Count);
+        Assert.NotEqual(sessions[0], sessions[1]);
+        Assert.Equal(seen.Seen.FindIndex(one => one is WaitingToRetry) - 1, seen.Seen.FindIndex(one => one is LaunchLeft));
+        Assert.Single(seen.Seen.OfType<LaunchLeft>());
+        Assert.Equal((true, (DateTimeOffset?)sessions[0], true, "claude-opus-5-5", (double?)5.0), (spend.Began, spend.BeganAt, cost.Ran, cost.Model, cost.Usd));
+    }
+
+    /// <summary>
+    /// A run ends on the model its last launch stood on, served or not: one whose launch after a move failed at its first
+    /// request names the model moved to, and one whose client moved inside its own run the model it moved to there - never
+    /// the last that served, which each moved from. Red where the model the run ended on is read of those that served it
+    /// (AgentRunResult.EndedOn), and where the walk names the entry it began the launch on (AgentRunner.OrderedAsync).
+    /// </summary>
+    /// <param name="inside">Whether the client itself moves inside the launch.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunWhoseLastLaunchWasServedNothing_EndsOnTheModelItStoodOn(bool inside)
+    {
+        var declining = new Scripted("one") { Script = (run, events, _) => Refused(run, events, "cyber", turns: 1) };
+        var failing = new Scripted("glm")
+        {
+            Script = async (run, events, _) =>
+            {
+                if (inside)
+                {
+                    await events.EmitAsync(new FallbackStarted("glm-5.3", "zai", "glm", "glm-5.4", "zai", "glm", "declined", "the request is sent again", Turn: 1, ThrewAway: false, CreditAsked: false));
+                }
+
+                return new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "its service failed") { ServiceFailed = true };
+            },
+        };
+        var runner = new AgentRunner([declining, failing], _harness.FileSystem, Elevation.User, new JumpingClock());
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one", key: null), Entry("glm-5.3", "zai", "glm", key: null)]),
+            events: null,
+            Token);
+
+        Assert.Equal((AgentRunStatus.Failed, "its service failed"), (result.Status, result.Error));
+        Assert.Equal(["claude-fable-5-1"], result.Served.Select(served => served.Model));
+        Assert.Equal(inside ? "glm-5.4" : "glm-5.3", result.EndedOn);
+    }
+
+    /// <summary>
+    /// What a launch that raised did and used, as its client told it, is the run's with what the launches before it did -
+    /// in its result, and told to whoever asked for the run, which a raise hands no result - and how it ended is the raise's.
+    /// Red where the runner's result of a throw holds nothing (AgentRunner.Thrown), and where the raise is told no one
+    /// (AgentRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task WhatALaunchThatRaisedDid_IsTheRuns_AndToldBeforeTheRaiseGoesOn()
+    {
+        var declining = new Scripted("one") { Script = (run, events, _) => Refused(run, events, "cyber", turns: 2) };
+        var raising = new Scripted("glm")
+        {
+            Script = (run, _, _) =>
+            {
+                run.Raised!(new AgentRunResult(AgentRunStatus.Failed) { Turns = 1, ToolCalls = 4, Files = ["a.cs"], Usage = new AgentUsageReport(FakeChat.Used(), [new AgentModelUsage(run.Model!, FakeChat.Used())]) });
+                throw new InvalidOperationException("the sync broke");
+            },
+        };
+        var runner = new AgentRunner([declining, raising], _harness.FileSystem, Elevation.User, new JumpingClock());
+        AgentRunResult? told = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one", key: null), Entry("glm-5.3", "zai", "glm", key: null)]) with { Raised = ended => told = ended },
+            events: null,
+            Token));
+
+        Assert.Equal((AgentRunStatus.Failed, "the sync broke", 3, 4, "glm-5.3"), (told!.Status, told.Error, told.Turns, told.ToolCalls, told.EndedOn));
+        Assert.Equal((FakeChat.Used(), null), (told.Usage!.Total, told.Problem()));
+        Assert.Equal(["a.cs"], told.Files);
+    }
+
+    /// <summary>
+    /// A run paused before its next launch ends on the model its last launch stood on, for the pause began none. Red where an
+    /// ending no launch made names no model of its own (AgentRunTotals.Add).
+    /// </summary>
+    [Fact]
+    public void AnEndingNoLaunchMade_EndsOnTheModelOfTheLaunchBeforeIt()
+    {
+        var totals = new AgentRunTotals();
+        totals.Add(new AgentRunResult(AgentRunStatus.Failed, Model: "m1", Error: "it broke") { LastModel = "m2", Served = [new AgentServedModel("m1", 1)], Turns = 1 });
+        totals.Add(AgentEndings.HandedOff(null, "the run paused", new Masking()));
+
+        Assert.Equal("m2", totals.Finished("m1").EndedOn);
+    }
+
+    /// <summary>
+    /// A run whose one entry's client is handed it and answers it could not start - its program gone - began no launch, and
+    /// names no model a launch stood on. Red where an entry that could not start counts as begun (Watching.BegunOn).
+    /// </summary>
+    [Fact]
+    public async Task AnEntryWhoseClientCouldNotStart_BeganNoLaunch()
+    {
+        var unstarted = new Scripted("one") { Script = (run, _, _) => Task.FromResult(AgentEndings.NotStarted("one", AgentNotStartedBecause.ProgramMissing, "its program is gone", run.Model, run.Mask)) };
+        var runner = new AgentRunner([unstarted], _harness.FileSystem, Elevation.User, TimeProvider.System);
+
+        var result = await runner.RunAsync(Step([Entry("claude-fable-5-1", "anthropic", "one")]), new Collecting(), Token);
+
+        Assert.Equal((AgentRunStatus.NotStarted, (string?)null), (result.Status, result.LastModel));
+    }
+
+    /// <summary>
+    /// A run's totals have launched only once an ending a launch began is added - one carrying the model it stood on - never
+    /// for an ending no launch made: a pause, a run ended before it began. Red where any ending added counts as a launch
+    /// (AgentRunTotals.Launched).
+    /// </summary>
+    [Fact]
+    public void ARunsTotals_HaveLaunchedOnlyOnceALaunchBegan()
+    {
+        var totals = new AgentRunTotals();
+        totals.Add(AgentEndings.HandedOff(null, "the run paused", new Masking()));
+        totals.Add(new AgentRunResult(AgentRunStatus.Cancelled, Model: "m1", Error: AgentRunner.CutBeforeItBegan));
+        var unbegun = totals.Launched;
+        totals.Add(new AgentRunResult(AgentRunStatus.Failed, Model: "m1", Error: "it broke") { LastModel = "m1" });
+
+        Assert.Equal((false, true), (unbegun, totals.Launched));
+    }
+
+    /// <summary>
+    /// What every launch of a run did is the run's, whatever the last of them came to: a file or a refused key named by
+    /// several once - a file one launch read and another wrote among those written, one none wrote never - what the end of each could not reach and the session files each kept, the models that served each from
+    /// the turn of the run it began at, and what each launch gone on past left - a launch that is a walk of its own carrying
+    /// what its own launches left before its ending's - each once, in their order. Red where the run keeps the last launch's
+    /// alone of any of them (AgentRunTotals).
+    /// </summary>
+    [Fact]
+    public void WhatEveryLaunchOfARunDid_IsTheRuns_WhateverTheLastCameTo()
+    {
+        var totals = new AgentRunTotals();
+
+        totals.Add(Leaving(
+            new AgentRunResult(AgentRunStatus.Failed, Model: "m1", Error: "it broke")
+            {
+                Turns = 2,
+                Files = ["a", "b"],
+                Written = ["a"],
+                KeysRefused = ["K1"],
+                Uncontained = ["a child of the first"],
+                SessionFilesRemoved = ["s1"],
+                Served = [new AgentServedModel("m1", 1)],
+                EarlierLeft = "what its first launch left",
+            },
+            "what its ending left"));
+        totals.WentOnPast();
+        totals.Add(new AgentRunResult(AgentRunStatus.Completed, FinalText: "done", Model: "m2")
+        {
+            Turns = 1,
+            Files = ["a", "b", "c"],
+            Written = ["b"],
+            KeysRefused = ["K1", "K2"],
+            Uncontained = ["a child of the second"],
+            SessionFilesRemoved = ["s2"],
+            Served = [new AgentServedModel("m2", 1)],
+            EarlierLeft = "what the second's first launch left",
+        });
+
+        var run = totals.Finished("m");
+
+        Assert.Equal((AgentRunStatus.Completed, "done", "m", "m2", 3, null), (run.Status, run.FinalText, run.Model, run.EndedOn, run.Turns, run.Problem()));
+        Assert.Equal(["a", "b", "c"], run.Files);
+        Assert.Equal(["a", "b"], run.Written);
+        Assert.Equal(["K1", "K2"], run.KeysRefused);
+        Assert.Equal(["a child of the first", "a child of the second"], run.Uncontained);
+        Assert.Equal(["s1", "s2"], run.SessionFilesRemoved);
+        Assert.Equal([new AgentServedModel("m1", 1), new AgentServedModel("m2", 3)], run.Served);
+        Assert.Equal((null, "what its first launch left; and what its ending left; and what the second's first launch left"), (run.StopLeft, run.EarlierLeft));
+    }
+
+    /// <summary><paramref name="result"/>, ended by a stop of its work that left <paramref name="left"/>, said after its error as every leftover is.</summary>
+    private static AgentRunResult Leaving(AgentRunResult result, string left)
+        => result with { Error = DssHarness.Core.Results.StoppedLeavingException.Told(result.Error!, left), StopLeft = left };
+
+    /// <summary>How many times <paramref name="text"/> is said in <paramref name="events"/>, each written as the run's stream writes it but for its escaping.</summary>
+    private static int SaidIn(IEnumerable<AgentEvent> events, string text)
+        => events.Sum(one =>
+        {
+            var written = System.Text.Json.JsonSerializer.Serialize(one, typeof(AgentEvent), Unescaped);
+
+            return (written.Length - written.Replace(text, string.Empty, StringComparison.Ordinal).Length) / text.Length;
+        });
+
+    /// <summary>The stream's own writing, with nothing escaped a reader of the text would not see.</summary>
+    private static readonly System.Text.Json.JsonSerializerOptions Unescaped = new(JsonStateFile.LineOptions) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>
     /// A chat's run is never moved inside the runner: a launch begun there would answer the chat's first message again,
     /// on the channel the ended one had read the person's lines from. The walk ends with the launch's ending, says the
     /// move as the chat's own going on, and hands back the order the chat goes on by - the entry it would move to, and
@@ -754,10 +2457,39 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// The move a chat's run hands back names nothing the launch it moves from left: that launch's ending is the run's own,
+    /// and says it - so what it left is said once in the run's record, and kept as the ending's.
+    /// </summary>
+    [Fact]
+    public async Task AChatsMoveHandedBack_NamesNoLeftover_TheRunsEndingSaysIt()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        var failing = new Scripted("one") { Script = (run, _, _) => Task.FromResult(Leaving(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"), Left)) };
+        var next = new Scripted("glm");
+        var runner = new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var seen = new Collecting();
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]) with { Chat = true, Messages = new AgentMessages() },
+            seen,
+            Token);
+
+        var moved = Assert.Single(seen.Seen.OfType<FallbackStarted>());
+        Assert.Equal(("glm-5.3", AgentFallback.ChatGoesOn, (string?)null), (moved.ToModel, moved.How, moved.Left));
+        Assert.Null(next.Given);
+        Assert.Equal(
+            (AgentRunStatus.Failed, $"it broke. Then, met beside it: {Left}.", Left, null, null),
+            (result.Status, result.Error, result.StopLeft, result.EarlierLeft, result.Problem()));
+        Assert.Equal(result.Error, Assert.Single(seen.Seen.OfType<RunFinished>()).Error);
+        Assert.Equal(1, SaidIn(seen.Seen, Left));
+    }
+
+    /// <summary>
     /// A chat whose order a move handed back goes on from that move: the walk passes a first entry that cannot be started
     /// over - as it passes one a move of its own reached - and, a chat's run never being moved inside the runner, hands
     /// back the order from the entry after it with the move that brought the chat there, said again as the chat's own
-    /// going on, so the chat's next run begins there and never asks the entry that cannot start again.
+    /// going on, so the chat's next run begins there and never asks the entry that cannot start again - and names no model a
+    /// launch stood on, for none began.
     /// </summary>
     [Fact]
     public async Task AChatAMoveBroughtToAnEntryThatCannotStart_IsHandedTheEntryAfterIt()
@@ -786,6 +2518,36 @@ public sealed class AgentFallbackTests : IDisposable
             seen.Seen.OfType<FallbackStarted>().Select(moved => (moved.FromModel, moved.ToModel, moved.Why, moved.How)));
         Assert.Equal(["claude-haiku-5-5"], result.GoesOnBy!.Order.Select(entry => entry.Model));
         Assert.Equal(("claude-fable-5-1", "failed, with no retries"), (result.GoesOnBy.Moved.From.Model, result.GoesOnBy.Moved.Why));
+        Assert.Null(result.LastModel);
+    }
+
+    /// <summary>
+    /// A run interrupted as its first launch fails moves on to the next entry, where it ends before its client is handed
+    /// it: no launch began there, so the model the run last stood on stays the first launch's, never the entry it moved
+    /// to. Red where the walk names an ending no launch made as one a launch stood on (AgentRunner, Watching.BegunOn).
+    /// </summary>
+    [Fact]
+    public async Task ARunEndedBeforeItsNextLaunchBegan_StandsOnTheModelItsLastLaunchDid()
+    {
+        var interrupt = new AgentTurnInterrupt();
+        var failing = new Scripted("one")
+        {
+            Script = (run, _, _) =>
+            {
+                interrupt.Interrupt();
+                return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"));
+            },
+        };
+        var next = new Scripted("glm") { Script = (run, events, _) => Completed(run, events, "glm-5.3", turns: 1) };
+        var runner = new AgentRunner([failing, next], _harness.FileSystem, Elevation.User, TimeProvider.System);
+
+        var result = await runner.RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "one"), Entry("glm-5.3", "zai", "glm", key: null)]) with { Interrupt = interrupt },
+            new Collecting(),
+            Token);
+
+        Assert.Equal((AgentRunStatus.Cancelled, AgentRunner.CutBeforeItBegan, "claude-fable-5-1"), (result.Status, result.Error, result.LastModel));
+        Assert.Null(next.Given);
     }
 
     /// <summary>
@@ -872,7 +2634,7 @@ public sealed class AgentFallbackTests : IDisposable
         {
             Script = (run, events, _) =>
             {
-                given.Add((run.Compaction, run.Continuation, run.UserPrompt));
+                given.Add((run.Compaction, run.Continuation?.Text, run.UserPrompt));
                 return Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke"));
             },
         };
@@ -880,7 +2642,7 @@ public sealed class AgentFallbackTests : IDisposable
         {
             Script = (run, events, _) =>
             {
-                given.Add((run.Compaction, run.Continuation, run.UserPrompt));
+                given.Add((run.Compaction, run.Continuation?.Text, run.UserPrompt));
                 return Completed(run, events, "glm-5.3", turns: 1);
             },
         };
@@ -892,7 +2654,7 @@ public sealed class AgentFallbackTests : IDisposable
             {
                 Retries = 1,
                 BackoffSeconds = 0,
-                Continuation = "the request's own continuation",
+                Continuation = AgentContinuationText.Of("the request's own continuation"),
                 Compaction = compaction,
             },
             seen,
@@ -958,6 +2720,90 @@ public sealed class AgentFallbackTests : IDisposable
         Assert.Equal(1, asked);
         Assert.Empty(seen.Seen.OfType<WaitingToRetry>());
         Assert.Empty(seen.Seen.OfType<FallbackStarted>());
+    }
+
+    /// <summary>
+    /// A launch's isolation is the attempt's that starts a process of the agent's: where the order's API model serves, the
+    /// launch says no notice and records no mechanism, whether it was decided one or none - on a machine with none, nothing
+    /// is said of it; where the API model fails and the walk moves to Claude Code, the isolation is said as Claude Code
+    /// starts - its notice, where it has one, after the move - Claude Code is handed its profile, and the record names
+    /// what it ran under; and where Claude Code, moved to, never starts its process and the walk moves on to an API model
+    /// that serves, the record says none was needed.
+    /// </summary>
+    [Fact]
+    public async Task ALaunchsIsolation_IsTheAttemptsThatStartsClaudeCode_NoneSaidOrRecordedWhereAnApiModelServes()
+    {
+        const string ClaudeCode = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName;
+        const string StartsNone = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess;
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0") { Leaves = "abstract Unix sockets" }, null, null)
+        {
+            ClaudeCode = IsolationProfile.Nothing,
+        };
+        var none = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it");
+
+        foreach (var (isolation, apiServes, notices, record) in new (DssHarness.Core.Agents.Isolation.LaunchIsolation, bool, string[], DssHarness.Core.Agents.Isolation.AgentIsolationRecord)[]
+        {
+            (under, true, [], new("required") { None = StartsNone }),
+            (none, true, [], new("preferred") { None = StartsNone }),
+            (under, false, ["the agent runs inside bubblewrap, which leaves abstract Unix sockets reached"], new("required") { Mechanism = "bubblewrap", Version = "0.9.0", Leaves = "abstract Unix sockets" }),
+            (none, false, [none.Notice!], new("preferred") { None = "bubblewrap is not here" }),
+        })
+        {
+            var api = new Scripted("claude-api")
+            {
+                Script = (run, events, _) => apiServes ? Completed(run, events, run.Model!, turns: 1) : Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke")),
+            };
+            var code = new Scripted(ClaudeCode)
+            {
+                Script = (run, events, _) =>
+                {
+                    run.ProcessStarted!();
+                    return Completed(run, events, run.Model!, turns: 1);
+                },
+            };
+            var seen = new Collecting();
+
+            var result = await new AgentRunner([api, code], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(
+                Step([Entry("claude-fable-5-1", "anthropic", "claude-api"), Entry("claude-opus-5-5", "anthropic", ClaudeCode, key: null)]) with
+                {
+                    Retries = 0,
+                    BackoffSeconds = 0,
+                    Isolation = isolation,
+                },
+                seen,
+                Token);
+
+            Assert.Equal(AgentRunStatus.Completed, result.Status);
+            Assert.Equal(notices, seen.Seen.OfType<Notice>().Select(notice => notice.Text));
+            Assert.Equal(record, result.Isolation);
+            Assert.Equal(apiServes ? null : isolation.ForClaudeCode, code.Given?.Isolation);
+            Assert.Null(api.Given!.Isolation);
+
+            // The notice is said as Claude Code starts, after the walk's move to it, never before the API model's attempt.
+            if (notices.Length > 0)
+            {
+                Assert.True(seen.Seen.FindIndex(one => one is FallbackStarted) < seen.Seen.FindIndex(one => one is Notice));
+            }
+        }
+
+        var failing = new Scripted("claude-api")
+        {
+            Script = (run, events, _) => run.Model == "claude-fable-5-1" ? Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke")) : Completed(run, events, run.Model!, turns: 1),
+        };
+        var unstarted = new Scripted(ClaudeCode) { Script = (run, _, _) => Task.FromResult(AgentEndings.NotStarted(ClaudeCode, AgentNotStartedBecause.ConfigurationWrong, "it could not start", run.Model, run.Mask)) };
+
+        var passed = await new AgentRunner([failing, unstarted], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "claude-api"), Entry("claude-opus-5-5", "anthropic", ClaudeCode, key: null), Entry("claude-sonnet-5-5", "anthropic", "claude-api")]) with
+            {
+                Retries = 0,
+                BackoffSeconds = 0,
+                Isolation = under,
+            },
+            new Collecting(),
+            Token);
+
+        Assert.Equal((AgentRunStatus.Completed, "claude-sonnet-5-5"), (passed.Status, failing.Given!.Model));
+        Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = StartsNone }, passed.Isolation);
     }
 
     /// <summary>
@@ -1043,6 +2889,7 @@ public sealed class AgentFallbackTests : IDisposable
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Equal(["sk-first", "sk-second"], _chat.Requests.Select(request => request.Key!.Value));
         Assert.Equal(["ANTHROPIC_KEY"], result.KeysRefused);
+        Assert.Equal(["ANTHROPIC_KEY"], _refusedKeys.Told);
 
         var moved = Assert.Single(seen.OfType<FallbackStarted>());
 
@@ -1315,11 +3162,11 @@ public sealed class AgentFallbackTests : IDisposable
         var runner = new AgentRunner([failing], new AppendsFailFrom(_harness.FileSystem, 2), Elevation.User, TimeProvider.System);
 
         var result = await runner.RunAsync(Step([Entry("claude-fable-5-1", "anthropic", "one")]) with { Retries = 1, BackoffSeconds = 900 }, events: null, Token)
-            .WaitAsync(TimeSpan.FromSeconds(30), Token);
+            .WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.StartsWith("The step's stored stream '", result.Error, StringComparison.Ordinal);
-        Assert.EndsWith($"' could not be written, so the run was stopped: {AppendsFailFrom.Why}", result.Error, StringComparison.Ordinal);
+        Assert.EndsWith($"' could not be written, so the run was stopped: {AppendsFailFrom.Why}.", result.Error, StringComparison.Ordinal);
         Assert.Equal(1, asked);
     }
 
@@ -1392,7 +3239,29 @@ public sealed class AgentFallbackTests : IDisposable
         Directory.CreateDirectory(work);
         var runner = new AgentRunner([new LoopClient(Loop(), _chat)], _harness.FileSystem, Elevation.User, TimeProvider.System, gates);
         var seen = new Collecting();
-        var result = await runner.RunAsync(Step(order) with { Ground = PolicyGrounds.Of(work, [work], [work], [], [], [], null) }, seen, Token);
+        var result = await runner.RunAsync(Step(order) with { RefusedKeys = _refusedKeys, Ground = PolicyGrounds.Of(work, [work], [work], [], [], [], null) }, seen, Token);
+
+        return (result, seen.Seen);
+    }
+
+    /// <summary>The keys a walked run told its sink were refused.</summary>
+    private readonly RefusedKeySink _refusedKeys = new();
+
+    private sealed class RefusedKeySink : IAgentRefusedKeySink
+    {
+        public List<string> Told { get; } = [];
+
+        public void Refused(string key) => Told.Add(key);
+    }
+
+    /// <summary>Works a step of <paramref name="order"/> through the runner, on the loop over the fake provider and <paramref name="other"/>.</summary>
+    private async Task<(AgentRunResult Result, IReadOnlyList<AgentEvent> Seen)> WalkedPastAsync(IReadOnlyList<AgentRunEntry> order, int retries, IAgentClient other, ClientGates? gates = null)
+    {
+        var work = WorkDirectory(_temp);
+        Directory.CreateDirectory(work);
+        var runner = new AgentRunner([new LoopClient(Loop(), _chat), other], _harness.FileSystem, Elevation.User, new JumpingClock(), gates);
+        var seen = new Collecting();
+        var result = await runner.RunAsync(Step(order) with { Retries = retries, BackoffSeconds = 1, Ground = PolicyGrounds.Of(work, [work], [work], [], [], [], null) }, seen, Token);
 
         return (result, seen.Seen);
     }

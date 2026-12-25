@@ -1,13 +1,16 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The probe a run's start and its orient step read alike (slice 20a): the branch and the commit, a merge under way,
+/// The probe a run's start and its orient step read alike: the branch and the commit, a merge under way,
 /// what is staged and changed, the remote the run's branch goes to and the branch it names its default - read by
 /// <see cref="GitRemotes"/> over git itself - and what a run cannot start from; with the pull request's base filled by
 /// the one template grammar, and the glob patterns two work items own told apart where they meet.
@@ -103,7 +106,7 @@ public sealed class FlowCheckoutTests : IDisposable
         await harness.RunGitAsync(repository.Path, ["add", "staged.txt"], Token);
         repository.WriteFile("loose.txt", "loose\n");
 
-        var checkout = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var checkout = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
 
         Assert.Equal("work", checkout.Branch);
         Assert.Equal((await harness.RunGitAsync(repository.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim(), checkout.Head);
@@ -126,8 +129,8 @@ public sealed class FlowCheckoutTests : IDisposable
 
     /// <summary>
     /// The remote the run's branch goes to names its repository on a forge by its fetch address - the one the forge's tool
-    /// reads - over https as over ssh, whatever its push address is; a remote that is not the one, or none at all, names
-    /// none.
+    /// reads - over https as over ssh, whatever its push address is, one that starts with a drive's name a path where git
+    /// runs on Windows and a host's elsewhere; a remote that is not the one, or none at all, names none.
     /// </summary>
     [Fact]
     public async Task TheRemotesForge_IsWhatItsAddressNames()
@@ -136,17 +139,21 @@ public sealed class FlowCheckoutTests : IDisposable
         await harness.RunGitAsync(repository.Path, ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"], Token);
         await harness.RunGitAsync(repository.Path, ["remote", "set-url", "--push", "origin", remote.Path], Token);
 
-        var overHttps = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var overHttps = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
         await harness.RunGitAsync(repository.Path, ["remote", "set-url", "origin", "git@github.com:acme/widgets.git"], Token);
-        var overSsh = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var overSsh = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
+        await harness.RunGitAsync(repository.Path, ["remote", "set-url", "origin", "C:acme/widgets"], Token);
+        var atADrive = (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, new SaidPlatform(PlatformId.Windows), Token)).Forge;
+        var atAHost = (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, new SaidPlatform(PlatformId.Linux), Token)).Forge;
         await harness.RunGitAsync(repository.Path, ["remote", "rename", "origin", "first"], Token);
         await harness.RunGitAsync(repository.Path, ["remote", "add", "second", "https://github.com/acme/other.git"], Token);
-        var unchosen = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var unchosen = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
 
         Assert.Equal(new GitForgeAddress("github.com", "acme", "widgets", OverSsh: false), overHttps.Forge);
         Assert.True(overHttps.OnForge);
         Assert.Null(overHttps.NotOnForge);
         Assert.Equal(new GitForgeAddress("github.com", "acme", "widgets", OverSsh: true), overSsh.Forge);
+        Assert.Equal(((GitForgeAddress?)null, new GitForgeAddress("C", "acme", "widgets", OverSsh: true)), (atADrive, atAHost));
         Assert.Null(unchosen.Remote);
         Assert.Null(unchosen.Forge);
         Assert.Equal("none is that one (the push step names none, the branch tracks none, and none is origin)", unchosen.NotOnForge);
@@ -174,18 +181,18 @@ public sealed class FlowCheckoutTests : IDisposable
                 dependsOn: [orient]
             """);
 
-        Assert.Equal("upstream", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, pushing, Token)).Remote);
-        Assert.Equal("origin", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token)).Remote);
+        Assert.Equal("upstream", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, pushing, harness.Platform, Token)).Remote);
+        Assert.Equal("origin", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token)).Remote);
 
         await harness.RunGitAsync(repository.Path, ["branch", "--quiet", "--set-upstream-to", "main"], Token);
-        Assert.Equal("origin", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token)).Remote);
+        Assert.Equal("origin", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token)).Remote);
 
         await harness.RunGitAsync(repository.Path, ["branch", "--quiet", "--set-upstream-to", "upstream/main"], Token);
-        Assert.Equal("upstream", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token)).Remote);
+        Assert.Equal("upstream", (await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token)).Remote);
 
         await harness.RunGitAsync(repository.Path, ["branch", "--quiet", "--unset-upstream"], Token);
         await harness.RunGitAsync(repository.Path, ["remote", "remove", "origin"], Token);
-        var only = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var only = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
         Assert.Equal("upstream", only.Remote);
     }
 
@@ -197,7 +204,7 @@ public sealed class FlowCheckoutTests : IDisposable
         using var repository = new TempDirectory();
         await harness.InitializeGitRepositoryAsync(repository.Path, Token);
 
-        var checkout = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token);
+        var checkout = await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token);
 
         Assert.False(checkout.HasRemote);
         Assert.Null(checkout.Remote);
@@ -225,11 +232,11 @@ public sealed class FlowCheckoutTests : IDisposable
 
         var conflicted = await harness.GitClient.RunAsync(repository.Path, ["merge", "--quiet", "other"], cancellationToken: Token);
         Assert.False(conflicted.Succeeded);
-        Assert.True((await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token)).MergeInProgress);
+        Assert.True((await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token)).MergeInProgress);
 
         await harness.RunGitAsync(repository.Path, ["merge", "--abort"], Token);
         await harness.RunGitAsync(repository.Path, ["checkout", "--quiet", "--detach"], Token);
-        Assert.Null((await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, Token)).Branch);
+        Assert.Null((await FlowCheckout.ReadAsync(harness.GitClient, repository.Path, Bare, harness.Platform, Token)).Branch);
     }
 
     /// <summary>What a run cannot start from, worded once, each in its turn; a checkout on a branch of its own, clean of staged changes, starts.</summary>
@@ -312,7 +319,7 @@ public sealed class FlowCheckoutTests : IDisposable
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.TrackedRemoteAsync(repository.Path, "work", Token));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.StartsWith("git could not read the remote branch 'work' tracks: ", refused.Message, StringComparison.Ordinal);
     }
 
@@ -344,8 +351,37 @@ public sealed class FlowCheckoutTests : IDisposable
     }
 
     /// <summary>
+    /// The steps of a definition by their type are found once: the pull request's base, the tests that run in shards and the
+    /// shape of the run's graph, which a run's steps ask each time one starts, look again at the steps each is about and at no
+    /// other, however many the definition declares.
+    /// </summary>
+    [Fact]
+    public void WhatAStepReadsOfTheDefinitionAsItStarts_IsFoundOnce()
+    {
+        var definition = WorkflowFileParser.Parse(
+            "workflows/flow/flow.yml",
+            "name: flow\nsteps:\n"
+                + string.Concat(Enumerable.Range(1, 40).Select(at => $"  - name: s{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n    type: orient\n"))
+                + "  - name: pr\n    type: pull-request\n    title: t\n    body: body.md\n    base: main\n"
+                + "  - name: graph\n    type: graphify-codebase\n"
+                + "  - name: publish\n    type: push\n    remote: upstream\n");
+
+        Assert.Equal("main", Base());
+        Assert.Equal(1, Work.Counted(() => Assert.Equal("main", Base())));
+        Assert.Equal(1, Work.Counted(() => Assert.Equal("upstream", FlowCheckout.PushRemoteOf(definition))));
+        Assert.Equal(1, Work.Counted(() => Assert.Equal("graph", FlowStepGraph.GraphifyStepOf(definition)?.Name)));
+        Assert.Equal(0, Work.Counted(() => Assert.Empty(FlowShards.Asked(definition, new HarnessConfig()))));
+
+        Assert.Null(FlowUse.GraphOf(definition));
+        Assert.Equal(0, Work.Counted(() => Assert.Null(FlowUse.GraphOf(definition))));
+
+        string? Base() => FlowTemplate.PullRequestBase(definition, new Dictionary<string, string>(), "r2", out _);
+    }
+
+    /// <summary>
     /// A template is read by the configuration's one brace grammar: a brace doubled - either - stands for one, another
-    /// expander's ${...} is left as written, a placeholder's name is what stands before its '|', trimmed; and one that
+    /// expander's ${...} is left as written, a placeholder's name is all its braces hold, trimmed, where '||' is an
+    /// operator as in any expression and a single '|', none, is refused; and one that
     /// names nothing, or is never closed, fills nothing and says so - as the definition's check refuses it.
     /// </summary>
     [Fact]
@@ -354,8 +390,15 @@ public sealed class FlowCheckoutTests : IDisposable
         static FlowExpression.PathRead Read(FlowExpression.Path path)
             => path.Root == "input" ? new(FlowValue.Of(new JsonObject { ["line"] = "7" }), 0) : new(FlowValue.Missing, 0);
 
-        Assert.Equal("{7} ${HOME} {x}} 7", FlowTemplate.Fill("{{{input.line}}} ${HOME} {{x}}}} { input.line | text }", Read, out var problem));
+        Assert.Equal("{7} ${HOME} {x}} 7", FlowTemplate.Fill("{{{input.line}}} ${HOME} {{x}}}} { input.line }", Read, out var problem));
         Assert.Null(problem);
+
+        // All a placeholder's braces hold is its expression: '||' joins there as in any other, and a single '|', no
+        // operator, is refused - nothing after either is passed over unread.
+        Assert.Equal("true false", FlowTemplate.Fill("{input.line == '8' || input.line == '7'} {input.line == '8' || input.line == '9'}", Read, out var joined));
+        Assert.Null(joined);
+        Assert.Null(FlowTemplate.Fill("{ input.line | text }", Read, out var piped));
+        Assert.Equal("'{input.line | text}': column 12: '|' is not part of an expression (Parameter 'text')", piped);
 
         Assert.Null(FlowTemplate.Fill("a {} b", Read, out var empty));
         Assert.Equal("'{}' is no name in braces", empty);
@@ -366,7 +409,28 @@ public sealed class FlowCheckoutTests : IDisposable
         Assert.Equal("the placeholder at column 3 of line 1 is never closed", WorkflowExpressions.TemplateSyntaxProblem("a {input.line"));
 
         Assert.Null(WorkflowExpressions.TemplateSyntaxProblem("{{ json: {{\"a\": 1}} }} ${PATH}"));
-        Assert.Equal(["input.line"], WorkflowExpressions.TemplateReads("{{x}} ${y} {input.line|text}").Select(read => read.Whole));
+        Assert.Equal(["input.line"], WorkflowExpressions.TemplateReads("{{x}} ${y} {input.line}").Select(read => read.Whole));
+    }
+
+    /// <summary>
+    /// A template filled for a reader of neither the run's own nor texts - the reporter's, the analyst's - is not asked the
+    /// refusals of those roots (FlowRefusedReads): a placeholder of them reads nothing there, said so as any name such a reader
+    /// does not read; the fill of a reader of them (FlowTemplate.FillChecked) refuses it for what it is. Red where every fill
+    /// asks those refusals, so a reporter's prompt reading {run} is told how the run's own are read, which it cannot read.
+    /// </summary>
+    [Fact]
+    public void ATemplateOfAReaderOfNeitherTheRunsOwnNorTexts_ReadsNothingThere()
+    {
+        static FlowExpression.PathRead Read(FlowExpression.Path path)
+            => path.Root == "status" ? new(FlowValue.Of(new JsonObject { ["facts"] = "f" }), 0) : new(FlowValue.Missing, 0);
+
+        Assert.Null(FlowTemplate.Fill("{run}", Read, out var run));
+        Assert.Equal("'{run}' reads nothing", run);
+        Assert.Null(FlowTemplate.Fill("{status.question ?? text}", Read, out var text));
+        Assert.Equal("'{status.question ?? text}' reads nothing", text);
+
+        Assert.Null(FlowTemplate.FillChecked("{run}", Read, expression => FlowRefusedReads.Checked(expression, _ => null), out var refused));
+        Assert.Equal($"'{{run}}': the run's own are read by name alone, and this names none: {FlowRunValues.Own}", refused);
     }
 
     /// <summary>

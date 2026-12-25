@@ -5,8 +5,10 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
@@ -19,6 +21,58 @@ namespace DssHarness.Tests;
 public sealed class ProcessRunnerTests
 {
     private static ProcessRunner CreateRunner() => new(new HostPlatform(), FilePermissionsFactory.Create());
+
+    /// <summary>
+    /// The channel a start is said on is opened in the first temporary directory whose file system takes a socket: one that
+    /// takes none - a Windows drive under WSL - or whose path no socket's address holds is passed over for the system's own.
+    /// Where none takes it the run is refused (13), each directory named with why and the variable that says the first. Red
+    /// where the first refusal ended the start as a defect of this tool's.
+    /// </summary>
+    [Fact]
+    public void AStartsChannel_IsOpenedInTheFirstDirectoryThatTakesASocket_AndRefusedNamingEachWhereNoneDoes()
+    {
+        static string Named(string place) => place + "/s";
+
+        static string Opened(string name) => name switch
+        {
+            "/drive/s" => throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.OperationNotSupported),
+            "/deep/s" => throw new ArgumentOutOfRangeException("path", "The path is too long."),
+            "/denied/s" => throw new UnauthorizedAccessException("Access is denied."),
+            _ => "open",
+        };
+
+        Assert.Equal(("/tmp/s", "open"), ProcessRunner.InTheFirstThatTakesIt(["/drive", "/deep", "/denied", "/tmp"], Named, Opened, "/usr/bin/cc"));
+        Assert.Equal(("/tmp/s", "open"), ProcessRunner.InTheFirstThatTakesIt(["/tmp", "/drive"], Named, Opened, "/usr/bin/cc"));
+
+        var refused = Assert.Throws<HarnessException>(() => ProcessRunner.InTheFirstThatTakesIt(["/drive", "/denied"], Named, Opened, "/usr/bin/cc"));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith("'/usr/bin/cc' could not be started: the socket its start is said on can be made in no temporary directory: '/drive' (", refused.Message, StringComparison.Ordinal);
+        Assert.EndsWith(", '/denied' (Access is denied). Set TMPDIR to a directory on a disk of this system's own, with a short path.", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// On Linux and macOS a directory whose path no socket's address holds is passed over for one that takes it, by the
+    /// system's own answer: what the runtime raises for such a path is one of those the choice reads.
+    /// </summary>
+    [Fact]
+    public void ADirectoryTooDeepForASocket_IsPassedOver_BySystemsOwnAnswer()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A pipe is in no directory on Windows.");
+
+        using var temp = new TempDirectory();
+        var deep = Directory.CreateDirectory(temp.Combine(new string('d', 120))).FullName;
+        var (name, status) = ProcessRunner.InTheFirstThatTakesIt(
+            [deep, "/tmp"],
+            place => Path.Combine(place, $"dh-{Guid.NewGuid():N}"[..12]),
+            name => new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly),
+            "/usr/bin/cc");
+
+        using (status)
+        {
+            Assert.StartsWith("/tmp/", name, StringComparison.Ordinal);
+        }
+    }
 
     /// <summary>
     /// The wait for a child's output held open once it has ended is told every five minutes naming what holds it: what the
@@ -68,6 +122,36 @@ public sealed class ProcessRunnerTests
         }
 
         Assert.Null(await drained.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+    }
+
+    /// <summary>
+    /// A stream read for a request that drops a last line with no line feed after it - a held run's, whose connection may
+    /// be lost part way through a line - hands on its whole lines alone, so the piece is never counted, and the next
+    /// connection relays it whole; what was read is kept as it came. A stream read for any other request hands it on as
+    /// the line it is.
+    /// </summary>
+    [Theory]
+    [InlineData(false, new[] { "a whole line", "a line cut sh" })]
+    [InlineData(true, new[] { "a whole line" })]
+    public async Task ALastLineWithNoLineFeed_IsDroppedOnlyWhereTheRequestSaysSo(bool drops, string[] handed)
+    {
+        var lines = new List<string>();
+        var capture = new ProcessRunner.StreamCapture(
+            new MemoryStream("a whole line\na line cut sh"u8.ToArray()),
+            pipe: null,
+            ProcessRunner.AsDotNetReadsIt,
+            new Lock(),
+            onLine: lines.Add,
+            StreamKept.Whole,
+            cut: null,
+            pieced: null,
+            log: null,
+            dropsUnended: drops);
+
+        await capture.Reading;
+
+        Assert.Equal(handed, lines);
+        Assert.Equal("a whole line\na line cut sh", capture.Taken().Text);
     }
 
     [Fact]
@@ -393,6 +477,64 @@ public sealed class ProcessRunnerTests
     }
 
     /// <summary>
+    /// Handlers of both streams that each fail on a file - the disk full under the output's, the pipe closed under the
+    /// error's - end in a file failure's code, both said, the output's first: raised together by the one maker of several
+    /// raised together, read as every end met beside another is, never a bare pair read as a defect of this tool. Red where
+    /// the two are raised as a bare AggregateException.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_HandlersOfBothStreamsThatFailOnAFile_EndAsAFileFailure_BothSaid()
+    {
+        const string Full = "There is not enough space on the disk.";
+        const string Closed = "The pipe has been ended.";
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => CreateRunner().RunAsync(
+            TestHost.ChildRequest("flood-both", "100", "20") with
+            {
+                OnOutputLine = _ => throw new IOException(Full),
+                OnErrorLine = _ => throw new IOException(Closed),
+            },
+            TestContext.Current.CancellationToken));
+
+        var meaning = KnownCauses.Meaning(raised);
+
+        Assert.Equal((HarnessExit.FileFailed, false), (meaning.ExitCode, meaning.Defect));
+        Assert.True(meaning.Message.IndexOf(Full, StringComparison.Ordinal) is >= 0 and var full && meaning.Message.IndexOf(Closed, StringComparison.Ordinal) > full, meaning.Message);
+        Assert.Equal([Full, Closed], KnownCauses.EachKept(raised).Select(part => Assert.IsType<IOException>(part).Message));
+    }
+
+    /// <summary>
+    /// A run its caller stopped is the stop first, whatever a line handler met: it ends as a stop does, 130, what the
+    /// handler raised - a full disk under the output - said after it, raised together with it, the stop read back as the end
+    /// it began as, never the handler's failure in its place. Red where the handlers' failures are raised before the stop is
+    /// asked about.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_ACallerStoppedRunWhoseHandlerFailed_EndsAsTheStop_TheFailureSaidAfter()
+    {
+        const string Full = "There is not enough space on the disk.";
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => CreateRunner().RunAsync(
+            TestHost.ChildRequest("say-pid-and-sleep", "20000") with
+            {
+                OnOutputLine = _ =>
+                {
+                    stop.Cancel();
+                    throw new IOException(Full);
+                },
+            },
+            stop.Token));
+
+        var meaning = KnownCauses.MeaningAmong(raised);
+
+        Assert.IsType<ProcessStoppedException>(KnownCauses.FirstEnd(raised));
+        Assert.Equal((HarnessExit.Cancelled, false), (meaning.ExitCode, meaning.Defect));
+        Assert.True(meaning.Message.IndexOf(Full, StringComparison.Ordinal) > 0, meaning.Message);
+        Assert.Equal(Full, Assert.IsType<IOException>(KnownCauses.EachKept(raised).Last()).Message);
+    }
+
+    /// <summary>
     /// A line that never ends, on a stream kept as a tail, arrives in pieces of at most the longest line handed on - cut
     /// where the caller says, where it says - each as soon as it is complete; on a stream kept whole it arrives whole, as
     /// an answer written on one line has to.
@@ -460,6 +602,29 @@ public sealed class ProcessRunnerTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(60), $"The budget was enforced only after {stopwatch.Elapsed}.");
     }
 
+    /// <summary>
+    /// A process id is read of a file whose renaming still holds it, as its name first shows it: here a handle that may remove it,
+    /// which a renaming's is. Red where it is read sharing no removal, which Windows refuses while that handle stands.
+    /// </summary>
+    [Fact]
+    public void AnIdWrittenBesideAndRenamed_IsReadWhileItsRenamingStillHoldsIt()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("grandchild.pid");
+        Assert.Null(TestFiles.IdWritten(file));
+        File.WriteAllText(file, "4242");
+
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose))
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _ = Assert.Throws<IOException>(() => File.ReadAllText(file));
+            }
+
+            Assert.Equal(4242, TestFiles.IdWritten(file));
+        }
+    }
+
     [Fact]
     public async Task RunAsync_WhenCancelled_StopsTheWholeProcessTree()
     {
@@ -483,6 +648,63 @@ public sealed class ProcessRunnerTests
         Assert.True(
             grandchild.WaitForExit(TimeSpan.FromSeconds(30)),
             $"Grandchild process {grandchildId} was still running after the run was cancelled.");
+    }
+
+    /// <summary>
+    /// A child either of whose streams can be read no more - the system fails, denies or aborts a read of it - is stopped
+    /// there, and what it wrote is no result: it is raised, saying why, as the machine's failure - the work it ends is
+    /// unmeasured, run again, never poisoned. Waited for with its pipe unread, a child with more to write than a pipe holds
+    /// never ends, and one with no time limit kept its run for ever. The stream still read is read to its end, and one that
+    /// ends while the child goes on ends no wait.
+    /// </summary>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("denied")]
+    [InlineData("aborted")]
+    public async Task AChildWhoseOutputCanBeReadNoMore_IsStopped_NeverWaitedForUnread(string how)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var learned = new TaskCompletionSource<LearnedProcess>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var raised = RaisingStream.Raised(how);
+        var request = TestHost.ChildRequest("say-pid-and-sleep", "20000") with
+        {
+            OnOutputLine = line =>
+            {
+                if (LearnedProcess.In(line, "pid=") is { } found)
+                {
+                    learned.TrySetResult(found);
+                }
+            },
+        };
+        var streams = 0;
+
+        // The error output's reading fails once the child has said which it is, as its output is read.
+        var runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()) { Reads = stream => ++streams == 2 ? new EndedReading(learned.Task, raised) : stream };
+        var unread = await Assert.ThrowsAsync<ChildOutputUnreadException>(() => runner.RunAsync(request, cancellationToken));
+        var said = $"what '{runner.Locate(request.FileName).Path}' wrote could be read no more, so it was stopped: {raised.Message}";
+
+        Assert.Equal(said, unread.Message);
+        Assert.Same(raised, unread.InnerException);
+        Assert.Equal(ReachedVerdict.Of(LegVerdict.Unmeasured, said), Verdicts.ForFailure(unread));
+        Assert.False((await learned.Task).Running, "a child whose output nobody could read was left running");
+
+        // Its error output ended, while it goes on: its end is waited for, and its result is its own.
+        streams = 0;
+        runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()) { Reads = stream => ++streams == 2 ? Stream.Null : stream };
+
+        var result = await runner.RunAsync(TestHost.ChildRequest("say-pid-and-sleep", "500"), cancellationToken);
+
+        Assert.Equal((0, false), (result.ExitCode, result.TimedOut));
+    }
+
+    /// <summary>A child's stream whose reading the system ends as <paramref name="raised"/> says, once <paramref name="after"/> has come.</summary>
+    private sealed class EndedReading(Task after, Exception raised) : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await after;
+            throw raised;
+        }
     }
 
     /// <summary>
@@ -745,7 +967,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(
             new ChildRunAnswer(
                 0,
-                $"refused True, timed out True, unended not every process of the tree of pid {{child}} could be ended: pid {{holder}} could not be ended: {new Win32Exception(5).Message.TrimEnd('.')}, "
+                $"refused True, timed out True, unended not every process of the tree of pid {{child}} could be ended: pid {{holder}} could not be ended: {new Win32Exception(5).Message.TrimEnd('.')}, its ids the holder's alone True, "
                     + "output held the output of '{program}' is held by a process its end could not reach or end, or one it left running: every character it wrote was read, and what that process writes from now on is its own, and is not read, "
                     + "holder stands True",
                 ""),
@@ -882,7 +1104,7 @@ public sealed class ProcessRunnerTests
 
             var outputHeld = result.OutputHeld is null ? "by nothing" : System.Text.RegularExpressions.Regex.Replace(result.OutputHeld, "'[^']*'", "'{program}'");
 
-            return $"refused {refusing}, timed out {result.TimedOut}, unended {unended}, output held {outputHeld}, holder stands {RefusedEnd.Stands(holder)}";
+            return $"refused {refusing}, timed out {result.TimedOut}, unended {unended}, its ids the holder's alone {result.Unended.SequenceEqual([holder.Id])}, output held {outputHeld}, holder stands {RefusedEnd.Stands(holder)}";
         }
         finally
         {
@@ -1011,11 +1233,136 @@ public sealed class ProcessRunnerTests
     }
 
     /// <summary>
-    /// On Windows a batch file is refused before it starts where an argument holds what cmd.exe, which starts it, reads as
-    /// its own: the child would run another command than the one asked. A batch file with plain arguments starts.
+    /// Output a caller names a stream for is written on to it byte for byte as it arrives, none read as text: bytes that
+    /// are no UTF-8, a byte order mark, a NUL and line ends of either kind reach it as the child wrote them, and the result
+    /// holds no text of them - how a pack git writes reaches its file, held nowhere whole. Red where the output is read as
+    /// text and the stream is handed nothing (ProcessRequest.StandardOutputTo, StreamCapture.CarryAsync).
     /// </summary>
     [Fact]
-    public async Task RunAsync_RefusesABatchFileWhoseArgumentsCmdReadsAgain()
+    public async Task RunAsync_WritesOutputOnToAStreamTheCallerNames_ByteForByte_NoneReadAsText()
+    {
+        using var temp = new TempDirectory();
+        byte[] bytes = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("João\r\nline\n"), 0x00, 0x80, 0xFF, 0xFE];
+        var file = temp.Combine("printed.bin");
+        File.WriteAllBytes(file, bytes);
+        using var written = new MemoryStream();
+
+        var result = await CreateRunner().RunAsync(
+            TestHost.ChildRequest("print-bytes", file) with { StandardOutputTo = written, Timeout = TimeSpan.FromSeconds(60) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, false, string.Empty), (result.ExitCode, result.TimedOut, result.StandardOutput));
+        Assert.Equal(bytes, written.ToArray());
+    }
+
+    /// <summary>
+    /// A stream that refuses a write - a full disk - is written to no more, and what it raised is raised once the child has
+    /// gone, the child's output read to its end all the same: a child writing far more than a pipe holds, then its error
+    /// output, is never held on its full output pipe, so every line of its error output is read. Red where the refused
+    /// write ends the reading, the child then held until its limit stops it, its error output never written
+    /// (StreamCapture.CarryAsync).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AStreamThatRefusesAWrite_IsRaisedOnceTheChildHasGone_ItsOutputReadToItsEnd()
+    {
+        var full = new DiskFull();
+        var errorLines = 0;
+
+        var refused = await Assert.ThrowsAsync<IOException>(
+            () => CreateRunner().RunAsync(
+                TestHost.ChildRequest("flood-both", "2000", "1000") with
+                {
+                    StandardOutputTo = full,
+                    OnErrorLine = _ => Interlocked.Increment(ref errorLines),
+                    Timeout = TimeSpan.FromMinutes(5),
+                },
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal((DiskFull.Said, 1, 2000), (refused.Message, full.Writes, errorLines));
+    }
+
+    /// <summary>
+    /// A reader of the output as text - a line handler, a log, an encoding - named beside a stream its bytes are written on
+    /// to is refused before the child starts: it would be handed nothing, and its caller would read that as a child that said
+    /// nothing. Red where the runner starts the child and passes over the reader (ProcessRunner.RunAsync).
+    /// </summary>
+    /// <param name="named">What reads the output as text: its lines, a log of it, or an encoding.</param>
+    [Theory]
+    [InlineData("lines")]
+    [InlineData("log")]
+    [InlineData("encoding")]
+    public async Task RunAsync_RefusesAReaderOfTextBesideAStreamOfBytes_BeforeStartingTheChild(string named)
+    {
+        using var temp = new TempDirectory();
+        var made = temp.Combine("made.txt");
+        var request = TestHost.ChildRequest("stdin-to-file", made) with { StandardOutputTo = new MemoryStream(), Timeout = TimeSpan.FromSeconds(60) };
+        request = named switch
+        {
+            "lines" => request with { OnOutputLine = _ => { } },
+            "log" => request with { OutputLog = temp.Combine("output.log") },
+            _ => request with { StandardOutputEncoding = Encoding.Latin1 },
+        };
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => CreateRunner().RunAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            "A child's output written on as bytes is read as no text: no line handler, log or encoding is named beside it. (Parameter 'request')",
+            refused.Message);
+        Assert.False(File.Exists(made));
+        Assert.False(File.Exists(temp.Combine("output.log")));
+    }
+
+    /// <summary>A stream a disk with no room left stands behind: each write refused, as a full disk refuses it.</summary>
+    internal sealed class DiskFull : Stream
+    {
+        /// <summary>What the system says of each refused write.</summary>
+        public const string Said = "There is not enough space on the disk.";
+
+        private int _writes;
+
+        /// <summary>How many writes were tried.</summary>
+        public int Writes => Volatile.Read(ref _writes);
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Interlocked.Increment(ref _writes);
+            throw new IOException(Said);
+        }
+    }
+
+    /// <summary>
+    /// On Windows a batch file is refused before it starts where an argument holds what no line cmd.exe is handed carries to
+    /// it as it is - a '%', which cmd expands inside quotes too, or a '"', which turns its quoting: the child would run
+    /// another command than the one asked. A refusal (13) naming the file and the argument, never an ArgumentException,
+    /// which reads as this tool's defect. A batch file with plain arguments starts. Red where the runner leaves the
+    /// argument to the line's own guard (ProcessRunner.RunAsync, BatchFiles.Unsaid).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_RefusesABatchFileWhoseArgumentsNoLineCarries()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows starts a batch file through cmd.exe.");
 
@@ -1023,11 +1370,20 @@ public sealed class ProcessRunnerTests
         var made = temp.Combine("made.txt");
         var batch = temp.WriteFile("echo.cmd", "@echo [%~1]\r\n");
 
-        var refused = await Assert.ThrowsAsync<ArgumentException>(() => CreateRunner().RunAsync(
-            new ProcessRequest { FileName = batch, Arguments = [$"x&echo made>{made}"], Timeout = TimeSpan.FromSeconds(60) },
-            TestContext.Current.CancellationToken));
+        foreach (var argument in new[] { $"%PATH%&echo made>{made}", $"a\" & echo made>\"{made}" })
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => CreateRunner().RunAsync(
+                new ProcessRequest { FileName = batch, Arguments = ["plain", argument], Timeout = TimeSpan.FromSeconds(60) },
+                TestContext.Current.CancellationToken));
 
-        Assert.Contains("is a batch file, which cmd.exe starts and whose arguments it reads again", refused.Message, StringComparison.Ordinal);
+            Assert.Equal(
+                (HarnessExit.Refused,
+                    $"'{batch}' is the batch file '{batch}', which cmd.exe starts, reading the line it is handed as its own, and the argument "
+                    + $"'{argument}' holds a '%', which cmd.exe expands inside quotes too, a '\"' or a control character, which no line carries "
+                    + "to it as it is: no batch file is started with one."),
+                (refused.ExitCode, refused.Message));
+        }
+
         Assert.False(File.Exists(made));
 
         var ran = await CreateRunner().RunAsync(
@@ -1035,6 +1391,88 @@ public sealed class ProcessRunnerTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[plain words]", ran.StandardOutput.Trim());
+    }
+
+    /// <summary>
+    /// On Windows a batch file is started by the system's own cmd.exe given the line the one owner of it writes: one under a
+    /// directory whose name holds parentheses and a space starts, and is handed each argument as it was passed - a
+    /// parenthesis, an '&amp;' between spaces, a '^'. One whose path holds a '%' is said as a program that could not be
+    /// started, which it was not, naming the file.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_StartsABatchFileWhereverItIs_HandingItEachArgumentAsPassed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows starts a batch file through cmd.exe.");
+
+        using var temp = new TempDirectory();
+        var batch = temp.WriteFile(
+            Path.Combine("x (y)", "args.cmd"),
+            "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"v=%~1\"\r\necho [!v!]\r\nset \"v=%~2\"\r\necho [!v!]\r\nset \"v=%~3\"\r\necho [!v!]\r\n");
+
+        var ran = await CreateRunner().RunAsync(
+            new ProcessRequest { FileName = batch, Arguments = ["a(b)", "a & b", "^x"], Timeout = TimeSpan.FromSeconds(60) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, "[a(b)]\n[a & b]\n[^x]"), (ran.ExitCode, ran.StandardOutput.ReplaceLineEndings("\n").Trim()));
+
+        var made = temp.Combine("made.txt");
+        var percent = temp.WriteFile(Path.Combine("50%", "mark.cmd"), $"@echo made>\"{made}\"\r\n");
+        var refused = await Assert.ThrowsAsync<ProgramStartException>(() => CreateRunner().RunAsync(
+            new ProcessRequest { FileName = percent, Timeout = TimeSpan.FromSeconds(60) },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            $"'{percent}' could not be started: it is the batch file '{percent}', whose path holds {BatchFiles.UnsaidSaid}, which no line "
+            + "cmd.exe is handed carries as it is: move it where its path holds none.",
+            refused.Message);
+        Assert.False(File.Exists(made));
+    }
+
+    /// <summary>
+    /// The line a batch file is started by, on every system as on Windows: the system's own cmd.exe by its whole path, no
+    /// AutoRun, '!' read as written, the rest run with its outer quotes taken off - the file's path quoted, and each argument
+    /// that is empty or holds a space, what cmd reads as its own or what parts a batch file's arguments quoted. What no line
+    /// carries as it is - a '%', a '"', a control character - is refused, in the path as in an argument; any other program's
+    /// line is its path quoted and its arguments as the C runtime reads them back.
+    /// </summary>
+    [Fact]
+    public void ABatchFilesLine_IsWrittenExactly_AndWhatNoLineCarriesIsRefused()
+    {
+        Assert.Equal(
+            "/d /s /v:off /c \"\"C:\\x (y)\\run.cmd\" \"a(b)\" \"a & b\" \"^x\" plain \"\" \"a=b\" \"a,b\" \"!x\" \"a|b\" \"a<b>c\" \"a;b\"\"",
+            BatchFiles.Line(@"C:\x (y)\run.cmd", ["a(b)", "a & b", "^x", "plain", "", "a=b", "a,b", "!x", "a|b", "a<b>c", "a;b"]));
+        Assert.Equal("a '%', which cmd.exe expands inside quotes too, a '\"' or a control character", BatchFiles.UnsaidSaid);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), BatchFiles.Cmd);
+        Assert.Equal($"\"{BatchFiles.Cmd}\" /d /s /v:off /c \"\"C:\\b.bat\"\"", BatchFiles.CommandLine(@"C:\b.bat", []));
+        Assert.Equal("\"C:\\p.exe\" a \"b c\"", BatchFiles.CommandLine(@"C:\p.exe", ["a", "b c"]));
+        Assert.Equal("\"C:\\p.exe\"", BatchFiles.CommandLine(@"C:\p.exe", []));
+
+        foreach (var (path, argument) in new[] { (@"C:\run.cmd", "50%"), (@"C:\run.cmd", "a\"b"), (@"C:\run.cmd", "a\nb"), (@"C:\run.cmd", "a\tb\u0001"), (@"C:\100%\run.cmd", "x") })
+        {
+            Assert.Throws<ArgumentException>(() => BatchFiles.Line(path, [argument]));
+        }
+
+        Assert.Equal("a\tb", BatchFiles.Unsaid(["plain", "a\tb"]));
+        Assert.Null(BatchFiles.Unsaid(["a(b)", "a & b", "^x", "!x"]));
+    }
+
+    /// <summary>The architecture says how a batch file is started, on every system, as the runner does it on Windows.</summary>
+    [Fact]
+    public void TheArchitecture_SaysHowABatchFileIsStarted()
+    {
+        Assert.Contains(
+            "A batch file is started by the system's own cmd.exe, by its whole path, given a line of the one owner of it "
+            + "(`BatchFiles.Line`): `/d /s /v:off /c \"\"<path>\" <arguments>\"`, its path and each argument holding a space or what cmd "
+            + "reads as its own quoted, so the file is handed each as it was passed - one under `C:\\Program Files (x86)` too, given "
+            + "`a(b)` or `a & b`. Every start on Windows writes its line there (`BatchFiles.CommandLine`): the runner's own, the step "
+            + "that places a child, the container that isolates one and a detached start. What no line carries as it is - a `%`, "
+            + "which cmd expands inside quotes too, a `\"` or a control character - is refused, the file the name starts found first: "
+            + "in an argument before the start, as a refusal (13) naming the argument and the file, in the file's path as a program "
+            + "that could not be started, naming the file. One set says what no line carries (`BatchFiles.Unsaid`) and is what help "
+            + "says of it (`BatchFiles.UnsaidSaid`); what is quoted is what cmd reads as its own and what parts a batch file's "
+            + "arguments (`BatchFiles.Quoted`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1224,6 +1662,171 @@ public sealed class ProcessRunnerTests
     }
 
     /// <summary>
+    /// Further lines are written on an input held open as they come, each whole and in order, with a beat between them or
+    /// with none; and none is written on one that is not held open, which is closed once it is.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RunAsync_WritesFurtherLinesOnAnInputHeldOpen_AsTheyCome(bool hold, bool beats)
+    {
+        var written = new ChildLines();
+
+        written.Write("one");
+        written.Write("two");
+
+        var result = await CreateRunner().RunAsync(
+            TestHost.ChildRequest("read-lines-for", "1500") with
+            {
+                StandardInput = "request\n",
+                HoldStandardInputOpen = hold,
+                StandardInputBeat = beats ? new InputBeat(TimeSpan.FromMilliseconds(100), "still here") : null,
+                StandardInputLines = written,
+
+                // Come as it runs, where those before it were there as it started.
+                OnStarted = () => written.Write("three"),
+                Timeout = TimeSpan.FromSeconds(60),
+            },
+            TestContext.Current.CancellationToken);
+
+        var lines = Lines(result.StandardOutput);
+
+        Assert.Null(result.BeatLost);
+        Assert.Equal(
+            hold ? ["[request]", "[one]", "[two]", "[three]"] : ["[request]"],
+            lines.Where(line => line != "[still here]"));
+        Assert.Equal(hold && beats, lines.Contains("[still here]"));
+    }
+
+    /// <summary>
+    /// An input held open is closed once its further lines end, after the last of them - its beat with it, however long its
+    /// interval - so the child reads its end while it runs: a stop, and nothing after it. A line come once they ended is
+    /// written to nobody.
+    /// </summary>
+    [Fact]
+    public async Task AnInputHeldOpen_IsClosedOnceItsLinesEnd_AfterTheLastOfThem()
+    {
+        var lines = new ChildLines();
+        lines.Write("stop");
+        lines.End();
+        lines.Write("after");
+        using var child = new ChildsInput();
+        using var writer = new StreamWriter(child);
+        using var running = new CancellationTokenSource();
+
+        var lost = await ProcessRunner.WriteInputAsync(
+            writer,
+            "request\n",
+            close: false,
+            new InputBeat(TimeSpan.FromHours(1), "still here"),
+            lines,
+            going: () => false,
+            running.Token);
+
+        await running.CancelAsync();
+
+        Assert.Null(lost);
+        Assert.True(child.Closed);
+        Assert.Equal("request\nstop\n", child.Written);
+    }
+
+    /// <summary>
+    /// A line whose write the system aborts or denies is lost to a child still running, and said, with why - and the next are
+    /// written as they come, after what the input took of the lost one is ended as a line no reader takes for it: the abort
+    /// says nothing of the child. To a child ended, or in its exit, none is lost. And an input whose closing the system ends
+    /// is closed all the same, the run's answer kept.
+    /// </summary>
+    [Theory]
+    [InlineData("aborted", false, "the system ended the call.", "request\none\ntw \nthree\n")]
+    [InlineData("denied", false, "Access to the path is denied.", "request\none\ntw \nthree\n")]
+    [InlineData("aborted", true, null, "request\none\ntw")]
+    public async Task ALineTheSystemEndsTheWriteOf_IsSaidLostToAChildStillRunning_AndTheNextGoOn(string how, bool going, string? said, string written)
+    {
+        var lines = new ChildLines();
+        lines.Write("one");
+        lines.Write("two");
+        lines.Write("three");
+        lines.End();
+        using var child = new RaisingStream(write: n => n == 3 ? RaisingStream.Raised(how) : null) { TakenOfARaised = 2, Closing = RaisingStream.Raised(how) };
+        var writer = new StreamWriter(child);
+
+        var lost = await ProcessRunner.WriteInputAsync(writer, "request\n", close: false, beat: null, lines, () => going, TestContext.Current.CancellationToken);
+
+        Assert.Equal(said is null ? null : new BeatLoss(said, Ended: false), lost);
+        Assert.Equal(written, child.Written);
+        Assert.Equal(!going, child.Closed);
+    }
+
+    /// <summary>
+    /// The first line lost is the one said, whatever ends the input after: here the child then stops taking its input, which
+    /// is said with it.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstLineLost_IsTheOneSaid_WhateverEndsTheInputAfter()
+    {
+        var lines = new ChildLines();
+        lines.Write("one");
+        lines.Write("two");
+        using var child = new RaisingStream(write: n => n switch { 2 => RaisingStream.Raised("aborted"), 3 => RaisingStream.Raised("failed"), _ => null });
+        var writer = new StreamWriter(child);
+
+        var lost = await ProcessRunner.WriteInputAsync(writer, "request\n", close: false, beat: null, lines, () => false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new BeatLoss("the system ended the call.", Ended: true), lost);
+        Assert.Equal("request\n", child.Written);
+        Assert.True(child.Closed);
+    }
+
+    /// <summary>
+    /// A line lost to a child that then runs to its own end is said all the same, the wait for a line more ended with the
+    /// child: its input took the next ones, so nothing says it had stopped taking any.
+    /// </summary>
+    [Fact]
+    public async Task ALineLost_IsSaidOfAChildThatRanToItsEnd()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var exited = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var child = new RaisingStream(write: n => n == 2 ? RaisingStream.Raised("aborted") : null);
+        var lines = new ChildLines();
+        lines.Write("one");
+        lines.Write("two");
+        var asked = 0;
+
+        // Asked whether the child is going as the first line is lost; the child ends once the second has been taken.
+        var writing = ProcessRunner.WriteInputAsync(new StreamWriter(child), "request\n", close: false, beat: null, lines, () => asked++ > 0, exited.Token);
+        await child.Takes("request\n \ntwo\n").WaitAsync(cancellationToken);
+        await exited.CancelAsync();
+
+        Assert.Equal(new BeatLoss("the system ended the call.", Ended: false), await writing);
+        Assert.Equal(1, asked);
+    }
+
+    /// <summary>
+    /// An input the system's abort, or a denial, cut short is closed and raised once the child has gone, where the child was
+    /// still running: it was given less than it was to be. A child already ended, or in its exit, keeps its result, as one
+    /// that ceased to read does whatever it was doing.
+    /// </summary>
+    [Theory]
+    [InlineData("aborted", false, true)]
+    [InlineData("denied", false, true)]
+    [InlineData("aborted", true, false)]
+    [InlineData("denied", true, false)]
+    [InlineData("failed", false, false)]
+    public async Task AnInputTheSystemCutsShort_IsRaisedOfAChildStillRunning_AndAnEndedOnesResultIsKept(string how, bool going, bool raises)
+    {
+        var raised = RaisingStream.Raised(how);
+        using var child = new RaisingStream(write: _ => raised);
+        var writer = new StreamWriter(child);
+
+        var met = await Record.ExceptionAsync(async () => Assert.Null(await ProcessRunner.WriteInputAsync(
+            writer, "request\n", close: false, beat: null, lines: null, () => going, TestContext.Current.CancellationToken)));
+
+        Assert.Same(raises ? raised : null, met);
+        Assert.True(child.Closed);
+    }
+
+    /// <summary>
     /// A beat stops when the child has gone, however long its interval: a run is never held for a beat still to be
     /// written, and a child that exited took no beat that was lost.
     /// </summary>
@@ -1281,7 +1884,8 @@ public sealed class ProcessRunnerTests
 
         Assert.False(result.TimedOut);
         Assert.Equal(0, result.ExitCode);
-        Assert.False(string.IsNullOrWhiteSpace(result.BeatLost), "a child that closed its input and ran on was said to have lost no beat");
+        Assert.False(string.IsNullOrWhiteSpace(result.BeatLost?.Why), "a child that closed its input and ran on was said to have lost no beat");
+        Assert.True(result.BeatLost!.Ended, "a child that closed its input and ran on was said to have lost one beat alone");
     }
 
     /// <summary>
@@ -1564,7 +2168,7 @@ public sealed class ProcessRunnerTests
         // looked there would start it. The current directory is not changed to exercise that lookup too:
         // every test in the run shares it.
         var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? string.Empty;
-        Assert.SkipWhen(name.Length == 0 || CreateRunner().FindExecutable(name) is not null, $"'{name}' is on PATH in this run.");
+        Assert.SkipWhen(name.Length == 0 || CreateRunner().Locate(name).Path is not null, $"'{name}' is on PATH in this run.");
 
         await Assert.ThrowsAsync<ExecutableNotFoundException>(() => CreateRunner().RunAsync(
             new ProcessRequest { FileName = name, Arguments = ["--help"], Timeout = TimeSpan.FromSeconds(60) },
@@ -1628,6 +2232,19 @@ public sealed class ProcessRunnerTests
         }
     }
 
+    /// <summary>
+    /// A value given as Path to a process started without the PATH it would inherit reaches PATH, as every program spells
+    /// it: on Linux and macOS, which tell the two apart, none is left to take it ignoring case, and written as Path alone no
+    /// program finds it; on Windows they are one.
+    /// </summary>
+    [Fact]
+    public void APathGivenAProcessStartedWithoutPath_ReachesPath_AsEveryProgramSpellsIt()
+    {
+        var sees = ProcessRunner.Sees(new Dictionary<string, string?>(StringComparer.Ordinal) { ["PATH"] = null, ["Path"] = "/opt/arm/bin" });
+
+        Assert.Equal("/opt/arm/bin", sees.TryGetValue("PATH", out var path) ? path : "<unset>");
+    }
+
     [Fact]
     public async Task RunAsync_ReportsAMissingWorkingDirectory_AsThat_RatherThanAsAMissingExecutable()
     {
@@ -1674,22 +2291,22 @@ public sealed class ProcessRunnerTests
     }
 
     [Fact]
-    public void FindExecutable_LocatesGit()
+    public void Locate_FindsGit()
     {
         // git is a hard prerequisite of the harness, so its absence would be a
         // meaningful failure rather than a flaky test.
-        Assert.NotNull(CreateRunner().FindExecutable("git"));
+        Assert.NotNull(CreateRunner().Locate("git").Path);
     }
 
     [Fact]
-    public void FindExecutable_ReturnsNull_ForAnUnknownCommand()
+    public void Locate_FindsNothing_ForAnUnknownCommand()
     {
-        Assert.Null(CreateRunner().FindExecutable("definitely-not-a-real-tool-xyzzy"));
+        Assert.Null(CreateRunner().Locate("definitely-not-a-real-tool-xyzzy").Path);
     }
 
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void FindExecutable_RequiresAnExecuteBit_OnLinuxAndMacOs()
+    public void Locate_RequiresAnExecuteBit_OnLinuxAndMacOs()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no execute bit; the extension decides.");
 
@@ -1697,17 +2314,17 @@ public sealed class ProcessRunnerTests
         var tool = temp.WriteFile("tool", "#!/bin/sh\n");
 
         File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        Assert.Null(CreateRunner().FindExecutable(tool));
+        Assert.Null(CreateRunner().Locate(tool).Path);
 
         File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var found = CreateRunner().FindExecutable(tool);
+        var found = CreateRunner().Locate(tool).Path;
 
         Assert.NotNull(found);
         PathAssert.Same(tool, found);
     }
 
     [Fact]
-    public void FindExecutable_OnWindows_FindsOnlyTheProgramThatWouldStart()
+    public void Locate_OnWindows_FindsOnlyTheProgramThatWouldStart()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows decides by extension what a name starts.");
 
@@ -1716,10 +2333,10 @@ public sealed class ProcessRunnerTests
 
         // Starting "tool" never runs tool.cmd: Windows adds .exe to a name without an extension, and
         // nothing else.
-        Assert.Null(CreateRunner().FindExecutable(temp.Combine("tool")));
+        Assert.Null(CreateRunner().Locate(temp.Combine("tool")).Path);
 
         var program = temp.WriteFile("tool.exe", string.Empty);
-        var found = CreateRunner().FindExecutable(temp.Combine("tool"));
+        var found = CreateRunner().Locate(temp.Combine("tool")).Path;
 
         Assert.NotNull(found);
         PathAssert.Same(program, found);
@@ -1734,10 +2351,11 @@ public sealed class ProcessRunnerTests
         string[] present = [Path.Combine(second, "tool"), Path.Combine(third, "tool")];
 
         var found = ProcessRunner.ProgramOnPath(
-            "tool",
+            ["tool"],
             string.Join(Path.PathSeparator, first, second, third),
             windows: false,
-            path => present.Contains(path));
+            path => present.Contains(path),
+            startsIn: null);
 
         Assert.Equal(Path.Combine(second, "tool"), found);
     }
@@ -1749,8 +2367,186 @@ public sealed class ProcessRunnerTests
         // repository, so a file committed there under a tool's name would run instead of the tool.
         string[] present = [Path.Combine(Environment.CurrentDirectory, "tool"), Path.Combine(AppContext.BaseDirectory, "tool")];
 
-        Assert.Null(ProcessRunner.ProgramOnPath("tool", Path.Combine(TestHost.TemporaryRoot, "bin"), windows: false, path => present.Contains(path)));
-        Assert.Null(ProcessRunner.ProgramOnPath("tool", pathVariable: null, windows: false, path => present.Contains(path)));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], Path.Combine(TestHost.TemporaryRoot, "bin"), windows: false, path => present.Contains(path), startsIn: null));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], pathVariable: null, windows: false, path => present.Contains(path), startsIn: null));
+    }
+
+    /// <summary>
+    /// A PATH entry that is no whole path - an empty one, which Linux and macOS read as the current directory and Windows
+    /// passes by, and a relative one - is read from the directory the program found starts in, and passed by where that is
+    /// not known, never read from where this process stands; an unset PATH lists none. Red where either is read from this
+    /// process's directory, or an unset PATH as an empty one (ProcessRunner.ProgramsOnPath, ProgramInDirectory).
+    /// </summary>
+    [Fact]
+    public void APathEntryThatIsNoWholePath_IsReadFromWhereTheProgramStarts()
+    {
+        var start = Path.Combine(TestHost.TemporaryRoot, "start");
+        string[] present = [Path.Combine(start, "tool"), Path.Combine(start, "bin", "tool"), Path.Combine(Environment.CurrentDirectory, "tool"), Path.Combine(Environment.CurrentDirectory, "bin", "tool")];
+
+        Assert.Equal(OperatingSystem.IsWindows() ? null : Path.Combine(start, "tool"), ProcessRunner.ProgramOnPath(["tool"], string.Empty, windows: false, path => present.Contains(path), () => start));
+        Assert.Equal(Path.Combine(start, "bin", "tool"), ProcessRunner.ProgramOnPath(["tool"], "bin", windows: false, path => present.Contains(path), () => start));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], pathVariable: null, windows: false, path => present.Contains(path), () => start));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], string.Empty, windows: false, path => present.Contains(path), startsIn: null));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], "bin", windows: false, path => present.Contains(path), startsIn: null));
+    }
+
+    /// <summary>
+    /// A program the runner starts by its name on a PATH entry that is no whole path is looked for where the child starts -
+    /// its working directory - as the child's own lookups read that entry. Red where the runner reads the entry from this
+    /// process's directory, or passes it by (ProcessRunner.RunAsync, ResolveProgram).
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_LooksForAProgramOnARelativePathEntry_WhereTheChildStarts()
+    {
+        using var temp = new TempDirectory();
+        var program = temp.WriteProgram(Path.Combine("start", "bin"), "dh-relative-entry-tool");
+        var request = new ProcessRequest
+        {
+            FileName = "dh-relative-entry-tool",
+            WorkingDirectory = temp.Combine("start"),
+            Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { [ProcessRunner.PathVariable] = "bin" },
+        };
+
+        if (OperatingSystem.IsWindows())
+        {
+            // The file found there is no program for this machine: started, and said so, naming it - never not found.
+            var failed = await Assert.ThrowsAsync<ProgramStartException>(() => CreateRunner().RunAsync(request, TestContext.Current.CancellationToken));
+
+            Assert.Contains($"'{program}'", failed.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(0, (await CreateRunner().RunAsync(request, TestContext.Current.CancellationToken)).ExitCode);
+    }
+
+    /// <summary>
+    /// The file Windows starts for a name is the one Windows reaches by it - its trailing dots and spaces gone - with .exe
+    /// added where it has no extension: cmake.exe. is cmake.exe, as the allow-list reads the step that names it, never
+    /// cmake.exe..exe; of a path, the program's own name alone is read so, each directory before it as written, and a path
+    /// behind \\?\ or \??\ (by backslashes), which Windows reads as written, is taken whole as it is - never a drive after
+    /// the prefix read as a stream's suffix (\\?\C\...), nor a directory's trailing space dropped. Red where the name is
+    /// read as written, or a whole path is read segment by segment (ProcessRunner.WithWindowsExtension,
+    /// PlatformPaths.IsWindowsVerbatim).
+    /// </summary>
+    [Theory]
+    [InlineData("cmake", "cmake.exe")]
+    [InlineData("cmake.exe.", "cmake.exe")]
+    [InlineData("cmake.exe. ", "cmake.exe")]
+    [InlineData("cmake.", "cmake.exe")]
+    [InlineData("tool.cmd", "tool.cmd")]
+    [InlineData(@"C:\tools \cmake.exe", @"C:\tools \cmake.exe")]
+    [InlineData(@"C:\tools.\cmake.exe. ", @"C:\tools.\cmake.exe")]
+    [InlineData(@"C:\tools\cmake", @"C:\tools\cmake.exe")]
+    [InlineData(@"C:\tools.d\cmake", @"C:\tools.d\cmake.exe")]
+    [InlineData(@"\\?\C:\tools\cmake.exe", @"\\?\C:\tools\cmake.exe")]
+    [InlineData(@"\\?\C:\tools\cmake", @"\\?\C:\tools\cmake.exe")]
+    [InlineData(@"\\?\C:\tools\cmake.exe ", @"\\?\C:\tools\cmake.exe ")]
+    [InlineData(@"\??\C:\tools\cmake.exe ", @"\??\C:\tools\cmake.exe ")]
+    [InlineData("//?/C:/tools/cmake.exe ", "//?/C:/tools/cmake.exe")]
+    [InlineData(@"\\.\C:\tools\cmake.exe ", @"\\.\C:\tools\cmake.exe")]
+    public void AWindowsName_IsTheFileWindowsReachesByIt(string name, string file)
+        => Assert.Equal(file, ProcessRunner.WithWindowsExtension(name));
+
+    /// <summary>
+    /// A look for whether a program is there at all, whose start is not known, passes by a PATH entry that is no whole path:
+    /// a program found in none of the others is not established, each such entry said once in the PATH's order, and missing
+    /// only where the PATH lists none - never read from where this process stands, where every file outside the test's own
+    /// directory would start - saying what to do: make each a whole path or remove it. Red where such a program is said
+    /// missing or found there, or the reason says nothing to do (ProcessRunner.Located, PassedBy).
+    /// </summary>
+    [Fact]
+    public void AProgramALookCannotPlace_IsNotEstablished_AndMissingOnlyWhereThePathIsWhole()
+    {
+        using var temp = new TempDirectory();
+        var empty = Path.Combine(temp.Path, "empty");
+        Func<string, bool> anyOutside = file => !file.StartsWith(temp.Path, StringComparison.Ordinal);
+
+        var whole = ProcessRunner.Located("tool", ["tool"], empty, windows: false, anyOutside);
+        var passed = ProcessRunner.Located("tool", ["tool"], string.Join(Path.PathSeparator, "bin", empty, "bin", "lib"), windows: false, anyOutside);
+
+        Assert.Equal(new DssHarness.Core.Hosts.ProgramLocation("tool", DssHarness.Core.Hosts.ProgramFound.Nowhere), whole);
+        Assert.Equal(
+            new DssHarness.Core.Hosts.ProgramLocation(
+                "tool",
+                DssHarness.Core.Hosts.ProgramFound.Unreadable,
+                Reason: "the PATH's entries 'bin', 'lib' are no whole path, which a command reads from the directory it starts in, not known here: "
+                    + "make each a whole path or remove it from the PATH"),
+            passed);
+    }
+
+    /// <summary>
+    /// A look given where the child starts reads a PATH entry that is no whole path from there, as that child's start does: a
+    /// copy there, ahead of a whole entry's, is the one found - the file that start would start, which a look not given it
+    /// passes by for the whole entry's copy - and a program in none is missing, no entry passed by. Red where such an entry
+    /// is passed by although where the child starts is given (ProcessRunner.Located, PassedBy; Locate given where the child
+    /// starts).
+    /// </summary>
+    [Fact]
+    public void ALookGivenWhereTheChildStarts_FindsTheFileItsStartWould()
+    {
+        using var temp = new TempDirectory();
+        var repository = Path.Combine(temp.Path, "repo");
+        var whole = Path.Combine(temp.Path, "usr");
+        var path = string.Join(Path.PathSeparator, Path.Combine("tools", "openssh"), whole);
+        var ahead = Path.Combine(repository, "tools", "openssh", "ssh");
+        var behind = Path.Combine(whole, "ssh");
+        Func<string, bool> held = file => file == ahead || file == behind;
+
+        var started = ProcessRunner.Located("ssh", ["ssh"], path, windows: false, held, () => repository);
+        var looked = ProcessRunner.Located("ssh", ["ssh"], path, windows: false, held);
+        var none = ProcessRunner.Located("scp", ["scp"], path, windows: false, held, () => repository);
+
+        Assert.Equal(
+            [
+                new DssHarness.Core.Hosts.ProgramLocation("ssh", DssHarness.Core.Hosts.ProgramFound.OnPath, ahead),
+                new DssHarness.Core.Hosts.ProgramLocation("ssh", DssHarness.Core.Hosts.ProgramFound.OnPath, behind),
+                new DssHarness.Core.Hosts.ProgramLocation("scp", DssHarness.Core.Hosts.ProgramFound.Nowhere),
+            ],
+            [started, looked, none]);
+    }
+
+    /// <summary>
+    /// A child given no working directory starts where this process stands, which the runner reads only where an entry of
+    /// its PATH that is no whole path needs it: a program on a whole entry is started while this process's directory is
+    /// gone, one on an entry that is no whole path is read from this process's directory, and - that directory gone - such an
+    /// entry is passed by, the program not found there. Red where the directory is read for every start, which fails one
+    /// that needs none as a defect, or a gone directory fails the walk (ProcessRunner.RunAsync, ThisDirectory,
+    /// WholeDirectories).
+    /// </summary>
+    [Fact]
+    public async Task AChildGivenNoWorkingDirectory_ReadsThisProcesssDirectory_OnlyWhereAPathEntryNeedsIt()
+    {
+        using var temp = new TempDirectory();
+        var program = temp.WriteProgram("bin", "dh-no-directory-tool");
+        var gone = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()) { Context = new UnreadableProcessContext() };
+        var here = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()) { Context = new FixedProcessContext { Fixed = temp.Path } };
+
+        await Started(gone, temp.Combine("bin"));
+        await Started(here, "bin");
+
+        var missing = await Assert.ThrowsAsync<ExecutableNotFoundException>(() => gone.RunAsync(Request("bin"), TestContext.Current.CancellationToken));
+
+        Assert.Equal("dh-no-directory-tool", missing.FileName);
+
+        // Started from the PATH given: on Windows the file found there is no program for this machine, said so naming it.
+        async Task Started(ProcessRunner runner, string path)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var failed = await Assert.ThrowsAsync<ProgramStartException>(() => runner.RunAsync(Request(path), TestContext.Current.CancellationToken));
+
+                Assert.Contains($"'{program}'", failed.Message, StringComparison.Ordinal);
+                return;
+            }
+
+            Assert.Equal(0, (await runner.RunAsync(Request(path), TestContext.Current.CancellationToken)).ExitCode);
+        }
+
+        static ProcessRequest Request(string path) => new()
+        {
+            FileName = "dh-no-directory-tool",
+            Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { [ProcessRunner.PathVariable] = path },
+        };
     }
 
     [Theory]
@@ -1762,7 +2558,7 @@ public sealed class ProcessRunnerTests
         var directory = Path.Combine(TestHost.TemporaryRoot, "bin");
         string[] present = [Path.Combine(directory, "tool.bat"), Path.Combine(directory, "tool.cmd"), Path.Combine(directory, "tool.exe")];
 
-        Assert.Equal(Path.Combine(directory, expected), ProcessRunner.ProgramOnPath(name, directory, windows: true, path => present.Contains(path)));
+        Assert.Equal(Path.Combine(directory, expected), ProcessRunner.ProgramOnPath([name], directory, windows: true, path => present.Contains(path), startsIn: null));
     }
 
     [Fact]
@@ -1773,14 +2569,14 @@ public sealed class ProcessRunnerTests
         var directory = Path.Combine(TestHost.TemporaryRoot, "bin");
         string[] present = [Path.Combine(directory, "tool.bat"), Path.Combine(directory, "tool.cmd")];
 
-        Assert.Null(ProcessRunner.ProgramOnPath("tool", directory, windows: true, path => present.Contains(path)));
+        Assert.Null(ProcessRunner.ProgramOnPath(["tool"], directory, windows: true, path => present.Contains(path), startsIn: null));
     }
 
     /// <summary>
     /// Asked several names, the walk takes the earliest directory holding any of them and, within it, the names in the
     /// order asked - the one walk for a finder that tells a program from the batch file beside it, read by the same rule
-    /// as a walk for one name: entries split at the separator and unquoted, a later directory never ahead of an
-    /// earlier one.
+    /// as a walk for one name: entries split at the separator and, on Windows, unquoted, a later directory never ahead of
+    /// an earlier one.
     /// </summary>
     [Fact]
     public void ProgramOnPath_ForSeveralNames_TakesTheEarliestDirectory_ThenTheNamesInOrder()
@@ -1789,13 +2585,70 @@ public sealed class ProcessRunnerTests
         var second = Path.Combine(TestHost.TemporaryRoot, "second");
         var third = Path.Combine(TestHost.TemporaryRoot, "third");
         string[] present = [Path.Combine(second, "npm.cmd"), Path.Combine(second, "npm.exe"), Path.Combine(third, "npm.exe")];
-        var path = string.Join(Path.PathSeparator, first, $"\"{second}\"", third);
+        var path = string.Join(Path.PathSeparator, first, OperatingSystem.IsWindows() ? $"\"{second}\"" : second, third);
 
-        Assert.Equal(Path.Combine(second, "npm.exe"), ProcessRunner.ProgramOnPath(["npm.exe", "npm.cmd"], path, windows: true, candidate => present.Contains(candidate)));
-        Assert.Equal(Path.Combine(second, "npm.cmd"), ProcessRunner.ProgramOnPath(["npm.cmd", "npm.exe"], path, windows: true, candidate => present.Contains(candidate)));
+        Assert.Equal(Path.Combine(second, "npm.exe"), ProcessRunner.ProgramOnPath(["npm.exe", "npm.cmd"], path, windows: true, candidate => present.Contains(candidate), startsIn: null));
+        Assert.Equal(Path.Combine(second, "npm.cmd"), ProcessRunner.ProgramOnPath(["npm.cmd", "npm.exe"], path, windows: true, candidate => present.Contains(candidate), startsIn: null));
         Assert.Equal(
             [Path.Combine(second, "npm.exe"), Path.Combine(second, "npm.cmd"), Path.Combine(third, "npm.exe")],
-            ProcessRunner.ProgramsOnPath(["npm.exe", "npm.cmd"], path, windows: true, candidate => present.Contains(candidate)));
+            ProcessRunner.ProgramsOnPath(["npm.exe", "npm.cmd"], path, windows: true, candidate => present.Contains(candidate), startsIn: null));
+    }
+
+    /// <summary>
+    /// A PATH entry that is no whole path is answered from the directory the program found starts in, through the look the
+    /// walk is given alone - no directory this process stands in read, so a row needs none (ProcessRunner.ProgramsOnPath,
+    /// WholeDirectories): bin under the start, its npm found there; where the start is not known, the entry passed by and
+    /// the look never asked of it. Red where a relative entry is read from where this process stands, or skipped though
+    /// the start is known.
+    /// </summary>
+    [Fact]
+    public void ARelativePathEntry_IsAnsweredFromWhereTheProgramStarts_ThroughTheLookAlone()
+    {
+        var start = Path.Combine(TestHost.TemporaryRoot, "start");
+        var there = Path.Combine(start, "bin", "npm");
+        var asked = new List<string>();
+
+        Assert.Equal([there], ProcessRunner.ProgramsOnPath(["npm"], "bin", windows: false, candidate => Asked(candidate) == there, startsIn: () => start));
+        Assert.Empty(ProcessRunner.ProgramsOnPath(["npm"], "bin", windows: false, candidate => Asked(candidate).Length > 0, startsIn: null));
+        Assert.Equal([there], asked);
+
+        string Asked(string candidate)
+        {
+            asked.Add(candidate);
+            return candidate;
+        }
+    }
+
+    /// <summary>
+    /// A PATH's directories are read one way by everything that reads them, through where each entry leads
+    /// (<see cref="ProcessRunner.WholeDirectories"/>): split at this system's separator, in their order, each kept as the
+    /// PATH holds it; on Windows a quoted one's quotes taken off; an entry naming nothing - empty, or there a pair of quotes
+    /// alone - read as the directory it means, the current one on Linux and macOS, as a program walking a PATH there reads
+    /// it, which a walk not told where the program starts passes by, and none on Windows; on Linux and macOS a quote kept as
+    /// part of the directory's name, as execvp reads it, so a quoted entry is no whole path there. Red where an empty entry
+    /// is skipped on Linux and macOS, or read on Windows, or where a quote is taken off but on Windows.
+    /// </summary>
+    [Fact]
+    public void PathDirectories_AreReadInOrder_EmptyEntriesTheCurrentDirectoryOffWindows_QuotesTakenOffOnWindows()
+    {
+        var first = Path.Combine(TestHost.TemporaryRoot, "first");
+        var second = Path.Combine(TestHost.TemporaryRoot, "second");
+        IReadOnlyList<DssHarness.Core.Processes.PathEntry> read = OperatingSystem.IsWindows()
+            ? [new(first, first, PassedBy: false), new($"\"{second}\"", second, PassedBy: false), new("bin", null, PassedBy: true)]
+            :
+            [
+                new(first, first, PassedBy: false),
+                new(string.Empty, null, PassedBy: true),
+                new($"\"{second}\"", null, PassedBy: true),
+                new("\"\"", null, PassedBy: true),
+                new("bin", null, PassedBy: true),
+                new(string.Empty, null, PassedBy: true),
+            ];
+
+        Assert.Equal(
+            read,
+            ProcessRunner.WholeDirectories(string.Join(Path.PathSeparator, first, string.Empty, $"\"{second}\"", "\"\"", "bin", string.Empty), startsIn: null));
+        Assert.Empty(ProcessRunner.WholeDirectories(null, startsIn: null));
     }
 
     /// <summary>
@@ -1923,8 +2776,7 @@ public sealed class ProcessRunnerTests
 
         while (DateTime.UtcNow < deadline)
         {
-            if (File.Exists(path)
-                && int.TryParse(File.ReadAllText(path), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+            if (TestFiles.IdWritten(path) is { } id)
             {
                 return id;
             }
@@ -2094,5 +2946,63 @@ public sealed class ProcessRunnerTests
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// A child's input, as the child reads it: what was written to it, and whether it was closed. It takes 64 KiB at most -
+    /// past them it refuses, as a child that stopped reading does - so a writer that never ends ends here.
+    /// </summary>
+    private sealed class ChildsInput : Stream
+    {
+        private const int Takes = 64 * 1024;
+        private readonly List<byte> _written = [];
+
+        /// <summary>Whether the input was closed: its child reads its end.</summary>
+        public bool Closed { get; private set; }
+
+        /// <summary>What was written to it, as text.</summary>
+        public string Written => Encoding.UTF8.GetString([.. _written]);
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => !Closed;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            ObjectDisposedException.ThrowIf(Closed, this);
+
+            if (_written.Count + count > Takes)
+            {
+                throw new IOException("The pipe is being closed.");
+            }
+
+            _written.AddRange(new ArraySegment<byte>(buffer, offset, count));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
     }
 }

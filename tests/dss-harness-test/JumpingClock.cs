@@ -14,6 +14,18 @@ internal sealed class JumpingClock : ManualClock
     private readonly Lock _gate = new();
     private readonly List<TimeSpan> _waits = [];
 
+    /// <summary>A clock started at the fixed time a <see cref="ManualClock"/> starts at.</summary>
+    public JumpingClock()
+    {
+    }
+
+    /// <summary>A clock started at <paramref name="start"/>.</summary>
+    /// <param name="start">The time it starts at.</param>
+    public JumpingClock(DateTimeOffset start)
+        : base(start)
+    {
+    }
+
     /// <summary>Every wait asked of it, in order.</summary>
     public IReadOnlyList<TimeSpan> Waits
     {

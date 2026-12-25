@@ -1,40 +1,57 @@
+using DssHarness.Core.Walks;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// A declaration's own lines: its span less the spans of what is declared inside it - what a change of it and a step's
-/// touch of it are told by, so a line of a member is the member's and never also its type's.
+/// touch of it are told by, so a line of a member is the member's and never also its type's. The spans inside are put in
+/// order once, so a run of lines costs those it meets, however many there are.
 /// </summary>
-public static class CodeOwnLines
+public sealed class CodeOwnLines
 {
-    /// <summary>The runs of lines from <paramref name="start"/> to <paramref name="end"/> that none of <paramref name="spans"/> holds, in order.</summary>
-    /// <param name="start">The first line, from 1.</param>
-    /// <param name="end">The last line, inclusive; none where it is before <paramref name="start"/>.</param>
-    /// <param name="spans">The spans of what is declared inside, each inclusive.</param>
-    public static IReadOnlyList<(int Start, int End)> Runs(int start, int end, IReadOnlyList<(int Start, int End)> spans)
+    /// <summary>The spans inside, in order, those that meet or follow one another one span.</summary>
+    private readonly List<(int Start, int End)> _inside = [];
+
+    /// <summary>The own lines of what <paramref name="inside"/> is declared in.</summary>
+    /// <param name="inside">The spans of what is declared inside, each inclusive, in any order.</param>
+    public CodeOwnLines(IEnumerable<(int Start, int End)> inside)
     {
-        ArgumentNullException.ThrowIfNull(spans);
+        ArgumentNullException.ThrowIfNull(inside);
 
-        var runs = new List<(int Start, int End)>();
-        int? open = null;
-
-        for (var line = start; line <= end; line++)
+        foreach (var span in inside.Order())
         {
-            var held = spans.Any(span => span.Start <= line && line <= span.End);
-
-            if (!held && open is null)
+            if (_inside.Count > 0 && span.Start <= _inside[^1].End + 1)
             {
-                open = line;
+                _inside[^1] = (_inside[^1].Start, Math.Max(_inside[^1].End, span.End));
             }
-            else if (held && open is { } begun)
+            else
             {
-                runs.Add((begun, line - 1));
-                open = null;
+                _inside.Add(span);
             }
         }
+    }
 
-        if (open is { } last)
+    /// <summary>The runs of own lines from <paramref name="start"/> to <paramref name="end"/>, in order.</summary>
+    /// <param name="start">The first line, from 1.</param>
+    /// <param name="end">The last line, inclusive; none where it is before <paramref name="start"/>.</param>
+    public IReadOnlyList<(int Start, int End)> Runs(int start, int end)
+    {
+        var runs = new List<(int Start, int End)>();
+        var line = start;
+
+        for (var at = Bisect.First(_inside.Count, place => _inside[place].End >= start); at < _inside.Count && _inside[at].Start <= end; at++)
         {
-            runs.Add((last, end));
+            if (line < _inside[at].Start)
+            {
+                runs.Add((line, _inside[at].Start - 1));
+            }
+
+            line = _inside[at].End + 1;
+        }
+
+        if (line <= end)
+        {
+            runs.Add((line, end));
         }
 
         return runs;
@@ -45,7 +62,5 @@ public static class CodeOwnLines
     /// <param name="last">The last line touched, inclusive.</param>
     /// <param name="start">The declaration's first line.</param>
     /// <param name="end">Its last line, inclusive.</param>
-    /// <param name="inner">The spans of what is declared inside it.</param>
-    public static bool Meet(int first, int last, int start, int end, IReadOnlyList<(int Start, int End)> inner)
-        => Runs(Math.Max(first, start), Math.Min(last, end), inner).Count > 0;
+    public bool Meet(int first, int last, int start, int end) => Runs(Math.Max(first, start), Math.Min(last, end)).Count > 0;
 }

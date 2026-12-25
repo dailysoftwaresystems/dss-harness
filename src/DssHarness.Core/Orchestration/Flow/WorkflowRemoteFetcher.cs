@@ -28,6 +28,11 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </param>
 /// <param name="Moving">Whether the ref was a branch, allowed by <c>pin: any</c>, which moves.</param>
 /// <param name="FromLastResolved">Whether the forge could not be reached and the cache's newest resolution of the ref was used.</param>
+/// <param name="BegunWith">
+/// Whether the commit is the one a run's own record names for the use (<see cref="WorkflowRecordedUse"/>): the workflow the
+/// run began with, kept by whichever release began it, so its files are read as an earlier release's kept files are
+/// (<see cref="DefinitionReading.Kept"/>) - never as one resolved afresh, which a person can still change.
+/// </param>
 public sealed record WorkflowRemoteResolution(
     WorkflowRemoteSource Source,
     string Commit,
@@ -35,8 +40,15 @@ public sealed record WorkflowRemoteResolution(
     string Definition,
     IReadOnlyDictionary<string, byte[]> Files,
     bool Moving = false,
-    bool FromLastResolved = false)
+    bool FromLastResolved = false,
+    bool BegunWith = false)
 {
+    /// <summary>
+    /// How the workflow's files are read (<see cref="DefinitionReading"/>): kept where the run began with this commit
+    /// (<see cref="BegunWith"/>), as a person edits them where it was resolved afresh.
+    /// </summary>
+    public DefinitionReading Reading => BegunWith ? DefinitionReading.Kept() : DefinitionReading.Edited;
+
     /// <summary>The name the workflow goes by inside the run (<see cref="WorkflowRemote.Name(WorkflowRemoteSource, string)"/>).</summary>
     public string Name => WorkflowRemote.Name(Source, Commit);
 
@@ -99,9 +111,10 @@ public sealed record WorkflowRecordedUse(string Commit, WorkflowCache? Kept = nu
 /// for no person's - never reaches the forge and never writes the cache: it reads what the cache holds, or is refused
 /// saying what made it an agent's and where a person fills the cache instead (<see cref="AgentAncestryAnswer.Why"/>).
 /// A resolution a run already recorded reads the run's own copy first, then the cache, and the forge only where neither
-/// holds it whole - one order of where its files come from, whoever runs the command. A file of the cache's own that
-/// could not be read ends as the cache's own failure (<see cref="WorkflowCache.FailedExit"/>) wherever nothing is fetched
-/// over it, never as a workflow the cache does not hold.
+/// holds it whole - one order of where its files come from, whoever runs the command. A file of the cache's the disk would
+/// not give is a file failure the harness met (<see cref="HarnessExit.FileFailed"/>) wherever it is met, and a record of its
+/// own that does not read as it writes it the cache's own failure (<see cref="WorkflowCache.FailedExit"/>) wherever nothing
+/// is fetched over it - either never as a workflow the cache does not hold.
 /// </summary>
 /// <param name="git">Runs git, which lists, fetches and reads the remote repository.</param>
 /// <param name="fileSystem">Makes and removes the directory a fetch is made in.</param>
@@ -143,7 +156,7 @@ public sealed class WorkflowRemoteFetcher(
     /// </summary>
     /// <param name="source">The source a step's <c>use:</c> names, parsed.</param>
     /// <param name="settings">The repository's <c>workflowSources</c>; null where the file holds none.</param>
-    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's command.</param>
+    /// <param name="environment">Reads this process's environment: a host's credential, and the mark of an agent's child.</param>
     /// <param name="recorded">What this run's own record holds for the source - its commit, and the run's own copy - where one does; null else.</param>
     /// <param name="cancellationToken">Stops the fetch.</param>
     /// <exception cref="HarnessException">
@@ -155,9 +168,26 @@ public sealed class WorkflowRemoteFetcher(
     /// the forge not reached with nothing standing in, as the call that did not reach it raised it
     /// (<see cref="HarnessExit.CommandFailed"/>, git saying it never reached the host - <see cref="WorkflowGitFetch.Unreached"/>);
     /// git failing otherwise, or answering what does not read (<see cref="HarnessExit.CommandFailed"/>); and the
-    /// workflow cache that could not be named, written or read, or whose lock was held (<see cref="WorkflowCache.FailedExit"/>).
+    /// workflow cache that could not be named, whose lock was held, or a record of whose own does not read as it writes it
+    /// (<see cref="WorkflowCache.FailedExit"/>); a file of the cache the disk would not give or write
+    /// (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     public async Task<WorkflowRemoteResolution> ResolveAsync(
+        WorkflowRemoteSource source,
+        WorkflowSourcesConfig? settings,
+        Func<string, string?> environment,
+        WorkflowRecordedUse? recorded,
+        CancellationToken cancellationToken)
+    {
+        // A run's own record of the use names the commit the run began with, wherever its files come from: the workflow
+        // an earlier release may have kept, read as one (WorkflowRemoteResolution.BegunWith).
+        var resolution = await ResolvedAsync(source, settings, environment, recorded, cancellationToken).ConfigureAwait(false);
+
+        return recorded is null ? resolution : resolution with { BegunWith = true };
+    }
+
+    /// <inheritdoc cref="ResolveAsync"/>
+    private async Task<WorkflowRemoteResolution> ResolvedAsync(
         WorkflowRemoteSource source,
         WorkflowSourcesConfig? settings,
         Func<string, string?> environment,
@@ -178,7 +208,7 @@ public sealed class WorkflowRemoteFetcher(
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"'{source.Spelled}': the run's own record names '{recorded.Commit}' as the commit it began with, which is no commit's 40 hex characters; nothing was asked of the forge");
+                $"'{source.Spelled}': the run's own record names '{recorded.Commit}' as the commit it began with, which is no commit's {GitObjectId.Sha1Length.ToString(CultureInfo.InvariantCulture)} hex characters; nothing was asked of the forge");
         }
 
         // A run's own record of the resolution is read from the run's own copy first: what the check that let the run
@@ -193,7 +223,7 @@ public sealed class WorkflowRemoteFetcher(
         // at once, as the cache's own failure, and asks the forge nothing it could not keep.
         _ = _cache.Directory;
 
-        // A command an agent runs reads what the person's cache holds and nothing else: it reaches no forge with the
+        // A command run under an agent reads what the person's cache holds and nothing else: it reaches no forge with the
         // person's login, and writes nothing of the tool's own. It is told by the one rule run-side-task is told by -
         // the mark, which a child can take away, and the process tree, which it cannot - and one whose tree could not be
         // read is no person's either.
@@ -283,7 +313,7 @@ public sealed class WorkflowRemoteFetcher(
         {
             refs = await _fetch.RefsAsync(source, asked.Credential, asked.CancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException failed) when (WorkflowGitFetch.Unreached(failed))
+        catch (HarnessException failed) when (KnownCauses.Answerable(failed) && WorkflowGitFetch.Unreached(failed))
         {
             return LastResolved(source, asked.Settings, failed);
         }
@@ -349,9 +379,10 @@ public sealed class WorkflowRemoteFetcher(
     /// configuration says <c>last-resolved</c> - held to the pin (<see cref="CachedResolution"/>) and warned of. Where the
     /// configuration says <c>refuse</c>, or the cache holds no whole resolution, nothing stands in and the failure keeps
     /// the code of the call that did not reach the forge, naming what the forge's tool said: the network not being there
-    /// is no refusal of the source, and never a problem of the definition's. A record or a blob of the cache's that could
-    /// not be read is the cache's own failure (<see cref="WorkflowCache.FailedExit"/>), said with the forge not reached,
-    /// never taken for a resolution or an entry the cache does not hold.
+    /// is no refusal of the source, and never a problem of the definition's. A record of the cache's own that does not read
+    /// as it writes it is the cache's own failure (<see cref="WorkflowCache.FailedExit"/>), said with the forge not reached,
+    /// and a record or a blob the disk would not give a file failure the harness met (<see cref="HarnessExit.FileFailed"/>),
+    /// said as it came - either never taken for a resolution or an entry the cache does not hold.
     /// </summary>
     private WorkflowRemoteResolution LastResolved(WorkflowRemoteSource source, WorkflowSourcesConfig? settings, HarnessException failed)
     {
@@ -373,14 +404,14 @@ public sealed class WorkflowRemoteFetcher(
             last = CachedResolution(source, settings);
             looked = last is null ? Looked.Nothing : Lookup(_cache, source, last.Commit);
         }
-        catch (HarnessException unread) when (unread.ExitCode == WorkflowCache.FailedExit)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread) && unread.CachesOwn)
         {
-            throw new HarnessException(WorkflowCache.FailedExit, $"{unreached}; and the workflow cache, which would stand in, could not be read: {unread.Message.TrimEnd('.')}", unread);
+            throw WorkflowCache.Unworked(ReportText.Clauses([unreached, $"the workflow cache, which would stand in, could not be read: {unread.Message.TrimEnd('.')}"]), unread);
         }
 
         if (last is null)
         {
-            throw new HarnessException(failed.ExitCode, $"{unreached}; and the workflow cache holds no resolution of '{source.Ref}'", failed);
+            throw new HarnessException(failed.ExitCode, ReportText.Clauses([unreached, $"the workflow cache holds no resolution of '{source.Ref}'"]), failed);
         }
 
         if (looked.Resolution is not { } cached)
@@ -410,8 +441,8 @@ public sealed class WorkflowRemoteFetcher(
     /// never runs what the configuration refuses. Null where the cache recorded none.
     /// </summary>
     /// <exception cref="HarnessException">
-    /// The newest resolution is a branch the pin refuses (<see cref="HarnessExit.Refused"/>); the record could not be read
-    /// (<see cref="WorkflowCache.FailedExit"/>).
+    /// The newest resolution is a branch the pin refuses (<see cref="HarnessExit.Refused"/>); the record does not read as the
+    /// cache writes it (<see cref="WorkflowCache.FailedExit"/>), or the disk would not give it (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     private WorkflowCacheResolution? CachedResolution(WorkflowRemoteSource source, WorkflowSourcesConfig? settings)
     {
@@ -426,15 +457,17 @@ public sealed class WorkflowRemoteFetcher(
     }
 
     /// <summary>
-    /// The workflow resolved from the cache alone, for a command an agent runs or one that cannot tell it is no agent's: the
+    /// The workflow resolved from the cache alone, for a command run under an agent or one that cannot tell it is no agent's: the
     /// commit the run's record or the source names, or the cache's newest resolution of its ref that the pin takes - read,
     /// its every file hashed again, and nothing written, not even the use's date. Refused where the cache does not hold it
     /// whole, saying what made the command an agent's and where a person fills the cache instead; a record or a blob of the
-    /// cache's that could not be read is the cache's own failure, never a workflow the cache does not hold.
+    /// cache's that the disk would not give is a file failure the harness met, and a record that does not read as the cache
+    /// writes it the cache's own failure - either never a workflow the cache does not hold.
     /// </summary>
     /// <exception cref="HarnessException">
-    /// The cache does not hold the workflow whole (<see cref="HarnessExit.Refused"/>); a file of the cache's own could not
-    /// be read (<see cref="WorkflowCache.FailedExit"/>).
+    /// The cache does not hold the workflow whole (<see cref="HarnessExit.Refused"/>); a record of the cache's own does not
+    /// read as it writes it (<see cref="WorkflowCache.FailedExit"/>); a file of it the disk would not give
+    /// (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     private WorkflowRemoteResolution CachedOnly(WorkflowRemoteSource source, WorkflowSourcesConfig? settings, string? recorded, AgentAncestryAnswer origin)
     {
@@ -515,9 +548,9 @@ public sealed class WorkflowRemoteFetcher(
         {
             looked = Lookup(_cache, source, commit);
         }
-        catch (HarnessException unread) when (unread.ExitCode == WorkflowCache.FailedExit)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread) && unread.CachesOwn)
         {
-            _output?.Warn(Said, $"'{source.Spelled}': {unread.Message}");
+            _output?.Warn(Said, $"'{source.Spelled}': {ReportText.Sentence(unread.Message)}");
             looked = Looked.Nothing;
         }
 
@@ -554,7 +587,7 @@ public sealed class WorkflowRemoteFetcher(
         {
             return Lookup(kept, source, commit).Resolution;
         }
-        catch (HarnessException unread) when (unread.ExitCode == WorkflowCache.FailedExit)
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread) && unread.CachesOwn)
         {
             _output?.Warn(Said, $"'{source.Spelled}': {unread.Message.TrimEnd('.')}; the run's own copy is read past");
             return null;
@@ -580,8 +613,9 @@ public sealed class WorkflowRemoteFetcher(
     /// resolution reads a cache by, whatever it does where the cache does not hold it whole.
     /// </summary>
     /// <exception cref="HarnessException">
-    /// The entry's record, or a blob of it, is there and could not be read (<see cref="WorkflowCache.FailedExit"/>) - never
-    /// taken for one that is not there; the entry holds no file the source names (<see cref="HarnessExit.Refused"/>): the
+    /// The entry's record is there and does not read as one, or is not the entry of its key (<see cref="WorkflowCache.FailedExit"/>,
+    /// the cache's own); the record or a blob of it is there and the disk would not give it (<see cref="HarnessExit.FileFailed"/>)
+    /// - never taken for one that is not there; the entry holds no file the source names (<see cref="HarnessExit.Refused"/>): the
     /// commit's directory holds none, and fetching it again would hold none either; or the yml is not UTF-8 text
     /// (<see cref="HarnessExit.ConfigInvalid"/>).
     /// </exception>
@@ -601,16 +635,16 @@ public sealed class WorkflowRemoteFetcher(
 
         foreach (var file in entry.Files)
         {
-            try
+            // A blob changed on disk, or gone, leaves the entry not whole; one the disk would not give is a file failure the
+            // harness met, raised in its own code by the one reading of a blob.
+            var (bytes, notWhole) = cache.Blob(entry, file);
+
+            if (bytes is null)
             {
-                files[file.Path] = cache.ReadBytes(entry, file.Path)!;
+                return new Looked(null, notWhole);
             }
-            catch (HarnessException broken) when (broken.ExitCode != WorkflowCache.FailedExit)
-            {
-                // A blob changed on disk, or gone, leaves the entry not whole; one that could not be read is the cache's
-                // own failure, and goes on with its code.
-                return new Looked(null, broken.Message);
-            }
+
+            files[file.Path] = bytes;
         }
 
         return new Looked(new WorkflowRemoteResolution(source, entry.Commit, entry, WorkflowCache.Text(files[source.File], $"'{source.Spelled}'"), files), null);
@@ -635,9 +669,9 @@ public sealed class WorkflowRemoteFetcher(
         {
             return _cache.Hold(entry, resolution, _clock.GetUtcNow()) is null ? HoldAnswer.Gone : HoldAnswer.Held;
         }
-        catch (HarnessException unwritten)
+        catch (HarnessException unwritten) when (KnownCauses.Answerable(unwritten))
         {
-            _output?.Warn(Said, $"'{source.Spelled}': {unwritten.Message}");
+            _output?.Warn(Said, $"'{source.Spelled}': {ReportText.Sentence(unwritten.Message)}");
             return HoldAnswer.Unrecorded;
         }
     }

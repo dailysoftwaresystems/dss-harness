@@ -16,7 +16,8 @@ public enum WalkOrder
 /// <summary>
 /// The one walk of a graph from its starts: each node it reaches met once, however many ways lead to it and whatever
 /// cycles the graph holds, on a stack or a queue of its own - never a recursion, so no depth of the graph reaches past a
-/// thread's stack. Its time and memory are linear in the nodes it reaches and the ways between them.
+/// thread's stack. Its time and memory are linear in the nodes it reaches and the ways between them: each way followed
+/// to a node, a start's among them, a counted step (<see cref="Work.Step"/>).
 /// </summary>
 public static class Walk
 {
@@ -72,6 +73,8 @@ public static class Walk
 
         while (waiting.TryPop(out var node))
         {
+            Work.Step();
+
             if (!met.Add(keyOf(node)))
             {
                 continue;
@@ -106,6 +109,8 @@ public static class Walk
 
         foreach (var start in starts)
         {
+            Work.Step();
+
             if (met.Add(keyOf(start)))
             {
                 waiting.Enqueue(start);
@@ -118,6 +123,8 @@ public static class Walk
 
             foreach (var reached in next(node))
             {
+                Work.Step();
+
                 if (met.Add(keyOf(reached)))
                 {
                     waiting.Enqueue(reached);

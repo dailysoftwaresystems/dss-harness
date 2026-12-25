@@ -1,3 +1,4 @@
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
@@ -34,6 +35,9 @@ public sealed record BuildDirectoryRecord(
 
     /// <summary>Where FetchContent puts what it fetches, <c>&lt;name&gt;-src</c> for each source, or null where it did not say.</summary>
     public string? FetchContentBaseDirectory { get; init; }
+
+    /// <summary>The cmake that configured it (<c>CMAKE_COMMAND</c>), whole, or null where it did not say.</summary>
+    public string? Command { get; init; }
 }
 
 /// <summary>
@@ -56,13 +60,22 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     private readonly IHostPlatform _platform = platform;
     private readonly IFilePermissions _filePermissions = filePermissions;
 
+    /// <summary>Where <paramref name="program"/> is, as a phase of the build starts it: what a compiler a cache names is held to, and whose SDK a build's <c>dotnet</c> is.</summary>
+    /// <param name="program">The name, or path, the phase starts it by.</param>
+    /// <param name="search">Where the phase looks for it.</param>
+    public ProgramLocation Starts(string program, PathSearch search)
+    {
+        ArgumentNullException.ThrowIfNull(search);
+        return search.Find(_platform, _filePermissions, program);
+    }
+
     /// <summary>Reads what a build directory was configured for, or null when it holds no record.</summary>
     /// <param name="buildDirectory">The directory to read.</param>
     public BuildDirectoryRecord? Read(string buildDirectory)
     {
         var cache = Path.Combine(buildDirectory, CMakeCacheFileName);
 
-        if (!_fileSystem.FileExists(cache))
+        if (!_fileSystem.IsFileOrUnlooked(cache))
         {
             return null;
         }
@@ -76,6 +89,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         string? cxxArguments = null;
         string? generator = null;
         string? fetchBase = null;
+        string? command = null;
         var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var line in _fileSystem.ReadAllText(cache).Split('\n'))
@@ -104,12 +118,14 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             cArguments ??= ValueOf(text, "CMAKE_C_COMPILER_ARG1");
             cxxArguments ??= ValueOf(text, "CMAKE_CXX_COMPILER_ARG1");
             generator ??= ValueOf(text, "CMAKE_GENERATOR");
+            command ??= ValueOf(text, "CMAKE_COMMAND");
         }
 
         return new BuildDirectoryRecord(home, cCompiler, cxxCompiler, buildType, makeProgram, cArguments, cxxArguments, generator)
         {
             FetchContentSources = fetched,
             FetchContentBaseDirectory = fetchBase,
+            Command = command,
         };
     }
 
@@ -141,6 +157,12 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     /// <param name="expectedBuildType">The build type this leg builds, or null when it names none.</param>
     /// <param name="search">Where the build's phases look for a compiler named by its name.</param>
     /// <exception cref="HarnessException">The directory belongs to a different build.</exception>
+    /// <exception cref="UntoldPathException">
+    /// Where the tree it recorded, or <paramref name="sourceDirectory"/>, leads could not be told past a place: never
+    /// compared as written.
+    /// </exception>
+    /// <exception cref="IOException">The way of either could not be walked for a reason that says nothing of where it leads.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not walk the way of either.</exception>
     public void Check(
         string buildDirectory,
         string sourceDirectory,
@@ -206,11 +228,17 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         }
     }
 
-    private bool SamePath(string left, string right)
-        => string.Equals(
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(left.Replace('/', Path.DirectorySeparatorChar))),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
-            _platform.PathComparison);
+    private bool SamePath(string recorded, string path)
+        => Whole(recorded, path) is { } whole
+            && string.Equals(whole, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), _platform.PathComparison);
+
+    /// <summary>
+    /// <paramref name="recorded"/>, as a build directory spells it, whole, to compare with <paramref name="path"/>;
+    /// <see langword="null"/> where it names nothing on this machine or on the one that is on, as no path that is not
+    /// whole already does: CMake records each whole.
+    /// </summary>
+    private static string? Whole(string recorded, string path)
+        => Path.IsPathFullyQualified(recorded) ? SpeltPath.Whole(recorded, Path.GetFullPath(path)) : null;
 
     /// <summary>
     /// Whether the tree a build directory recorded is <paramref name="sourceDirectory"/>: the two compared with
@@ -222,25 +250,15 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     /// written, the same tree was refused as another; and a host answering another machine, which writes both
     /// spellings of its home as <c>~</c>, then named one path twice in the refusal.
     /// </remarks>
+    /// <exception cref="UntoldPathException">
+    /// Where either leads could not be told past a place the walk could not see past: never compared as written, which would
+    /// take the tree for another's by what cannot be told, and the build that asked refuses the run naming the place.
+    /// </exception>
+    /// <exception cref="IOException">The way of either could not be walked for a reason that says nothing of where it leads.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not walk the way of either.</exception>
     private bool SameTree(string recorded, string sourceDirectory)
-        => string.Equals(Followed(recorded.Replace('/', Path.DirectorySeparatorChar)), Followed(sourceDirectory), _platform.PathComparison);
-
-    /// <summary><paramref name="path"/> made whole, with every link along it followed where the links can be read.</summary>
-    private string Followed(string path)
-    {
-        var full = Path.GetFullPath(path);
-
-        try
-        {
-            full = _fileSystem.ResolveLinks(full);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Compared as written: a link nobody may read still names somewhere.
-        }
-
-        return Path.TrimEndingDirectorySeparator(full);
-    }
+        => Whole(recorded, sourceDirectory) is { } whole
+            && PathContainment.LeadToOnePlaceOrAsWritten(_fileSystem, whole, Path.GetFullPath(sourceDirectory), _platform.PathComparison);
 
     /// <summary>
     /// Whether a directory's recorded compiler is <paramref name="expected"/>: the same program, and
@@ -285,7 +303,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             return true;
         }
 
-        var found = search.Find(_platform, _filePermissions, expected);
+        var found = Starts(expected, search);
 
         if (found.Found is ProgramFound.OnPath or ProgramFound.OffPath && found.Path is { Length: > 0 } path)
         {

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Pages;
 
@@ -81,8 +82,8 @@ public sealed class TextBlocks : IDisposable
 
         if (first != new TextBlocksLine(Schema: CurrentSchema))
         {
-            blocks.Refuse(first?.Schema is { } schema
-                ? $"their schema is {schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
+            blocks.Refuse(first?.Schema is { } schema && new SchemaAlone(schema).TheirProblem(CurrentSchema) is { } problem
+                ? problem
                 : "they begin with the schema they are written under");
         }
 
@@ -192,7 +193,7 @@ public sealed class TextBlocks : IDisposable
 
             return JsonSerializer.Deserialize<TextBlocksLine>(_lines.Current.Text, JsonStateFile.LineOptions) ?? throw new JsonException("it holds null");
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or NotSupportedException)
         {
             Refuse($"a line of theirs does not read: {ex.Message.TrimEnd('.')}");
             return null;

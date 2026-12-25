@@ -18,14 +18,14 @@ internal static class QueueCommand
     {
         var command = new Command(
             Name,
-            "Show this machine's dispatch queue: each class of unit - heavy legs, machine steps, reasoning agents - its capacity, "
+            "Show this machine's dispatch queue: each class of unit - heavy legs, the shards of their tests (process), reasoning agents - its capacity, "
             + "who holds and who waits, by tenant (a local command's repository), the waiting units in the order the queue "
             + "serves them, each with its cost, the share its tenant is credited each round and its tenant's deficit. Heavy "
-            + "legs are granted their slots by deficit round-robin over their tenants: each round a waiting tenant is "
+            + "legs and shards are each granted their class's slots by deficit round-robin over their tenants: each round a waiting tenant is "
             + "credited its weight times its run's priority, doubled for each period a unit of its waits past the aging "
             + "bound, and a unit starts once its tenant owes nothing, charged its cost as it starts - a debt outliving its "
             + "unit, paid back by its share each round, the faster once its tenant's next unit has waited past the aging "
-            + "bound. Nothing is pre-empted, and nothing is changed by looking; the machine steps and reasoning agents are "
+            + "bound. Nothing is pre-empted, and nothing is changed by looking; the reasoning agents are "
             + "shown, and asked by no unit yet. A machine shared by several users is not seen whole: each user's queue is "
             + "their own.");
         command.Options.Add(JsonOption);

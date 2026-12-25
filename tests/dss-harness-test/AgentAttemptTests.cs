@@ -74,7 +74,7 @@ public sealed class AgentAttemptTests
             new TurnStarted(1),
             new AssistantMessage("three", []),
             new RunStarted(1),
-            new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = "the record of the work", UserPrompt = "the person's answer" }, newConversation: true), AgentMessageKind.FirstPrompt),
+            new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = AgentContinuationText.Of("the record of the work"), UserPrompt = "the person's answer" }, newConversation: true), AgentMessageKind.FirstPrompt),
             new TurnStarted(1),
             new AssistantMessage("four", []),
             new MessageSent("the plan changed", AgentMessageKind.PlanUpdate),
@@ -104,22 +104,71 @@ public sealed class AgentAttemptTests
             new AssistantMessage("went on", []),
         ];
 
-        var account = AgentStreamAccount.Of(stream, [], keepMessages: 1);
+        var account = AccountOf(stream);
 
         Assert.Equal(
             string.Join(
                 Environment.NewLine,
                 "The files the attempt wrote:",
                 $"- made.txt ({AgentTools.CreateFile})",
-                "The commands it ran: none.",
+                "What it ran: none.",
                 "The agent's last messages, word for word:",
                 "went on"),
             account);
     }
 
     /// <summary>
-    /// The engine's handoff lists every command the attempt ran, in order, however many - an agent that ran 5,000 over two
-    /// days among them, past the 20 it once listed - for the continuation record holds the handoff whole, a page at a time.
+    /// The calls in flight are those started or named by the model's message with no answer yet - several of one message
+    /// among them, each since it started - and none of a launch that was left, a turn thrown away or a run that ended,
+    /// whose answers never come.
+    /// </summary>
+    [Fact]
+    public void TheCallsInFlight_AreEachUnansweredOneOfTheLaunchUnderWay()
+    {
+        var at = new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero);
+        AgentToolCall Call(string id, string tool) => new(id, tool);
+        List<AgentEvent> stream =
+        [
+            new RunStarted(1) { At = at },
+            new ToolCallStarted("left", AgentTools.ViewFile, AgentToolRunner.Harness) { At = at },
+            new LaunchLeft() { At = at },
+            new ToolCallStarted("early", AgentTools.ViewFile, AgentToolRunner.Harness) { At = at.AddSeconds(1) },
+            new ToolCallFinished("early", Ok: true, TimeSpan.Zero, "{}", "x") { At = at.AddSeconds(2) },
+            new AssistantMessage(string.Empty, [Call("early", AgentTools.ViewFile), Call("a", "mcp__dssharness__measure"), Call("b", AgentTools.ViewFile), Call("c", AgentTools.ViewFile)]) { At = at.AddSeconds(3) },
+            new ToolCallStarted("a", "mcp__dssharness__measure", AgentToolRunner.Harness) { At = at.AddSeconds(4) },
+            new ToolCallFinished("b", Ok: true, TimeSpan.Zero, "{}", "x") { At = at.AddSeconds(5) },
+        ];
+
+        Assert.Equal(
+            [new AgentOpenCall("a", "measure", at.AddSeconds(4)), new AgentOpenCall("c", AgentTools.ViewFile, at.AddSeconds(3))],
+            AgentStreamCalls.Open(stream));
+        Assert.Empty(AgentStreamCalls.Open([.. stream, new TurnRestarted("the connection was cut")]));
+        Assert.Empty(AgentStreamCalls.Open([.. stream, new RunStarted(1)]));
+    }
+
+    /// <summary>The calls in flight are read in work linear in the attempt, each of its events once, at any size.</summary>
+    [Fact]
+    public void TheCallsInFlight_AreReadInWorkLinearInTheAttempt()
+        => LinearWork.HoldsAtAnySize(size =>
+        {
+            AgentEvent[] attempt = [.. Enumerable.Range(0, size).Select(at => new ToolCallStarted($"c-{at}", AgentTools.ViewFile, AgentToolRunner.Harness))];
+            return () => Assert.Equal(size, AgentStreamCalls.Open(attempt).Count);
+        });
+
+    /// <summary>What the agent said last is its last message that says something: one that only made calls is passed over.</summary>
+    [Fact]
+    public void TheLastMessage_IsTheLastThatSaysSomething()
+    {
+        AgentEvent[] attempt = [new AssistantMessage("first", []), new AssistantMessage("second", []), new AssistantMessage(" \n", [new AgentToolCall("c-1", AgentTools.ViewFile)])];
+
+        Assert.Equal("second", Assert.Single(AgentStreamAccount.LastMessages(attempt, 1)).Text);
+        Assert.Equal(["first", "second"], AgentStreamAccount.LastMessages(attempt, 5).Select(message => message.Text));
+    }
+
+    /// <summary>
+    /// The engine's handoff lists every command the attempt ran, in order, however many, each of which may have written - an agent of an earlier release
+    /// that ran 5,000 over two days among them, past the 20 it once listed - for the continuation record holds the handoff
+    /// whole, a page at a time.
     /// </summary>
     [Fact]
     public void AnAccountOfFiveThousandCommands_ListsEveryOne()
@@ -129,22 +178,99 @@ public sealed class AgentAttemptTests
         for (var each = 1; each <= 5000; each++)
         {
             var id = $"c-{each}";
-            stream.Add(new ToolCallStarted(id, AgentTools.RunCommand, AgentToolRunner.Harness));
+            stream.Add(new ToolCallStarted(id, RunCommand, AgentToolRunner.Harness));
             stream.Add(new ToolCallFinished(id, Ok: true, TimeSpan.Zero, $$"""{"program":"step","args":["{{each}}"]}""", "ok"));
         }
 
-        var account = AgentStreamAccount.Of(stream, [], keepMessages: 1);
+        var account = AccountOf(stream);
 
         Assert.Equal(
             string.Join(
                 Environment.NewLine,
                 [
                     "The files the attempt wrote: none.",
-                    "The commands it ran and how each ended, in order:",
-                    .. Enumerable.Range(1, 5000).Select(each => $"- step {each} (ended ok)"),
+                    "What it ran since the last write, and what each call came to:",
+                    "- c-5000: ran step 5000 - done",
+                    "What it ran before the last write: the files may have changed since, so ask anew what you need of it:",
+                    .. Enumerable.Range(1, 4999).Select(each => $"- c-{each}: ran step {each} - done"),
                     "The agent's last messages: the attempt wrote none.",
                 ]),
             account);
+    }
+
+    /// <summary>
+    /// What the attempt ran or read is each call whose answer would be asked again, on one line with what it came to: a leg
+    /// tool by its name and its typed input - a Claude Code call of the engine's tool server read as the runtime's tool it is -
+    /// and a command an earlier release's agent ran by its program and its arguments. A runner may have written the tree, so
+    /// what came before it is to be asked anew, its reads counted alone.
+    /// </summary>
+    [Fact]
+    public void WhatItRan_NamesEachCommandAndEachLegToolCall()
+    {
+        var served = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeTools.ServedName(AgentLegCalls.RunRunnerToolName);
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new ToolCallStarted("c-1", AgentLegCalls.BuildToolName, AgentToolRunner.Harness),
+            new ToolCallFinished("c-1", Ok: false, TimeSpan.Zero, "{\n  \"legs\": [\"windows\"],\n  \"keep_going\": true\n}", """{"passed":false,"verdicts":[{"leg":"windows","verdict":"failed"}]}""", Ran: true),
+            new ToolCallStarted("c-0", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new ToolCallFinished("c-0", Ok: true, TimeSpan.Zero, """{"path":"b.txt"}""", "y"),
+            new ToolCallStarted("c-2", RunCommand, AgentToolRunner.Harness),
+            new ToolCallFinished("c-2", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "ok"),
+            new ToolCallStarted("c-3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness),
+            new ToolCallFinished("c-3", Ok: true, TimeSpan.Zero, """{"leg":"windows","tests":["Shape"],"cell":"the plain form"}""", """{"cell":"the plain form","result":"passed"}"""),
+            new ToolCallStarted("toolu_4", served, AgentToolRunner.Harness),
+            new ToolCallFinished("toolu_4", Ok: true, TimeSpan.Zero, """{"runner":"bench","inputs":{"size":3}}""", """{"passed":true,"verdicts":[{"leg":"windows","verdict":"passed"}]}"""),
+            new ToolCallStarted("c-5", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new ToolCallFinished("c-5", Ok: true, TimeSpan.Zero, """{"path":"a.txt"}""", "x"),
+        ];
+
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                "The files the attempt wrote: none.",
+                "What it ran and read since the last write, and what each call came to:",
+                """- toolu_4: run_runner {"runner":"bench","inputs":{"size":3}} - passed: windows""",
+                """- c-5: view_file {"path":"a.txt"} - x""",
+                "What it ran and read before the last write: the files may have changed since, so ask anew what you need of it:",
+                """- c-1: build_leg {"legs":["windows"],"keep_going":true} - failed: windows""",
+                "- c-2: ran git status - done",
+                """- c-3: measure {"leg":"windows","tests":["Shape"],"cell":"the plain form"} - passed""",
+                "- 1 read(s) and search(es)",
+                "The agent's last messages: the attempt wrote none."),
+            AccountOf(stream));
+    }
+
+    /// <summary>
+    /// A conversation an earlier release began holds its agent's commands - each a call of run_command, as the API clients
+    /// stored it and as Claude Code called it through the engine's tool server - and the account still tells each, by its
+    /// program and its arguments, as that release told them: no agent runs a command now, and what one ran is still the
+    /// truth of where its work stood.
+    /// </summary>
+    [Fact]
+    public void AnEarlierReleasesCommands_AreStillTold()
+    {
+        var served = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeTools.Server;
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new ToolCallStarted("c-1", RunCommand, AgentToolRunner.Harness),
+            new ToolCallFinished("c-1", Ok: false, TimeSpan.Zero, """{"program":"dotnet","args":["test","--no-build"]}""", "2 failed", Ran: true),
+            new ToolCallStarted("toolu_2", $"mcp__{served}__{RunCommand}", AgentToolRunner.Harness),
+            new ToolCallFinished("toolu_2", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
+        ];
+
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                "The files the attempt wrote: none.",
+                "What it ran since the last write, and what each call came to:",
+                "- toolu_2: ran git status - done",
+                "What it ran before the last write: the files may have changed since, so ask anew what you need of it:",
+                "- c-1: ran dotnet test --no-build - failed",
+                "The agent's last messages: the attempt wrote none."),
+            AccountOf(stream));
+        Assert.NotNull(AgentTools.Retired(RunCommand));
     }
 
     /// <summary>
@@ -169,9 +295,19 @@ public sealed class AgentAttemptTests
                 Environment.NewLine,
                 "The files the attempt wrote:",
                 $"- made.txt ({AgentTools.CreateFile})",
-                "The commands it ran: none.",
+                "What it ran: none.",
                 "The agent's last messages, word for word:",
                 "wrote it"),
-            AgentStreamAccount.Of(stream, [], keepMessages: 1));
+            AccountOf(stream));
     }
+
+    /// <summary>The account of the stream's newest attempt, its last message kept, nothing of it kept for a next attempt to read.</summary>
+    private static string? AccountOf(IReadOnlyList<AgentEvent> stream)
+    {
+        var work = AgentAttempt.SinceTold(stream);
+        return AgentStreamAccount.Of(work, AgentWorkCalls.Of(work.Events, numbers: null), [], keepMessages: 1, conversations: null);
+    }
+
+    /// <summary>The tool an earlier release gave an agent to run a command with, by the name its streams hold it by.</summary>
+    private const string RunCommand = "run_command";
 }

@@ -167,17 +167,29 @@ public sealed record HostCopyListing
     /// </summary>
     public IReadOnlyList<HostCopyEntry> Undeclared { get; init; } = [];
 
-    /// <summary>Why the record could not be read, where it could not: then nothing else here is known.</summary>
-    public string? Unreadable { get; init; }
+    /// <summary>
+    /// Why the record could not be read and the code its reading ended in, together, where it could not: then nothing else
+    /// here is known.
+    /// </summary>
+    public HostCopyRecordUnread? Unreadable { get; init; }
 
     /// <summary>
-    /// What the listing ends with: refused where the record could not be read, and otherwise the highest code a host
-    /// was left with, so that one answer stands for every host; each host's own line says what kept it.
+    /// What the listing ends with: the code the record's reading ended in where it could not be read, and otherwise the
+    /// highest code a host was left with, so that one answer stands for every host; each host's own line says what kept it.
     /// </summary>
-    public int ExitCode => Unreadable is not null
-        ? HarnessExit.Refused
+    public int ExitCode => Unreadable is { } unreadable
+        ? unreadable.Code
         : Hosts?.Select(host => host.ExitCode).DefaultIfEmpty(HarnessExit.Success).Max() ?? HarnessExit.Success;
 }
+
+/// <summary>
+/// Why the record of the copies hosts keep could not be read, and the code its reading ended in, as its owner gave it:
+/// refused where it does not read as this build writes it, a file failure the harness met where the disk would not give
+/// it - never coded again here, and never one without the other.
+/// </summary>
+/// <param name="Message">Why it could not be read.</param>
+/// <param name="Code">The code its reading ended in.</param>
+public sealed record HostCopyRecordUnread(string Message, int Code);
 
 /// <summary>Lists the copies hosts keep of a repository's worktrees.</summary>
 public interface IHostCopyLister : DssHarness.Core.Application.IUseCase
@@ -212,15 +224,29 @@ public interface IHostCopyLister : DssHarness.Core.Application.IUseCase
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="inspector">Reaches a host, and makes sure the harness there can be asked.</param>
 /// <param name="transports">Asks the harness on a host.</param>
-/// <param name="fileSystem">Reads the record, and tells a tree that exists from one that is gone.</param>
-/// <param name="platform">How this machine compares paths.</param>
+/// <param name="record">Reads the record, and tells a tree that exists from one that is gone.</param>
 public sealed class HostCopyLister(
     IHarnessContextLoader contextLoader,
     IHostInspector inspector,
     ISyncTransportFactory transports,
-    IFileSystem fileSystem,
-    IHostPlatform platform) : IHostCopyLister
+    HostCopyRecord record) : IHostCopyLister
 {
+    /// <summary>One over a record that takes each drive letter as it is spelt (<see cref="HostCopyRecord"/>).</summary>
+    /// <param name="contextLoader">Finds the repository and its configuration.</param>
+    /// <param name="inspector">Reaches a host, and makes sure the harness there can be asked.</param>
+    /// <param name="transports">Asks the harness on a host.</param>
+    /// <param name="fileSystem">Reads the record, and tells a tree that exists from one that is gone.</param>
+    /// <param name="platform">How this machine compares paths.</param>
+    internal HostCopyLister(
+        IHarnessContextLoader contextLoader,
+        IHostInspector inspector,
+        ISyncTransportFactory transports,
+        IFileSystem fileSystem,
+        IHostPlatform platform)
+        : this(contextLoader, inspector, transports, new HostCopyRecord(fileSystem, platform.PathComparison))
+    {
+    }
+
     private static readonly IReadOnlyDictionary<string, EmulatorConfig> NoEmulators =
         new Dictionary<string, EmulatorConfig>(StringComparer.OrdinalIgnoreCase);
 
@@ -230,7 +256,7 @@ public sealed class HostCopyLister(
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly IHostInspector _inspector = inspector;
     private readonly ISyncTransportFactory _transports = transports;
-    private readonly HostCopyRecord _record = new(fileSystem, platform.PathComparison);
+    private readonly HostCopyRecord _record = record ?? throw new ArgumentNullException(nameof(record));
 
     public async Task<HostCopyListing> ListAsync(
         string startDirectory,
@@ -247,28 +273,38 @@ public sealed class HostCopyLister(
         {
             recorded = _record.All(context.Layout);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // Said rather than read as empty: an empty record would list every copy a host keeps as one nothing here
-            // made, and every gone worktree's copies as nowhere.
-            return new HostCopyListing { Unreadable = ex.Message };
+            // made, and every gone worktree's copies as nowhere - in the code its owner gave the reading.
+            return new HostCopyListing { Unreadable = new HostCopyRecordUnread(ex.Message, ex.ExitCode) };
         }
 
-        var ofListed = new Dictionary<string, IReadOnlyList<HostCopyEntry>>(StringComparer.Ordinal);
+        // One list a listed name, each tree's copies added to it: linear in the entries, however many trees one name gathers.
+        var ofListed = new Dictionary<string, List<HostCopyEntry>>(StringComparer.Ordinal);
         var elsewhere = new List<RecordedTree>();
         var gone = new List<RecordedTree>();
         var untold = new List<RecordedTree>();
 
-        foreach (var tree in Trees(recorded))
+        // Each tree, listed or recorded, told once and looked up by which tree it is: linear in how many there are.
+        var keys = _record.Keys();
+        var listedAt = new Listed(keys, worktrees);
+
+        foreach (var tree in Trees(recorded, keys))
         {
-            if (ListedAt(worktrees, tree.Tree) is { } listed)
+            if (listedAt.At(tree.Copies[0].Identity()) is { } listed)
             {
-                ofListed[listed.Name] = [.. ofListed.GetValueOrDefault(listed.Name) ?? [], .. tree.Copies];
+                if (!ofListed.TryGetValue(listed.Name, out var copies))
+                {
+                    ofListed[listed.Name] = copies = [];
+                }
+
+                copies.AddRange(tree.Copies);
                 continue;
             }
 
             // The one answer a clean removes by: a tree that cannot be looked at is never listed as gone.
-            switch (_record.Look(tree.Tree, tree.Name))
+            switch (_record.Look(tree.Copies[0]))
             {
                 case { Presence: TreePresence.There }:
                     elsewhere.Add(tree);
@@ -284,16 +320,24 @@ public sealed class HostCopyLister(
             }
         }
 
+        // The trees still here elsewhere, by the name their copies are kept under, indexed once: the first where two bear one.
+        var elsewhereNamed = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var tree in elsewhere)
+        {
+            elsewhereNamed.TryAdd(tree.Name, tree.Tree);
+        }
+
         var listing = new HostCopyListing
         {
-            OfListed = ofListed,
+            OfListed = ofListed.ToDictionary(named => named.Key, named => (IReadOnlyList<HostCopyEntry>)named.Value, StringComparer.Ordinal),
             Elsewhere = [.. elsewhere.OrderBy(tree => tree.Name, StringComparer.Ordinal)],
 
             // A gone tree's name a worktree here bears now is said with it: deleting that worktree would take these too.
             Gone =
             [
                 .. gone
-                    .Select(tree => tree with { NameNowAt = NamedHere(worktrees, elsewhere, tree.Name) })
+                    .Select(tree => tree with { NameNowAt = NamedHere(listedAt, elsewhereNamed, tree.Name) })
                     .OrderBy(tree => tree.Name, StringComparer.Ordinal),
             ],
             Untold = [.. untold.OrderBy(tree => tree.Name, StringComparer.Ordinal)],
@@ -310,7 +354,7 @@ public sealed class HostCopyLister(
         foreach (var host in declared)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            answers.Add(await AskAsync(context, host, recorded, worktrees, cancellationToken).ConfigureAwait(false));
+            answers.Add(await AskAsync(context, host, recorded, listedAt, cancellationToken).ConfigureAwait(false));
         }
 
         return listing with
@@ -329,7 +373,7 @@ public sealed class HostCopyLister(
         HarnessContext context,
         HostId host,
         IReadOnlyList<HostCopyEntry> recorded,
-        IReadOnlyList<WorktreeListing> worktrees,
+        Listed worktrees,
         CancellationToken cancellationToken)
     {
         string repositoryPath;
@@ -338,7 +382,7 @@ public sealed class HostCopyLister(
         {
             repositoryPath = HostCopies.RepositoryPathOf(context, host);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             // Never listed, nor named, beside config.json's in its place: an item set to keep the copies elsewhere would
             // have this machine's copies there read as none, whatever else is there as copies, and its reader sent to the
@@ -348,6 +392,14 @@ public sealed class HostCopyLister(
 
         var asked = new HostCopiesAnswer(host, repositoryPath);
         var onHost = recorded.Where(entry => OnHost(entry, host)).ToList();
+
+        // The entry each copy a host lists is, looked up by the copy's path as the host spells it: the first recorded.
+        var byListed = new Dictionary<string, HostCopyEntry>(StringComparer.Ordinal);
+
+        foreach (var entry in onHost)
+        {
+            byListed.TryAdd(HostCopyEntry.Listed(entry.Path), entry);
+        }
         ISyncTransport transport;
         IReadOnlyList<HostCopyFound> found;
 
@@ -365,7 +417,7 @@ public sealed class HostCopyLister(
             transport = _transports.For(report);
             found = await transport.ListCopiesAsync(repositoryPath, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return asked with { Unasked = ex.Message, ExitCode = ex.ExitCode };
         }
@@ -375,7 +427,7 @@ public sealed class HostCopyLister(
         var main = repositoryPath.TrimEnd('/', '\\');
         var earlier = new List<HostCopiesBeside>();
         var exitCode = HarnessExit.Success;
-        var everywhere = new List<HostCopyFound>(found);
+        var listedEverywhere = found.Select(copy => HostCopyEntry.Listed(copy.Path)).ToHashSet(StringComparer.Ordinal);
 
         foreach (var beside in onHost.Select(entry => entry.KeptBeside()).OfType<string>().Where(beside => beside != main).Distinct(StringComparer.Ordinal))
         {
@@ -385,10 +437,10 @@ public sealed class HostCopyLister(
             {
                 var there = await transport.ListCopiesAsync(beside, cancellationToken).ConfigureAwait(false);
 
-                everywhere.AddRange(there);
-                earlier.Add(new HostCopiesBeside(beside) { Copies = [.. there.Select(copy => Seen(copy, onHost.FirstOrDefault(entry => entry.IsListedAs(copy)), worktrees))] });
+                listedEverywhere.UnionWith(there.Select(copy => HostCopyEntry.Listed(copy.Path)));
+                earlier.Add(new HostCopiesBeside(beside) { Copies = [.. there.Select(copy => Seen(copy, byListed.GetValueOrDefault(HostCopyEntry.Listed(copy.Path)), worktrees))] });
             }
-            catch (HarnessException ex)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 earlier.Add(new HostCopiesBeside(beside) { Unasked = ex.Message });
                 exitCode = Math.Max(exitCode, ex.ExitCode);
@@ -400,12 +452,12 @@ public sealed class HostCopyLister(
 
         return asked with
         {
-            Copies = [.. found.Select(copy => Seen(copy, onHost.FirstOrDefault(entry => entry.IsListedAs(copy)), worktrees))],
+            Copies = [.. found.Select(copy => Seen(copy, byListed.GetValueOrDefault(HostCopyEntry.Listed(copy.Path)), worktrees))],
             Earlier = earlier,
             Missing =
             [
                 .. onHost
-                    .Where(entry => !everywhere.Any(entry.IsListedAs) && !(entry.KeptBeside() is { } beside && unasked.Contains(beside)))
+                    .Where(entry => !listedEverywhere.Contains(HostCopyEntry.Listed(entry.Path)) && !(entry.KeptBeside() is { } beside && unasked.Contains(beside)))
                     .Select(Missing),
             ],
             ExitCode = exitCode,
@@ -413,7 +465,7 @@ public sealed class HostCopyLister(
 
         HostCopyMissing Missing(HostCopyEntry entry)
         {
-            var (standing, why) = StandingOf(entry.Tree, entry.Worktree, worktrees);
+            var (standing, why) = StandingOf(entry, worktrees);
             return new HostCopyMissing(entry, standing) { Why = why };
         }
     }
@@ -422,15 +474,15 @@ public sealed class HostCopyLister(
     /// Where <paramref name="copy"/> stands with the record, which holds it as <paramref name="entry"/> or not at all: one
     /// it does not hold is said with the tree its marker names, and whether that tree is here, or why that cannot be told.
     /// </summary>
-    private HostCopySeen Seen(HostCopyFound copy, HostCopyEntry? entry, IReadOnlyList<WorktreeListing> worktrees)
+    private HostCopySeen Seen(HostCopyFound copy, HostCopyEntry? entry, Listed worktrees)
     {
         if (entry is not null)
         {
-            var (standing, why) = StandingOf(entry.Tree, entry.Worktree, worktrees);
+            var (standing, why) = StandingOf(entry, worktrees);
             return new HostCopySeen(copy, standing, entry.Tree) { Why = why };
         }
 
-        var look = copy.Tree is { Length: > 0 } made ? _record.Look(made, copy.Name) : null;
+        var look = copy.Tree is { Length: > 0 } made ? _record.Look(made, copy.Place, copy.Name) : null;
 
         return new HostCopySeen(copy, CopyStanding.Unrecorded, copy.Tree)
         {
@@ -443,14 +495,14 @@ public sealed class HostCopyLister(
     /// Where a tree the record names stands - a listed worktree, a tree still here, one seen to be gone, or one that cannot
     /// be looked at, with why - by the one answer a clean removes by.
     /// </summary>
-    private (CopyStanding Standing, string Why) StandingOf(string tree, string name, IReadOnlyList<WorktreeListing> worktrees)
+    private (CopyStanding Standing, string Why) StandingOf(HostCopyEntry entry, Listed worktrees)
     {
-        if (ListedAt(worktrees, tree) is not null)
+        if (worktrees.At(entry.Identity()) is not null)
         {
             return (CopyStanding.Listed, string.Empty);
         }
 
-        var look = _record.Look(tree, name);
+        var look = _record.Look(entry);
 
         return look.Presence switch
         {
@@ -465,38 +517,70 @@ public sealed class HostCopyLister(
     /// worktree, or a tree still here outside the worktrees root whose copies are recorded under it - or
     /// <see langword="null"/> where none does.
     /// </summary>
-    private static string? NamedHere(IReadOnlyList<WorktreeListing> worktrees, IReadOnlyList<RecordedTree> elsewhere, string name)
-        => worktrees.FirstOrDefault(worktree => worktree.Path.Length > 0
-                && string.Equals(worktree.Name, WorktreeAddress.OfCopyName(name), StringComparison.Ordinal))?.Path
-            ?? elsewhere.FirstOrDefault(tree => string.Equals(tree.Name, name, StringComparison.Ordinal))?.Tree;
+    private static string? NamedHere(Listed worktrees, IReadOnlyDictionary<string, string> elsewhere, string name)
+        => worktrees.Named(WorktreeAddress.OfCopyName(name))?.Path ?? elsewhere.GetValueOrDefault(name);
 
-    /// <summary>The listed worktree at <paramref name="tree"/>, or <see langword="null"/> where none is.</summary>
-    private WorktreeListing? ListedAt(IReadOnlyList<WorktreeListing> worktrees, string tree)
-        => worktrees.FirstOrDefault(worktree => worktree.Path.Length > 0 && _record.SameTree(worktree.Path, tree));
+    /// <summary>
+    /// The worktrees listed, each indexed once - by which tree it is (<see cref="HostCopyRecord.KeyOf"/>) and by its name -
+    /// so each tree a listing asks after is one lookup, the first listed where two are one.
+    /// </summary>
+    private sealed class Listed
+    {
+        private readonly TreeKeys _keys;
+        private readonly Dictionary<TreeKey, WorktreeListing> _byTree = [];
+        private readonly Dictionary<string, WorktreeListing> _byName = new(StringComparer.Ordinal);
+
+        public Listed(TreeKeys keys, IReadOnlyList<WorktreeListing> worktrees)
+        {
+            _keys = keys;
+
+            foreach (var worktree in worktrees.Where(worktree => worktree.Path.Length > 0))
+            {
+                if (keys.Of(worktree.Path) is { } key)
+                {
+                    _byTree.TryAdd(key, worktree);
+                }
+
+                _byName.TryAdd(worktree.Name, worktree);
+            }
+        }
+
+        /// <summary>The listed worktree at <paramref name="tree"/>, or <see langword="null"/> where none is.</summary>
+        public WorktreeListing? At(string tree) => _keys.Of(tree) is { } key ? _byTree.GetValueOrDefault(key) : null;
+
+        /// <summary>The listed worktree named <paramref name="name"/>, or <see langword="null"/> where none is.</summary>
+        public WorktreeListing? Named(string name) => _byName.GetValueOrDefault(name);
+    }
 
     /// <summary>
     /// The copies <paramref name="recorded"/> holds, gathered by the tree they are of and the name they are kept under,
     /// in the order each tree was first recorded: two spellings of one tree are one, as the record itself tells them.
     /// </summary>
-    private IReadOnlyList<RecordedTree> Trees(IReadOnlyList<HostCopyEntry> recorded)
+    private static IReadOnlyList<RecordedTree> Trees(IReadOnlyList<HostCopyEntry> recorded, TreeKeys keys)
     {
-        var trees = new List<RecordedTree>();
+        var trees = new List<(RecordedTree Tree, List<HostCopyEntry> Copies)>();
+        var at = new Dictionary<(string Name, TreeKey Key), int>();
 
         foreach (var entry in recorded)
         {
-            var index = trees.FindIndex(tree => tree.Name == entry.Worktree && _record.SameTree(tree.Tree, entry.Tree));
+            // A tree nothing tells one with another is a tree of its own, as each of its entries is.
+            var key = keys.Of(entry.Identity());
 
-            if (index < 0)
+            if (key is not null && at.TryGetValue((entry.Worktree, key), out var index))
             {
-                trees.Add(new RecordedTree(entry.Worktree, entry.Tree, [entry]));
+                trees[index].Copies.Add(entry);
+                continue;
             }
-            else
+
+            if (key is not null)
             {
-                trees[index] = trees[index] with { Copies = [.. trees[index].Copies, entry] };
+                at[(entry.Worktree, key)] = trees.Count;
             }
+
+            trees.Add((new RecordedTree(entry.Worktree, entry.Tree, []), [entry]));
         }
 
-        return trees;
+        return [.. trees.Select(tree => tree.Tree with { Copies = tree.Copies })];
     }
 
     /// <summary>

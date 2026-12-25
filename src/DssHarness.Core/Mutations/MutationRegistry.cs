@@ -104,10 +104,18 @@ public sealed record MutationArm
     /// <summary>Why it exists, as its A row says.</summary>
     public required string Why { get; init; }
 
+    /// <summary>
+    /// Whether <c>prove-affected-tests</c> alone reads it: its A row leaves out the target, runner, cases and diag a sweep
+    /// builds, runs and judges an arm by (<see cref="MutationRegistryParser.LeftOut"/>), each then that, and its cases 0.
+    /// The proof builds its legs as each builds and runs their tests whole; <c>check-mutations</c> refuses it, for it does
+    /// not sweep its leg's language yet.
+    /// </summary>
+    public bool OnlyProved { get; init; }
+
     /// <summary>The cases its C rows say must fail, as <c>classname.name</c>, in the order they are declared.</summary>
     public IReadOnlyList<string> Reds { get; init; } = [];
 
-    /// <summary>The neighbours its G rows say must run and stay green.</summary>
+    /// <summary>The neighbours its G rows say must run, not be skipped, and stay green.</summary>
     public IReadOnlyList<string> Greens { get; init; } = [];
 
     /// <summary>Its B row, which a BUILD-RED arm has exactly one of.</summary>
@@ -155,9 +163,6 @@ public sealed record MutationRegistryReading(MutationRegistry Registry, IReadOnl
 /// </param>
 public sealed record TextDirectoryListing(string Directory, IReadOnlyList<string>? Files)
 {
-    /// <summary>Why the directory, which is there, could not be listed; <see langword="null"/> where it was, or is not there.</summary>
-    public string? Unlisted { get; init; }
-
     /// <summary>
     /// How many files directly in it a sync withholds from every copy of the tree, which <see cref="Files"/> leaves
     /// out: no copy holds one, so it is no text anybody could drive.

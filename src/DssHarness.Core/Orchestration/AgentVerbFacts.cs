@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration;
 
@@ -122,6 +123,34 @@ public sealed record AgentPlanned(
     public IReadOnlyList<string> OverCells { get; init; } = [];
 
     /// <summary>
+    /// The agent's own change of every path the fold weighed, with the sides it is told from (<see cref="FoldPlan.Own"/>):
+    /// what a step of a run records of it before the fold writes, and what its <c>--apply</c> is held to
+    /// (<see cref="DifferenceFrom"/>). Null for a refresh and a move of its base, which weigh none; no answer says it.
+    /// </summary>
+    internal IReadOnlyList<AgentOwnPath>? Own { get; init; }
+
+    /// <summary>
+    /// Each registry of <see cref="Registries"/> a fold's rows change, with both sides of that change: recorded, and held
+    /// to, as <see cref="Own"/> is. Empty for a refresh and a move of its base; no answer says it.
+    /// </summary>
+    internal IReadOnlyList<AgentOwnRegistry> OwnRegistries { get; init; } = [];
+
+    /// <summary>
+    /// Why what the agent's rows change is not all in <see cref="OwnRegistries"/> (<see cref="AgentRowsPlan.Untold"/>); null
+    /// where it is. No answer says it.
+    /// </summary>
+    internal string? RowsUntold { get; init; }
+
+    /// <summary>
+    /// The paths whose change a refresh or a move of its base takes in, in order: what the main tree holds alike, or the
+    /// new base does, and what it merges or its base's move keeps as settled - none is told from what both held before from
+    /// then on. What a step of a run told of them first is what its <c>--apply</c> is held to (<see cref="AgentOwnTold"/>).
+    /// Empty for a fold, which takes <see cref="Own"/>, and for a move being finished, which recorded them as it began; no
+    /// answer says it.
+    /// </summary>
+    internal IReadOnlyList<string> TakenIn { get; init; } = [];
+
+    /// <summary>
     /// Every path a fold would write or remove in the main tree, those it would merge were it asked among them: what its
     /// <c>within</c> is held against - never the registry files its rows change, nor a path handed to the agent.
     /// </summary>
@@ -142,8 +171,10 @@ public sealed record AgentPlanned(
 
     /// <summary>
     /// How what this plan writes differs from what <paramref name="named"/> - a dry run's - named: each member of what it
-    /// writes, merges, hands, removes or applies, with what it adds and what it drops, compared as sets; or null where it
-    /// writes exactly that.
+    /// writes, merges, hands, removes or applies, with what it adds and what it drops, compared as sets - and, where both
+    /// weighed them, each other path and registry the agent's own change of which is not the one named, by what each side
+    /// holds there (<see cref="Own"/>, <see cref="OwnRegistries"/>); or null where it writes exactly that. So what a step of
+    /// a run told of the agent's change from the plan named is the change the fold writes, and never another of the same paths.
     /// </summary>
     /// <param name="named">The plan its dry run named.</param>
     public string? DifferenceFrom(AgentPlanned named)
@@ -151,15 +182,17 @@ public sealed record AgentPlanned(
         ArgumentNullException.ThrowIfNull(named);
 
         List<string> said = [];
+        var names = new HashSet<string>(StringComparer.Ordinal);
 
         void Compare(string member, IReadOnlyList<string> was, IReadOnlyList<string> now)
         {
             var added = now.Except(was, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
             var dropped = was.Except(now, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            names.UnionWith(added.Concat(dropped));
 
             if (added.Count + dropped.Count > 0)
             {
-                said.Add($"{member} {string.Join(" and ", new[] { added.Count > 0 ? $"adds {string.Join(", ", added.Select(name => $"'{name}'"))}" : null, dropped.Count > 0 ? $"drops {string.Join(", ", dropped.Select(name => $"'{name}'"))}" : null }.OfType<string>())}");
+                said.Add($"{member} {ReportText.Listed(new[] { added.Count > 0 ? $"adds {ReportText.Listed(added.Select(name => $"'{name}'"), "and")}" : null, dropped.Count > 0 ? $"drops {ReportText.Listed(dropped.Select(name => $"'{name}'"), "and")}" : null }.OfType<string>(), "and")}");
             }
         }
 
@@ -170,7 +203,22 @@ public sealed record AgentPlanned(
         Compare("registries", named.Registries, Registries);
         Compare("rows", named.Rows, Rows);
 
-        return said.Count == 0 ? null : string.Join("; ", said);
+        if (Own is { } own && named.Own is { } namedOwn)
+        {
+            // One that is said above, as what only one of them does, is not said again.
+            void Moved(string what, IEnumerable<string> paths)
+            {
+                if (paths.Except(names, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } moved)
+                {
+                    said.Add($"{what} {ReportText.Listed(moved.Select(path => $"'{path}'"), "and")}");
+                }
+            }
+
+            Moved("its own change is another at", own.Except(namedOwn).Concat(namedOwn.Except(own)).Select(path => path.Path));
+            Moved("its rows make another change of", OwnRegistries.Except(named.OwnRegistries).Concat(named.OwnRegistries.Except(OwnRegistries)).Select(registry => registry.Path));
+        }
+
+        return said.Count == 0 ? null : ReportText.Apart(said);
     }
 }
 
@@ -188,10 +236,16 @@ public sealed record AgentPlanned(
 /// <param name="Summary">The line it ends on.</param>
 /// <param name="Applied">Whether <c>--apply</c> was given; false where the command stopped before anything was weighed.</param>
 /// <param name="Standing">
-/// What is wanted of the caller: a dry run's as its one rule weighs it (<see cref="DryRuns.Answer"/>); an
-/// <c>--apply</c>'s sound where it went through or was refused at its hold, and refused where it was refused or its
-/// arguments are a usage error. Null where what the command weighs could not be read, where an <c>--apply</c> failed
-/// (20) or stopped part way (21), and where the command stopped before anything was weighed.
+/// What is wanted of the caller: a dry run's as its one rule weighs it (<see cref="DryRuns.Answer"/>), sound beside a run
+/// holding a tree only where that run is the one thing in its way (<see cref="DryRuns.OnlyTheRun"/>, the dry run's rule
+/// alone); an <c>--apply</c>'s sound where it went through or was refused at its hold by a run - the wait, since it weighs
+/// nothing at a hold it cannot take - save one refused for itself before that hold (<see cref="AgentService.HoldersMet.RefusedForItself"/>),
+/// and sound too where its removal, its first write, was refused only by what ends by itself
+/// (<see cref="Results.OutcomeCauses.IsWaited"/>) - a run or a sweep holding a copy (<see cref="TreeHolders.RemovalFirstHeld"/>), or
+/// another program holding its files - the same wait; and refused where it was refused or its arguments are a usage error. Null where what
+/// the command weighs could not be read, where an <c>--apply</c> failed (20, or 16 where a file the harness met failed) or
+/// stopped part way (21), and where the command stopped before anything was weighed - save, for each, one refused for itself
+/// before its hold, which stays refused (<see cref="DryRuns.StandingOver(RequestStanding?, Results.CommandOutcome)"/>).
 /// </param>
 /// <param name="Holders">Who holds what the <c>--apply</c> takes, where the command asked; null where it asked nobody.</param>
 /// <param name="Lines">The lines under the summary.</param>
@@ -213,7 +267,7 @@ public sealed record AgentPlanned(
 /// the fold it makes; null where no plan was measured, and for a deletion that folds nothing.
 /// </param>
 /// <param name="Waited">
-/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or command; zero where
+/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or leg; zero where
 /// it did not wait, and for every dry run, which writes nothing.
 /// </param>
 public sealed record AgentVerbFacts(

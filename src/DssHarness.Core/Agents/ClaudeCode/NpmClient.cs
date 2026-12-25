@@ -15,8 +15,9 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </summary>
 /// <remarks>
 /// Every program of one finding is looked for on one PATH - the one <paramref name="environment"/> answers - and by the
-/// tool's one walk of a PATH (<see cref="ProcessRunner.ProgramsOnPath(IReadOnlyList{string}, string?, bool, Func{string, bool})"/>),
-/// so npm and the node that starts it are found the way the tool finds any program, and on the same PATH.
+/// tool's one walk of a PATH (<see cref="ProcessRunner.ProgramsOnPath"/>),
+/// so npm and the node that starts it are found the way the tool finds any program, and on the same PATH - where they
+/// start not known here, as each command starts them where it runs, so an entry that is no whole path is passed by.
 /// </remarks>
 /// <param name="processRunner">Runs npm and node.</param>
 /// <param name="fileSystem">Looks at the scripts npm is made of.</param>
@@ -92,24 +93,36 @@ public sealed class NpmClient(
         if (_platform.Current != PlatformId.Windows)
         {
             // A script the system starts: found for its name and started for it.
-            return ProcessRunner.ProgramOnPath("npm", path, windows: false, _filePermissions.IsExecutable) is { } program
+            var npm = ProcessRunner.Located("npm", ["npm"], path, windows: false, _filePermissions.IsExecutable);
+
+            return npm.Path is { } program
                 ? new NpmFound(new NpmProgram(program, []), null)
-                : new NpmFound(null, $"no npm is on the PATH. Looked for: {LookedFor}");
+                : Missing(npm);
         }
 
         // Within each directory npm.exe - a program - beats npm.cmd; the first of either the PATH names is the one taken,
         // as the system itself resolves a name. Where the PATH gives only the batch file, the tool does what that file
         // does, so the batch file is never started.
-        var found = ProcessRunner.ProgramOnPath(["npm.exe", "npm.cmd"], path, windows: true, _filePermissions.IsExecutable);
+        var located = ProcessRunner.Located("npm", ["npm.exe", "npm.cmd"], path, windows: true, _filePermissions.IsExecutable);
 
-        return found switch
+        return located.Path switch
         {
-            null => new NpmFound(null, $"no npm is on the PATH. Looked for: {LookedFor}"),
-            _ when string.Equals(Path.GetExtension(found), ".cmd", StringComparison.OrdinalIgnoreCase)
+            null => Missing(located),
+            { } found when string.Equals(Path.GetExtension(found), ".cmd", StringComparison.OrdinalIgnoreCase)
                 => await BesideCmdAsync(found, path, say, tell, cancellationToken).ConfigureAwait(false),
-            _ => new NpmFound(new NpmProgram(found, []), null),
+            { } found => new NpmFound(new NpmProgram(found, []), null),
         };
     }
+
+    /// <summary>
+    /// No npm found (<paramref name="located"/>, the walk's verdict, <see cref="ProcessRunner.Located"/>): none there, or
+    /// not established, as a look for a program at all says it (<see cref="ProgramLocation.Unestablished"/>); with what was
+    /// looked for.
+    /// </summary>
+    private NpmFound Missing(ProgramLocation located)
+        => new(
+            null,
+            $"{located.Unstarted("no npm is on the PATH")}. Looked for: {LookedFor}");
 
     /// <summary>
     /// What <c>npm.cmd</c> at <paramref name="cmd"/> starts, done as the tool does it: the <c>node.exe</c> beside it, or
@@ -125,11 +138,16 @@ public sealed class NpmClient(
 
         if (!_filePermissions.IsExecutable(node))
         {
-            if (ProcessRunner.ProgramOnPath("node", path, windows: true, _filePermissions.IsExecutable) is not { } onPath)
+            var located = ProcessRunner.Located("node", ["node"], path, windows: true, _filePermissions.IsExecutable);
+
+            if (located.Path is not { } onPath)
             {
                 return new NpmFound(
                     null,
-                    $"'{cmd}' is on the PATH, but no node.exe is beside it or on the PATH to start what it starts. Looked for: {LookedFor}");
+                    located.Unstarted(
+                        $"'{cmd}' is on the PATH, but no node.exe is beside it or on the PATH to start what it starts. Looked for: {LookedFor}",
+                        why => $"'{cmd}' is on the PATH, but no node.exe is beside it or in the PATH's whole directories, and whether one is there to "
+                            + $"start what it starts could not be established: {why}. Looked for: {LookedFor}"));
             }
 
             node = onPath;

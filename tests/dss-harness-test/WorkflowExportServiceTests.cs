@@ -22,32 +22,38 @@ public sealed class WorkflowExportServiceTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// The shipped workflow, exported with --shipped, is the files init writes, each byte for byte, the yml written last,
+    /// A shipped workflow, exported with --shipped, is the files init writes, each byte for byte, the yml written last,
     /// in a folder of its own named as the workflow under the one asked for, made with every folder above it; no
     /// repository is read.
     /// </summary>
-    [Fact]
-    public async Task TheShippedWorkflow_IsExportedAsInitWritesIt_IntoAFolderOfItsOwn()
+    [Theory]
+    [InlineData(Shipped)]
+    [InlineData("shard-tests")]
+    public async Task AShippedWorkflow_IsExportedAsInitWritesIt_IntoAFolderOfItsOwn(string shipped)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        WorkflowTemplates.EnsureShipped(temp.Combine("init"), harness.FileSystem, harness.Platform.PathComparison);
+        WorkflowTemplates.EnsureShipped(temp.Combine("init"), harness.FileSystem, harness.Platform.PathComparison, shipped);
 
         var export = await Service(harness).ExportAsync(
             temp.Combine("no-repository"),
-            new WorkflowExportRequest(Shipped, temp.Combine("exports", "deeper"), Shipped: true),
+            new WorkflowExportRequest(shipped, temp.Combine("exports", "deeper"), Shipped: true),
             Token);
 
-        var destination = temp.Combine("exports", "deeper", Shipped);
+        var destination = temp.Combine("exports", "deeper", shipped);
 
-        Assert.Equal((Shipped, true, destination), (export.Workflow, export.Shipped, export.Destination));
-        Assert.Equal($"{Shipped}.yml", export.Files[^1]);
-        Assert.Equal(WorkflowTemplates.Files.Order(StringComparer.Ordinal), export.Files.Order(StringComparer.Ordinal));
+        Assert.Equal((shipped, true, destination), (export.Workflow, export.Shipped, export.Destination));
+        Assert.Equal($"{shipped}.yml", export.Files[^1]);
+        Assert.Equal(WorkflowTemplates.FilesOf(shipped).Append(ShippedCopies.RecordName).Order(StringComparer.Ordinal), export.Files.Order(StringComparer.Ordinal));
         Assert.Equal(export.Files.Order(StringComparer.Ordinal), FilesUnder(destination));
 
-        foreach (var file in export.Files)
+        // With the record of them, by which each is told as one nobody edited.
+        Assert.All(new ShippedCopies(harness.FileSystem, "9.9.9").Read(destination, shipped), copy => Assert.Equal(ShippedStanding.Current, copy.Standing));
+        Assert.False(new ShippedCopies(harness.FileSystem, "9.9.9").Record(destination, shipped, []));
+
+        foreach (var file in export.Files.Where(file => file != ShippedCopies.RecordName))
         {
-            Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(temp.Combine("init", Shipped), file), Token), await File.ReadAllBytesAsync(Path.Combine(destination, file), Token));
+            Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(temp.Combine("init", shipped), file), Token), await File.ReadAllBytesAsync(Path.Combine(destination, file), Token));
         }
     }
 
@@ -76,7 +82,7 @@ public sealed class WorkflowExportServiceTests
             WorkflowFileParser.Parse("x.yml", await File.ReadAllTextAsync(Path.Combine(directory, $"{Shipped}.yml"), Token)),
             Shipped,
             relative => File.ReadAllText(Path.Combine([workflows, .. relative.Split('/')]))).Definition;
-        var named = NamedFiles.AllUnder(resolved);
+        var named = NamedFiles.AllUnder(resolved, file => WorkflowTemplates.TextOf(file));
 
         Assert.Empty(named.Beyond);
         Assert.Equal((Shipped, false, destination), (export.Workflow, export.Shipped, export.Destination));
@@ -161,7 +167,7 @@ public sealed class WorkflowExportServiceTests
         var nowhere = await Assert.ThrowsAsync<HarnessException>(() => service.ExportAsync(repository.Path, new WorkflowExportRequest(Shipped, " ", Shipped: true), Token));
 
         Assert.Equal(HarnessExit.UsageError, shipped.ExitCode);
-        Assert.Equal($"this tool ships one workflow, '{Shipped}', not 'mine'; 'dssharness export-workflow {Shipped} --shipped --to <dir>' exports it.", shipped.Message);
+        Assert.Equal("this tool ships the workflows 'implementation' and 'shard-tests', not 'mine'; 'dssharness export-workflow implementation --shipped --to <dir>' exports the first.", shipped.Message);
         Assert.Equal(HarnessExit.UsageError, declared.ExitCode);
         Assert.StartsWith("'mine' is not ", declared.Message, StringComparison.Ordinal);
         Assert.Equal(HarnessExit.UsageError, nowhere.ExitCode);
@@ -187,12 +193,38 @@ public sealed class WorkflowExportServiceTests
     }
 
     /// <summary>
-    /// A file that cannot be written is refused (13) naming it and why, and what was written before it is taken back with
-    /// every folder the export made, those above the workflow's own included; where that cannot be, the refusal says so,
-    /// with why.
+    /// A current directory that cannot be read - a shell standing in a directory since removed - is read only for a --to
+    /// relative to it: a whole one is written to wherever the shell stands, and a relative one ends in the code and words of
+    /// its one reader, nothing written. Red where the folder is made whole from it whatever it is.
     /// </summary>
     [Fact]
-    public async Task AFileThatCannotBeWritten_IsRefused_AndWhatWasWrittenIsTakenBack_OrSaidWhereItCannotBe()
+    public async Task ACurrentDirectoryThatCannotBeRead_IsReadOnlyForARelativeFolder()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var service = Service(harness, process: new FixedProcessContext { Unreadable = true });
+
+        var export = await service.ExportAsync(temp.Path, new WorkflowExportRequest(Shipped, temp.Combine("out"), Shipped: true), Token);
+        var relative = await Assert.ThrowsAsync<HarnessException>(() => service.ExportAsync(temp.Path, new WorkflowExportRequest(Shipped, "out", Shipped: true), Token));
+
+        Assert.Equal(temp.Combine("out", Shipped), export.Destination);
+        Assert.Equal(HarnessExit.FileFailed, relative.ExitCode);
+        Assert.Equal($"the current directory cannot be read ({UnreadableProcessContext.Why}); give a whole path with --to. Nothing was written.", relative.Message);
+        Assert.Contains(
+            Prose.Words(
+                "A relative `<dir>` is taken from the current directory, and where that cannot be read the export ends 16, a whole path "
+                + "asked for, nothing written; a whole one, with a whole `--directory`, never reads it."),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file that cannot be written ends the export in the code of a file failure the harness met (16), never a refusal
+    /// of what was asked, naming it and why, and what was written before it is taken back with every folder the export
+    /// made, those above the workflow's own included; where that cannot be, the end says so, with why.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatCannotBeWritten_EndsInTheCodeOfAFileFailure_AndWhatWasWrittenIsTakenBack_OrSaidWhereItCannotBe()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -206,13 +238,36 @@ public sealed class WorkflowExportServiceTests
         var a = temp.Combine("a", "deeper", Shipped);
         var b = temp.Combine("b", Shipped);
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal($"'{third}' could not be written to '{a}': the disk is full; what was written before it was taken back, and '{temp.Combine("a")}' is not there.", refused.Message);
         Assert.False(Directory.Exists(temp.Combine("a")));
 
-        Assert.Equal(HarnessExit.Refused, left.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, left.ExitCode);
         Assert.Equal($"'{third}' could not be written to '{b}': the disk is full; what was written before it could not be taken back from '{temp.Combine("b")}': it is held.", left.Message);
         Assert.Equal(2, FilesUnder(b).Count);
+    }
+
+    /// <summary>
+    /// The system's abort of a write - raised by the runtime as a cancellation on no token - is a file that cannot be
+    /// written like any other: in the code of a file failure the harness met (16), naming it in the abort's words, what was
+    /// written before it taken back, and never an export stopped, for nobody stopped it.
+    /// </summary>
+    [Fact]
+    public async Task AWriteTheSystemAborts_EndsAsAFileThatCannotBeWritten_NeverAStop()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var aborted = new OperationCanceledException();
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Service(harness, new FailingWrites(harness.FileSystem, failOn: 3, keep: false, failure: aborted))
+            .ExportAsync(temp.Path, new WorkflowExportRequest(Shipped, temp.Combine("a"), Shipped: true), Token));
+
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
+        Assert.Equal(
+            $"'{ExportOrder()[2]}' could not be written to '{temp.Combine("a", Shipped)}': {aborted.Message.TrimEnd('.')}; what was written before it was taken back, and '{temp.Combine("a")}' is not there.",
+            refused.Message);
+        Assert.Same(aborted, refused.InnerException);
+        Assert.False(Directory.Exists(temp.Combine("a")));
     }
 
     /// <summary>
@@ -230,7 +285,7 @@ public sealed class WorkflowExportServiceTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(harness, meanwhile)
             .ExportAsync(temp.Path, new WorkflowExportRequest(Shipped, temp.Combine("out"), Shipped: true), Token));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.False(Directory.Exists(temp.Combine("out", Shipped)));
         Assert.Equal("theirs\n", await File.ReadAllTextAsync(other, Token));
     }
@@ -261,9 +316,12 @@ public sealed class WorkflowExportServiceTests
             left.Message);
     }
 
-    /// <summary>A folder to export into that cannot be looked at is refused (13), saying why, and nothing is written.</summary>
+    /// <summary>
+    /// A folder to export into that cannot be looked at ends the export in the code of a file failure the harness met (16),
+    /// never a refusal of what was asked, saying why, and nothing is written.
+    /// </summary>
     [Fact]
-    public async Task AFolderThatCannotBeLookedAt_IsRefused()
+    public async Task AFolderThatCannotBeLookedAt_EndsInTheCodeOfAFileFailure()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -271,7 +329,7 @@ public sealed class WorkflowExportServiceTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Service(harness, new UnlookedKind(harness.FileSystem))
             .ExportAsync(temp.Path, new WorkflowExportRequest(Shipped, temp.Combine("out"), Shipped: true), Token));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal($"'{temp.Combine("out", Shipped)}' could not be looked at: the disk would not say. Nothing was written.", refusal.Message);
         Assert.False(Directory.Exists(temp.Combine("out")));
     }
@@ -339,8 +397,8 @@ public sealed class WorkflowExportServiceTests
         Assert.Equal(HarnessExit.Success, first.ExitCode);
         var document = JsonNode.Parse(first.StandardOutput)!.AsObject();
         Assert.Equal(temp.Combine("out", Shipped), document["destination"]!.GetValue<string>());
-        Assert.Equal(WorkflowTemplates.Files.Count, document["files"]!.AsArray().Count);
-        Assert.Equal(WorkflowTemplates.Files.Order(StringComparer.Ordinal), FilesUnder(temp.Combine("out", Shipped)));
+        Assert.Equal(WorkflowTemplates.Files.Count + 1, document["files"]!.AsArray().Count);
+        Assert.Equal(WorkflowTemplates.Files.Append(ShippedCopies.RecordName).Order(StringComparer.Ordinal), FilesUnder(temp.Combine("out", Shipped)));
 
         Assert.Equal(HarnessExit.Refused, again.ExitCode);
         Assert.Equal(HarnessExit.Refused, JsonNode.Parse(again.StandardOutput)!["exitCode"]!.GetValue<int>());
@@ -358,22 +416,31 @@ public sealed class WorkflowExportServiceTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "'dssharness export-workflow <name> --to <dir>' copies a workflow - its yml and every file it names, and no other - into <dir>/<name>/, a folder of its own that must not be "
-                + $"there (13 where it is): a declared one once it holds (12 where it does not), byte for byte, or, with --shipped, the {Shipped} workflow as this tool ships it, to make a "
-                + "version of your own. A file that cannot be written takes back what was written before it, or says why it could not.",
+            "'dssharness export-workflow <name> --to <dir>' copies a workflow - its yml, every file it names and each a schema of it takes definitions from, and no other - "
+                + "into <dir>/<name>/, a folder of its own that must not be "
+                + "there (13 where it is): a declared one once it holds (12 where it does not), byte for byte, or, with --shipped, one this tool ships "
+                + $"({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)}) as it ships it, to make a "
+                + $"version of your own. A file that cannot be written ends the export in the code of a file failure the harness met ({HarnessExit.FileFailed}) "
+                + "and takes back what was written before it, or says why it could not.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
-            "`export-workflow <workflow> --to <dir>` copies a workflow - its yml and every file it names, and no other - into `<dir>/<workflow>/`, a folder of its own that must not be there (13 where it is)",
+            "`export-workflow <workflow> --to <dir>` copies a workflow - its yml, every file it names and each a schema of it takes definitions from, and no other - "
+                + "into `<dir>/<workflow>/`, a folder of its own that must not be there (13 where it is)",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A file that cannot be written takes back what was written before it, with every folder the export made, so no folder is left with "
-                + "part of a workflow in it - or the refusal says why it could not.",
+            $"A file that cannot be written ends the export in the code of a file failure the harness met ({HarnessExit.FileFailed}) and takes back what "
+                + "was written before it, with every folder the export made, so no folder is left with part of a workflow in it - or the end says why it could not.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains("A declared workflow is exported once its check holds (12 where it does not), from the definition and the directory that check found", architecture, StringComparison.Ordinal);
         Assert.Contains("The yml is written last, and a file that cannot be written takes back what was written before it", architecture, StringComparison.Ordinal);
+        Assert.Contains(
+            "or the end says why it could not be taken back - in the code the one owner of what stopped work gives "
+                + $"(`{nameof(KnownCauses)}.{nameof(KnownCauses.CodeOfWhatStopped)}`): a file failure the harness met {HarnessExit.FileFailed}, a stop {HarnessExit.Cancelled}.",
+            architecture,
+            StringComparison.Ordinal);
 
         // A used workflow's files are placed where it sits, and one beyond the folder refuses the export.
         Assert.Contains(
@@ -480,7 +547,7 @@ public sealed class WorkflowExportServiceTests
             repository.Path,
             [new WorkflowCheck("flow", ["ok .harness-config/workflows/flow/flow.yml (1 step, 0 reasoning)"]) { Definition = resolved, Directory = repository.Path }]));
 
-        var remote = await Assert.ThrowsAsync<HarnessException>(() => new WorkflowExportService(validation, repository.Harness.FileSystem, new FixedProcessContext())
+        var remote = await Assert.ThrowsAsync<HarnessException>(() => new WorkflowExportService(validation, repository.Harness.FileSystem, new FixedProcessContext(), repository.Harness.RunningTool)
             .ExportAsync(repository.Path, new WorkflowExportRequest("flow", to, Shipped: false), Token));
 
         Assert.Equal(HarnessExit.Refused, remote.ExitCode);
@@ -538,7 +605,7 @@ public sealed class WorkflowExportServiceTests
 
     /// <summary>The order the shipped workflow's files are exported in: every file its definition names, then the definition.</summary>
     private static IReadOnlyList<string> ExportOrder()
-        => [.. NamedFiles.AllUnder(WorkflowTemplates.ShippedDefinition()).Files, $"{Shipped}.yml"];
+        => [.. NamedFiles.AllUnder(WorkflowTemplates.ShippedDefinition(), file => WorkflowTemplates.TextOf(file)).Files, $"{Shipped}.yml"];
 
     /// <summary>Every file under <paramref name="directory"/>, relative to it with '/', in ordinal order.</summary>
     private static IReadOnlyList<string> FilesUnder(string directory)
@@ -561,7 +628,8 @@ public sealed class WorkflowExportServiceTests
                 new DssHarness.Core.Secrets.AgentKeyStore(files, harness.FilePermissions, harness.Platform),
                 DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild),
             files,
-            process ?? new FixedProcessContext());
+            process ?? new FixedProcessContext(),
+            harness.RunningTool);
     }
 
     /// <summary>A repository of one commit whose config declares the shipped workflow, with its files written.</summary>
@@ -639,19 +707,19 @@ public sealed class WorkflowExportServiceTests
     /// The real file system, but the write numbered <c>failOn</c> fails with a full disk; where <c>keep</c> is set, the
     /// folder an export would take back is held, and cannot be.
     /// </summary>
-    private sealed class FailingWrites(IFileSystem inner, int failOn, bool keep, (int After, CancellationTokenSource Source)? stop = null, Action? beforeFailing = null) : PassThroughFileSystem(inner)
+    private sealed class FailingWrites(IFileSystem inner, int failOn, bool keep, (int After, CancellationTokenSource Source)? stop = null, Action? beforeFailing = null, Exception? failure = null) : PassThroughFileSystem(inner)
     {
         private int _writes;
 
-        public override void WriteAtomic(string path, Action<Stream> write)
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
             if (++_writes == failOn)
             {
                 beforeFailing?.Invoke();
-                throw new IOException("the disk is full.");
+                throw failure ?? new IOException("the disk is full.");
             }
 
-            base.WriteAtomic(path, write);
+            base.WriteAtomic(path, write, cancellationToken);
 
             // Stopped once this many files are written, as a person's interrupt would stop it between two.
             if (stop is { } asked && _writes == asked.After)

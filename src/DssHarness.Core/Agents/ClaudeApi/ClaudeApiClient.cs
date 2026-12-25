@@ -32,7 +32,7 @@ public sealed class ClaudeApiClient(
     public const string ClientName = "claude-api";
 
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
-    private readonly ToolLoop _loop = new(fileSystem, tools, clock, wait, jitter);
+    private readonly ToolLoop _loop = new(fileSystem, tools, Descriptor.GoesOnWith, clock, wait, jitter);
     private readonly ApiConnection _connection = connection ?? throw new ArgumentNullException(nameof(connection));
 
     /// <summary>What this client can do, as the capabilities table states it.</summary>

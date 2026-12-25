@@ -22,6 +22,7 @@ internal sealed class ScriptedInotifyCalls : IInotifyCalls, IDisposable
     private readonly CancellationTokenSource _closed = new();
     private readonly List<int> _initFlags = [];
     private readonly List<(string Path, uint Mask)> _added = [];
+    private readonly List<string> _roots = [];
     private readonly List<int> _removed = [];
     private readonly List<int> _instancesClosed = [];
     private int _nextInstance = 3;
@@ -39,6 +40,9 @@ internal sealed class ScriptedInotifyCalls : IInotifyCalls, IDisposable
 
     /// <summary>Each directory a watch was asked for, and the mask it was asked with, in order: refused ones too.</summary>
     public IReadOnlyList<(string Path, uint Mask)> Added => Copy(_added);
+
+    /// <summary>The directory each was to be reached from, in the same order.</summary>
+    public IReadOnlyList<string> Roots => Copy(_roots);
 
     /// <summary>Each descriptor removed, in order.</summary>
     public IReadOnlyList<int> Removed => Copy(_removed);
@@ -78,11 +82,12 @@ internal sealed class ScriptedInotifyCalls : IInotifyCalls, IDisposable
         }
     }
 
-    public int AddWatch(int instance, string path, uint mask, out int error)
+    public int AddWatch(int instance, string root, string path, uint mask, out int error)
     {
         lock (_gate)
         {
             _added.Add((path, mask));
+            _roots.Add(root);
             error = AddError(path);
 
             if (error != 0)

@@ -1,0 +1,58 @@
+{
+  "units": [
+    {
+      "unit": "Global",
+      "file": "T/Global.cs",
+      "type": "Global"
+    },
+    {
+      "unit": "Réservé",
+      "file": "T/Global.cs",
+      "type": "Réservé"
+    },
+    {
+      "unit": "Beta.Alpha.Plain",
+      "file": "T/Beta.cs"
+    },
+    {
+      "unit": "Alpha.Plain",
+      "file": "T/Alpha.cs",
+      "type": "Plain"
+    },
+    {
+      "unit": "Alpha.Plainer",
+      "file": "T/Alpha.cs",
+      "type": "Plainer"
+    },
+    {
+      "unit": "Alpha.Rows",
+      "file": "T/Alpha.cs",
+      "type": "Rows"
+    },
+    {
+      "unit": "Alpha.Outer",
+      "file": "T/Alpha.cs",
+      "type": "Outer"
+    },
+    {
+      "unit": "Alpha.Outer+Inner",
+      "file": "T/Alpha.cs",
+      "type": "Inner"
+    },
+    {
+      "unit": "Alpha.Named",
+      "file": "T/Alpha.cs",
+      "type": "Named"
+    },
+    {
+      "unit": "Alpha.OfInt",
+      "file": "T/Bases.cs",
+      "type": "OfInt"
+    },
+    {
+      "unit": "Alpha.OfText",
+      "file": "T/Bases.cs",
+      "type": "OfText"
+    }
+  ]
+}

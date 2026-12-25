@@ -112,7 +112,7 @@ internal static class TreeAfter
         {
             return await CommittedBytes.CheckedOutAsync(git, worktree, path, blob, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             throw new IOException(ex.Message, ex);
         }

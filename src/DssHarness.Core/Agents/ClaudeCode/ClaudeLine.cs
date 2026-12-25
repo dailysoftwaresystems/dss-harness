@@ -61,7 +61,13 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="Index">The content block it is of, where it names one.</param>
     /// <param name="Text">What it adds: the text, the thinking, the input's piece; the tool's name for a call's start; the model for a message's start; the stop reason for a message's stop, its category after it where the provider names one (<c>refusal:cyber</c>).</param>
     /// <param name="CallId">The call's id, for a call's start.</param>
-    public sealed record Piece(JsonObject Node, string Kind, int? Index, string? Text, string? CallId) : ClaudeLine(Node);
+    /// <param name="Usage">What its start and its stop say the message used, as the API says it - each count of the stop's standing for the message whole, read over the start's; null where it says none.</param>
+    public sealed record Piece(JsonObject Node, string Kind, int? Index, string? Text, string? CallId, JsonObject? Usage = null) : ClaudeLine(Node);
+
+    /// <summary>What one model has used of a launch so far, as a turn's end says it (<c>modelUsage</c>).</summary>
+    /// <param name="Usage">What it used, its cache writes whole: how long each is kept is not said.</param>
+    /// <param name="CostUsd">What that cost, as Claude Code reports it.</param>
+    public sealed record ModelUsed(AgentUsage Usage, decimal CostUsd);
 
     /// <summary>A turn's end (<c>result</c>), which ends the turn and not the process.</summary>
     /// <param name="Node">The line.</param>
@@ -75,6 +81,7 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="CostUsd">What the launch has cost so far, as Claude Code reports it.</param>
     /// <param name="Usage">What the turn used.</param>
     /// <param name="Turns">How many requests the turn made, as Claude Code counts them.</param>
+    /// <param name="Models">What each model has used of the launch so far, by its name: every request Claude Code made, one it cut and one of its own beside the agent's among them; null where it says none.</param>
     public sealed record Result(
         JsonObject Node,
         string Subtype,
@@ -86,7 +93,8 @@ public abstract record ClaudeLine(JsonObject Node)
         string? StopReason,
         decimal? CostUsd,
         AgentUsage Usage,
-        int Turns) : ClaudeLine(Node);
+        int Turns,
+        IReadOnlyDictionary<string, ModelUsed>? Models = null) : ClaudeLine(Node);
 
     /// <summary>A control request the launch makes of its host: a call it asks about, a message of an MCP server the host serves, among others.</summary>
     /// <param name="Node">The line.</param>
@@ -150,6 +158,9 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <summary>The model a message Claude Code wrote itself names: no model wrote it.</summary>
     public const string Synthetic = "<synthetic>";
 
+    /// <summary>Why a turn ended that was cut while the model wrote an answer, or was asked for one (<see cref="Result.TerminalReason"/>).</summary>
+    public const string CutInAnAnswer = "aborted_streaming";
+
     /// <summary>One call an assistant message made.</summary>
     /// <param name="Id">The call's id.</param>
     /// <param name="Tool">The tool.</param>
@@ -161,21 +172,18 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="Ok">Whether it succeeded: false for a refusal and for a failure alike.</param>
     /// <param name="Content">What it returned, as text.</param>
     /// <param name="Ran">
-    /// Whether the tool ran, failed or not. Every version taken stamps a result whose tool did not run with its
-    /// <c>non_execution_kind</c> (a refusal; a call the interrupt cut while it was asked, <c>user-rejected</c>, as 2.1.296
-    /// was seen to on 2026-10-22) - but a file tool's call its own deny rules refuse as it reads the input
-    /// (<paramref name="RefusedByRule"/>); 2.1.303 also stamps a permission decision on every call it decides, asked of the
-    /// host or refused by those rules, run or not - and one it rejected did not run. A call that failed before that - its
-    /// input did not read, or a deny rule refused it on 2.1.287 - carries Claude Code's <see cref="InputErrorMark"/>, and did
-    /// not run; any other ran. Before 2.1.303 a call that ran and failed with that mark reads as one refused on its input:
-    /// nothing beside the result tells them apart.
+    /// Whether the tool ran, failed or not. Every version taken stamps a permission decision on every call it decides, asked
+    /// of the host or not - and one it rejected did not run - and stamps a result whose tool did not run with its
+    /// <c>non_execution_kind</c> (a refusal; a call the interrupt cut while it was asked, <c>user-rejected</c>), but a file
+    /// tool's call its own deny rules refuse as it reads the input (<paramref name="RefusedByRule"/>). A call that failed
+    /// before it was decided - its input did not read, or names a change the file does not take - carries no stamp and Claude
+    /// Code's <see cref="InputErrorMark"/>, and did not run; any other ran.
     /// </param>
     /// <param name="RefusedByRule">
     /// Whether Claude Code's own deny rules refused it as it read the call's input, the host never asked: a file tool's call
-    /// whose path a rule denies, told by its result alone - <see cref="DeniedByRuleResult"/>, the same words on every version
-    /// taken, a permission decision <c>reject</c> by a <c>rule</c> beside it from 2.1.308 and nothing on 2.1.287 - where a
-    /// search's or a command's is told by a <c>system/permission_denied</c> line (the probe's <c>deny-rules</c> launch,
-    /// 2026-10-26).
+    /// whose path a rule denies, told by its result alone - <see cref="DeniedByRuleResult"/>, a permission decision
+    /// <c>reject</c> beside it - where a search's or a command's is told by a <c>system/permission_denied</c> line (the
+    /// probe's <c>deny-rules</c> launch).
     /// </param>
     public sealed record CallResult(string CallId, bool Ok, string Content, bool Ran = true, bool RefusedByRule = false);
 
@@ -183,8 +191,8 @@ public abstract record ClaudeLine(JsonObject Node)
     public const string InputErrorMark = "<tool_use_error>";
 
     /// <summary>
-    /// The result Claude Code writes for a file tool's call its own deny rules refuse - the only sign of that refusal on a
-    /// version that stamps no permission decision (2.1.287), and the same on every later version taken.
+    /// The result Claude Code writes for a file tool's call its own deny rules refuse, the same on every version taken: with
+    /// the rejected decision beside it, the only sign of that refusal.
     /// </summary>
     public const string DeniedByRuleResult = InputErrorMark + "File is in a directory that is denied by your permission settings.</tool_use_error>";
 
@@ -344,8 +352,8 @@ public abstract record ClaudeLine(JsonObject Node)
                         var said = ResultText(block["content"]);
                         var ran = meta?["non_execution_kind"] is null && !rejected && (ok || decided is not null || !said.StartsWith(InputErrorMark, StringComparison.Ordinal));
 
-                        // A call that ran says what it says: its output in the refusal's words is no refusal.
-                        results.Add(new CallResult(id, ok, said, ran, !ran && said == DeniedByRuleResult));
+                        // A call that was not rejected says what it says: its output in the refusal's words is no refusal.
+                        results.Add(new CallResult(id, ok, said, ran, rejected && said == DeniedByRuleResult));
                         break;
                 }
             }
@@ -373,9 +381,9 @@ public abstract record ClaudeLine(JsonObject Node)
             },
             "content_block_start" when TextOf(@event?["content_block"]?["type"]) == "tool_use"
                 => new Piece(node, "call", index, TextOf(@event?["content_block"]?["name"]), TextOf(@event?["content_block"]?["id"])),
-            "message_start" => new Piece(node, "start", index, TextOf(@event?["message"]?["model"]), null),
+            "message_start" => new Piece(node, "start", index, TextOf(@event?["message"]?["model"]), null, @event?["message"]?["usage"] as JsonObject),
             "message_delta" when TextOf(@event?["delta"]?["stop_reason"]) is { } stop
-                => new Piece(node, "stop", index, TextOf(@event?["delta"]?["stop_details"]?["category"]) is { } category ? $"{stop}:{category}" : stop, null),
+                => new Piece(node, "stop", index, TextOf(@event?["delta"]?["stop_details"]?["category"]) is { } category ? $"{stop}:{category}" : stop, null, @event?["usage"] as JsonObject),
             _ => new Piece(node, kind, index, null, null),
         };
     }
@@ -392,7 +400,21 @@ public abstract record ClaudeLine(JsonObject Node)
             TextOf(node["stop_reason"]),
             node["total_cost_usd"] is JsonValue cost && cost.TryGetValue<decimal>(out var usd) ? usd : null,
             UsageOf(node["usage"]),
-            (int)Number(node["num_turns"]));
+            (int)Number(node["num_turns"]),
+            node["modelUsage"] is JsonObject { Count: > 0 } models
+                ? models.ToDictionary(
+                    model => model.Key,
+                    model => new ModelUsed(
+                        new AgentUsage(
+                            Number(model.Value?["inputTokens"]),
+                            Number(model.Value?["outputTokens"]),
+                            Number(model.Value?["cacheReadInputTokens"]),
+                            Number(model.Value?["cacheCreationInputTokens"]),
+                            0,
+                            Number(model.Value?["webSearchRequests"])),
+                        model.Value?["costUSD"] is JsonValue spent && spent.TryGetValue<decimal>(out var cost) ? cost : 0),
+                    StringComparer.Ordinal)
+                : null);
 
     private static Retry RetryOf(JsonObject node)
         => new(

@@ -56,7 +56,10 @@ public sealed class CodebaseRepositoryMapTests
         Assert.Equal("Count", central[2].Name);
     }
 
-    /// <summary>No declaration of a file that declares a test is ranked: the test, its class and what stands beside it.</summary>
+    /// <summary>
+    /// No declaration of a file that declares a test is ranked: the test, its class and what stands beside it. Every other is,
+    /// the tree's project at its root (<see cref="CodebaseGraphTree.RepositoryProject"/>) and each property it declares among them.
+    /// </summary>
     [Fact]
     public async Task NoDeclarationOfATestsFile_IsRanked()
     {
@@ -65,7 +68,7 @@ public sealed class CodebaseRepositoryMapTests
 
         Assert.Equal(["ATotalThatIsSummed_IsTheTotalOfTheShapes", "Shapes", "TotalTests"], view.OutlineFile("tests/TotalTests.cs")!.Select(card => card.Name).Order(StringComparer.Ordinal));
         Assert.Equal(
-            ["Count", "Hub", "Sum", "Theater", "Total", "Totalizer", "Twice", "Use", "User"],
+            ["Count", "Hub", "ImplicitUsings", "Nullable", CodebaseGraphTree.RepositoryProject, "Sum", "TargetFramework", "Theater", "Total", "Totalizer", "Twice", "Use", "User"],
             view.Central("the total of the shapes").Select(card => card.Name).Order(StringComparer.Ordinal));
     }
 
@@ -226,20 +229,8 @@ public sealed class CodebaseRepositoryMapTests
     private static GraphCard Card(CodebaseGraphQueries view, string symbol)
         => Assert.IsType<GraphResolve.Found>(view.Resolve(symbol)).Card;
 
-    private static async Task<CodebaseGraphTree> TreeAsync()
-    {
-        var tree = await CodebaseGraphTree.CreateAsync();
-        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
-
-        foreach (var (path, text) in Files)
-        {
-            tree.Write(path, text);
-        }
-
-        await tree.CommitAsync();
-        await tree.SyncAsync();
-        return tree;
-    }
+    /// <summary>The tree of <see cref="Files"/> as a repository holds them, its C# files compiled by its project (<see cref="CodebaseGraphTree.RepositoryAsync"/>).</summary>
+    private static Task<CodebaseGraphTree> TreeAsync() => CodebaseGraphTree.RepositoryAsync(Files);
 
     private static async Task<CodebaseGraphQueries> QueriesAsync(CodebaseGraphTree tree) => new((await tree.CheckAsync(null, null)).Read);
 }

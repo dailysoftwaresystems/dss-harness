@@ -4,6 +4,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
 
@@ -31,7 +32,7 @@ public sealed class AgentStepGroundTests
             Step(),
             new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1"),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal("C:/trees/w1", ground.WorkingDirectory);
         Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work", Inputs], ground.ReadRoots);
@@ -49,26 +50,23 @@ public sealed class AgentStepGroundTests
     public void AFileInputsGround_IsAnAgentsReadOfTheMainCheckout_WithEveryPlaceNoAgentsReadReaches()
     {
         var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Read(private/**)"] } };
-        IReadOnlyList<string> claude = ["C:/home/.claude"];
-        IReadOnlyList<DssHarness.Core.Agents.Isolation.HiddenPlace> credentials = [new("C:/source/repo/deploy/keys", Directory: true)];
+        var hidden = new DssHarness.Core.Agents.Isolation.HiddenGround(["C:/home/.claude"], [new("C:/source/repo/deploy/keys", Directory: true)], []);
 
-        var ground = AgentStepGround.OfFileInputs(config, "C:/source/repo", claude, credentials);
+        var ground = AgentStepGround.OfFileInputs(config, "C:/source/repo", hidden);
         var agents = AgentStepGround.Of(
             config,
             definition: null,
             Step(),
             new AgentWorkspace(null, "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo", [], "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo/.orchestrators/r1"),
             webSearchGiven: false,
-            claude,
-            credentials,
+            hidden,
             readsOnly: true);
 
         Assert.Equal("C:/source/repo", ground.WorkingDirectory);
         Assert.Equal((0, 0), (ground.ReadRoots.Count, ground.WritableRoots.Count));
         Assert.Null(ground.RunDirectory);
         Assert.Equal(agents.SlotDirectories, ground.SlotDirectories);
-        Assert.Equal(agents.ClaudeCodeDirectories, ground.ClaudeCodeDirectories);
-        Assert.Equal(agents.CredentialPlaces, ground.CredentialPlaces);
+        Assert.Same(agents.Hidden, ground.Hidden);
         Assert.Equal(agents.Restrictions, ground.Restrictions);
         Assert.Equal([new AgentRestriction("Read(private/**)", AgentPolicySource.Config)], ground.Restrictions);
         Assert.Contains(AgentCapability.Read, ground.Capabilities);
@@ -89,7 +87,7 @@ public sealed class AgentStepGroundTests
 
         foreach (var definition in new[] { Definition(), writesNothing })
         {
-            var ground = AgentStepGround.Of(new HarnessConfig(), definition, Step(), tree, webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
+            var ground = AgentStepGround.Of(new HarnessConfig(), definition, Step(), tree, webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
             Assert.Equal("C:/trees/o1/a1", ground.WorkingDirectory);
             Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs], ground.ReadRoots);
@@ -97,7 +95,7 @@ public sealed class AgentStepGroundTests
             Assert.Equal(["C:/trees/o1/a1", "C:/source/repo"], ground.Trees);
         }
 
-        var advice = AgentStepGround.Of(new HarnessConfig(), writesNothing, Step(), tree with { WorkDirectory = "C:/runs/r1/advice/1/work" }, webSearchGiven: false, claudeDirectories: [], credentialPlaces: [], readsOnly: true);
+        var advice = AgentStepGround.Of(new HarnessConfig(), writesNothing, Step(), tree with { WorkDirectory = "C:/runs/r1/advice/1/work" }, webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None, readsOnly: true);
 
         Assert.Equal(["C:/runs/r1/advice/1/work"], advice.WritableRoots);
         Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/advice/1/work", "C:/source/repo", Inputs], advice.ReadRoots);
@@ -116,7 +114,7 @@ public sealed class AgentStepGroundTests
             Step(),
             new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1"),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal(["C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs], ground.ReadRoots);
         Assert.Equal(["C:/runs/r1/agents/a1/work"], ground.WritableRoots);
@@ -126,16 +124,16 @@ public sealed class AgentStepGroundTests
     public void EveryRestrictionAppliesTogether_FromTheConfigurationTheDefinitionAndTheStep()
     {
         var ground = AgentStepGround.Of(
-            new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Run(git push *)"] } },
+            new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Web(pastebin.com)"] } },
             Definition(restrictions: ["Write(.github/**)"]),
             Step(restrictions: ["Read(secrets/**)"]),
             Workspace(),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal(
             [
-                ("Run(git push *)", AgentPolicySource.Config),
+                ("Web(pastebin.com)", AgentPolicySource.Config),
                 ("Write(.github/**)", AgentPolicySource.Agent),
                 ("Read(secrets/**)", AgentPolicySource.Agent),
             ],
@@ -145,8 +143,8 @@ public sealed class AgentStepGroundTests
     [Fact]
     public void TheWebCapabilityIsKeptOnlyWhereTheRunIsGivenASearch()
     {
-        var without = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
-        var with = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: true, claudeDirectories: [], credentialPlaces: []);
+        var without = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
+        var with = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: true, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal([AgentCapability.Read, AgentCapability.Write, AgentCapability.Run], without.Capabilities);
         Assert.Equal([AgentCapability.Read, AgentCapability.Write, AgentCapability.Run, AgentCapability.Web], with.Capabilities);
@@ -161,11 +159,11 @@ public sealed class AgentStepGroundTests
             Step(writes: new FlowList(["src/**"], Expression: null)),
             Workspace(),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal(["src/**"], narrowed.Writes);
 
-        var open = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
+        var open = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Null(open.Writes);
     }
@@ -179,8 +177,8 @@ public sealed class AgentStepGroundTests
     public void ADefinitionThatWritesNothing_AndARunThatOnlyReads_LeaveTheWorktreeUnwritten()
     {
         var readOnly = new AgentDefinition("planner", "what it is for", "the system prompt", Writes: false);
-        var byDefinition = AgentStepGround.Of(new HarnessConfig(), readOnly, Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
-        var byRun = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: [], readsOnly: true);
+        var byDefinition = AgentStepGround.Of(new HarnessConfig(), readOnly, Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
+        var byRun = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None, readsOnly: true);
 
         foreach (var ground in new[] { byDefinition, byRun })
         {
@@ -197,8 +195,8 @@ public sealed class AgentStepGroundTests
     [Fact]
     public void EveryCredentialSlotOfTheMainCheckout_IsGuarded_OnAStepsGroundAndASideTasks()
     {
-        var ground = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
-        var side = DssHarness.Core.Agents.SideTasks.SideTaskPolicy.Ground(new DssHarness.Core.Repository.HarnessLayout("C:/source/repo", "C:/source/repo"), new HarnessConfig(), [], []);
+        var ground = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
+        var side = DssHarness.Core.Agents.SideTasks.SideTaskPolicy.Ground(new DssHarness.Core.Repository.HarnessLayout("C:/source/repo", "C:/source/repo"), new HarnessConfig(), DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         string[] every =
         [
@@ -211,6 +209,10 @@ public sealed class AgentStepGroundTests
 
         Assert.Equal(every, ground.SlotDirectories);
         Assert.Equal(every, side.SlotDirectories);
+
+        // Those of the agent's own tree are guarded apart, and the main checkout's own are not named twice.
+        Assert.Equal(DssHarness.Core.Repository.HarnessLayout.SecretSlotDirectoriesUnder("C:/trees/w1"), ground.TreeSlots);
+        Assert.Empty(side.TreeSlots);
     }
 
     /// <summary>
@@ -222,7 +224,7 @@ public sealed class AgentStepGroundTests
     [Fact]
     public void TheStateGuarded_IsEachStatePathUnderEachTree_TheMainCheckoutAlways_NeverATreeItself()
     {
-        var ground = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, claudeDirectories: [], credentialPlaces: []);
+        var ground = AgentStepGround.Of(new HarnessConfig(), Definition(), Step(), Workspace(), webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
         var statePaths = DssHarness.Core.Repository.HarnessLayout.StatePaths(WorktreeSettings.DefaultRoot);
 
         Assert.Equal(
@@ -236,19 +238,19 @@ public sealed class AgentStepGroundTests
             Step(),
             new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1"),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal([.. statePaths.Select(path => Path.Combine("C:/source/repo", path))], treeless.StateDirectories);
         Assert.Equal(["C:/source/repo"], treeless.Trees);
     }
 
     /// <summary>
-    /// From a worktree, a command's write reaches none of the main checkout's own: its git's files - the hooks every
+    /// From a worktree, a file tool's write reaches none of the main checkout's own: its git's files - the hooks every
     /// worktree runs - the run's records, another agent's worktree; the agent's own worktree and its work directory,
     /// under the run's records, it writes.
     /// </summary>
     [Fact]
-    public void AWorktreeStepsCommand_WritesNoneOfTheMainCheckoutsOwn_ItsWorktreeAndWorkDirectoryItWrites()
+    public void AWorktreeStepsWrite_ReachesNoneOfTheMainCheckoutsOwn_ItsWorktreeAndWorkDirectoryItWrites()
     {
         using var main = new TempDirectory();
         var worktree = Path.Combine(main.Path, ".harness-config", "worktrees", "w1");
@@ -267,26 +269,54 @@ public sealed class AgentStepGroundTests
             Step(),
             new AgentWorkspace(worktree, work, main.Path, [], worktree, run),
             webSearchGiven: false,
-            claudeDirectories: [], credentialPlaces: []);
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
         var policy = new AgentPolicy(new PhysicalFileSystem(FilePermissionsFactory.Create()), HostDoubles.Platform(), ground);
         var whole = Path.GetFullPath(main.Path).Replace('\\', '/');
 
-        foreach (var (command, rule) in new[]
+        foreach (var (path, rule) in new[]
         {
-            ("echo x > ../../../.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
-            ($"echo x > {whole}/.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
-            ($"cp -t {whole}/.git/hooks pre-commit", AgentPolicy.GitsOwnRule),
-            ($"echo x > {whole}/.orchestrators/r1/flow.json", "the tool's own state"),
-            ($"echo x > {whole}/.harness-config/worktrees/w2/f", "the tool's own state"),
+            ("../../../.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
+            ($"{whole}/.git/hooks/pre-commit", AgentPolicy.GitsOwnRule),
+            ($"{whole}/.orchestrators/r1/flow.json", "the tool's own state"),
+            ($"{whole}/.harness-config/worktrees/w2/f", "the tool's own state"),
+            ($"{whole}/.harness-config/workflows/.env/new.env", "the credential slots"),
+
+            // Its own worktree's slots too, as the main checkout's.
+            (".harness-config/workflows/.env/new.env", "the credential slots"),
+            (".harness-config/sshItems/h/.env", "the credential slots"),
         })
         {
-            Assert.Equal(rule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Run(command)).Rule);
+            Assert.Equal(rule, Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(path)).Rule);
         }
 
-        foreach (var command in new[] { "echo x > notes.md", $"echo x > {work.Replace('\\', '/')}/notes.md", "cp a.txt b.txt" })
+        foreach (var path in new[] { "notes.md", $"{work.Replace('\\', '/')}/notes.md" })
         {
-            Assert.Equal(AgentPolicyAnswer.Allow, policy.Run(command));
+            Assert.Equal(AgentPolicyAnswer.Allow, policy.Write(path));
         }
+    }
+
+    /// <summary>
+    /// On Linux, which tells two spellings of a name apart letter by letter, an agent's worktree spelt in another letter
+    /// case than the main checkout is another tree, by the one rule of whether two paths are one place
+    /// (<see cref="PathCase.Compared"/>): the step's ground keeps both trees and seals the tool's state under each.
+    /// </summary>
+    [Fact]
+    public void AWorktreeSpeltInAnotherCaseThanTheMainCheckout_IsAnotherTree_ItsStateSealed_WhereTheSystemTellsTheCasesApart()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells two spellings of a name apart letter by letter.");
+
+        var ground = AgentStepGround.Of(
+            new HarnessConfig(),
+            Definition(),
+            Step(),
+            new AgentWorkspace("/src/App", "/src/app/.o/r1/agents/a1/work", "/src/app", [], "/src/App", "/src/app/.o/r1"),
+            webSearchGiven: false,
+            hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
+
+        Assert.Equal(["/src/App", "/src/app"], ground.Trees);
+        Assert.Equal(
+            [.. HarnessLayout.StatePathsUnder("/src/App", WorktreeSettings.DefaultRoot), .. HarnessLayout.StatePathsUnder("/src/app", WorktreeSettings.DefaultRoot)],
+            ground.StateDirectories);
     }
 
     /// <summary>A workspace over a worktree, the shape most of the tests use.</summary>

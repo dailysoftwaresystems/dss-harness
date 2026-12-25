@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Pages;
@@ -23,7 +22,7 @@ internal sealed class StreamedText : IDisposable
 
     private readonly Stream _stream;
     private readonly string _path;
-    private readonly IncrementalHash? _hash;
+    private readonly RunningHash? _hash;
     private readonly Decoder _decoder;
     private readonly bool _utf16;
     private readonly byte[] _block = new byte[Block];
@@ -38,7 +37,7 @@ internal sealed class StreamedText : IDisposable
     /// <summary>How many of the bytes after the mark were handed to the decoder before the block being decoded: where a byte that does not decode stands.</summary>
     private long _decoded;
 
-    private StreamedText(Stream stream, string path, IncrementalHash? hash, Encoding encoding, byte[] head, int preamble, int read)
+    private StreamedText(Stream stream, string path, RunningHash? hash, Encoding encoding, byte[] head, int preamble, int read)
     {
         _stream = stream;
         _path = path;
@@ -60,14 +59,14 @@ internal sealed class StreamedText : IDisposable
     public byte[] Mark { get; }
 
     /// <summary>The digest of every byte read so far, its mark among them: the file's (<see cref="FileContentHash"/>) once it is read to its end.</summary>
-    public string Digest() => _hash is null ? throw new InvalidOperationException("no digest was asked of the text") : Convert.ToHexStringLower(_hash.GetCurrentHash());
+    public string Digest() => _hash is null ? throw new InvalidOperationException("no digest was asked of the text") : _hash.Current();
 
     /// <summary>The text of <paramref name="stream"/>, from its first byte, its encoding read from its first bytes, read without waiting.</summary>
     /// <param name="stream">The file's bytes, from its start. It is read, never closed: its caller owns it.</param>
     /// <param name="path">The file, as a refusal names it.</param>
     /// <param name="hash">Takes every byte read into a digest; null where none is asked for.</param>
     /// <exception cref="StreamedTextUnreadException">It is binary: a NUL among its first bytes, where it is no UTF-16 by its mark.</exception>
-    public static StreamedText Open(Stream stream, string path, IncrementalHash? hash)
+    public static StreamedText Open(Stream stream, string path, RunningHash? hash)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(path);
@@ -89,7 +88,7 @@ internal sealed class StreamedText : IDisposable
     /// <param name="hash">Takes every byte read into a digest; null where none is asked for.</param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="StreamedTextUnreadException">It is binary: a NUL among its first bytes, where it is no UTF-16 by its mark.</exception>
-    public static async Task<StreamedText> OpenAsync(Stream stream, string path, IncrementalHash? hash, CancellationToken cancellationToken)
+    public static async Task<StreamedText> OpenAsync(Stream stream, string path, RunningHash? hash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(path);
@@ -196,11 +195,11 @@ internal sealed class StreamedText : IDisposable
     }
 
     /// <summary>The text of a stream whose first <paramref name="read"/> bytes are <paramref name="head"/>: its encoding read from them, and binary refused.</summary>
-    private static StreamedText Opened(Stream stream, string path, IncrementalHash? hash, byte[] head, int read)
+    private static StreamedText Opened(Stream stream, string path, RunningHash? hash, byte[] head, int read)
     {
         var (encoding, preamble) = TextPages.EncodingOf(head.AsSpan(0, Math.Min(read, 4)));
 
-        hash?.AppendData(head, 0, read);
+        hash?.Append(head.AsSpan(0, read));
 
         if (encoding is not UnicodeEncoding && BinaryContent.Holds(head.AsSpan(0, read)))
         {
@@ -237,7 +236,7 @@ internal sealed class StreamedText : IDisposable
         }
         else
         {
-            _hash?.AppendData(_block, 0, read);
+            _hash?.Append(_block.AsSpan(0, read));
             bytes = _block.AsSpan(0, read);
             flush = read == 0;
         }

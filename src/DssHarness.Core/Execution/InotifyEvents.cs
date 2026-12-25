@@ -39,6 +39,9 @@ internal static class InotifyBits
     /// <summary><c>IN_ONLYDIR</c>: watch the path only where it is a directory.</summary>
     public const uint OnlyDirectory = 0x0100_0000;
 
+    /// <summary><c>IN_DONT_FOLLOW</c>: where the path's last name is a link, it is not followed, so nothing is watched.</summary>
+    public const uint DontFollow = 0x0200_0000;
+
     /// <summary><c>IN_EXCL_UNLINK</c>: nothing of an entry once it is unlinked.</summary>
     public const uint ExcludeUnlinked = 0x0400_0000;
 
@@ -50,10 +53,10 @@ internal static class InotifyBits
 
     /// <summary>
     /// What every watch asks for, one mask for all, so a directory added twice changes nothing: what .NET's own
-    /// watcher asks for the tool's filter, and the watched directory's own removal and move.
+    /// watcher asks for the tool's filter, the watched directory's own removal and move, and that no link be followed.
     /// </summary>
     public const uint Watched = Create | Delete | Modify | Attrib | MovedFrom | MovedTo | OnlyDirectory | ExcludeUnlinked
-        | DeleteSelf | MoveSelf;
+        | DeleteSelf | MoveSelf | DontFollow;
 }
 
 /// <summary>One event an inotify instance gave.</summary>

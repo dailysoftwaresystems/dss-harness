@@ -146,7 +146,7 @@ public sealed class ContainExecTests
             },
             TestContext.Current.CancellationToken);
 
-        var said = await ids.Task.WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var said = await TestHost.SaidAsync(ids.Task, running, LongBound, TestContext.Current.CancellationToken);
         var bound = LearnedProcess.Of(said["bound"]);
         var ordinary = LearnedProcess.Of(said["ordinary"]);
 
@@ -1089,10 +1089,11 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => File.Exists(middleRefused) && File.Exists(last)), $"the tree of {root.Id} never stood");
+            var (middleId, holderId) = ((int?)null, (int?)null);
+            Assert.True(Until(() => (middleId = TestFiles.IdWritten(middleRefused)) is not null && (holderId = TestFiles.IdWritten(last)) is not null), $"the tree of {root.Id} never stood");
 
-            middle = LearnedProcess.Of(int.Parse(File.ReadAllText(middleRefused), CultureInfo.InvariantCulture));
-            holder = LearnedProcess.Of(int.Parse(File.ReadAllText(last), CultureInfo.InvariantCulture));
+            middle = LearnedProcess.Of(middleId!.Value);
+            holder = LearnedProcess.Of(holderId!.Value);
 
             var refusing = !RefusedEnd.MayEnd(root.Id) && !RefusedEnd.MayEnd(middle.Id);
 
@@ -2525,7 +2526,7 @@ public sealed class ContainExecTests
 
         try
         {
-            said = await ids.Task.WaitAsync(ReadyBound, TestContext.Current.CancellationToken);
+            said = await TestHost.SaidAsync(ids.Task, run, ReadyBound, TestContext.Current.CancellationToken);
 
             Assert.Equal(0, kill(-said.Parent, Interrupt));
 
@@ -2611,6 +2612,88 @@ public sealed class ContainExecTests
             .WaitAsync(LongBound, TestContext.Current.CancellationToken);
 
         Assert.Equal((0, ordinary.StandardOutput), (contained.ExitCode, contained.StandardOutput));
+    }
+
+    /// <summary>
+    /// A child asked for it writes its output in UTF-8 however it is started - contained, bound or neither - where its
+    /// console's own code page would not hold every character: what it prints is read whole, as the one that writes it
+    /// means it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AChildAskedForIt_WritesItsOutputInUtf8(bool contained, bool bound)
+    {
+        var result = await ContainingRunner()
+            .RunAsync(
+                Child("print-code-page") with { Contained = contained, Bound = bound, Utf8Console = true },
+                TestContext.Current.CancellationToken)
+            .WaitAsync(LongBound, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, "65001\n"), (result.ExitCode, result.StandardOutput));
+    }
+
+    /// <summary>
+    /// What isolates a child may give it a console of its own, so one asked to write in UTF-8 has its console made so
+    /// inside: on Windows the step that does it is what the mechanism starts, and starts the program in its turn, whose
+    /// words, output and exit code are its own. Elsewhere, and where it is not asked for, the mechanism starts the program.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIsolatedChildAskedForIt_HasItsConsoleMadeUtf8Inside(bool asked)
+    {
+        var mechanism = new PassThroughMechanism();
+        var child = ByItsPath("print-code-page");
+        var result = await ContainingRunner()
+            .RunAsync(
+                child with { Contained = true, Utf8Console = asked, Isolation = new ProcessIsolation(mechanism, IsolationProfile.Nothing) },
+                TestContext.Current.CancellationToken)
+            .WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var started = Assert.Single(mechanism.Commands);
+
+        string[] step = asked && OperatingSystem.IsWindows() ? [CliRunner.CliProgram, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator] : [];
+
+        Assert.Equal([.. step, child.FileName, .. child.Arguments], started);
+        Assert.Equal(0, result.ExitCode);
+
+        if (asked)
+        {
+            Assert.Equal("65001\n", result.StandardOutput);
+        }
+    }
+
+    /// <summary>
+    /// The step asked for a UTF-8 console alone has no channel: it ends with the program's own code, and what it refuses,
+    /// or cannot do, it says whole on its error stream, with its own.
+    /// </summary>
+    [Fact]
+    public async Task TheStepForTheConsoleAlone_EndsAsTheProgram_OrSaysWhyItDidNotStartIt()
+    {
+        string[] step = [ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator];
+        var named = await CliRunner.RunAsync([.. step, "dotnet", "--version"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (ContainExec.Failed, $"contain-exec was given 'dotnet', which is no whole path; the process runner names every program by its whole path.{Environment.NewLine}"),
+            (named.ExitCode, named.StandardError));
+
+        using var temp = new TempDirectory();
+        var missing = temp.Combine("missing.exe");
+        var unstarted = await CliRunner.RunAsync([.. step, missing], TestContext.Current.CancellationToken);
+
+        Assert.Equal(ContainExec.Failed, unstarted.ExitCode);
+        Assert.StartsWith(
+            OperatingSystem.IsWindows() ? $"contain-exec could not start '{missing}': " : "contain-exec was asked for a UTF-8 console alone, which only Windows' programs need.",
+            unstarted.StandardError,
+            StringComparison.Ordinal);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var ran = await CliRunner.RunAsync([.. step, Environment.GetEnvironmentVariable("ComSpec")!, "/d", "/c", "exit 7"], TestContext.Current.CancellationToken);
+
+            Assert.Equal((7, string.Empty), (ran.ExitCode, ran.StandardError));
+        }
     }
 
     /// <summary>
@@ -2764,9 +2847,127 @@ public sealed class ContainExecTests
         using var error = new StringWriter();
 
         // No process carries this id, on any system: past Linux's and macOS's highest, and no multiple of four on Windows.
-        var code = ContainExec.Run(job: null, group: true, scope: false, channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
+        var code = ContainExec.Run(job: null, counted: null, group: true, scope: false, utf8: false, channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
 
         Assert.Equal((ContainExec.Failed, ContainExec.StarterEndedLine(channel, int.MaxValue) + Environment.NewLine), (code, error.ToString()));
+    }
+
+    /// <summary>
+    /// A thread gone since it was listed is no thread still going; one whose reading the system aborted or denied is not
+    /// known to have gone, so a process is never called ended, or in its exit, for it.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", true)]
+    [InlineData("aborted", false)]
+    [InlineData("denied", false)]
+    public void AThreadThatCouldNotBeRead_IsCalledGone_OnlyWhereItIs(string how, bool ended)
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("1"));
+        Directory.CreateDirectory(temp.Combine("2"));
+        var unread = temp.Combine("2", "stat");
+
+        Assert.Equal(ended, ProcessGoing.EveryThread(temp.Path, file => file == unread ? throw RaisingStream.Raised(how) : "Z", stat => stat == "Z"));
+        Assert.False(ProcessGoing.EveryThread(temp.Path, file => file == unread ? throw RaisingStream.Raised(how) : "R", stat => stat == "Z"));
+    }
+
+    /// <summary>
+    /// A line the step could not say while the process runner still reads its channel - the system aborted the write, or
+    /// denied it - gives the start up, saying which line and why: passed over, the program would run as one the process
+    /// runner says never started. A channel the process runner let go of takes nothing, and the step goes on.
+    /// </summary>
+    [Theory]
+    [InlineData("aborted", "'placed 12' could not be said to the process runner: the system ended the call.")]
+    [InlineData("denied", "'placed 12' could not be said to the process runner: Access to the path is denied.")]
+    [InlineData("failed", null)]
+    public void ALineTheStepCouldNotSay_GivesTheStartUp_ButWhereNobodyReadsItsChannel(string how, string? said)
+    {
+        using var status = new ContainExec.StartStatus(new RaisingStream(write: _ => RaisingStream.Raised(how)));
+
+        var gaveUp = Record.Exception(() => status.Placed("12"));
+
+        Assert.Equal(said, gaveUp?.Message);
+        Assert.True(gaveUp is null or ContainExec.StartUnsaidException, $"{gaveUp?.GetType().Name} was raised");
+    }
+
+    /// <summary>
+    /// A start given up for a line that could not be said is the step's own failure, said on its error stream with which
+    /// line and why, and its channel is closed: raised out of the step, it would end it as a defect of the tool's. A start
+    /// said whole is the code its placing answers, with nothing said.
+    /// </summary>
+    [Theory]
+    [InlineData("aborted", "contain-exec gave up the start of 'C:/tools/cc': 'placed 12' could not be said to the process runner: the system ended the call.")]
+    [InlineData("denied", "contain-exec gave up the start of 'C:/tools/cc': 'placed 12' could not be said to the process runner: Access to the path is denied.")]
+    [InlineData(null, null)]
+    public void AStartThatCouldNotBeSaid_IsTheStepsOwnFailure_SaidOnItsErrorStream(string? how, string? said)
+    {
+        using var channel = new RaisingStream(write: _ => how is null ? null : RaisingStream.Raised(how));
+        var error = new StringWriter();
+
+        var code = ContainExec.PlacedOn(
+            new ContainExec.StartStatus(channel),
+            "C:/tools/cc",
+            status =>
+            {
+                status.Placed("12");
+                return 3;
+            },
+            error);
+
+        Assert.Equal(
+            (how is null ? 3 : ContainExec.Failed, said is null ? string.Empty : said + Environment.NewLine, true),
+            (code, error.ToString(), channel.Closed));
+    }
+
+    /// <summary>
+    /// On Windows, where the program is started before its start is said, one whose start could not be said is ended at once:
+    /// the process runner takes it for one that was not started, so it is never left running untold.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AProgramWhoseStartCouldNotBeSaid_IsEndedAtOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only on Windows is the program a process of its own the step starts; elsewhere the step becomes it, after its start is said.");
+
+        RaisingStream channel = null!;
+        Process? program = null;
+
+        channel = new RaisingStream(write: n =>
+        {
+            if (n == 1)
+            {
+                return null;
+            }
+
+            // The line before names the handle the program was created with, by its value in this process.
+            var handle = nint.Parse(channel.Written.Split([' ', '\n'], StringSplitOptions.RemoveEmptyEntries)[^1], CultureInfo.InvariantCulture);
+
+            program = Process.GetProcessById(GetProcessId(handle));
+            _ = program.SafeHandle;
+            return RaisingStream.Raised("aborted");
+        });
+
+        using var status = new ContainExec.StartStatus(channel);
+
+        // It waits a minute for a signal nobody gives, says nothing until then, and ends with a code of its own.
+        var gaveUp = Assert.Throws<ContainExec.StartUnsaidException>(() => Containment.Place(
+            job: null,
+            counted: null,
+            group: false,
+            scope: false,
+            utf8: false,
+            Path.Combine(Environment.SystemDirectory, "waitfor.exe"),
+            ["/T", "60", "DssHarnessNeverGiven"],
+            status,
+            TextWriter.Null));
+
+        using (program)
+        {
+            Assert.Equal("'placed' could not be said to the process runner: the system ended the call.", gaveUp.Message);
+            Assert.NotNull(program);
+            Assert.True(program.WaitForExit(LongBound), "a program whose start could not be said was left running");
+            Assert.Equal(-1, program.ExitCode);
+        }
     }
 
     /// <summary>
@@ -2875,6 +3076,27 @@ public sealed class ContainExecTests
     {
         await listening.WriteAsync(new[] { ContainExec.Taken }, cancellationToken);
         await listening.FlushAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// A step that dies for want of memory before it says anything is a start the system had no room for, told by the code
+    /// Windows ends such a process with and by what the runtime writes on every system; any other death is not. A start
+    /// Windows refused for want of quota (1816) found no room either.
+    /// </summary>
+    [Theory]
+    [InlineData(unchecked((int)0xC0000017), "", true, false)]
+    [InlineData(unchecked((int)0xC000012D), "", true, false)]
+    [InlineData(unchecked((int)0xC0000044), "", true, false)]
+    [InlineData(1, "Failed to create CoreCLR, HRESULT: 0x8007000E", true, true)]
+    [InlineData(134, "Out of memory.", true, true)]
+    [InlineData(unchecked((int)0xC0000005), "", false, false)]
+    [InlineData(70, "contain-exec was given no program after '--'.", false, false)]
+    public void AStepThatDiesForWantOfMemory_IsAStartWithNoRoom(int exit, string said, bool onWindows, bool elsewhere)
+    {
+        var cause = ContainExec.NoMemory(exit, said);
+
+        Assert.Equal(OperatingSystem.IsWindows() ? onWindows : elsewhere, new ProgramStartException("cc", "'cc' could not be started", cause).NoRoom);
+        Assert.Equal(OperatingSystem.IsWindows(), new ProgramStartException("cc", "'cc' could not be started", new Win32Exception(1816)).NoRoom);
     }
 
     /// <summary>
@@ -2990,7 +3212,7 @@ public sealed class ContainExecTests
             TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken));
 
         Assert.Equal(program, raised.FileName);
-        Assert.Equal($"'{program}' could not be started: {new Win32Exception(refused).Message}", raised.Message);
+        Assert.Equal($"'{program}' could not be started: {new Win32Exception(refused).Message.TrimEnd('.')}.", raised.Message);
         Assert.Equal(refused, Assert.IsType<Win32Exception>(raised.InnerException).NativeErrorCode);
         Assert.False(started, "a program that never ran was said to have started");
     }
@@ -3248,4 +3470,7 @@ public sealed class ContainExecTests
     }
 
     private static int GetSidOfThisProcess() => getsid(0);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int GetProcessId(nint process);
 }

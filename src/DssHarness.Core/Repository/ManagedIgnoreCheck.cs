@@ -324,7 +324,7 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
 
         foreach (var line in lines)
         {
-            InScratch(scratch, () => _fileSystem.WriteAllTextAtomic(Path.Combine(without, GitIgnoreFileName), WithoutLine(content, line)));
+            InScratch(scratch, () => _fileSystem.WriteAllTextAtomic(Path.Combine(without, GitIgnoreFileName), WithoutLine(content, line), cancellationToken));
 
             var answers = await _git.ExplainIgnoredAsync(without, paths, cancellationToken).ConfigureAwait(false);
 
@@ -375,10 +375,10 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
             {
                 var own = Path.Combine(root, directory, GitIgnoreFileName);
 
-                if (_fileSystem.FileExists(own) && !LinkPaths.IsLink(_fileSystem, own, _platform.PathComparison))
+                if (_fileSystem.IsFileOrUnlooked(own) && !LinkPaths.IsLink(_fileSystem, own, _platform.PathComparison))
                 {
                     _fileSystem.CreateDirectory(Path.Combine(repository, directory));
-                    _fileSystem.WriteAllTextAtomic(Path.Combine(repository, directory, GitIgnoreFileName), _fileSystem.ReadAllText(own));
+                    _fileSystem.WriteAllTextAtomic(Path.Combine(repository, directory, GitIgnoreFileName), _fileSystem.ReadAllText(own), cancellationToken);
                 }
             }
         });
@@ -389,19 +389,20 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
     /// <summary>
     /// The tree's ignore files beside its <c>.gitignore</c> files: its <c>.git/info/exclude</c> - its
     /// main checkout's, for a worktree, as git reads it - and the excludes file its configuration names.
+    /// Each place git prints of them is read as git spells it, never trimmed, and made whole by the one
+    /// reading of a place git prints (<see cref="GitClient.Placed"/>): the excludes file from the tree's
+    /// root, where git reads one named relatively, and one no reader can tell refused, never read as
+    /// another file.
     /// </summary>
-    /// <exception cref="HarnessException">git would not say where they are, or the first could not be read.</exception>
+    /// <exception cref="HarnessException">
+    /// git would not say where they are, or named a place no reader can tell, or the first could not be read.
+    /// </exception>
     private async Task<TreeExcludes> ExcludesAsync(string root, CancellationToken cancellationToken)
     {
-        var where = await _git.RunAsync(root, ["rev-parse", "--git-path", "info/exclude"], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        var info = await _git.GetGitFileAsync(root, "info/exclude", cancellationToken).ConfigureAwait(false);
 
-        if (!where.Succeeded)
-        {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git would not say where '{root}' keeps its info/exclude: {where.FailureMessage}");
-        }
-
-        var configured = await _git.RunAsync(root, ["config", "--path", "--get", "core.excludesFile"], cancellationToken: cancellationToken)
+        // -z: the value as it is set and a NUL after it, so no line break in it ends it early.
+        var configured = await _git.RunAsync(root, ["config", "-z", "--path", "--get", GitClient.ExcludesFileSetting], cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         // git config exits 1 where the name is not set, which is no failure: git then reads its default
@@ -409,22 +410,22 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
         // has git read no excludes file at all, not the default one, and each scratch repository is set so.
         if (!configured.Succeeded && configured.ExitCode != 1)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git would not say which excludes file '{root}' reads: {configured.FailureMessage}");
+            throw GitFailure.Of($"git would not say which excludes file '{root}' reads: {configured.FailureSentence}");
         }
 
-        var info = Path.GetFullPath(Path.Combine(root, where.StandardOutput.Trim()));
+        var asked = $"for the excludes file read in '{root}'";
+        var excludesFile = !configured.Succeeded ? null
+            : GitClient.PlaceAnswered(configured, asked, nul: true) is { Length: > 0 } file
+                ? GitClient.Placed(file, asked, GitPlaceRemedy.Setting(GitClient.ExcludesFileSetting), directory: false, from: root)
+            : string.Empty;
 
         try
         {
-            return new TreeExcludes(
-                _fileSystem.FileExists(info) ? _fileSystem.ReadAllText(info) : null,
-                !configured.Succeeded ? null
-                : configured.StandardOutput.Trim() is { Length: > 0 } file ? Path.GetFullPath(Path.Combine(root, file))
-                : string.Empty);
+            return new TreeExcludes(_fileSystem.IsFileOrUnlooked(info) ? _fileSystem.ReadAllText(info) : null, excludesFile);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(HarnessExit.Refused, $"'{info}' could not be read: {ex.Message.TrimEnd('.')}", ex);
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"'{info}' could not be read: {why.TrimEnd('.')}");
         }
     }
 
@@ -491,13 +492,12 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
         {
             InScratch(scratch, () => _fileSystem.CreateDirectory(repository));
 
-            var created = await _git.RunAsync(repository, ["init", "--quiet"], cancellationToken: cancellationToken).ConfigureAwait(false);
+            var created = await _git.MakeRepositoryAsync(repository, ["init", "--quiet"], cancellationToken).ConfigureAwait(false);
 
             if (!created.Succeeded)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"Could not make a scratch repository to ask git about '{GitIgnoreFileName}': {created.FailureMessage}");
+                throw GitFailure.Of(
+                    $"Could not make a scratch repository to ask git about '{GitIgnoreFileName}': {created.FailureSentence}");
             }
 
             if (excludes?.InfoExclude is { } info)
@@ -505,32 +505,32 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
                 InScratch(scratch, () =>
                 {
                     _fileSystem.CreateDirectory(Path.Combine(repository, ".git", "info"));
-                    _fileSystem.WriteAllTextAtomic(Path.Combine(repository, ".git", "info", "exclude"), info);
+                    _fileSystem.WriteAllTextAtomic(Path.Combine(repository, ".git", "info", "exclude"), info, cancellationToken);
                 });
             }
 
             if (excludes?.ExcludesFile is { } file)
             {
-                var set = await _git.RunAsync(repository, ["config", "core.excludesFile", file], cancellationToken: cancellationToken)
+                var set = await _git.RunAsync(repository, ["config", GitClient.ExcludesFileSetting, file], cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
 
                 if (!set.Succeeded)
                 {
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
-                        $"Could not give a scratch repository the tree's excludes file '{file}': {set.FailureMessage}");
+                    throw GitFailure.Of(
+                        $"Could not give a scratch repository the tree's excludes file '{file}': {set.FailureSentence}");
                 }
             }
         }
 
-        InScratch(scratch, () => _fileSystem.WriteAllTextAtomic(Path.Combine(repository, GitIgnoreFileName), gitIgnore));
+        InScratch(scratch, () => _fileSystem.WriteAllTextAtomic(Path.Combine(repository, GitIgnoreFileName), gitIgnore, cancellationToken));
 
         return repository;
     }
 
     /// <summary>
-    /// Does <paramref name="work"/> on a scratch repository, refused as git's answer being out of reach
-    /// where it could not be done: a temporary directory this user cannot write, a disk that is full.
+    /// Does <paramref name="work"/> on a scratch repository, ended in the code of a file failure the harness met
+    /// (<see cref="KnownCauses.UnplacedInOtherWords"/>) where it could not be done: a temporary directory this user cannot
+    /// write, a disk that is full.
     /// </summary>
     private static void InScratch(ScratchDirectory scratch, Action work)
     {
@@ -538,12 +538,9 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
         {
             work();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.Refused,
-                $"the scratch repository in '{scratch.Path}' could not be written: {ex.Message.TrimEnd('.')}",
-                ex);
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"the scratch repository in '{scratch.Path}' could not be written: {why.TrimEnd('.')}");
         }
     }
 

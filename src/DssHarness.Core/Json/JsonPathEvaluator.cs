@@ -418,6 +418,7 @@ internal static class JsonPathEvaluator
 
         while (pairs.TryPop(out var pair))
         {
+            Work.Step();
             var (one, other) = pair;
 
             if (one.ValueKind != other.ValueKind)
@@ -486,6 +487,7 @@ internal static class JsonPathEvaluator
 
         foreach (var member in value.EnumerateObject())
         {
+            Work.Step();
             members[member.Name] = member.Value;
         }
 

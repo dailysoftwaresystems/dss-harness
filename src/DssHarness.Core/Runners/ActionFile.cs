@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
@@ -86,13 +87,13 @@ public static class PredefinedActions
 /// <param name="Required">Whether the run is refused when nothing supplies it and there is no default.</param>
 /// <param name="Description">What the value is for, shown when it is missing.</param>
 /// <remarks>
-/// What a value must be is declared beside it - <see cref="Pattern"/>, and for a list <see cref="Separator"/> with
+/// What a value must be is declared beside it - its <see cref="Kind"/>, <see cref="Pattern"/>, and for a list
 /// <see cref="MinItems"/> and <see cref="MaxItems"/> - rather than checked by the action's own program, because a run
 /// gives every input its value before any leg is placed (<see cref="ActionInputs"/>): a value the program refused only
 /// once its leg ran was refused after the leg had waited for its machine's heavy-leg slot, a consumer's run waiting 49
 /// minutes to be told it gave 43 sources where its script took 32.
 /// </remarks>
-public sealed record ActionInput(string Name, string? Default, bool Required, string? Description)
+public sealed partial record ActionInput(string Name, string? Default, bool Required, string? Description)
 {
     /// <summary>
     /// A .NET regular expression the whole value must match, or <see langword="null"/> where any value is taken. Held to
@@ -107,23 +108,28 @@ public sealed record ActionInput(string Name, string? Default, bool Required, st
     /// </summary>
     public string? Separator { get; init; }
 
-    /// <summary>The fewest items the value may hold, as <see cref="Items"/> counts them; at least 1 where declared.</summary>
+    /// <summary>The fewest items the value may hold, as <see cref="Items"/> counts them - a list's, or those a separator parts; at least 1 where declared.</summary>
     public int? MinItems { get; init; }
 
-    /// <summary>The most items the value may hold, as <see cref="Items"/> counts them; at least 1 where declared.</summary>
+    /// <summary>The most items the value may hold, as <see cref="Items"/> counts them - a list's, or those a separator parts; at least 1 where declared.</summary>
     public int? MaxItems { get; init; }
 
     /// <summary>
-    /// How many items <paramref name="value"/> holds: the text between each <see cref="Separator"/>, white space trimmed
-    /// from either end, an item left empty not counted. So a separator of one space parts a run of spaces as one does,
-    /// and a doubled, leading or trailing separator adds no item; a value with no separator in it is one item, and an
-    /// empty one none.
+    /// How many items <paramref name="value"/> holds: a <see cref="InputKind.List"/>'s (<see cref="ListItems"/>); else the
+    /// text between each <see cref="Separator"/>, white space trimmed from either end, an item left empty not counted. So a
+    /// separator of one space parts a run of spaces as one does, and a doubled, leading or trailing separator adds no item;
+    /// a value with no separator in it is one item, and an empty one none.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <exception cref="InvalidOperationException">The input declares no separator.</exception>
+    /// <exception cref="InvalidOperationException">The input is no list and declares no separator.</exception>
     public int Items(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
+
+        if (Kind == InputKind.List)
+        {
+            return ListItems(value).Count;
+        }
 
         var separator = Separator ?? throw new InvalidOperationException($"Input '{Name}' declares no separator, so its value holds no items.");
 
@@ -131,9 +137,10 @@ public sealed record ActionInput(string Name, string? Default, bool Required, st
     }
 
     /// <summary>
-    /// Why <paramref name="value"/> is not one this input takes, said as what follows the input's name - its pattern not
-    /// matching it whole, or its items too few or too many - or <see langword="null"/> where it is one. An empty value is
-    /// held to them like any other: it holds no item.
+    /// Why <paramref name="value"/> is not one this input takes, said as what follows the input's name - not of its kind
+    /// (<see cref="Kind"/>), its pattern not matching it whole, or its items too few or too many - or
+    /// <see langword="null"/> where it is one: the one owner of what a value of any giver's may be - a person's, an agent's
+    /// call's, the runner's <c>.env</c>'s, a default. An empty value is held to them like any other: it holds no item.
     /// </summary>
     /// <param name="value">The value, as it was given, read or declared.</param>
     /// <remarks>
@@ -144,6 +151,11 @@ public sealed record ActionInput(string Name, string? Default, bool Required, st
     public string? Refusal(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
+
+        if (KindRefusal(value) is { } unkind)
+        {
+            return unkind;
+        }
 
         if (Pattern is { } pattern)
         {
@@ -158,13 +170,13 @@ public sealed record ActionInput(string Name, string? Default, bool Required, st
             }
         }
 
-        if (Separator is not { } separator || (MinItems is null && MaxItems is null))
+        if ((MinItems is null && MaxItems is null) || (Kind != InputKind.List && Separator is null))
         {
             return null;
         }
 
         var items = Items(value);
-        var parted = $"{ReportText.Counted(items, "item")} parted by '{Shown(separator)}'";
+        var parted = $"{ReportText.Counted(items, "item")} parted by {(Kind == InputKind.List ? "white space" : $"'{Shown(Separator!)}'")}";
 
         return items < MinItems
             ? $"holds {parted}, and it takes at least {MinItems}"
@@ -186,17 +198,16 @@ public sealed record ActionInput(string Name, string? Default, bool Required, st
 }
 
 /// <summary>
-/// One program and its arguments, taken from one line of a step's <c>run</c> block.
+/// One program and its arguments: one command of a step's <c>run</c> list, its words as the file writes them.
 /// </summary>
 /// <remarks>
 /// A command is an argument list, never a shell string: nothing between the action file and the
 /// child process expands a variable, splits on a space or interprets a metacharacter, so what the
 /// file says is what runs.
 /// </remarks>
-/// <param name="Line">The line as written, trimmed. Kept so a refusal can quote it back.</param>
-/// <param name="LineNumber">The line's position in the file, for a refusal that can be found.</param>
+/// <param name="LineNumber">The line the command starts on in the file, for a refusal that can be found.</param>
 /// <param name="Arguments">The program, then its arguments. Never empty.</param>
-public sealed record ActionCommand(string Line, int LineNumber, IReadOnlyList<string> Arguments)
+public sealed record ActionCommand(int LineNumber, IReadOnlyList<string> Arguments)
 {
     /// <summary>The program, then its arguments. Never empty.</summary>
     /// <exception cref="ArgumentException">
@@ -213,6 +224,9 @@ public sealed record ActionCommand(string Line, int LineNumber, IReadOnlyList<st
     /// are filled in, and a problem quotes it as written.
     /// </summary>
     public string Program => Arguments[0];
+
+    /// <summary>The command as a refusal quotes it back: its words as a list (<see cref="CommandList.Said"/>).</summary>
+    public string Said => CommandList.Said(Arguments);
 }
 
 /// <summary>
@@ -225,7 +239,10 @@ public sealed record ActionCommand(string Line, int LineNumber, IReadOnlyList<st
 /// A field that could not survive the conversion would be a field the verdict contract silently
 /// lost.
 /// </remarks>
-/// <param name="Path">Where the file was read from, used in every refusal about it.</param>
+/// <param name="Path">
+/// How every refusal about the file names it: where it was read from - or, read from a commit's copy a leg tool's call
+/// reads, the commit's file it was written from, <c>{commit}:{name}</c> (<see cref="Repository.CommittedHarness.Named"/>).
+/// </param>
 /// <param name="Name">The file's own name, shown in the ledger. Not the file name.</param>
 /// <param name="Description">What the action does.</param>
 /// <param name="Inputs">Values the action declares it reads.</param>

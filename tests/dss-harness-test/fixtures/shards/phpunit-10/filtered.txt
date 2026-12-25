@@ -1,0 +1,5 @@
+PHPUnit 10.5.67 by Sebastian Bergmann and contributors.
+
+The --filter and --list-tests-xml options cannot be combined, --filter is ignored
+
+Wrote list of tests that would have been run to D:\a\app\app\list-filtered.xml

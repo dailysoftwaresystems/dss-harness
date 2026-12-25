@@ -1,4 +1,5 @@
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Testing;
 
@@ -52,7 +53,7 @@ public static class DefaultConfigFactory
         };
 
         AddToolchains(config, detected);
-        AddProjects(config, detected);
+        AddProjects(config, detected, os);
         AddLegs(config, os, processor);
 
         return config;
@@ -104,7 +105,7 @@ public static class DefaultConfigFactory
         };
     }
 
-    private static void AddProjects(HarnessConfig config, IReadOnlyList<DetectedProject> detected)
+    private static void AddProjects(HarnessConfig config, IReadOnlyList<DetectedProject> detected, string os)
     {
         if (detected.Count == 0)
         {
@@ -131,18 +132,22 @@ public static class DefaultConfigFactory
             // project's assembly where the build's artifacts layout puts it, its configuration's directory left to the
             // leg ({configDir}).
             BuildOutputs = [.. primary.BuildOutputs.Select(BuildOutput.Everywhere)],
-            Test = CreateTestConfig(primary),
+            Test = CreateTestConfig(primary, os),
         });
     }
 
-    private static TestConfig CreateTestConfig(DetectedProject project) => new()
+    private static TestConfig CreateTestConfig(DetectedProject project, string os) => new()
     {
         All = project.Type switch
         {
             "cmake" => new TestInvocation
             {
                 Runner = Ctest.Program,
-                Args = ["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"],
+
+                // Where the leg was built: started at the tree root with nothing to point it there, ctest finds no test.
+                // Every toolchain seeded generates for Ninja, which builds one configuration in a build directory, so
+                // the directory alone says which is tested.
+                Args = ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"],
 
                 // The results the runner writes as data, read where the leg did not pass: ctest's JUnit XML, the
                 // file the digest of a red test run starts from. Written into the run's own results directory, which
@@ -162,7 +167,7 @@ public static class DefaultConfigFactory
                 // ctest reads this itself, so a -j someone adds to args still wins.
                 CoresEnv = ["CTEST_PARALLEL_LEVEL"],
                 SuccessPattern = "tests passed",
-                CountPattern = @"tests failed out of (?<total>\d+)",
+                CountPattern = Ctest.CountPattern,
             },
             // On VSTest, the TRX logger: every TRX the run wrote - a solution's projects each write their own, named by
             // machine and moment - read as one digest, from the run's own results directory, so no earlier run's is
@@ -172,14 +177,19 @@ public static class DefaultConfigFactory
             // extension is referenced, xUnit v3's --report-xunit-trx - and every test application of the solution is
             // given the same arguments, so one that does not know the option fails the whole run: none is seeded, the
             // digest of a red run is read from the platform's own summary, and a repository whose test projects share
-            // one adds it with the results it writes. Its results directory is the run's still, where what the
-            // platform writes - a crash's or a hang's dump among it - stays inside the run.
+            // one adds it with the results it writes - xUnit v3's then has them run one at a time, since it names each
+            // application's report by the moment alone (DotnetTest.OneApplicationAtATime). Its results directory is the
+            // run's still, where what the platform writes - a crash's or a hang's dump among it - stays inside the run.
             "dotnet" => new TestInvocation
             {
                 Runner = "dotnet",
+
+                // On the build the leg made, whole: given nothing that names it, dotnet test builds again, in its default
+                // configuration, and tests that. The file named as what MSBuild takes it for on the system the seeded legs
+                // run on.
                 Args = project.TestingPlatform
-                    ? ["test", "--results-directory", "{resultsDir}"]
-                    : ["test", "--logger", "trx", "--results-directory", "{resultsDir}"],
+                    ? ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: true, os), "--results-directory", "{resultsDir}"]
+                    : ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: false, os), "--logger", "trx", "--results-directory", "{resultsDir}"],
                 Results = project.TestingPlatform ? null : ["{resultsDir}/*.trx"],
 
                 // Both platforms read --filter as one VSTest filter expression: on Microsoft.Testing.Platform each
@@ -188,18 +198,23 @@ public static class DefaultConfigFactory
 
                 // The summary is matched as text, and dotnet otherwise translates it into the
                 // machine's language: the same run would be witnessed on one host and not another.
-                Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                Env = new EnvironmentVariables
                 {
                     ["DOTNET_CLI_UI_LANGUAGE"] = "en",
                 },
                 SuccessPattern = "Passed!",
-                // Microsoft.Testing.Platform prints "total: 12"; VSTest pads "Total:     12".
-                CountPattern = @"[Tt]otal:\s+(?<total>\d+)",
+
+                // Microsoft.Testing.Platform prints "total: 12" once, of every project; VSTest "Total:     12" of each.
+                CountPattern = project.TestingPlatform
+                    ? $@"total:\s+(?<{TestService.TotalGroup}>\d+)"
+                    : $@"Total:\s+(?<{TestService.PartGroup}>\d+)",
             },
             "dart" => new TestInvocation
             {
                 Runner = "dart",
-                Args = ["test", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl"],
+                // Its reporter named, whose words the witness and the count read: given none, dart test chooses one by where it
+                // runs, which on a CI machine or under a coding agent ends in others (DartTest).
+                Args = ["test", DartTest.ReporterArg, "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl"],
 
                 // The JSON stream beside the reporter the console keeps, in the run's own results directory: the digest
                 // of a red dart run comes from it, and the console's own summary - the witness and the count - is
@@ -207,8 +222,8 @@ public static class DefaultConfigFactory
                 Results = ["{resultsDir}/dart-test-results.jsonl"],
                 FilterArg = "--name",
                 CoresArgs = ["--concurrency={cores}"],
-                SuccessPattern = "All tests passed!",
-                CountPattern = @"\+(?<total>\d+)(?: ~\d+)?: All tests passed!",
+                SuccessPattern = DartTest.Passed,
+                CountPattern = $@"\+(?<total>\d+)(?: ~\d+)?: {DartTest.Passed}",
             },
             _ => null,
         },

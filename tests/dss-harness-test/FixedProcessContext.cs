@@ -12,6 +12,9 @@ public sealed class FixedProcessContext : IProcessContext
     /// <summary>The directory to answer with; the process's own where a test has set none.</summary>
     public string? Fixed { get; set; }
 
+    /// <summary>Whether it cannot be read at all, as <see cref="UnreadableProcessContext"/> answers.</summary>
+    public bool Unreadable { get; set; }
+
     /// <inheritdoc/>
-    public string CurrentDirectory => Fixed ?? Environment.CurrentDirectory;
+    public string CurrentDirectory => Unreadable ? new UnreadableProcessContext().CurrentDirectory : Fixed ?? Environment.CurrentDirectory;
 }

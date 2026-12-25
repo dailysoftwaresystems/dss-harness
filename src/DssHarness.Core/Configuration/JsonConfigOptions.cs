@@ -22,6 +22,9 @@ public static class JsonConfigOptions
     /// <summary>The shared options instance.</summary>
     public static JsonSerializerOptions Default { get; } = Create();
 
+    /// <summary>The same, written on one line, for a value a person keeps on one.</summary>
+    public static JsonSerializerOptions OnOneLine { get; } = new(Default) { WriteIndented = false };
+
     private static JsonSerializerOptions Create()
     {
         var options = new JsonSerializerOptions
@@ -52,7 +55,8 @@ public static class JsonConfigOptions
 
             // A key written twice would otherwise keep its last value and drop the first without
             // a word, the same silence as a misspelled key's. Spellings that differ only in case
-            // are one key here, as they are to the reader.
+            // are one key here, as they are to the reader - a map's keys among them
+            // (CaseInsensitiveDictionaries).
             AllowDuplicateProperties = false,
 
             // Without this the default HTML-safe encoder writes "g++" as "g\u002B\u002B",
@@ -62,39 +66,15 @@ public static class JsonConfigOptions
 
             TypeInfoResolver = new DefaultJsonTypeInfoResolver
             {
-                Modifiers = { WithoutIgnoredMembers, SkipEmptyCollections },
+                Modifiers = { IgnoredMembers.Remove, SkipEmptyCollections, NonNullLists.Refuse },
             },
         };
 
         options.Converters.Add(new JsonStringEnumConverter());
-        options.Converters.Add(new CaseInsensitiveDictionaryConverter());
-        options.Converters.Add(new NonNullListConverter());
-        return options;
-    }
 
-    /// <summary>
-    /// Takes every member marked <see cref="JsonIgnoreAttribute"/> out of the contract, so a key naming
-    /// one is refused like any other key nothing reads.
-    /// </summary>
-    /// <remarks>
-    /// Left in, as the serializer leaves it, such a member is found by name and its value skipped:
-    /// <see cref="JsonUnmappedMemberHandling.Disallow"/> refuses only a key that finds no member, so the
-    /// file loaded a key nothing read. Measured on .NET 10, with a runner's phase declaring the outputs
-    /// only a step's own directories can hold. Nothing is written for such a member either way.
-    /// </remarks>
-    private static void WithoutIgnoredMembers(JsonTypeInfo typeInfo)
-    {
-        foreach (var property in typeInfo.Properties.Where(Ignored).ToList())
-        {
-            typeInfo.Properties.Remove(property);
-        }
+        // Every map held: its keys compared ignoring case, a key written twice and a null value refused where each stands.
+        return CaseInsensitiveDictionaries.Apply(options);
     }
-
-    private static bool Ignored(JsonPropertyInfo property)
-        => property.AttributeProvider?
-            .GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true)
-            .OfType<JsonIgnoreAttribute>()
-            .Any(attribute => attribute.Condition == JsonIgnoreCondition.Always) == true;
 
     /// <summary>
     /// Omits properties holding empty collections. A generated file full of

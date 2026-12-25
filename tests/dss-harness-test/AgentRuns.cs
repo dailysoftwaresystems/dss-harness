@@ -17,7 +17,7 @@ internal static class AgentRuns
         ILineMask? mask = null,
         AgentPolicyGround? ground = null,
         AgentLimits? limits = null,
-        AgentCommandSettings? commands = null,
+        AgentChildSettings? child = null,
         IReadOnlyList<string>? withheld = null,
         AgentWebSearch? webSearch = null)
         => new(
@@ -39,7 +39,7 @@ internal static class AgentRuns
             new AgentMessages())
         {
             Ground = ground,
-            Commands = commands ?? AgentCommandSettings.Default,
+            Child = child ?? AgentChildSettings.Default,
             Withheld = withheld ?? [],
             WebSearch = webSearch,
         };

@@ -1,3 +1,4 @@
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Tools;
@@ -119,11 +120,12 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
             return new ProgramCopies(Find(program, directories) is { Present: true, Path: { } at } ? [at] : []);
         }
 
+        var onPath = ProcessRunner.CopiesOnPath([program], _path(), _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable);
         var search = Plan(directories);
 
         return new ProgramCopies(
-            [.. Located(program, search, _path()).Select(location => location.Path!).Distinct(PathComparer)],
-            Unsearched(search));
+            [.. onPath.Copies.Concat(OffPath(program, search).Select(location => location.Path!)).Distinct(PathComparer)],
+            Unsearched(search, onPath.Unsearched));
     }
 
     private ProgramLocation Find(string program, SearchPlan search, string? path)
@@ -148,27 +150,31 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
                 : new ProgramLocation(program, ProgramFound.Nowhere);
         }
 
+        // Where each copy found starts is not known here - each leg starts it in its own copy - so an entry that is no whole
+        // path is passed by: never read from where this process stands, nor added to a leg's PATH as a whole directory.
+        var onPath = ProcessRunner.Located(program, [program], path, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable);
+
+        if (onPath.Present)
+        {
+            return onPath;
+        }
+
         // Not found, and not looked for everywhere it was meant to be: that is not "missing", and a
         // refusal saying it was would send somebody to install a program that may well be there.
-        return Located(program, search, path).FirstOrDefault()
-            ?? (Unsearched(search) is { } unsearched
+        return OffPath(program, search).FirstOrDefault()
+            ?? (Unsearched(search, onPath.Reason) is { } unsearched
                 ? new ProgramLocation(program, ProgramFound.Unreadable, Reason: unsearched)
                 : new ProgramLocation(program, ProgramFound.Nowhere));
     }
 
     /// <summary>
-    /// Every file that would start as <paramref name="program"/>, in the order a search looks: the directories
-    /// <paramref name="path"/> names, then the ones searched beyond it. The one rule <see cref="Find(string, SearchPlan, string)"/>
-    /// takes the first of and <see cref="Copies"/> takes all of, so the copy found is always the first copy.
+    /// Every file that would start as <paramref name="program"/> in the directories searched beyond the PATH, in the order
+    /// a search looks in them: after the PATH's (<see cref="ProcessRunner.Located"/>, <see cref="ProcessRunner.CopiesOnPath"/>),
+    /// so <see cref="Find(string, SearchPlan, string)"/>'s copy is always the first of <see cref="Copies"/>'.
     /// </summary>
-    private IEnumerable<ProgramLocation> Located(string program, SearchPlan search, string? path)
+    private IEnumerable<ProgramLocation> OffPath(string program, SearchPlan search)
     {
         var windows = _platform.Current == PlatformId.Windows;
-
-        foreach (var onPath in ProcessRunner.ProgramsOnPath(program, path, windows, _filePermissions.IsExecutable))
-        {
-            yield return new ProgramLocation(program, ProgramFound.OnPath, onPath);
-        }
 
         // One directory at a time rather than joined into a PATH of its own: a directory holding the
         // separator character would otherwise be split into two that do not exist.
@@ -181,11 +187,27 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
         }
     }
 
-    /// <summary>Why the directories <paramref name="search"/> was told to look in and cannot were not, or <see langword="null"/> where there are none.</summary>
-    private static string? Unsearched(SearchPlan search)
-        => search.Unsearched.Count == 0
-            ? null
-            : $"the home directory is not known here, so {string.Join(", ", search.Unsearched.Select(entry => $"'{entry}'"))} could not be searched";
+    /// <summary>
+    /// Why places a copy could be were not looked in, or <see langword="null"/> where every one was: the directories
+    /// <paramref name="search"/> was told to look in and cannot, and <paramref name="pathPassedBy"/>, why the PATH's walk
+    /// passed entries by, as the walk says it (<see cref="ProcessRunner.Located"/>, <see cref="ProcessRunner.CopiesOnPath"/>).
+    /// </summary>
+    private static string? Unsearched(SearchPlan search, string? pathPassedBy)
+    {
+        var why = new List<string>();
+
+        if (search.Unsearched.Count > 0)
+        {
+            why.Add($"the home directory is not known here, so {string.Join(", ", search.Unsearched.Select(entry => $"'{entry}'"))} could not be searched");
+        }
+
+        if (pathPassedBy is not null)
+        {
+            why.Add(pathPassedBy);
+        }
+
+        return why.Count == 0 ? null : ReportText.Apart(why);
+    }
 
     /// <summary>
     /// The directories to look in, made full, and the ones that should have been and cannot be.
@@ -226,11 +248,13 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
         return new SearchPlan(searched, unsearched);
     }
 
-    /// <summary>The directories the PATH names, spelled the way a found program's directory is.</summary>
+    /// <summary>
+    /// The directories the PATH names, as the walk of a PATH reads them where where its program starts is not known - one
+    /// that is no whole path passed by (<see cref="ProcessRunner.WholeDirectories"/>) - spelled the way a found program's
+    /// directory is.
+    /// </summary>
     private IEnumerable<string> PathDirectories()
-        => (_path() ?? string.Empty)
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .SelectMany(directory => Full(directory.Trim('"')));
+        => ProcessRunner.WholeDirectories(_path(), startsIn: null).Select(entry => entry.Whole).OfType<string>().SelectMany(Full);
 
     /// <summary>
     /// <paramref name="directory"/> made full, or nothing when it holds a character no path can: such

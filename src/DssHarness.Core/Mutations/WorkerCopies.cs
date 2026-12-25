@@ -17,14 +17,25 @@ public sealed record WorkerCopy(WorkerFamily Family, int Number, HostCopyFound F
     /// <summary>Where the copy is.</summary>
     public string Path => Found.Path;
 
-    /// <summary>What its files hold together, its build directory's among them.</summary>
-    public long Bytes => Found.Bytes;
-
     /// <summary>
     /// Whether its marker says a sync made it: a directory under a worker's name that none did is somebody's, which no sweep
     /// syncs into and nothing removes.
     /// </summary>
     public bool Made => Found.Origin == CopyOrigin.Made;
+}
+
+/// <summary>What is asked of every <see cref="IWorkerCopies"/> alike.</summary>
+internal static class WorkersKept
+{
+    /// <summary>
+    /// Why <paramref name="worker"/>, which a sync made, may not be removed, or <see langword="null"/> where it may: the sweep
+    /// that holds it (<see cref="IWorkerCopies.HeldBy"/>), that whether one does cannot be told, or that its files could not
+    /// be counted (<see cref="WorkerLeft.Keeping"/>).
+    /// </summary>
+    /// <param name="workers">The workers' copies.</param>
+    /// <param name="worker">The worker, as a listing found it.</param>
+    public static WorkerLeft? Keeping(this IWorkerCopies workers, WorkerCopy worker)
+        => WorkerLeft.Keeping(worker.Found, () => workers.HeldBy(worker.Path) is { } held ? new CopyHolder(held, Claim: null) : null);
 }
 
 /// <summary>
@@ -45,11 +56,13 @@ internal interface IWorkerCopies
     /// <param name="worker">The worker's copy.</param>
     LogOwner? ReleaseAbandoned(string worker);
 
-    /// <summary>Claims <paramref name="worker"/> for <paramref name="runId"/>, refusing one a live sweep holds unless <paramref name="force"/>.</summary>
+    /// <summary>
+    /// Claims <paramref name="worker"/> for <paramref name="runId"/>, refusing one a live sweep holds unless the asking
+    /// command's <c>--force-lock</c>, the one these copies were made with, was given: a sweep carries that once.
+    /// </summary>
     /// <param name="worker">The worker's copy.</param>
     /// <param name="runId">The run sweeping.</param>
-    /// <param name="force">Whether to take one a live sweep holds.</param>
-    LogClaim Claim(string worker, RunId runId, bool force);
+    LogClaim Claim(string worker, RunId runId);
 
     /// <summary>Gives up <paramref name="worker"/>, where <paramref name="runId"/> holds it.</summary>
     /// <param name="worker">The worker's copy.</param>
@@ -58,9 +71,14 @@ internal interface IWorkerCopies
 
     /// <summary>
     /// The sweep that holds <paramref name="worker"/> and still runs, as a refusal names it; <see langword="null"/> where
-    /// none does. A claim that cannot be read holds its worker, and is said as that.
+    /// none does.
     /// </summary>
     /// <param name="worker">The worker's copy.</param>
+    /// <exception cref="HarnessException">
+    /// Its claim cannot be read - refused (<see cref="HarnessExit.Refused"/>) where it does not read as a claim, a file
+    /// failure the harness met (<see cref="HarnessExit.FileFailed"/>) where the disk would not give it: whether a sweep holds
+    /// it cannot be told, never read as a hold (<see cref="WorkerClaims.HeldBy"/>).
+    /// </exception>
     string? HeldBy(string worker);
 
     /// <summary>
@@ -106,9 +124,25 @@ internal interface IWorkerCopies
     /// </exception>
     Task SyncFetchedAsync(IReadOnlyList<FetchedReading> fetched, string worker, CancellationToken cancellationToken);
 
-    /// <summary>Removes <paramref name="worker"/>'s copy and its claim, where the copy is one a sweep made.</summary>
+    /// <summary>
+    /// Finishes every removal of a worker of <paramref name="family"/> that stopped part way: what each left aside
+    /// (<see cref="RemovalAside"/>), which <see cref="ListAsync"/> never lists, is removed. No worker is.
+    /// </summary>
+    /// <param name="family">The family: a variant's workers in a tree, or its self-test's.</param>
+    /// <param name="cancellationToken">Stops the removal between them.</param>
+    /// <returns>What went, and what could not be removed and why.</returns>
+    Task<WorkersRemoval> FinishRemovalsAsync(WorkerFamily family, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes <paramref name="worker"/>'s copy and its claim, where the copy is one a sweep made: moved aside first, so what
+    /// a removal that stops part way leaves is <see cref="FinishRemovalsAsync"/>'s to finish.
+    /// </summary>
     /// <param name="worker">The worker's copy.</param>
     /// <param name="cancellationToken">Stops the removal.</param>
+    /// <exception cref="HarnessException">
+    /// A run holds the worker in its own run lock, or that lock does not say, or somebody's directory is where it would be moved
+    /// first: carrying it (<see cref="HarnessException.KeptBy"/>), the worker left whole; or it could not be removed.
+    /// </exception>
     Task<CopyRemoval> RemoveAsync(string worker, CancellationToken cancellationToken);
 }
 
@@ -120,8 +154,15 @@ internal interface IWorkerCopies
 /// <param name="output">Where a claim's own lines go.</param>
 /// <param name="identity">Tells a sweep still running from one that has ended.</param>
 /// <param name="commandName">The command the lines report under.</param>
-internal sealed class WorkerClaims(IFileSystem fileSystem, IHarnessOutput output, IProcessIdentity identity, string commandName) : ICopyClaims
+/// <param name="asking">
+/// What the asking command's <c>--force-lock</c> takes, which tells the way out a worker's holder is named with too
+/// (<see cref="DirectoryClaims.WayOutOf"/>): a sweep's own, and none for every command that
+/// only removes workers - clean, a worktree's deletion, a removal of a host's copy.
+/// </param>
+internal sealed class WorkerClaims(IFileSystem fileSystem, IHarnessOutput output, IProcessIdentity identity, string commandName, LockForcing? asking = null) : ICopyClaims
 {
+    private readonly LockForcing _asking = asking ?? LockForcing.Unoffered;
+
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput _output = output;
     private readonly IProcessIdentity _identity = identity;
@@ -134,26 +175,29 @@ internal sealed class WorkerClaims(IFileSystem fileSystem, IHarnessOutput output
     public bool Names(string name) => MutationWorkers.Named(name) is not null;
 
     /// <inheritdoc/>
-    public string Member => MutationWorkers.Member;
+    public KeptCopy Copy => KeptCopy.Worker;
 
     /// <inheritdoc/>
     public string SaidHeld(string holder) => MutationWorkers.SaidHeld(holder);
 
     /// <inheritdoc/>
-    public CopyHolder? HeldBy(string copy)
+    /// <remarks>Each worker's claim is its own, so one that cannot be read leaves that worker alone.</remarks>
+    public WorkerLeft? Keeping(HostCopyFound copy)
     {
-        try
-        {
-            return Standing(copy) is { } owner ? new CopyHolder(owner.Describe(_identity), owner) : null;
-        }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.Refused)
-        {
-            // A claim that cannot be read says a sweep claimed this worker and nothing more: it holds the worker, naming
-            // its file, and is never the end of whatever asked - a clean of the leg, or a sweep removing a worker it no
-            // longer runs.
-            return new CopyHolder(ex.Message, Claim: null);
-        }
+        ArgumentNullException.ThrowIfNull(copy);
+
+        return WorkerLeft.Keeping(copy, () => HeldBy(copy.Path));
     }
+
+    /// <summary>
+    /// The sweep still running that holds <paramref name="copy"/>, as its claim records it and a line names it. A claim that
+    /// cannot be read - not as a claim, or not at all - is raised, never read as a hold: whether a sweep holds the worker
+    /// cannot be told, and nothing that waiting ends is known to keep it, so whatever asked leaves that worker alone in the
+    /// code of what kept it from being told (<see cref="WorkerLeft.Untold"/>) and goes on to the rest.
+    /// </summary>
+    /// <param name="copy">The worker's copy.</param>
+    public CopyHolder? HeldBy(string copy)
+        => Standing(copy) is { } owner ? new CopyHolder(owner.Describe(_identity, DirectoryClaims.WayOutOf(_asking.Asked, Claims.OwnerFile(copy))), owner) : null;
 
     /// <inheritdoc/>
     public void Forget(string copy)
@@ -167,7 +211,7 @@ internal sealed class WorkerClaims(IFileSystem fileSystem, IHarnessOutput output
                 return;
             }
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.Refused)
+        catch (HarnessException ex) when (ex.ExitCode is HarnessExit.Refused or HarnessExit.FileFailed)
         {
             // One that cannot be read says nothing of anybody once its copy is gone, and goes with it.
         }
@@ -176,15 +220,15 @@ internal sealed class WorkerClaims(IFileSystem fileSystem, IHarnessOutput output
 
         try
         {
-            if (_fileSystem.FileExists(file))
+            if (_fileSystem.StandsAtNameOrUnlooked(file))
             {
-                _fileSystem.DeleteFile(file);
+                Claims.Remove(file);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Its copy is gone, so it claims nothing: said, and never the failure of the removal that went through.
-            _output.Warn(_commandName, $"The claim file '{file}' of a {Member} that was removed could not be removed, and is yours to remove: {ex.Message}");
+            _output.Warn(_commandName, $"The claim file '{file}' of a {MutationWorkers.Member} that was removed could not be removed, and is yours to remove: {ReportText.Sentence(ex.Message)}");
         }
     }
 
@@ -207,12 +251,18 @@ internal sealed class WorkerCopies(
     IFileSystem fileSystem,
     IHarnessOutput output,
     IProcessIdentity identity,
-    string commandName) : IWorkerCopies
+    string commandName,
+    LockForcing? asking = null) : IWorkerCopies
 {
     private readonly ISyncService _syncService = syncService;
     private readonly LocalSyncTransport _transport = transport;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly WorkerClaims _claims = new(fileSystem, output, identity, commandName);
+
+    // Asked as the command asks (WorkerClaims): a sweep names its --force-lock as the way out of a worker's holder, a clean
+    // the claim's file; and a sweep's claim of a worker takes one a live sweep holds only where that option was given and that sweep held it as the command began.
+    private readonly WorkerClaims _claims = new(fileSystem, output, identity, commandName, asking);
+
+    private readonly LockForcing _asking = asking ?? LockForcing.Unoffered;
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<WorkerCopy>> ListAsync(WorkerFamily family, CancellationToken cancellationToken)
@@ -252,7 +302,7 @@ internal sealed class WorkerCopies(
     public LogOwner? ReleaseAbandoned(string worker) => _claims.Claims.ReleaseAbandoned(worker);
 
     /// <inheritdoc/>
-    public LogClaim Claim(string worker, RunId runId, bool force) => _claims.Claims.Claim(worker, runId, force);
+    public LogClaim Claim(string worker, RunId runId) => _claims.Claims.Claim(worker, runId, _asking);
 
     /// <inheritdoc/>
     public void Release(string worker, RunId runId) => _claims.Claims.Release(worker, runId);
@@ -301,7 +351,7 @@ internal sealed class WorkerCopies(
         // What it keeps of a dependency it is no longer given goes first, as a file the tree no longer has goes from its
         // copy: left, it would be room nothing counts, and sources nothing builds. Given none, it keeps none, and the
         // directory it kept them in goes with them.
-        if (_fileSystem.DirectoryExists(kept))
+        if (_fileSystem.IsDirectoryOrUnlooked(kept))
         {
             var given = fetched
                 .Select(read => Path.GetFileName(FetchedSources.KeptIn(worker, read.Source.Name)))
@@ -326,6 +376,19 @@ internal sealed class WorkerCopies(
             _fileSystem.CreateDirectory(directory);
             await _syncService.SyncDirectoryAsync(read.Files, _transport, directory, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <inheritdoc/>
+    public Task<WorkersRemoval> FinishRemovalsAsync(WorkerFamily family, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(family);
+
+        return _transport.RemoveAsidesInSlotAsync(
+            family.TreeRoot,
+            HarnessLayout.MutationsDirectoryName,
+            _claims,
+            name => MutationWorkers.Named(name) is { } worker && string.Equals(worker.Family, family.Name, StringComparison.Ordinal),
+            cancellationToken);
     }
 
     /// <inheritdoc/>

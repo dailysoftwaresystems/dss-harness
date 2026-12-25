@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Loop;
+using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -29,11 +30,17 @@ public sealed class AgentCompactionTests : IDisposable
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>The ground of a step given every capability, read among them: it reads every result by its id.</summary>
+    private AgentPolicyGround Reads => PolicyGrounds.Of(_temp.Path, [_temp.Path], [_temp.Path], [], [], []);
+
+    /// <summary>The results of the step <c>step</c>, where a compaction keeps the messages it gives by reference.</summary>
+    private KeptResults Kept => KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), _temp.Combine("step"));
+
     /// <summary>The record says what it is, holds the run context and the task whole, the reduced part, the last iterations word for word, and the task again.</summary>
     [Fact]
     public void TheRecord_SaysWhatItIs_HoldsThePartsWhole_AndEndsWithTheTaskAgain()
     {
-        var compacted = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(), last: 2);
+        var compacted = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(), Reads, Kept, last: 2);
 
         // The earlier iterations: the message text whole, the thinking left out, each call one line with its input cut,
         // how it ended and the path, the result itself left out; the engine's message since the first whole, in its
@@ -70,6 +77,43 @@ public sealed class AgentCompactionTests : IDisposable
         Assert.Equal((2, 2), (compacted.KeptWordForWord, compacted.Reduced));
     }
 
+    /// <summary>
+    /// A step not given read is told a call's whole result among the last iterations by the call's id, which its read_result
+    /// reads it back by, and no call line names the paths its input names - a path it cannot open; a step given read is told
+    /// the file and the paths. Red where a compaction names the file or the paths whatever the step reads
+    /// (KeptPlaces.OfCall, AgentCompaction.Reduced).
+    /// </summary>
+    [Fact]
+    public async Task AStepNotGivenRead_IsToldACallsWholeResultByItsId_AndNoPathOfACallsInput()
+    {
+        var step = Directory.CreateDirectory(_temp.Combine("step")).FullName;
+        var file = AgentCallRecords.ResultFile(step, "c-3");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "the whole of c-3");
+        AgentEvent[] stream =
+        [
+            .. Stream()[..^2],
+            new TurnStarted(4),
+            new ToolCallStarted("c-3", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new AssistantMessage("the fourth message", [new AgentToolCall("c-3", AgentTools.ViewFile)]),
+            new ToolCallFinished("c-3", Ok: true, TimeSpan.Zero, """{"path":"b.txt"}""", "the first page of c-3", file),
+        ];
+        var notRead = PolicyGrounds.Of(_temp.Path, [_temp.Path], [_temp.Path], [], [], [], capabilities: [AgentCapability.Write, AgentCapability.Run, AgentCapability.Web]);
+
+        var record = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), notRead, Kept, last: 2).Record;
+
+        Assert.Contains("[the whole result is 'c-3', which read_result gives page by page]", record, StringComparison.Ordinal);
+        Assert.Contains("""  call c-1 (view_file): {"path":"a.txt"} (ok)""" + Environment.NewLine, record, StringComparison.Ordinal);
+        Assert.DoesNotContain("[path", record, StringComparison.Ordinal);
+        Assert.DoesNotContain(_temp.Path, record, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("the whole of c-3", (await KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), step).ReadAsync("c-3", 1, Token))!.Text);
+
+        var read = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 2).Record;
+
+        Assert.Contains($"[the whole result is '{file}']", read, StringComparison.Ordinal);
+        Assert.Contains("""  call c-1 (view_file): {"path":"a.txt"} (ok) [path: a.txt]""", read, StringComparison.Ordinal);
+    }
+
     /// <summary>Lines joined as the records join theirs.</summary>
     private static string Lines(params string[] lines) => string.Join(Environment.NewLine, lines);
 
@@ -80,14 +124,14 @@ public sealed class AgentCompactionTests : IDisposable
         var stream = Stream();
         var bounds = new AgentCompactionBounds();
 
-        Assert.Equal(AgentCompaction.Reduce(stream, bounds).Record, AgentCompaction.Reduce(stream, bounds).Record);
+        Assert.Equal(AgentCompaction.Reduce(stream, bounds, Reads, Kept).Record, AgentCompaction.Reduce(stream, bounds, Reads, Kept).Record);
     }
 
     /// <summary>An attempt that wrote nothing says so: compacted at iteration naught, none kept word for word.</summary>
     [Fact]
     public void AnAttemptThatWroteNothing_SaysSo()
     {
-        var empty = AgentCompaction.Reduce([new RunStarted(1)], new AgentCompactionBounds());
+        var empty = AgentCompaction.Reduce([new RunStarted(1)], new AgentCompactionBounds(), Reads, Kept);
         var record = Lines(
             "This conversation was compacted by the engine at iteration 0. Everything up to iteration 0 is reduced to what you wrote and what you called; the last 0 iterations are word for word.",
             string.Empty,
@@ -114,7 +158,7 @@ public sealed class AgentCompactionTests : IDisposable
     [Fact]
     public void AnAttemptCompactedAgain_IsReducedWhole_NeverCopyingTheRecordBefore()
     {
-        var first = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(), last: 1);
+        var first = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(), Reads, Kept, last: 1);
         AgentEvent[] again =
         [
             .. Stream(),
@@ -126,7 +170,7 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("the sixth message", []),
         ];
 
-        var second = AgentCompaction.Reduce(AgentAttempt.Of(again, 1), new AgentCompactionBounds(), last: 1);
+        var second = AgentCompaction.Reduce(AgentAttempt.Of(again, 1), new AgentCompactionBounds(), Reads, Kept, last: 1);
 
         // The head once, the task twice - where it was sent and again at the end - and the earlier record nowhere: the
         // iterations of both runs reduced in order, the engine's message in its place, the last word for word.
@@ -183,14 +227,14 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("which file?", []),
             new RunFinished(AgentRunStatus.Asked),
             new RunStarted(2),
-            new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = "the record of the launch before", UserPrompt = "the parser" }, newConversation: true), AgentMessageKind.FirstPrompt),
+            new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = AgentContinuationText.Of("the record of the launch before"), UserPrompt = "the parser" }, newConversation: true), AgentMessageKind.FirstPrompt),
             new TurnStarted(1),
             new AssistantMessage("working on the parser", []),
             new TurnStarted(2),
             new AssistantMessage("still working", []),
         };
 
-        var compacted = AgentCompaction.Reduce(AgentAttempt.Of(stream, 2), new AgentCompactionBounds(), last: 1);
+        var compacted = AgentCompaction.Reduce(AgentAttempt.Of(stream, 2), new AgentCompactionBounds(), Reads, Kept, last: 1);
 
         Assert.Equal(
             Lines(
@@ -241,7 +285,7 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("four", []),
         };
 
-        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), last: 1);
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 1);
 
         Assert.Equal(
             Lines(
@@ -283,7 +327,7 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("the fifth message", []),
         ];
 
-        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), last: 2);
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 2);
 
         Assert.Equal(
             Lines(
@@ -339,7 +383,7 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("two", []),
         };
 
-        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), last: 1);
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 1);
 
         Assert.Equal(
             Lines(
@@ -376,13 +420,13 @@ public sealed class AgentCompactionTests : IDisposable
             new RunStarted(1),
             new MessageSent("do the work", AgentMessageKind.FirstPrompt),
             new TurnStarted(1),
-            new AssistantMessage("one", [new AgentToolCall("c-1", AgentTools.RunCommand)]),
+            new AssistantMessage("one", [new AgentToolCall("c-1", AgentTools.SearchFiles)]),
             new ToolCallFinished("c-1", Ok: true, TimeSpan.Zero, longInput, "ok"),
             new TurnStarted(2),
             new AssistantMessage("two", []),
         };
 
-        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), last: 1);
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 1);
 
         Assert.Contains(new string('x', 400), compacted.Record, StringComparison.Ordinal);
         Assert.DoesNotContain(new string('x', 401), compacted.Record, StringComparison.Ordinal);
@@ -391,8 +435,8 @@ public sealed class AgentCompactionTests : IDisposable
     /// <summary>
     /// A message older than the last iterations and longer than the whole reduced part - an agent's 250,000-character
     /// analysis, past the 200,000 the part holds - is given by reference, never cut: the record names it by the id
-    /// read_result reads it by, and read_result gives it whole from the stored stream, a page at a time; a message after
-    /// it that fits stays whole in its place.
+    /// read_result reads it by, and read_result gives it whole from what the compaction kept of it, a page at a time; a
+    /// message after it that fits stays whole in its place.
     /// </summary>
     [Fact]
     public async Task AnOldMessageLongerThanTheReducedPart_IsGivenByReference()
@@ -410,7 +454,7 @@ public sealed class AgentCompactionTests : IDisposable
             new AssistantMessage("last", []),
         };
 
-        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), last: 1);
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, Kept, last: 1);
         var id = StoredStream.MessageId(analysis);
 
         Assert.DoesNotContain(analysis[..2_000], compacted.Record, StringComparison.Ordinal);
@@ -418,18 +462,9 @@ public sealed class AgentCompactionTests : IDisposable
         Assert.Contains("iteration 2: the second, whole", compacted.Record, StringComparison.Ordinal);
         Assert.Contains("1 of the oldest messages are given by reference, each whole: read_result with the id it names gives it a page at a time.", compacted.Record, StringComparison.Ordinal);
 
-        // read_result gives it whole, from the step's stored stream, the pieces of its one line read one after another.
-        var step = Directory.CreateDirectory(_temp.Combine("step")).FullName;
-
-        using (var writer = File.CreateText(Path.Combine(step, StoredStream.FileName)))
-        {
-            foreach (var @event in stream)
-            {
-                writer.WriteLine(JsonSerializer.SerializeToNode(@event, typeof(AgentEvent), JsonStateFile.LineOptions)!.ToJsonString(JsonStateFile.LineOptions));
-            }
-        }
-
-        var results = KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), step);
+        // read_result gives it whole, from what the compaction kept of it among the step's results, the pieces of its one line
+        // read one after another.
+        var results = Kept;
         var first = await results.ReadAsync(id, 1, Token);
         var pages = first!.Pages;
         var given = new System.Text.StringBuilder();
@@ -448,6 +483,246 @@ public sealed class AgentCompactionTests : IDisposable
         Assert.True(pages > 1);
         Assert.Equal(analysis, given.ToString());
         Assert.Null(await results.ReadAsync(StoredStream.MessageId("never written"), 1, Token));
+    }
+
+    /// <summary>
+    /// What a compaction keeps among its conversation's results is what its reduced part gives by reference, no more and no
+    /// less, decided by the one walk that writes the part: the engine's messages and the calls among the oldest messages, and
+    /// messages the part still holds whole after them, kept nothing of; each message given by reference kept, its file
+    /// holding it whole. Red where the messages kept are chosen apart from those the part references (AgentCompaction.Reduced).
+    /// </summary>
+    [Fact]
+    public async Task WhatACompactionKeeps_IsExactlyWhatItsReducedPartGivesByReference_ByOneWalk()
+    {
+        var step = _temp.Combine("one-walk");
+        var stream = new List<AgentEvent> { new RunStarted(1), new MessageSent("do the work", AgentMessageKind.FirstPrompt) };
+
+        for (var turn = 1; turn <= 8; turn++)
+        {
+            stream.Add(new TurnStarted(turn));
+            stream.Add(new AssistantMessage($"message {turn} " + new string('m', 400), [new AgentToolCall($"c-{turn}", AgentTools.ViewFile)]));
+            stream.Add(new ToolCallFinished($"c-{turn}", Ok: true, TimeSpan.Zero, """{"path":"a.txt"}""", "the file", null));
+            stream.Add(new MessageSent($"the plan changed at {turn}", AgentMessageKind.PlanUpdate));
+        }
+
+        stream.Add(new TurnStarted(9));
+        stream.Add(new AssistantMessage("last", []));
+
+        // A bound the oldest three messages' references bring the part under, and no fewer: each reference saves what its
+        // message's text takes past the reference's own line.
+        var line = Environment.NewLine;
+        var whole = AgentCompaction.Reduce(stream, new AgentCompactionBounds(), Reads, KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), _temp.Combine("unbounded")), last: 1);
+        var part = whole.Record.Split($"Reduced, everything up to the last iterations:{line}{line}")[1].Split($"{line}{line}The last iterations, word for word:")[0].Length + line.Length;
+        var text = "message 1 " + new string('m', 400);
+        var saved = text.Length - string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[a message of {text.Length:N0} characters, given whole by read_result with id '{StoredStream.MessageId(text)}']").Length;
+        var compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(ReducedChars: part - (2 * saved) - 1), Reads, KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), step), last: 1);
+        var ids = compacted.Record.Split("given whole by read_result with id '").Skip(1).Select(after => after[..after.IndexOf('\'', StringComparison.Ordinal)]).ToList();
+        var results = Path.Combine(step, AgentCallRecords.ToolResultsDirectoryName);
+
+        Assert.Equal([1, 2, 3], ids.Select(id => Enumerable.Range(1, 8).Single(turn => StoredStream.MessageId($"message {turn} " + new string('m', 400)) == id)));
+        Assert.Contains("iteration 4: message 4 ", compacted.Record, StringComparison.Ordinal);
+        Assert.Equal(
+            ids.Select(id => Path.GetFileName(AgentCallRecords.ResultFile(step, id))).Order(StringComparer.Ordinal),
+            Directory.GetFiles(results).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal));
+        Assert.Equal("message 2 " + new string('m', 400), (await KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), step).ReadAsync(ids[1], 1, Token))!.Text);
+    }
+
+    /// <summary>
+    /// An attempt of many messages over the reduced part's bound gives its oldest by reference until the part fits, in work
+    /// linear in its messages: how many it takes is found in one pass from what each reference changes, and the part written
+    /// once more at most - never written again whole for each message it gives by reference. Red where the part is written
+    /// again for each (AgentCompaction.Reduce).
+    /// </summary>
+    [Fact]
+    public void AnAttemptOfManyMessagesOverItsBound_GivesItsOldestByReference_LinearInItsMessages()
+    {
+        AgentCompacted? compacted = null;
+
+        LinearWork.Holds(
+            messages =>
+            {
+                var stream = new List<AgentEvent> { new RunStarted(1), new MessageSent("do the work", AgentMessageKind.FirstPrompt) };
+
+                for (var turn = 1; turn <= messages; turn++)
+                {
+                    stream.Add(new TurnStarted(turn));
+                    stream.Add(new AssistantMessage(new string('m', 200), []));
+                }
+
+                return () => compacted = AgentCompaction.Reduce(stream, new AgentCompactionBounds(ReducedChars: 1), Reads, Kept, last: 1);
+            },
+            size: 20,
+            what: "an attempt's compaction over its bound");
+
+        // A bound of one character holds no line: every message but the last, kept word for word, is given by reference.
+        Assert.Equal((1, 59), (compacted!.KeptWordForWord, compacted.Reduced));
+        Assert.Contains("59 of the oldest messages are given by reference, each whole: read_result with the id it names gives it a page at a time.", compacted.Record, StringComparison.Ordinal);
+        Assert.Contains($"iteration 59: [a message of 200 characters, given whole by read_result with id '{StoredStream.MessageId(new string('m', 200))}']", compacted.Record, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every step is given a compaction's oldest messages by reference past the reduced part's bound - a step not given read
+    /// as one given it - never every message whole, which grows past its model's window with the attempt and which no answer
+    /// compact could bring under; every step is offered read_result, and reads each message back by its id, a page at a
+    /// time, from what the compaction kept among its own conversation's results, an id of another conversation's finding
+    /// nothing kept. Red where a
+    /// step not given read is given every message whole (AgentCompaction.Reduce).
+    /// </summary>
+    [Fact]
+    public async Task EveryStep_IsGivenTheOldestMessagesOfACompactionByReference_AndReadsEachBackByItsId()
+    {
+        var stream = new AgentEvent[]
+        {
+            new RunStarted(1),
+            new MessageSent("do the work", AgentMessageKind.FirstPrompt),
+            new TurnStarted(1),
+            new AssistantMessage("the first message", []),
+            new TurnStarted(2),
+            new AssistantMessage("the second message", []),
+            new TurnStarted(3),
+            new AssistantMessage("last", []),
+        };
+        var bounds = new AgentCompactionBounds(ReducedChars: 1);
+        var reference = "given whole by read_result with id '";
+        IReadOnlyList<AgentCapability>[] grounds = [[], [AgentCapability.Write], [AgentCapability.Run], [AgentCapability.Web], [AgentCapability.Write, AgentCapability.Run, AgentCapability.Web], AgentPolicyGround.EveryCapability];
+
+        foreach (var given in grounds)
+        {
+            var ground = PolicyGrounds.Of(_temp.Path, [_temp.Path], [_temp.Path], [], [], [], capabilities: given);
+            var record = AgentCompaction.Reduce(stream, bounds, ground, Kept, last: 1).Record;
+            var ids = record.Split(reference).Skip(1).Select(after => after[..after.IndexOf('\'', StringComparison.Ordinal)]).ToList();
+
+            Assert.Equal([StoredStream.MessageId("the first message"), StoredStream.MessageId("the second message")], ids);
+            Assert.Contains("2 of the oldest messages are given by reference, each whole: read_result with the id it names gives it a page at a time.", record, StringComparison.Ordinal);
+            Assert.Contains(AgentTools.ReadResult, AgentTools.Offered(ground, new AgentToolOffer()).Select(tool => tool.Name));
+        }
+
+        // Each read back by its id from what the compaction kept among the step's own results; a message of another
+        // conversation's is kept nowhere here.
+        var results = Kept;
+
+        Assert.Equal("the first message", (await results.ReadAsync(StoredStream.MessageId("the first message"), 1, Token))!.Text);
+        Assert.Equal("the second message", (await results.ReadAsync(StoredStream.MessageId("the second message"), 1, Token))!.Text);
+        Assert.Null(await results.ReadAsync(StoredStream.MessageId("a message of another conversation"), 1, Token));
+    }
+
+    /// <summary>
+    /// A compaction keeps each message it gives by reference whole among the results of the conversation it begins, once,
+    /// so read_result reads every one back by its id from its own file - k references read back with no read of the stored
+    /// stream at all, the stream read once by whoever made the compaction of it - and an id no compaction kept, well formed
+    /// as a message's, is none kept, found so with the stream read once in the conversation's life, for the messages an
+    /// earlier release's compaction may have named and kept none of, and nothing read at any ask after it: never a pass over
+    /// the stream for each id asked, which grows with the stream for every reference and every miss. Red where read_result
+    /// reads a message out of the stream (KeptResults.KeepMessage, AgentCompaction.Reduce, KeptResults.ReadAsync).
+    /// </summary>
+    [Fact]
+    public async Task ACompactionsReferences_AreReadBackFromWhatItKept_NeverByReadingTheStreamAgain()
+    {
+        var step = Directory.CreateDirectory(_temp.Combine("counted")).FullName;
+        var stream = new List<AgentEvent> { new RunStarted(1), new MessageSent("do the work", AgentMessageKind.FirstPrompt) };
+
+        for (var turn = 1; turn <= 20; turn++)
+        {
+            stream.Add(new TurnStarted(turn));
+            stream.Add(new AssistantMessage($"message {turn} " + new string('m', 200), []));
+        }
+
+        using (var writer = File.CreateText(Path.Combine(step, StoredStream.FileName)))
+        {
+            foreach (var @event in stream)
+            {
+                writer.WriteLine(JsonSerializer.SerializeToNode(@event, typeof(AgentEvent), JsonStateFile.LineOptions)!.ToJsonString(JsonStateFile.LineOptions));
+            }
+        }
+
+        var disk = new StreamOpens(new PhysicalFileSystem(FilePermissionsFactory.Create()), Path.Combine(step, StoredStream.FileName));
+
+        // The stream read once, as the runner reads it before it compacts.
+        var compacted = AgentCompaction.Reduce(StoredStream.Read(disk, step), new AgentCompactionBounds(ReducedChars: 1), Reads, KeptResults.Of(disk, step), last: 1);
+        var ids = compacted.Record.Split("given whole by read_result with id '").Skip(1).Select(after => after[..after.IndexOf('\'', StringComparison.Ordinal)]).ToList();
+
+        Assert.Equal(1, disk.Opens);
+        Assert.Equal(19, ids.Count);
+
+        var results = KeptResults.Of(disk, step);
+
+        for (var at = 0; at < ids.Count; at++)
+        {
+            Assert.Equal($"message {at + 1} " + new string('m', 200), (await results.ReadAsync(ids[at], 1, Token))!.Text);
+        }
+
+        Assert.Equal(1, disk.Opens);
+
+        // A miss reads the stream once, for what an earlier release's compaction may have named and kept none of; never again.
+        Assert.Null(await results.ReadAsync(StoredStream.MessageId("a message no compaction kept"), 1, Token));
+        Assert.Equal(2, disk.Opens);
+        Assert.Null(await results.ReadAsync(StoredStream.MessageId("another message no compaction kept"), 1, Token));
+        Assert.Equal(2, disk.Opens);
+    }
+
+    /// <summary>
+    /// A conversation an earlier release's compaction began - its record naming the oldest messages by reference and
+    /// keeping none of them, as 0.7.2 read each out of the stored stream at its first ask - and still going on under this
+    /// build reads every one back by its id: the stream read once, at the first ask of a message not kept, every message of
+    /// the agent's it holds kept then, so each reference asked again, an id no message has, and a later process's ask read
+    /// their files alone or nothing - never a pass over the stream for each reference, which grows with the stream for every
+    /// one, nor a reference that release made lost - and an id not spelt as a message's never reads it. Red where a message
+    /// not kept is never read from the stream (KeptResults.ReadAsync), where the stream is read again for each ask of one,
+    /// where it keeps the message asked alone, or where any id not kept reads it (KeptResults.KeptFromTheStream).
+    /// </summary>
+    [Fact]
+    public async Task AnEarlierReleasesCompaction_ThatKeptNone_IsReadFromTheStreamOnce_AndKeptThen()
+    {
+        var step = Directory.CreateDirectory(_temp.Combine("earlier")).FullName;
+        var stream = new List<AgentEvent> { new RunStarted(1), new MessageSent("do the work", AgentMessageKind.FirstPrompt) };
+
+        for (var turn = 1; turn <= 20; turn++)
+        {
+            stream.Add(new TurnStarted(turn));
+            stream.Add(new AssistantMessage($"message {turn} " + new string('m', 200), []));
+        }
+
+        using (var writer = File.CreateText(Path.Combine(step, StoredStream.FileName)))
+        {
+            foreach (var @event in stream)
+            {
+                writer.WriteLine(JsonSerializer.SerializeToNode(@event, typeof(AgentEvent), JsonStateFile.LineOptions)!.ToJsonString(JsonStateFile.LineOptions));
+            }
+        }
+
+        // The references 0.7.2's compaction named - the oldest messages, by the digest of each text as that release spelt
+        // it - with nothing kept for any of them.
+        var ids = Enumerable.Range(1, 19)
+            .Select(turn => "message-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"message {turn} " + new string('m', 200)))))
+            .ToList();
+
+        Assert.False(Directory.Exists(Path.Combine(step, AgentCallRecords.ToolResultsDirectoryName)));
+
+        var disk = new StreamOpens(new PhysicalFileSystem(FilePermissionsFactory.Create()), Path.Combine(step, StoredStream.FileName));
+        var results = KeptResults.Of(disk, step);
+
+        // An id not spelt as a message's - a call's no result is kept for - never reads the stream.
+        Assert.Null(await results.ReadAsync("toolu_kept_nowhere", 1, Token));
+        Assert.Equal(0, disk.Opens);
+
+        // Each read twice: the stream read at the first ask alone.
+        for (var round = 1; round <= 2; round++)
+        {
+            for (var at = 0; at < ids.Count; at++)
+            {
+                Assert.Equal($"message {at + 1} " + new string('m', 200), (await results.ReadAsync(ids[at], 1, Token))!.Text);
+            }
+        }
+
+        Assert.Equal(1, disk.Opens);
+
+        // A later process's results of the same conversation: what was kept stands, and a miss reads nothing.
+        var later = KeptResults.Of(disk, step);
+
+        Assert.Equal("message 1 " + new string('m', 200), (await later.ReadAsync(ids[0], 1, Token))!.Text);
+        Assert.Null(await later.ReadAsync(StoredStream.MessageId("a message no release kept"), 1, Token));
+        Assert.Equal(1, disk.Opens);
+        Assert.True(File.Exists(Path.Combine(step, AgentCallRecords.ToolResultsDirectoryName, KeptResults.StreamKeptFileName)));
     }
 
     /// <summary>The bounds read from the configuration, each at its default where it says none, and one that is not a positive number refuses the file.</summary>
@@ -490,6 +765,7 @@ public sealed class AgentCompactionTests : IDisposable
         var loop = new ToolLoop(
             _harness.FileSystem,
             new AgentToolHost(_harness.FileSystem, _harness.Platform, _harness.GitClient, new PhaseRunner(_harness.ProcessRunner, _harness.FileSystem, _harness.Output), _harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System),
+            AgentConversationHandling.Handed,
             TimeProvider.System,
             (_, _) => Task.CompletedTask,
             () => 0);
@@ -516,7 +792,7 @@ public sealed class AgentCompactionTests : IDisposable
             seen,
             Token);
 
-        var userMd = Path.Combine(_temp.Path, ".orchestrators", "r1", "agents", "a7", "steps", "s1", "user.md");
+        var userMd = Path.Combine(DssHarness.Core.Orchestration.OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(_temp.Path, _temp.Path), "r1").AgentStepDirectory("a7", "s1"), "user.md");
 
         Assert.True(File.Exists(userMd));
         Assert.Equal("the compaction record", File.ReadAllText(userMd));
@@ -672,6 +948,23 @@ public sealed class AgentCompactionTests : IDisposable
         {
             Launches++;
             return script(run, events);
+        }
+    }
+
+    /// <summary>A file system that counts the opens of one file to read: the step's stored stream.</summary>
+    private sealed class StreamOpens(IFileSystem inner, string stream) : PassThroughFileSystem(inner)
+    {
+        /// <summary>How many times the stream was opened to read.</summary>
+        public int Opens { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            if (string.Equals(path, stream, StringComparison.Ordinal))
+            {
+                Opens++;
+            }
+
+            return base.OpenRead(path);
         }
     }
 }

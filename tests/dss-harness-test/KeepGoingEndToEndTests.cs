@@ -183,7 +183,7 @@ public sealed class KeepGoingEndToEndTests
 
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
-        var cmake = "\"" + harness.ProcessRunner.FindExecutable("cmake")!.Replace("$", "$$", StringComparison.Ordinal) + "\"";
+        var cmake = "\"" + harness.ProcessRunner.Locate("cmake").Path!.Replace("$", "$$", StringComparison.Ordinal) + "\"";
 
         temp.WriteFile(
             "build.ninja",
@@ -193,10 +193,10 @@ public sealed class KeepGoingEndToEndTests
             + "build c1: cons\nbuild q1: quick\nbuild q2: quick\nbuild b1: bad q1 q2\nbuild after: bad c1\n");
 
         var built = await harness.ProcessRunner.RunAsync(
-            new Core.Processes.ProcessRequest { FileName = harness.ProcessRunner.FindExecutable("ninja")!, Arguments = ["-k", "0", "-j", "8"], WorkingDirectory = temp.Path },
+            new Core.Processes.ProcessRequest { FileName = harness.ProcessRunner.Locate("ninja").Path!, Arguments = ["-k", "0", "-j", "8"], WorkingDirectory = temp.Path },
             token);
         var lines = (built.StandardOutput + "\n" + built.StandardError).Split('\n');
-        var own = Ninja.Own(lines, "ninja", NinjaManifest.Read(harness.FileSystem, temp.Path));
+        var own = Ninja.Own(lines, "ninja", NinjaManifest.Read(harness.FileSystem, temp.Path, harness.Platform.Current));
 
         Assert.True(built.ExitCode != 0, built.StandardOutput);
         Assert.Equal(["b1=Own", "after=Own"], own.Said.Select(line => $"{line.Step}={line.Whose}"));

@@ -38,15 +38,28 @@ public sealed record FlowClaim(string Tree, FlowClaimKind Kind)
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        if (!string.Equals(Tree, other.Tree, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        return Kind == FlowClaimKind.Write
-            || other.Kind == FlowClaimKind.Write
-            || (Kind == FlowClaimKind.Run && other.Kind == FlowClaimKind.Run);
+        return string.Equals(Tree, other.Tree, StringComparison.Ordinal) && FlowClaims.Meets(Kind, FlowClaims.LevelOf(other.Kind));
     }
+}
+
+/// <summary>
+/// How much of one tree is held in all, by everything that holds some of it at once: each level meets every claim the one
+/// before it does, and more, so the highest of what the claims on a tree take says all that they keep out
+/// (<see cref="FlowClaims.Meets"/>).
+/// </summary>
+internal enum FlowTreeLevel
+{
+    /// <summary>Nothing holds any of it.</summary>
+    Free,
+
+    /// <summary>Readers hold it, and no runner: a claim to write it meets them.</summary>
+    Read,
+
+    /// <summary>A runner holds it, whatever reads it beside: a claim to run on it meets that too.</summary>
+    Run,
+
+    /// <summary>It is held whole: every claim meets that.</summary>
+    Write,
 }
 
 /// <summary>
@@ -60,11 +73,35 @@ public static class FlowClaims
     /// <summary>The main tree, as a claim names it.</summary>
     public const string Main = "main";
 
+    /// <summary>How much of its tree a claim of <paramref name="kind"/> takes.</summary>
+    /// <param name="kind">The claim's kind.</param>
+    internal static FlowTreeLevel LevelOf(FlowClaimKind kind) => kind switch
+    {
+        FlowClaimKind.Read => FlowTreeLevel.Read,
+        FlowClaimKind.Run => FlowTreeLevel.Run,
+        _ => FlowTreeLevel.Write,
+    };
+
+    /// <summary>
+    /// Whether a claim of <paramref name="kind"/> cannot stand beside what is held of its tree at <paramref name="held"/>: the
+    /// one rule of which claims share a tree. A read meets what writes alone, a run what runs and what writes, and a write
+    /// anything held at all.
+    /// </summary>
+    /// <param name="kind">The claim's kind.</param>
+    /// <param name="held">How much of the tree is held in all.</param>
+    internal static bool Meets(FlowClaimKind kind, FlowTreeLevel held) => held >= kind switch
+    {
+        FlowClaimKind.Read => FlowTreeLevel.Write,
+        FlowClaimKind.Run => FlowTreeLevel.Run,
+        _ => FlowTreeLevel.Read,
+    };
+
     /// <summary>
     /// The claims <paramref name="step"/> holds while it runs: each string its type's table carries, read for the tree
     /// it names - the main tree, or the tree of the agent the step's <c>in</c> or <c>of</c> names - and the forge's
     /// remote for a push and a pull request. A <c>run</c> step whose runner writes the tree holds <em>write</em> on it
-    /// and not run. A reason step holds read on the main tree and write on the tree of the agent it works in, whatever
+    /// and not run. A reason step holds read on the main tree - none where its <c>commit</c> names the commit its tree is
+    /// brought to, which the main tree never changes - and write on the tree of the agent it works in, whatever
     /// its access - the agent its <c>in</c> names, the engine's own read-only one it was given, or the one of the step whose
     /// work it goes on with - since its start brings an agent that only reads to the main checkout's HEAD and its work
     /// writes the tree; a reading step that begins work of its own claims nothing of that agent's tree where it is
@@ -81,8 +118,8 @@ public static class FlowClaims
     /// goes on with - where that is a reading step that goes on with its own work, whose every visit works in one agent,
     /// that agent named by the declaration, made yet or not. Null where the step names none, or the run has made or named
     /// none for it yet - the name the step wrote is then the tree, which is one tree for every instance that names it. For
-    /// a step of <c>others</c>, the target whose turn it is: its tree alone is the step's, never the main tree for it, and
-    /// none where no target is left.
+    /// a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>), the target whose turn it is: its tree alone is the
+    /// step's, never the main tree for it, and none where no target is left.
     /// </param>
     public static IReadOnlyList<FlowClaim> Of(WorkflowStep step, IFlowRunnerFacts runners, string? agent = null)
     {
@@ -90,13 +127,17 @@ public static class FlowClaims
         ArgumentNullException.ThrowIfNull(runners);
 
         var writesTree = step.Type == "run" && step.Runner is { } runner && runners.WritesTree(runner);
-        var tree = step.Others is not null ? agent : step.In is null && step.Of is null ? Main : agent ?? step.In ?? step.Of!;
+        var tree = step.WorksOnTargets ? agent : step.AgentStep is not { } named ? Main : agent ?? named;
         var claims = new List<FlowClaim>();
 
         foreach (var held in TypeOf(step)?.ClaimsOf ?? [])
         {
             switch (held)
             {
+                case "read main where it names no commit" when step.Commit is null:
+                    // A step that names the commit its tree is reads nothing of the main tree: a fold goes on beside it.
+                    claims.Add(new(Main, FlowClaimKind.Read));
+                    break;
                 case "read main":
                     claims.Add(new(Main, FlowClaimKind.Read));
                     break;
@@ -143,7 +184,7 @@ public static class FlowClaims
     }
 
     /// <summary>
-    /// The claims an asking of the run's advisor holds while its runner runs: read on the tree of the agent the asking step
+    /// The claims an asking of the run's advisor holds until the loop has read its end (<c>Advising.Ended</c>) or let it go: read on the tree of the agent the asking step
     /// works in, where the advice works and which it only reads - so no step's start brings that tree elsewhere, and no
     /// step writes it, under the advice, while every step that only shares it runs beside - and nothing where the asking
     /// step works in no agent, the advice then working in a directory of its own. The asking step holds nothing while it
@@ -175,6 +216,16 @@ public interface IFlowRunnerFacts
     /// </summary>
     /// <param name="runner">A runner's name, as a <c>run</c> step names it.</param>
     bool WritesTree(string runner);
+
+    /// <summary>Whether the repository keeps issues for later, where an agent of the run files them (<see cref="FlowIssues"/>).</summary>
+    bool KeepsIssues => false;
+
+    /// <summary>The issues earlier runs of the repository kept with what a person, or the configuration, decided of each, as their records stand now.</summary>
+    IReadOnlyList<FlowEarlierIssue> EarlierIssues() => [];
+
+    /// <summary>The one of <see cref="EarlierIssues"/> that <paramref name="id"/> names (<see cref="FlowEarlierIssue.Id"/>), of the one run it names; null where none does.</summary>
+    /// <param name="id">The id.</param>
+    FlowEarlierIssue? EarlierIssue(string id) => EarlierIssues().FirstOrDefault(earlier => earlier.Id == id);
 }
 
 /// <summary>
@@ -183,8 +234,18 @@ public interface IFlowRunnerFacts
 /// in place by, and the definition's check refuses on the main tree.
 /// </summary>
 /// <param name="config">The configuration the run runs under.</param>
-public sealed class ConfiguredRunnerFacts(Configuration.HarnessConfig config) : IFlowRunnerFacts
+/// <param name="earlier">Reads what earlier runs decided of the issues they met; null where nothing of them is read.</param>
+public sealed class ConfiguredRunnerFacts(Configuration.HarnessConfig config, FlowEarlierIssues? earlier = null) : IFlowRunnerFacts
 {
     /// <inheritdoc/>
     public bool WritesTree(string runner) => config.WritingRunners(runner).Count > 0;
+
+    /// <inheritdoc/>
+    public bool KeepsIssues => Anchors.AnchorCitationService.RootsOf(config.Anchors).Count > 0;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<FlowEarlierIssue> EarlierIssues() => earlier?.All() ?? [];
+
+    /// <inheritdoc/>
+    public FlowEarlierIssue? EarlierIssue(string id) => earlier?.Named(id);
 }

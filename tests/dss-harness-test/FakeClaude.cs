@@ -32,10 +32,10 @@ namespace DssHarness.Tests;
 /// host wrote - and each echo carries that id; a turn's <c>waitForMessage</c> waits once its calls are done for a
 /// message written while it works, and takes it into the same turn, as 2.1.296 was seen to take one written while a
 /// call was asked. A call can run <c>unasked</c> (or fail after running unasked, <c>unaskedFailed</c>, with Claude
-/// Code's input-error mark, <c>unaskedFailedMarked</c>, or <c>unaskedFailedBare</c> as a version that stamps nothing
-/// beside a result), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
-/// (<c>refusedByClaude</c>), by its own deny rule as a file tool's call is - told by its result alone, stamped as 2.1.308
-/// stamps it (<c>deniedByRule</c>) or bare as 2.1.287 writes it (<c>deniedByRuleBare</c>) - or told by a
+/// Code's input-error mark, <c>unaskedFailedMarked</c>, or with nothing stamped beside its result,
+/// <c>unaskedFailedBare</c>, which no version taken was seen to do), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
+/// (<c>refusedByClaude</c>), by its own deny rule as a file tool's call is - told by its result alone, the rejected
+/// decision stamped beside it (<c>deniedByRule</c>) - or told by a
 /// <c>permission_denied</c> line and that result both (<c>deniedByRuleTold</c>), run though the host denied it (<c>ranThoughDenied</c>), or be cut by the interrupt while
 /// it is asked, whatever the host answered (<c>cutWhileAsked</c>: the ask withdrawn, the call stamped
 /// <c>user-rejected</c>, as 2.1.296 was seen to do). A turn can be <c>declined</c> (the category, or empty for none;
@@ -48,7 +48,10 @@ namespace DssHarness.Tests;
 /// Claude Code writes itself. Each answer of the host's to a call is written back, as the CLI writes it. Its
 /// <c>ignoreEof</c> keeps the process running once its
 /// input is closed, as a launch that does not end by itself. A call of a tool of Claude Code's own the host allowed - a
-/// side-task's own web fetch - runs here, its result the call's <c>result</c>.
+/// side-task's own web fetch - runs here, its result the call's <c>result</c>. A turn's <c>saysUsage</c> has the pieces of
+/// each answer say what it used, as Claude Code's do - what it read as it begins, all of it as it stops - and, where the
+/// turn hangs, begins one more answer it never ends, unless it <c>beginsNone</c>; a turn that ends on its budget, or cut in an
+/// answer, says it used nothing, as Claude Code does, and its <c>modelUsage</c> is what its end says each model used of the launch.
 /// <para>
 /// Where <c>--mcp-config</c> names a server of type <c>sdk</c>, it connects it before its first init as the probe saw
 /// Claude Code do - <c>initialize</c>, <c>notifications/initialized</c>, <c>tools/list</c>, each an <c>mcp_message</c> it
@@ -58,8 +61,9 @@ namespace DssHarness.Tests;
 /// turn's <c>initMcpServers</c> is what its init says of them; a call's <c>calledUnasked</c> sends <c>tools/call</c> with no
 /// ask, its <c>calledThoughDenied</c> sends it though the host denied it, its <c>otherCallId</c> names another call in it -
 /// one never made - its <c>otherToolsCallId</c> the turn's call before it, of another tool, its <c>noCallId</c> none, its
-/// <c>calledTwice</c> sends it twice, its <c>otherServer</c> names a server it was not given, and its <c>cancelCall</c>
-/// cancels it as it is sent.
+/// <c>calledTwice</c> sends it twice, its <c>sentWithNext</c> sends it only as the turn's next call is, one right after the other, its <c>otherServer</c> names a server it was not given, and its <c>cancelCall</c>
+/// cancels it as it is sent - or, given <c>cancelOnceFile</c>, only once that file stands, which its test makes when the
+/// call reached what it asks, so the cancellation meets the call running.
 /// </para>
 /// </remarks>
 internal static class FakeClaude
@@ -130,6 +134,10 @@ internal static class FakeClaude
         var waitingForHeld = false;
         var callAt = 0;
         string? waitingOn = null;
+
+        // Calls allowed and not sent yet, sent with the next; and those sent and not answered, by the id each was sent as.
+        var together = new List<(JsonObject Call, string Tool)>();
+        var sent = new Dictionary<int, JsonObject>();
         var calls = new List<JsonObject>();
         int? exit = null;
 
@@ -143,6 +151,38 @@ internal static class FakeClaude
 
         string Model(JsonObject entry) => Text(entry["model"]) ?? model;
 
+        // One answer's beginning and its end, as the pieces of a message say what it used: what it read as it begins, with
+        // next to nothing written, and all of it as it stops - its cache writes whole there, their lifetimes said at its beginning alone.
+        void Begins(JsonObject entry)
+        {
+            var message = new JsonObject { ["model"] = Model(entry) };
+
+            if (Flag(entry, "saysUsage"))
+            {
+                message["usage"] = new JsonObject { ["input_tokens"] = 2, ["output_tokens"] = 1, ["cache_read_input_tokens"] = 40, ["cache_creation_input_tokens"] = 3, ["cache_creation"] = new JsonObject { ["ephemeral_5m_input_tokens"] = 0, ["ephemeral_1h_input_tokens"] = 3 } };
+            }
+
+            Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = message }, ["session_id"] = session });
+        }
+
+        void Stops(JsonObject entry, string why)
+        {
+            if (Flag(entry, "saysUsage"))
+            {
+                Say(new JsonObject
+                {
+                    ["type"] = "stream_event",
+                    ["event"] = new JsonObject
+                    {
+                        ["type"] = "message_delta",
+                        ["delta"] = new JsonObject { ["stop_reason"] = why },
+                        ["usage"] = new JsonObject { ["input_tokens"] = 2, ["output_tokens"] = 15, ["cache_read_input_tokens"] = 40, ["cache_creation_input_tokens"] = 3 },
+                    },
+                    ["session_id"] = session,
+                });
+            }
+        }
+
         void Result(JsonObject entry, string? text, JsonNode? structured, bool error, string subtype, string terminal, IReadOnlyList<string> errors)
         {
             busy = false;
@@ -155,11 +195,18 @@ internal static class FakeClaude
                 ["num_turns"] = 1,
                 ["session_id"] = session,
                 ["total_cost_usd"] = (turn + 1) * 0.01,
-                ["usage"] = new JsonObject { ["input_tokens"] = 6, ["output_tokens"] = 40, ["cache_read_input_tokens"] = 100, ["cache_creation_input_tokens"] = 0 },
+                ["usage"] = subtype == "error_max_budget_usd" || (subtype == "error_during_execution" && Flag(entry, "saysUsage"))
+                    ? new JsonObject { ["input_tokens"] = 0, ["output_tokens"] = 0, ["cache_read_input_tokens"] = 0, ["cache_creation_input_tokens"] = 0 }
+                    : new JsonObject { ["input_tokens"] = 6, ["output_tokens"] = 40, ["cache_read_input_tokens"] = 100, ["cache_creation_input_tokens"] = 0 },
                 ["permission_denials"] = new JsonArray(),
                 ["terminal_reason"] = terminal,
                 ["stop_reason"] = entry.ContainsKey("declined") && Text(entry["declinedBy"]) is null or "result" && subtype == "success" ? "refusal" : "end_turn",
             };
+
+            if (entry["modelUsage"] is JsonObject account)
+            {
+                result["modelUsage"] = account.DeepClone();
+            }
 
             if (text is not null)
             {
@@ -245,6 +292,7 @@ internal static class FakeClaude
             }
 
             var id = ++rpc;
+            sent[id] = call;
             Mcp(Flag(call, "otherServer") ? "other" : server, new JsonObject { ["method"] = "tools/call", ["params"] = parameters, ["jsonrpc"] = "2.0", ["id"] = id }, "call");
 
             if (Flag(call, "calledTwice"))
@@ -254,6 +302,15 @@ internal static class FakeClaude
 
             if (Flag(call, "cancelCall"))
             {
+                if (Text(call["cancelOnceFile"]) is { } cancelOnce)
+                {
+                    // Reading nothing until its test says the call reached what it asks.
+                    while (!File.Exists(cancelOnce))
+                    {
+                        Thread.Sleep(20);
+                    }
+                }
+
                 Mcp(server, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/cancelled", ["params"] = new JsonObject { ["requestId"] = id, ["reason"] = "the fake cancelled it" } }, "ack");
             }
         }
@@ -295,10 +352,11 @@ internal static class FakeClaude
                 var input = call["input"]?.DeepClone() ?? new JsonObject();
                 call["id"] = id;
 
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_start", ["index"] = 0, ["content_block"] = new JsonObject { ["type"] = "tool_use", ["id"] = id, ["name"] = tool, ["input"] = new JsonObject() } }, ["session_id"] = session });
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = input.ToJsonString() } }, ["session_id"] = session });
                 Assistant(entry, [new JsonObject { ["type"] = "tool_use", ["id"] = id, ["name"] = tool, ["input"] = input.DeepClone() }]);
+                Stops(entry, "tool_use");
 
                 if (Flag(call, "cutWhileAsked"))
                 {
@@ -322,13 +380,13 @@ internal static class FakeClaude
                 }
 
                 if (Flag(call, "unasked") || Flag(call, "unaskedFailed") || Flag(call, "unaskedFailedMarked") || Flag(call, "unaskedFailedBare") || Flag(call, "invalidInput") || Flag(call, "refusedByClaude")
-                    || Flag(call, "deniedByRule") || Flag(call, "deniedByRuleBare") || Flag(call, "deniedByRuleTold"))
+                    || Flag(call, "deniedByRule") || Flag(call, "deniedByRuleTold"))
                 {
-                    if (Flag(call, "deniedByRule") || Flag(call, "deniedByRuleBare"))
+                    if (Flag(call, "deniedByRule"))
                     {
                         // As every version refuses a file tool's call its deny rules refuse: as it reads the input, the host
                         // never asked, nothing said but the result.
-                        ToolResult(id, ok: false, DssHarness.Core.Agents.ClaudeCode.ClaudeLine.DeniedByRuleResult, Flag(call, "deniedByRule") ? Meta(id, null, "reject", "config", "rule") : null);
+                        ToolResult(id, ok: false, DssHarness.Core.Agents.ClaudeCode.ClaudeLine.DeniedByRuleResult, Meta(id, null, "reject", "config", "rule"));
                     }
                     else if (Flag(call, "deniedByRuleTold"))
                     {
@@ -349,7 +407,7 @@ internal static class FakeClaude
                     }
                     else if (Flag(call, "unaskedFailedBare"))
                     {
-                        // As a version before 2.1.303 writes a call that ran and failed: nothing stamped beside it.
+                        // A failure that says nothing of whether its call ran: no version taken was seen to write one.
                         ToolResult(id, ok: false, "ran unasked", null);
                     }
                     else if (Flag(call, "unaskedFailedMarked"))
@@ -386,7 +444,7 @@ internal static class FakeClaude
                 var category = Text(declined) is { Length: > 0 } named ? named : null;
                 var details = category is null ? null : new JsonObject { ["type"] = "refusal", ["category"] = category };
                 var by = Text(entry["declinedBy"]);
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
 
                 if (by is null or "stream")
                 {
@@ -414,7 +472,13 @@ internal static class FakeClaude
 
             if (entry["hang"] is JsonValue hang && hang.GetValue<bool>())
             {
-                // It waits for the host's interrupt, writing nothing more.
+                // It waits for the host's interrupt, writing nothing more - or, where it says what its answers use, a piece of one it never ends.
+                if (Flag(entry, "saysUsage") && !Flag(entry, "beginsNone"))
+                {
+                    Begins(entry);
+                    Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = "half" } }, ["session_id"] = session });
+                }
+
                 return;
             }
 
@@ -478,7 +542,7 @@ internal static class FakeClaude
             {
                 answer = entry.ContainsKey("answer") ? entry["answer"]?.DeepClone() : Envelopes.Of(new JsonObject { ["answer"] = "alpha" });
                 var structured = Id("toolu_");
-                Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "message_start", ["message"] = new JsonObject { ["model"] = Model(entry) } }, ["session_id"] = session });
+                Begins(entry);
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_start", ["index"] = 0, ["content_block"] = new JsonObject { ["type"] = "tool_use", ["id"] = structured, ["name"] = "StructuredOutput", ["input"] = new JsonObject() } }, ["session_id"] = session });
                 Say(new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "content_block_delta", ["index"] = 0, ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = answer?.ToJsonString() ?? "null" } }, ["session_id"] = session });
                 Assistant(entry, [new JsonObject { ["type"] = "tool_use", ["id"] = structured, ["name"] = "StructuredOutput", ["input"] = answer?.DeepClone() }]);
@@ -774,12 +838,20 @@ internal static class FakeClaude
                         Next();
                         break;
                     case "call":
-                        var served = calls[callAt];
+                        var served = reply?["id"] is JsonValue answered && sent.Remove(answered.GetValue<int>(), out var was) ? was : calls[callAt];
                         var servedId = Text(served["id"])!;
                         var failed = Text(node["response"]?["subtype"]) == "error" ? Text(node["response"]?["error"]) : reply?["error"] is { } error ? $"MCP error {error["code"]}: {Text(error["message"])}" : null;
                         var said = failed ?? string.Join('\n', (reply?["result"]?["content"] as JsonArray ?? []).Select(block => Text(block?["text"])));
                         var isError = failed is not null || (reply?["result"]?["isError"] is JsonValue flagged && flagged.GetValue<bool>());
                         ToolResult(servedId, ok: !isError, said, Meta(servedId, null, "accept", "user_temporary"));
+
+                        if (sent.Count > 0 && together.Count > 0)
+                        {
+                            // One sent with it is still to be answered.
+                            break;
+                        }
+
+                        together.Clear();
                         callAt++;
                         Play();
                         break;
@@ -802,6 +874,15 @@ internal static class FakeClaude
                 else if (behavior == "allow" && tool.StartsWith("mcp__", StringComparison.Ordinal) && servers.Contains(tool.Split("__")[1]))
                 {
                     // A call of the server's, allowed: sent to it, its result its answer.
+                    if (Flag(call, "sentWithNext"))
+                    {
+                        together.Add((call, tool));
+                        callAt++;
+                        Play();
+                        continue;
+                    }
+
+                    together.ForEach(before => CallServer(before.Call, before.Tool));
                     CallServer(call, tool);
                     continue;
                 }

@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -118,6 +120,52 @@ public sealed class PhaseRunnerTests
         // its own. Had the bound never fired, the runner would have run its thirty seconds out and
         // reported that it was not stopped.
         Assert.True(quiet.Stopped, "the bound fired and the phase was not actually stopped");
+    }
+
+    /// <summary>
+    /// A phase its silence bound stopped whose line handler failed raises what the handler raised alone, as a phase the bound
+    /// never stopped does: the runner says a caller's stop first with the handlers' failures after it, and the bound is the
+    /// phase's own stop, never the caller's, so neither a stopped phase's result nor the caller's 130 hides the failure. Red
+    /// where the phase reads only a lone stop as its bound's, or reads the stop with failures beside it as its result.
+    /// </summary>
+    [Fact]
+    public async Task AStallBound_WhoseStoppedRunsHandlerFailed_RaisesTheHandlersFailureAlone()
+    {
+        const string Full = "There is not enough space on the disk.";
+
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var failed = new IOException(Full);
+
+        var raised = await Assert.ThrowsAsync<IOException>(() => new PhaseRunner(new StoppedBesideRunner(failed), factory.FileSystem, factory.Output).RunAsync(
+            Child("stream", temp.Combine("full.log"), temp.Combine("never")) with { StallSeconds = 1 },
+            TestContext.Current.CancellationToken));
+
+        Assert.Same(failed, raised);
+    }
+
+    /// <summary>
+    /// A phase its silence bound stopped whose line handler met a defect of this tool's raises the defect with the bound's stop
+    /// beside it, as a stop beside a defect is raised everywhere: never a stopped phase's result hiding the defect, nor the
+    /// defect alone with the stop dropped. Red where the bound's catch reads a stop beside a defect as its bound's stop
+    /// (PhaseRunner.RunBoundedAsync, KnownCauses.StoppedWithoutDefect).
+    /// </summary>
+    [Fact]
+    public async Task AStallBound_WhoseStoppedRunsHandlerMetADefect_RaisesTheDefectWithTheStopBesideIt()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var defect = new InvalidOperationException("the handler's table is broken.");
+
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => new PhaseRunner(new StoppedBesideRunner(defect), factory.FileSystem, factory.Output).RunAsync(
+            Child("stream", temp.Combine("defect.log"), temp.Combine("never")) with { StallSeconds = 1 },
+            TestContext.Current.CancellationToken));
+        var each = KnownCauses.EachKept(raised).ToList();
+
+        Assert.Equal((HarnessExit.InternalError, true), (KnownCauses.MeaningAmong(raised).ExitCode, KnownCauses.MeaningAmong(raised).Defect));
+        Assert.Equal(2, each.Count);
+        Assert.IsType<ProcessStoppedException>(each[0]);
+        Assert.Same(defect, each[1]);
     }
 
     /// <summary>
@@ -274,8 +322,40 @@ public sealed class PhaseRunnerTests
     }
 
     /// <summary>
+    /// A phase that asks for it keeps what its child wrote to stderr apart, beside its log and named for it, held to the
+    /// same exit line its log is - and read as its output's errors, while its output is both streams as they came; one that
+    /// does not ask keeps nothing beside its log and its output tells no errors apart.
+    /// </summary>
+    [Fact]
+    public async Task APhaseThatKeepsErrorsApart_KeepsWhatItsChildWroteToStderr_BesideItsLog_HeldToItsExitLine()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var lines = new ScriptedLines(("collected 2 items", false), ("Traceback (most recent call last):", true), ("1 failed in 0.05s", false), ("KeyError: 'rate'", true));
+
+        var apart = await new PhaseRunner(lines, factory.FileSystem, factory.Output).RunAsync(
+            Child("exit", temp.Combine("test.log")) with { ErrorsApart = true },
+            TestContext.Current.CancellationToken);
+        var woven = await new PhaseRunner(lines, factory.FileSystem, factory.Output).RunAsync(
+            Child("exit", temp.Combine("other.log")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["collected 2 items", "Traceback (most recent call last):", "1 failed in 0.05s", "KeyError: 'rate'"], apart.Output.Lines());
+        Assert.Equal(["Traceback (most recent call last):", "KeyError: 'rate'"], apart.Output.Errors!.Lines());
+        Assert.Equal(["Traceback (most recent call last):", "KeyError: 'rate'"], Lines(File.ReadAllText(temp.Combine("test.stderr")))[..^1]);
+        Assert.StartsWith("# exit 0 after ", Lines(File.ReadAllText(temp.Combine("test.stderr")))[^1], StringComparison.Ordinal);
+        Assert.Null(woven.Output.Errors);
+        Assert.False(File.Exists(temp.Combine("other.stderr")));
+
+        // Written again since: no longer held to the exit line it closed with, so it is said as unread, never read as what is there.
+        await File.WriteAllTextAsync(temp.Combine("test.stderr"), "warning\n", TestContext.Current.CancellationToken);
+
+        Assert.Throws<PhaseOutputUnreadException>(() => apart.Output.Errors!.Lines().ToList());
+    }
+
+    /// <summary>
     /// Every phase is bound to the process that runs it - on Windows that process ending in any way ends what the phase
-    /// started - but one whose processes are to outlive it, a set-up's up line, which is left running on purpose.
+    /// started - but one whose processes are to outlive it, a set-up's up command, which is left running on purpose.
     /// </summary>
     [Fact]
     public async Task APhase_IsBoundToTheProcessThatRunsIt_ButOneLeftRunning()
@@ -412,6 +492,57 @@ public sealed class PhaseRunnerTests
     }
 
     /// <summary>
+    /// A phase's log, its stamps and its timing record are written through the file system the runner is given, as everything the
+    /// tool writes is: each is opened there, the log first, and what the phase read back from either is what was written
+    /// there - never a file opened past it, which a double standing for the disk would not see.
+    /// </summary>
+    [Fact]
+    public async Task APhasesLogAndTimingRecord_AreWrittenThroughTheFileSystemItIsGiven()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var files = new OpenedToWrite(factory.FileSystem);
+        var log = temp.Combine("timed.log");
+
+        var result = await new PhaseRunner(new ScriptedLines(("link took 7s", false)), files, factory.Output).RunAsync(
+            Child("exit", log) with { TimingPatterns = ["link took ([0-9]+)s"] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal([log, PhaseLogs.ClockOf(log), PhaseTimings.RecordOf(log)], files.Written);
+        Assert.Equal(["7"], result.Timings.Select(timing => timing.Value));
+        Assert.Equal(["link took 7s"], result.Output.Lines());
+    }
+
+    /// <summary>The real file system, which names each file opened to be written as it is made, in order.</summary>
+    private sealed class OpenedToWrite(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        private readonly Lock _gate = new();
+        private readonly List<string> _opened = [];
+
+        /// <summary>Each file opened to be written, in order.</summary>
+        public IReadOnlyList<string> Written
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _opened];
+                }
+            }
+        }
+
+        public override Stream OpenToWrite(string path)
+        {
+            lock (_gate)
+            {
+                _opened.Add(path);
+            }
+
+            return base.OpenToWrite(path);
+        }
+    }
+
+    /// <summary>
     /// A phase whose child left a process running that holds its output says so in its output, with what the runner said
     /// of it: every character the child wrote is in the log, and what that process writes from then on is not read - left
     /// unsaid, a log ending where the child's output did read as all a server its build started went on to write.
@@ -520,8 +651,8 @@ public sealed class PhaseRunnerTests
         var line = new string('x', Piece - 5) + Secret + new string('y', Piece) + Secret + "z";
         var file = temp.WriteFile("long.txt", "before\n" + line + "\nafter\n");
         var values = new Core.Runners.ActionValues(
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["TOKEN"] = Secret });
+            new Core.Platform.EnvironmentVariables(),
+            new Core.Platform.EnvironmentVariables { ["TOKEN"] = Secret });
 
         var result = await Runner(factory).RunAsync(
             Child("print-file", temp.Combine("long.log"), file) with { Mask = values, SuccessPattern = "after" },
@@ -555,8 +686,8 @@ public sealed class PhaseRunnerTests
         var line = string.Concat(Enumerable.Repeat(Secret, Piece / 2));
         var file = temp.WriteFile("short.txt", line + "\n");
         var values = new Core.Runners.ActionValues(
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["TOKEN"] = Secret });
+            new Core.Platform.EnvironmentVariables(),
+            new Core.Platform.EnvironmentVariables { ["TOKEN"] = Secret });
 
         var result = await Runner(factory).RunAsync(
             Child("print-file", temp.Combine("short.log"), file) with { Mask = values },
@@ -806,6 +937,361 @@ public sealed class PhaseRunnerTests
     }
 
     /// <summary>
+    /// What a phase says beside its log that cannot be told - the output failing - stops none of what the phase keeps: the
+    /// echo of its child's output ends at the line that could not be, on that stream alone - its error output echoed on until
+    /// a line of it cannot be either (Echoes) - every line still logged, its other lines - the warning of a process holding
+    /// its output, what giving its slot back says - are each still tried, the log ends with its exit line, the slot is given
+    /// back, and every failure is raised together once the phase has ended, a place the walk could not see past - what giving
+    /// the slot back met - above the lines, the lines in the order tried (PhaseRunner.LinesSaid), each carried with what it
+    /// was, the slot's told apart (UntoldLines.Of), the same failure said once.
+    /// Red where one raised as it is met: the log stopped at the line echoed, or the warning's failure ending the phase
+    /// before its exit line; where only the first is raised, the place dropped; and where one stream's failure ends the
+    /// other's echo, or its echo goes on past it.
+    /// </summary>
+    [Fact]
+    public async Task LinesAPhaseCannotTell_LeaveItsLogWhole_AndAreRaisedTogetherOnceItHasEnded()
+    {
+        using var temp = new TempDirectory();
+        var log = temp.Combine("untold.log");
+        var lines = new ScriptedLines(("first", false), ("second", false), ("third", true), ("fourth", true), ("fifth", false), ("sixth", true))
+        {
+            Held = "a process it left running holds its output",
+        };
+        var unwritable = new IOException("There is not enough space on the disk.");
+        var output = new UntellableOutput(
+            new HarnessFactory(verbose: true).Output,
+            line => line is "second" or "fourth" or "win-msvc-release: a process it left running holds its output",
+            unwritable);
+        var place = new UntoldPathException("/state/slots.process.json", "/state", UntoldPast.Why);
+        var returned = 0;
+        var slot = Admission.Lent(
+            new AdmissionFact(true, 0),
+            () =>
+            {
+                returned++;
+                throw place;
+            });
+
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => new PhaseRunner(lines, new HarnessFactory().FileSystem, output).RunAsync(
+            Child("exit", log) with { ProcessSlot = _ => Task.FromResult<Admission?>(slot) },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal([place, unwritable], KnownCauses.EachKept(raised));
+        Assert.Same(place, KnownCauses.PlaceAmong(raised));
+        Assert.Equal(
+            [
+                new UntoldLine("what giving its process slot back said", place, Slot: true),
+                new UntoldLine("line 2 of what 'build' printed, echoed no further, each line in its log 'untold.log'", unwritable, Slot: false),
+                new UntoldLine("line 4 of what 'build' printed to its error output, echoed no further, each line in its log 'untold.log'", unwritable, Slot: false),
+                new UntoldLine("'win-msvc-release: a process it left running holds its output'", unwritable, Slot: false),
+            ],
+            UntoldLines.Of(raised));
+        Assert.Equal(["second", "fourth", "win-msvc-release: a process it left running holds its output"], output.Untold);
+        Assert.Equal(["first", "third"], output.Told);
+        Assert.Equal(1, returned);
+        Assert.True(lines.Finished, "the child was not left to end");
+
+        var kept = await File.ReadAllLinesAsync(log, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["first", "second", "third", "fourth", "fifth", "sixth"], kept[3..^1]);
+        Assert.StartsWith("# exit 0 after ", kept[^1], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A phase whose request takes the lines that could not be told is answered as it would have been: each handed to it
+    /// with why, in the order they were said, once the phase has ended - what giving its slot back says, the last - the line
+    /// echoed named by its place in the log, never by its words; and one that did not start, what could not be told handed on
+    /// all the same beside its own end (PhaseRequest.Unsaid). Red where one of them ends the phase.
+    /// </summary>
+    [Fact]
+    public async Task LinesAPhaseCannotTell_AreHandedToARequestThatTakesThem_AndThePhaseAnswersItsResult()
+    {
+        using var temp = new TempDirectory();
+        var lines = new ScriptedLines(("first", false), ("second", false), ("third", true)) { Held = "a process it left running holds its output" };
+        var unwritable = new IOException("There is not enough space on the disk.");
+        var slotsLine = new InvalidOperationException("the slot's line could not be told.");
+        var output = new UntellableOutput(
+            new HarnessFactory(verbose: true).Output,
+            line => line is "second" or "win-msvc-release: a process it left running holds its output",
+            unwritable);
+        var unsaid = new List<(string Said, Exception Why)>();
+        var phases = new PhaseRunner(lines, new HarnessFactory().FileSystem, output);
+        var request = Child("exit", temp.Combine("untold.log")) with
+        {
+            ProcessSlot = _ => Task.FromResult<Admission?>(Admission.Lent(new AdmissionFact(true, 0), () => throw slotsLine)),
+            Unsaid = (said, why) => unsaid.Add((said, why)),
+        };
+
+        var result = await phases.RunAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Passed);
+        Assert.Equal(
+            [
+                ("line 2 of what 'build' printed, echoed no further, each line in its log 'untold.log'", unwritable),
+                ("'win-msvc-release: a process it left running holds its output'", unwritable),
+                ("what giving its process slot back said", slotsLine),
+            ],
+            unsaid);
+
+        var stopped = new OperationCanceledException("the leg was stopped");
+
+        unsaid.Clear();
+
+        Assert.Same(stopped, await Assert.ThrowsAsync<OperationCanceledException>(() => phases.RunAsync(
+            request with { LogFile = temp.Combine("stopped.log"), Starting = (_, _) => throw stopped },
+            TestContext.Current.CancellationToken)));
+        Assert.Equal([("what giving its process slot back said", slotsLine)], unsaid);
+
+        // Where nobody takes them, beside the end, which is kept as it came.
+        var raised = await Assert.ThrowsAnyAsync<Exception>(() => phases.RunAsync(
+            request with { LogFile = temp.Combine("raised.log"), Unsaid = null, Starting = (_, _) => throw stopped },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(new KnownCauses.EndBeside(stopped, slotsLine), KnownCauses.KeptBeside(raised));
+    }
+
+    /// <summary>
+    /// What a phase's own files do not hold is handed to a request that takes what could not be told, once each file, with
+    /// why, from the first that could not be written - the log's directory, its making, its header, a line, how the phase
+    /// ended or its closing alone, the log of its error output and its timing record - and its child runs to its end all the same, the result
+    /// its own, its last lines read as they came; what a file does not hold is never read short, but said unread. A request
+    /// that takes none has it raised, as it came (PhaseRequest.Unsaid). Red where such a failure ends the phase, or is
+    /// said of every write after it.
+    /// </summary>
+    [Theory]
+    [InlineData("directory", "what 'build' printed, which its log 'full.log' does not hold")]
+    [InlineData("open", "what 'build' printed, which its log 'full.log' does not hold")]
+    [InlineData("header", "what 'build' printed, which its log 'full.log' does not hold")]
+    [InlineData("line", "what 'build' printed from its line 2 on, which its log 'full.log' does not hold")]
+    [InlineData("end", "how 'build' ended, which its log 'full.log' does not hold")]
+    [InlineData("close", "how 'build' ended, which its log 'full.log' does not hold")]
+    [InlineData("errors", "what 'build' printed, which the log of its error output '{errors}' does not hold")]
+    [InlineData("stamps", "when 'build' printed its lines, which its stamp record '{stamps}' does not hold")]
+    [InlineData("timings", "what the timing patterns of 'build' matched, which its timing record '{timings}' does not hold")]
+    public async Task WhatAPhasesFilesDoNotHold_IsHandedToARequestThatTakesIt_AndItsChildRunsAllTheSame(string unwritten, string said)
+    {
+        using var temp = new TempDirectory();
+        var log = temp.Combine("logs", "full.log");
+        var full = new IOException("There is not enough space on the disk.");
+        var file = unwritten switch
+        {
+            "errors" => PhaseLogs.ErrorsOf(log),
+            "timings" => PhaseTimings.RecordOf(log),
+            "stamps" => PhaseLogs.ClockOf(log),
+            _ => log,
+        };
+
+        // The header's three lines, then the child's three, each a write of its own, then how it ended.
+        int? writes = unwritten switch
+        {
+            "header" => 0,
+            "line" => 4,
+            "end" => 6,
+            _ => null,
+        };
+
+        var unsaid = new List<(string Said, Exception Why)>();
+        var request = Child("exit", log) with
+        {
+            ErrorsApart = true,
+            TimingPatterns = ["ir"],
+            Unsaid = (line, why) => unsaid.Add((line, why)),
+        };
+
+        PhaseRunner Runs(ScriptedLines child)
+            => new(child, new UnwritableFiles(new HarnessFactory().FileSystem, path => path == file, full, writes, unmade: unwritten == "directory", unclosed: unwritten == "close"), new HarnessFactory().Output);
+
+        var lines = new ScriptedLines(("first", false), ("second", false), ("third", true));
+        var result = await Runs(lines).RunAsync(request, TestContext.Current.CancellationToken);
+        var expected = said.Replace("{errors}", Path.GetFileName(PhaseLogs.ErrorsOf(log)), StringComparison.Ordinal)
+            .Replace("{stamps}", Path.GetFileName(PhaseLogs.ClockOf(log)), StringComparison.Ordinal)
+            .Replace("{timings}", Path.GetFileName(PhaseTimings.RecordOf(log)), StringComparison.Ordinal);
+
+        Assert.True(lines.Finished, "the child was not run to its end");
+        Assert.True(result.Passed);
+        Assert.Equal(["first", "second", "third"], result.LastLines);
+
+        // With no directory for it, none of them can be made: each is said, the log first.
+        Assert.Equal((expected, full), unsaid[0]);
+
+        if (unwritten != "directory")
+        {
+            Assert.Single(unsaid);
+        }
+
+        // One whose closing alone failed took every line, read back from it as it stands.
+        if (file == log && unwritten != "close")
+        {
+            Assert.Throws<PhaseOutputUnreadException>(() => result.Output.Lines().ToList());
+        }
+        else
+        {
+            Assert.Equal(["first", "second", "third"], result.Output.Lines());
+        }
+
+        if (unwritten is "timings" or "directory")
+        {
+            Assert.Throws<InvalidDataException>(() => result.Timings.ToList());
+        }
+        else
+        {
+            Assert.Equal(["ir", "ir"], result.Timings.Select(mark => mark.Text));
+        }
+
+        // Its stamps are no evidence of it, so their failure is never its own (ARefusedStampWrite_IsSaidOnce_AndThePhaseGoesOn).
+        if (unwritten == "stamps")
+        {
+            return;
+        }
+
+        // Where nobody takes it, it is the phase's own failure, raised as it came.
+        Assert.Same(full, await Assert.ThrowsAsync<IOException>(() => Runs(new ScriptedLines(("first", false), ("second", false), ("third", true)))
+            .RunAsync(request with { Unsaid = null }, TestContext.Current.CancellationToken)));
+    }
+
+    /// <summary>
+    /// Every write to a phase's log has one stamp: where in the log it ended, and the monotonic clock once it was made - the
+    /// header one write of three lines, then each line of the child, then how the phase ended. A header argument that holds
+    /// a line feed moves no later line off its own stamp. Red where a write goes unstamped, is stamped by where it began, or
+    /// is counted by lines.
+    /// </summary>
+    [Fact]
+    public async Task EveryWriteToTheLog_HasOneStamp_OfWhereItEndedAndWhen()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var clock = new ManualClock();
+        var log = temp.Combine("build.log");
+        var request = Child("exit", log);
+
+        await new PhaseRunner(new TickingLines(clock, "first", "second"), factory.FileSystem, factory.Output, clock).RunAsync(
+            request with { Arguments = [.. request.Arguments, "two\nlines"] },
+            TestContext.Current.CancellationToken);
+
+        var bytes = await File.ReadAllBytesAsync(log, TestContext.Current.CancellationToken);
+        var text = System.Text.Encoding.UTF8.GetString(bytes);
+
+        long At(string line) => System.Text.Encoding.UTF8.GetByteCount(text[..text.IndexOf(line, StringComparison.Ordinal)]);
+
+        var stamps = await File.ReadAllBytesAsync(PhaseLogs.ClockOf(log), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                (At("first"), 0),
+                (At("second"), TimeSpan.TicksPerSecond),
+                (At("# exit"), 3 * TimeSpan.TicksPerSecond),
+                (bytes.Length, 3 * TimeSpan.TicksPerSecond),
+            ],
+            stamps.Chunk(PhaseClock.Size).Select(stamp => (BitConverter.ToInt64(stamp, 0), BitConverter.ToInt64(stamp, 8))));
+
+        using var read = PhaseClock.Open(factory.FileSystem, PhaseLogs.ClockOf(log), clock);
+
+        Assert.Equal(
+            [0, 0, 0, TimeSpan.TicksPerSecond, 3 * TimeSpan.TicksPerSecond],
+            new[] { "# leg", "lines", "# started", "first", "second" }.Select(line => read.StampOf(At(line))?.Ticks));
+    }
+
+    /// <summary>
+    /// A stamp record that cannot be made, or that takes no more, is said once and ends nothing: the phase passes, its log
+    /// whole, and nothing is raised though its request takes no such line. Red where the failure is the phase's, or is said
+    /// of each line after it.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)]
+    public async Task ARefusedStampWrite_IsSaidOnce_AndThePhaseGoesOn(int? writes)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var log = temp.Combine("build.log");
+        var files = new UnwritableFiles(factory.FileSystem, path => path == PhaseLogs.ClockOf(log), new IOException("There is not enough space on the disk."), writes);
+
+        var result = await new PhaseRunner(new ScriptedLines(("first", false), ("second", false), ("third", false)), files, factory.Output)
+            .RunAsync(Child("exit", log), TestContext.Current.CancellationToken);
+
+        Assert.True(result.Passed);
+        Assert.Equal(["first", "second", "third"], result.Output.Lines());
+
+        const string Said = "win-msvc-release: when 'build' printed its lines, which its stamp record 'build.clock' does not hold: There is not enough space on the disk.";
+
+        Assert.Single(Lines(factory.StandardError.ToString()), line => line.Contains(Said, StringComparison.Ordinal));
+        Assert.Single(Lines(factory.StandardError.ToString()));
+    }
+
+    /// <summary>
+    /// A log that stopped taking lines is stamped no further: its last stamp is of the last write it took whole. Red where a
+    /// line it does not hold is stamped as one it does.
+    /// </summary>
+    [Fact]
+    public async Task ALogThatTakesNoMore_IsStampedNoFurther()
+    {
+        using var temp = new TempDirectory();
+        var log = temp.Combine("full.log");
+        var phases = new PhaseRunner(
+            new ScriptedLines(("first", false), ("second", false), ("third", false)),
+            new UnwritableFiles(new HarnessFactory().FileSystem, path => path == log, new IOException("There is not enough space on the disk."), writes: 4),
+            new HarnessFactory().Output);
+
+        await phases.RunAsync(Child("exit", log) with { Unsaid = (_, _) => { } }, TestContext.Current.CancellationToken);
+
+        var stamps = await File.ReadAllBytesAsync(PhaseLogs.ClockOf(log), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2 * PhaseClock.Size, stamps.Length);
+        Assert.Equal(new FileInfo(log).Length, BitConverter.ToInt64(stamps, PhaseClock.Size));
+    }
+
+    /// <summary>A runner whose child prints its first line after a second, its next two seconds after that, each a second later than the last, and exits 0.</summary>
+    private sealed class TickingLines(ManualClock clock, params string[] lines) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            request.OnStarted?.Invoke();
+
+            for (var index = 0; index < lines.Length; index++)
+            {
+                clock.Advance(TimeSpan.FromSeconds(index + 1));
+                request.OnOutputLine?.Invoke(lines[index]);
+            }
+
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false));
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
+
+    /// <summary>
+    /// A line not echoed is said with each line of the output in the log only where the log holds every one: beside a log
+    /// that filled after it, the two are said, neither for the other. Red where the echo's still says the log holds it all.
+    /// </summary>
+    [Fact]
+    public async Task ALineNotEchoed_IsSaidToBeInTheLog_OnlyWhereTheLogHoldsEveryLine()
+    {
+        using var temp = new TempDirectory();
+        var log = temp.Combine("full.log");
+        var full = new IOException("There is not enough space on the disk.");
+        var closed = new IOException("The pipe is being closed.");
+        var unsaid = new List<(string Said, Exception Why)>();
+        var output = new UntellableOutput(new HarnessFactory(verbose: true).Output, line => line == "second", closed);
+        var phases = new PhaseRunner(
+            new ScriptedLines(("first", false), ("second", false), ("third", true)),
+            new UnwritableFiles(new HarnessFactory().FileSystem, path => path == log, full, writes: 5),
+            output);
+
+        await phases.RunAsync(Child("exit", log) with { Unsaid = (line, why) => unsaid.Add((line, why)) }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                ("line 2 of what 'build' printed, echoed no further", closed),
+                ("what 'build' printed from its line 3 on, which its log 'full.log' does not hold", full),
+            ],
+            unsaid);
+    }
+
+    /// <summary>
     /// A phase that declares whole lines is handed each line whole, however long: a reader that
     /// takes each line as one answer entire - a line of it is one answer - must not be handed a
     /// piece of one, which is what a line past the runner's own line bound would otherwise arrive
@@ -842,8 +1328,8 @@ public sealed class PhaseRunnerTests
     /// <summary>The mask of a phase carrying one secret, for a test of what a line callback is handed.</summary>
     private static ActionValues ValuesWithSecret(string secret)
         => new(
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["credential"] = secret });
+            new Core.Platform.EnvironmentVariables(),
+            new Core.Platform.EnvironmentVariables { ["credential"] = secret });
 
     private static PhaseRunner Runner(HarnessFactory factory)
         => new(factory.ProcessRunner, factory.FileSystem, factory.Output);
@@ -872,7 +1358,9 @@ public sealed class PhaseRunnerTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A runner whose child exits 0 having said nothing, and left a process running that holds its output, as <paramref name="held"/> says.</summary>
@@ -890,7 +1378,9 @@ public sealed class PhaseRunnerTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false) { OutputHeld = held, Uncontained = Unreached });
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -909,7 +1399,103 @@ public sealed class PhaseRunnerTests
             throw new ProcessStoppedException(unreached, caller.Token);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
+
+    /// <summary>
+    /// While the work a phase is part of holds a watch, the phase tells it as it begins, its log open - and whether its log and
+    /// its stamps are its own - and as it ends: the code its program ended in, and, of one its caller stopped, that it was cut.
+    /// One that never began is told of neither way, and a phase outside that work tells nobody.
+    /// </summary>
+    [Fact]
+    public async Task APhase_TellsTheWatchOfItsWork_AsItBeginsAndAsItEnds()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        using var caller = new CancellationTokenSource();
+        var watch = new PhasesHeard();
+        var token = TestContext.Current.CancellationToken;
+
+        using (PhaseWatch.Enter(watch))
+        {
+            await Runner(factory).RunAsync(Child("exit", temp.Combine("build.log"), "3"), token);
+            Assert.StartsWith("# exit 3 after ", File.ReadAllText(temp.Combine("build.log"))[(int)watch.From..], StringComparison.Ordinal);
+            await Assert.ThrowsAsync<ProcessStoppedException>(() => new PhaseRunner(new StoppedRunner("a process of it still runs", caller), factory.FileSystem, factory.Output)
+                .RunAsync(Child("exit", temp.Combine("test.log")) with { Phase = "test" }, caller.Token));
+            await Assert.ThrowsAsync<HarnessException>(() => Runner(factory).RunAsync(Child("exit", temp.Combine("run.log")) with { Phase = "run", SuccessPattern = " " }, token));
+        }
+
+        var after = await Runner(factory).RunAsync(Child("exit", temp.Combine("after.log"), "0") with { Phase = "after" }, token);
+
+        Assert.Equal(0, after.ExitCode);
+        Assert.Equal(["build began: logged True, stamped True", "build ended: 3, None", "test began: logged True, stamped True", "test cut"], watch.Said);
+        Assert.Null(PhaseWatch.Current);
+    }
+
+    /// <summary>
+    /// The line that closes a phase's log is told by its form from any other a program prints, whatever it ended in and however
+    /// long it ran.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 1.25, "# exit 0 after 00:00:01.2500000")]
+    [InlineData(-1073741819, 90000, "# exit -1073741819 after 1.01:00:00")]
+    [InlineData(null, 0, "# exit (stopped) after 00:00:00")]
+    public void TheLineThatClosesALog_IsToldByItsForm(int? exitCode, double seconds, string line)
+    {
+        Assert.Equal(line, PhaseExitLine.Of(exitCode, TimeSpan.FromSeconds(seconds)));
+        Assert.True(PhaseExitLine.Is(line));
+        Assert.False(PhaseExitLine.Is(line + " of it"));
+        Assert.False(PhaseExitLine.Is("#" + line));
+    }
+
+    /// <summary>
+    /// A phase whose stamps could not be made, and one whose log could not, tell the watch so as they begin: what an earlier
+    /// phase left at their place is none of theirs.
+    /// </summary>
+    [Theory]
+    [InlineData("build.clock", "build began: logged True, stamped False")]
+    [InlineData("build.log", "build began: logged False, stamped True")]
+    public async Task APhase_TellsItsWatchWhichOfItsFilesAreItsOwn(string refused, string said)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var watch = new PhasesHeard();
+        var files = new RefusesToMake(factory.FileSystem, temp.Combine(refused));
+
+        using (PhaseWatch.Enter(watch))
+        {
+            await new PhaseRunner(factory.ProcessRunner, files, factory.Output).RunAsync(
+                Child("exit", temp.Combine("build.log"), "0") with { Unsaid = (_, _) => { } }, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal([said, "build ended: 0, None"], watch.Said);
+    }
+
+    /// <summary>A watch of a leg's phases, saying what it is told, in order.</summary>
+    private sealed class PhasesHeard : IPhaseWatch
+    {
+        public List<string> Said { get; } = [];
+
+        public void Began(PhaseRequest request, bool logged, bool stamped, long from)
+        {
+            Said.Add($"{request.Phase} began: logged {logged}, stamped {stamped}");
+            From = from;
+        }
+
+        /// <summary>Where the lines of the phase that began last begin in its log.</summary>
+        public long From { get; private set; }
+
+        public void Ended(PhaseRequest request, int? exitCode, PhaseStop stopped, TimeSpan took) => Said.Add($"{request.Phase} ended: {exitCode}, {stopped}");
+
+        public void Cut(PhaseRequest request) => Said.Add($"{request.Phase} cut");
+    }
+
+    /// <summary>The file system, but that <paramref name="refused"/> is never made.</summary>
+    private sealed class RefusesToMake(IFileSystem inner, string refused) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenToWrite(string path) => path == refused ? throw new IOException("There is not enough space on the disk.") : base.OpenToWrite(path);
     }
 
     /// <summary>A phase that runs this assembly as a child, exactly as the process tests do.</summary>
@@ -940,6 +1526,9 @@ public sealed class PhaseRunnerTests
         /// <summary>The request last run.</summary>
         public ProcessRequest? Asked { get; private set; }
 
+        /// <summary>What a process the child left running holds, as the result says it; null where its output ended with it.</summary>
+        public string? Held { get; init; }
+
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
@@ -954,10 +1543,12 @@ public sealed class PhaseRunnerTests
 
             Finished = true;
 
-            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false));
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false) { OutputHeld = Held });
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -976,7 +1567,9 @@ public sealed class PhaseRunnerTests
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -1000,7 +1593,9 @@ public sealed class PhaseRunnerTests
             return new ProcessResult(0, Line + "\n", string.Empty, watch.Elapsed, TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>
@@ -1043,6 +1638,37 @@ public sealed class PhaseRunnerTests
             return new ProcessResult(0, captured.ToString(), string.Empty, watch.Elapsed, TimedOut: false);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
+
+    /// <summary>
+    /// A runner whose run, once its caller stops it, raises what the process runner raises for a caller-stopped run whose
+    /// line handler failed: the stop first, <c>failed</c> beside it.
+    /// </summary>
+    private sealed class StoppedBesideRunner(Exception failed) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            request.OnStarted?.Invoke();
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw KnownCauses.Together([new ProcessStoppedException(cancellationToken), failed]);
+            }
+
+            throw new InvalidOperationException("the run ended without its caller's stop");
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

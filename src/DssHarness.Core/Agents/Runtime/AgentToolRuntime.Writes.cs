@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -12,16 +13,16 @@ namespace DssHarness.Core.Agents.Runtime;
 /// asked as a delete, which a step's <c>writes</c> let by where the step made the path itself
 /// (<see cref="AgentPolicy.Delete"/>); the directories made on a path's way are part of the write
 /// to that path, decided with it and never asked apart. Each then acts relative to the directories it touches, held from
-/// the writable root it was decided in with no link on the way (<see cref="UnfollowedFiles"/>, <see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>):
+/// the writable root it was decided in with no link on the way (<see cref="UnfollowedFiles"/>, <see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>):
 /// a link a command still running puts on the way after the decision reaches nothing, and the call is refused naming it.
 /// </summary>
 public sealed partial class AgentToolRuntime
 {
     /// <summary>
     /// <c>create_file</c>: a new file holding the content as given, in UTF-8 with no mark, the directories on its way made,
-    /// where it lands decided again before a byte is written (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>).
+    /// where it lands decided again before a byte is written (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>).
     /// </summary>
-    private async Task<Answer> Create(JsonObject input)
+    private async Task<Answer> Create(JsonObject input, CancellationToken cancellationToken)
     {
         var path = Text(input, "path")!;
         var place = WritePlace(path);
@@ -34,7 +35,9 @@ public sealed partial class AgentToolRuntime
         var full = place.Full!;
         var files = _host.FileSystem;
 
-        switch (files.KindOf(full))
+        var kind = files.KindOf(full);
+
+        switch (kind)
         {
             case PathKind.Directory:
                 return Answer.Failed($"'{Said(full)}' is a directory");
@@ -45,7 +48,7 @@ public sealed partial class AgentToolRuntime
         // The directories on its way are made by the write itself.
         var bytes = Utf8Text.Encode(Text(input, "content")!);
 
-        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied) is { } moved)
+        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied, kind == PathKind.None ? HeldBaseline.Of(digest: null) : HeldBaseline.AsFound, cancellationToken) is { } moved)
         {
             return Answer.Refused(path, moved);
         }
@@ -80,12 +83,16 @@ public sealed partial class AgentToolRuntime
             _ => null,
             (source, path, written, scan) => AgentEdits.Replace(source, path, written, scan, old, replacement),
             copy => copy.Found == 0 ? "old_string is not in the file: view it again, and give the text exactly as it stands"
-                : copy.Found > 1 && !Flag(input, "replace_all") ? $"old_string stands {Count(copy.Found)} times in the file: give more of the text around it so it stands once, or replace_all: true"
+                : copy.Found > 1 && !Flag(input, "replace_all") ? $"old_string stands {ReportText.Times(copy.Found)} in the file: give more of the text around it so it stands once, or replace_all: true"
                 : null,
             cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary><c>insert_in_file</c>: lines inserted before a line of a file viewed since it last changed, its encoding and its endings kept, the file copied through.</summary>
+    /// <summary>
+    /// <c>insert_in_file</c>: lines inserted before a line of a file viewed since it last changed - from 1 as its schema
+    /// holds it, to one past the file's last, which only the file says - its encoding and its endings kept, the file
+    /// copied through.
+    /// </summary>
     private async Task<Answer> InsertAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var line = Number(input, "line")!.Value;
@@ -95,7 +102,7 @@ public sealed partial class AgentToolRuntime
             AgentTools.InsertInFile,
             input,
             line,
-            scan => line < 1 || line > scan.Lines + 1
+            scan => line > scan.Lines + 1
                 ? $"line is {Count(line)}, and the file has {ReportText.Counted(scan.Lines, "line")}: give 1 to {Count(scan.Lines + 1)}, one past the last to append"
                 : null,
             (source, path, written, scan) => AgentEdits.Insert(source, path, written, scan, line, text),
@@ -109,7 +116,7 @@ public sealed partial class AgentToolRuntime
     /// - for its digest, its lines and the endings that decide the edit; refused where the file was not viewed or changed
     /// since, or where <paramref name="refused"/> says why it would not be made; then copied a block at a time into the
     /// file that replaces it, the edit made on the way (<paramref name="copy"/>), read again through its decided open and
-    /// held to the digest the first pass read, and put in place in one write (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?})"/>) -
+    /// held to the digest the first pass read, and put in place in one write (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>) -
     /// or dropped, the file as it was, where <paramref name="dropped"/> says why the copy is not kept. A file of any size
     /// is edited in a block of memory.
     /// </summary>
@@ -132,7 +139,7 @@ public sealed partial class AgentToolRuntime
 
         var full = place.Full!;
 
-        if (!_host.FileSystem.FileExists(full))
+        if (!_host.FileSystem.IsFileOrUnlooked(full))
         {
             return Answer.Failed($"there is no file at '{Said(full)}'");
         }
@@ -185,19 +192,20 @@ public sealed partial class AgentToolRuntime
 
                 // What the copy says is not kept leaves the file as it was: the write is given up before it is put in place.
                 made = dropped(copied) is { } reason ? throw new EditDroppedException(reason) : copied;
-            }, landing => OpenedPlace(landing, write: true).Denied);
+            }, landing => OpenedPlace(landing, write: true).Denied, HeldBaseline.Of(scan.Digest), cancellationToken);
         }
-        catch (EditDroppedException ex)
+        // Each answered as what ended the write, a part-copy the write could not take back said after it (TemporaryBeside).
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditDroppedException given)
         {
-            return Answer.Failed(ex.Message);
+            return Answer.Failed(TemporaryBeside.Told(given.Message, raised));
         }
-        catch (AgentReadRefusedException moved)
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is AgentReadRefusedException moved)
         {
-            return Answer.Refused(path, moved.Denied);
+            return Answer.Refused(path, moved.Denied with { Reason = TemporaryBeside.Told(moved.Denied.Reason, raised) });
         }
-        catch (Exception ex) when (ex is EditMovedException or StreamedTextUnreadException)
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditMovedException or HeldChangedException or StreamedTextUnreadException)
         {
-            return Answer.Failed(ChangedSinceViewed);
+            return Answer.Failed(TemporaryBeside.Told(ChangedSinceViewed, raised));
         }
 
         if (landed is not null)
@@ -211,11 +219,15 @@ public sealed partial class AgentToolRuntime
         return Answer.Done($"edited '{Said(full)}': {ReportText.Counted(made.Lines, "line")} now");
     }
 
-    /// <summary>A file an edit reads opened as itself, where it stands decided again as a write before a byte is read (<see cref="AgentFiles.OpenedOrRefused"/>).</summary>
+    /// <summary>A file an edit reads opened as itself, where it stands decided again as a write before a byte is read (<see cref="AgentFiles.OpenedOrRefused(string, Func{string, AgentPolicyAnswer.Denied?})"/>).</summary>
     private Stream OpenToEdit(string file) => _host.Files.OpenedOrRefused(file, opened => OpenedPlace(opened, write: true).Denied);
 
-    /// <summary>Why the file an edit copied through is not kept: the copy is given up before it is put in place, the file as it was.</summary>
-    private sealed class EditDroppedException(string why) : Exception(why);
+    /// <summary>
+    /// Why the file an edit copied through is not kept: the copy is given up before it is put in place, the file as it was.
+    /// A file failure, as the edit's other endings are (<see cref="EditMovedException"/>), so a part-copy the write cannot
+    /// take back is said beside it as beside any of them (<see cref="TemporaryBeside.TakeBack"/>).
+    /// </summary>
+    private sealed class EditDroppedException(string why) : IOException(why);
 
     /// <summary>Counts a write of <paramref name="count"/> files at <paramref name="file"/> by <paramref name="tool"/>, and follows it as every write is.</summary>
     /// <param name="tool">The tool that wrote.</param>
@@ -228,13 +240,24 @@ public sealed partial class AgentToolRuntime
     }
 
     /// <summary>
-    /// What follows a write or a command of the run's, on every client alike (<see cref="AfterWrites.FollowAsync"/>): its
+    /// What follows a write or a writing runner of the run's, on every client alike (<see cref="AfterWrites.FollowAsync"/>): its
     /// graph synced by it - a side-task's own, kept under its records, a reason step's the run's own, scoped to its view -
     /// and, for a side-task's edit of the configuration where a run is working over the tree, the chat told where the
-    /// edit reaches.
+    /// edit reaches. A sync that met a place the walk could not see past is kept, the first such, and raised once the call's
+    /// own answer is kept (<see cref="ServeAsync"/>): the write stands, and is never answered as one that failed.
     /// </summary>
     /// <param name="write">What was written.</param>
-    private Task FollowedAsync(AgentGraphWrite write) => AfterWrites.FollowAsync(_run, write, _events, _host.Platform.PathComparison);
+    private async Task FollowedAsync(AgentGraphWrite write)
+    {
+        try
+        {
+            await AfterWrites.FollowAsync(_run, write, _events, _host.Platform.PathComparison).ConfigureAwait(false);
+        }
+        catch (UntoldPathException untold)
+        {
+            Interlocked.CompareExchange(ref _followedUntold, untold, null);
+        }
+    }
 
     /// <summary><c>create_directory</c>: a directory made, with every one on its way; one that is there is no error.</summary>
     private Answer CreateDirectory(JsonObject input)
@@ -320,12 +343,9 @@ public sealed partial class AgentToolRuntime
                 return Answer.Failed($"'{Said(full)}' is a file: delete_file deletes one");
         }
 
-        if (_paths.IsRoot(full))
+        if (_paths.RefusedAsARoot(full, "deletes") is { } rooted)
         {
-            return Answer.Refused(path, new AgentPolicyAnswer.Denied(
-                ConfinedPaths.RootsRule,
-                AgentPolicySource.Builtin,
-                $"'{full}' is one of this agent's roots, which no tool deletes"));
+            return Answer.Refused(path, rooted);
         }
 
         var entries = await HeldAsync(full, cancellationToken).ConfigureAwait(false);
@@ -348,10 +368,10 @@ public sealed partial class AgentToolRuntime
         {
             return Answer.Refused(path, AgentFiles.Linked(link));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // A delete stops at what it cannot remove, the rest gone before or after it: what is gone is a write all the same.
-            var gone = entries.Files.Where(file => !_host.FileSystem.FileExists(file)).ToList();
+            var gone = entries.Files.Where(file => !_host.FileSystem.IsFileOrUnlooked(file)).ToList();
             await DeletedAsync(full, gone).ConfigureAwait(false);
 
             return Answer.Failed($"deleting '{Said(full)}' stopped part way, {gone.Count} of its {ReportText.Counted(entries.Files.Count, "file")} gone: {ex.Message.TrimEnd('.')}");
@@ -441,12 +461,9 @@ public sealed partial class AgentToolRuntime
 
         if (kind == PathKind.Directory)
         {
-            if (_paths.IsRoot(source))
+            if (_paths.RefusedAsARoot(source, "moves") is { } rooted)
             {
-                return Answer.Refused(fromPath, new AgentPolicyAnswer.Denied(
-                    ConfinedPaths.RootsRule,
-                    AgentPolicySource.Builtin,
-                    $"'{source}' is one of this agent's roots, which no tool moves"));
+                return Answer.Refused(fromPath, rooted);
             }
 
             var held = await HeldAsync(source, cancellationToken).ConfigureAwait(false);

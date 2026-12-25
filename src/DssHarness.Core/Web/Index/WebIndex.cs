@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Web.Index;
 
@@ -11,8 +12,8 @@ namespace DssHarness.Core.Web.Index;
 /// no service. Its pages are lines of <c>pages.jsonl</c>, which only grows - each page read is a line, a later line of an
 /// address replacing an earlier, a page the site no longer lists a line that says it is gone, and a page that could not
 /// be read a line that says when, so the next fill asks it last - and is written anew under a new generation once the
-/// lines replaced outnumber those kept; a fill appends while any number of searches read beside it, each reading only
-/// what was added since it last looked.
+/// lines replaced outnumber those kept, or a line of it is damaged; a fill appends while any number of searches read beside
+/// it, each reading only what was added since it last looked, by the one reader of a log's lines (<see cref="LogLines"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -55,11 +56,11 @@ public sealed class WebIndex
     private readonly Dictionary<string, int> _byAddress = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Term> _terms = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (DateTimeOffset At, string Why, long Start)> _failed = new(StringComparer.Ordinal);
-    private long _offset;
+    private LogPlace _read;
     private int _generation = -1;
     private double _length;
     private int _held;
-    private int _lines;
+    private bool _damaged;
 
     /// <summary>The index of <paramref name="site"/> kept in <paramref name="directory"/>.</summary>
     /// <param name="fileSystem">Where it is kept.</param>
@@ -128,7 +129,23 @@ public sealed class WebIndex
         {
             lock (_gate)
             {
-                return _lines;
+                return _read.Lines;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether its pages' file holds a line something other than its writer changed (<see cref="LogLineKind.Damaged"/>), as of
+    /// its last <see cref="Refresh"/>: the lines from it on are none of its, and the fill writes the file anew
+    /// (<see cref="Compact"/>), the pages after it read again.
+    /// </summary>
+    public bool Damaged
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _damaged;
             }
         }
     }
@@ -188,8 +205,9 @@ public sealed class WebIndex
     });
 
     /// <summary>
-    /// Reads what <c>pages.jsonl</c> added since this index last looked - all of it again where its generation moved, the
-    /// file written anew - a torn last line left for the next look.
+    /// Reads what <c>pages.jsonl</c> added since this index last looked - all of it again where its generation moved, or the
+    /// file was written anew with no generation to say so, no line of it ending where this index stopped - a torn last line
+    /// left for the next look, and nothing from a damaged line on (<see cref="Damaged"/>).
     /// </summary>
     public void Refresh()
     {
@@ -203,58 +221,39 @@ public sealed class WebIndex
                 _generation = generation;
             }
 
-            if (!_fileSystem.FileExists(PagesFile))
+            if (!_fileSystem.IsFileOrUnlooked(PagesFile))
             {
                 return;
             }
 
-            using var stream = _fileSystem.OpenRead(PagesFile);
-
-            if (stream.Length < _offset)
+            try
+            {
+                ReadOn();
+            }
+            catch (LogCutException)
             {
                 // Written anew with no generation to say so: read whole again.
                 Clear();
                 _generation = generation;
+                ReadOn();
             }
-
-            _offset = EachLine(stream, _offset, Take);
         }
     }
 
-    /// <summary>
-    /// Hands <paramref name="take"/> each whole line of <paramref name="stream"/> from <paramref name="from"/>, with where it
-    /// begins; a last line with no end yet is left. Where the next line would begin.
-    /// </summary>
-    private static long EachLine(Stream stream, long from, Action<ReadOnlyMemory<byte>, long> take)
+    /// <summary>Takes each whole line of <c>pages.jsonl</c> after those read, up to a line that is not whole.</summary>
+    private void ReadOn()
     {
-        stream.Seek(from, SeekOrigin.Begin);
-
-        var buffer = new byte[1 << 16];
-        using var line = new MemoryStream();
-        var start = from;
-
-        while (stream.Read(buffer) is var read and > 0)
+        foreach (var line in LogLines.Read(_fileSystem, PagesFile, _read))
         {
-            var begun = 0;
-
-            for (var at = 0; at < read; at++)
+            if (line.Kind != LogLineKind.Whole)
             {
-                if (buffer[at] != (byte)'\n')
-                {
-                    continue;
-                }
-
-                line.Write(buffer, begun, at - begun);
-                take(line.GetBuffer().AsMemory(0, (int)line.Length), start);
-                start += line.Length + 1;
-                line.SetLength(0);
-                begun = at + 1;
+                _damaged = line.Kind == LogLineKind.Damaged;
+                return;
             }
 
-            line.Write(buffer, begun, read - begun);
+            Take(line.Text, _read.Bytes);
+            _read = line.Whole;
         }
-
-        return start;
     }
 
     /// <summary>Every page it remembers could not be read, by address: when it was last asked, and why it could not be read.</summary>
@@ -375,17 +374,19 @@ public sealed class WebIndex
 
             _fileSystem.WriteAtomic(PagesFile, written =>
             {
-                using var read = _fileSystem.OpenRead(PagesFile);
+                var start = 0L;
 
-                EachLine(read, 0, (line, start) =>
+                foreach (var line in LogLines.Read(_fileSystem, PagesFile))
                 {
                     if (held.Contains(start))
                     {
-                        written.Write(line.Span);
+                        written.Write(Encoding.UTF8.GetBytes(line.Text));
                         written.WriteByte((byte)'\n');
                     }
-                });
-            });
+
+                    start = line.Whole.Bytes;
+                }
+            }, CancellationToken.None);
 
             var state = WebIndexState.Read(_fileSystem, Directory, _site);
             var compacted = state with { Generation = state.Generation + 1 };
@@ -403,17 +404,15 @@ public sealed class WebIndex
         _byAddress.Clear();
         _terms.Clear();
         _failed.Clear();
-        _offset = 0;
+        _read = default;
         _length = 0;
         _held = 0;
-        _lines = 0;
+        _damaged = false;
     }
 
-    /// <summary>Takes one line of <c>pages.jsonl</c>, which begins at <paramref name="start"/>: a page, a page gone, or a page that could not be read.</summary>
-    private void Take(ReadOnlyMemory<byte> bytes, long start)
+    /// <summary>Takes one line of <c>pages.jsonl</c>, <paramref name="json"/>, which begins at <paramref name="start"/>: a page, a page gone, or a page that could not be read.</summary>
+    private void Take(string json, long start)
     {
-        _lines++;
-
         string address;
         string? lastModified;
         DateTimeOffset readAt;
@@ -423,7 +422,7 @@ public sealed class WebIndex
 
         try
         {
-            using var line = JsonDocument.Parse(bytes, Json.JsonDepth.Document);
+            using var line = Json.JsonDepth.ParseDocument(json);
             var root = line.RootElement;
 
             address = root.GetProperty("address").GetString()!;
@@ -542,7 +541,7 @@ public sealed class WebIndex
 
         try
         {
-            using var document = JsonDocument.Parse(line, Json.JsonDepth.Document);
+            using var document = Json.JsonDepth.ParseDocument(line);
             return document.RootElement.GetProperty("text").GetString();
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
@@ -551,27 +550,26 @@ public sealed class WebIndex
         }
     }
 
-    /// <summary>The bytes of <paramref name="page"/>'s line; <see langword="null"/> where the line is no longer its own, the file written anew since.</summary>
-    private byte[]? Raw(Page page)
+    /// <summary>
+    /// The text of <paramref name="page"/>'s line, read alone from where it begins; <see langword="null"/> where the line is
+    /// no longer its own, the file written anew since.
+    /// </summary>
+    private string? Raw(Page page)
     {
         try
         {
-            using var stream = new BufferedStream(_fileSystem.OpenRead(PagesFile));
-            stream.Seek(page.Start, SeekOrigin.Begin);
+            var line = LogLines.Read(_fileSystem, PagesFile, new LogPlace(page.Start, 0)).FirstOrDefault();
 
-            using var line = new MemoryStream();
-
-            while (stream.ReadByte() is var octet and >= 0 and not '\n')
+            if (line.Kind != LogLineKind.Whole || line.Text is null)
             {
-                line.WriteByte((byte)octet);
+                return null;
             }
 
-            var bytes = line.ToArray();
-            using var document = JsonDocument.Parse(bytes, Json.JsonDepth.Document);
+            using var document = Json.JsonDepth.ParseDocument(line.Text);
 
-            return document.RootElement.TryGetProperty("address", out var address) && address.GetString() == page.Address ? bytes : null;
+            return document.RootElement.TryGetProperty("address", out var address) && address.GetString() == page.Address ? line.Text : null;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException)
         {
             return null;
         }

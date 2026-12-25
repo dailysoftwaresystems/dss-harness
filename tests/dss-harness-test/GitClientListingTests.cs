@@ -45,6 +45,29 @@ public sealed class GitClientListingTests
     }
 
     /// <summary>
+    /// The files git is told to ignore are listed one by one, in a directory it tracks files of and in one it would add,
+    /// but none of a directory it is told to ignore whole, which is listed as no file; nor is any it tracks or would add.
+    /// </summary>
+    [Fact]
+    public async Task IgnoredFiles_AreListedOneByOne_ButNoneOfADirectoryIgnoredWhole()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile(".gitignore", "*.user\nobj/\n");
+        temp.WriteFile(Path.Combine("app", "App.csproj"));
+        await harness.CommitAllAsync(temp.Path, "files", Token);
+        temp.WriteFile(Path.Combine("app", "App é.csproj.user"));
+        temp.WriteFile(Path.Combine("new", "New.csproj"));
+        temp.WriteFile(Path.Combine("new", "New.csproj.user"));
+        temp.WriteFile(Path.Combine("app", "obj", "App.csproj.nuget.g.props"));
+
+        var ignored = await harness.GitClient.ListIgnoredFilesAsync(temp.Path, Token);
+
+        Assert.Equal(["app/App é.csproj.user", "new/New.csproj.user"], ignored.Select(name => name.Text).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// A path whose file git does not look at - marked skip-worktree, as a sparse checkout marks it, or assume-unchanged -
     /// is listed so, each by its own mark, and no other.
     /// </summary>
@@ -290,7 +313,9 @@ public sealed class GitClientListingTests
             return inner.RunAsync(request, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 
     /// <summary>Two names that are no UTF-8, alike once decoded, are each listed: told apart by their bytes.</summary>
@@ -317,7 +342,7 @@ public sealed class GitClientListingTests
         Assert.Equal(2, listed.Where(entry => !entry.Name.IsUtf8).Select(entry => entry.Name.Quoted).Distinct(StringComparer.Ordinal).Count());
     }
 
-    private static GitClient Git(HarnessFactory harness, CountingProcesses processes) => new(processes, harness.Output, localVariables: harness.LocalVariables);
+    private static GitClient Git(HarnessFactory harness, CountingProcesses processes) => new(processes, harness.Output, harness.Windows, localVariables: harness.LocalVariables);
 
     /// <summary>How many paths a <c>hash-object --stdin-paths</c> was given on its standard input.</summary>
     private static int PathsGiven(DssHarness.Core.Processes.ProcessRequest request)

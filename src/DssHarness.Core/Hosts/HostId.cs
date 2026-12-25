@@ -15,6 +15,63 @@ public enum HostKind
     Ssh,
 }
 
+/// <summary>What a kind of host reaches of the machine running the harness.</summary>
+public static class HostKinds
+{
+    /// <summary>
+    /// Whether a host of <paramref name="kind"/> reaches this machine's files: this machine itself, and a WSL distribution
+    /// on it, which reaches its drives through their mounts (<c>/mnt/c</c> by default, <see cref="WindowsDriveMounts"/>); a
+    /// machine reached over ssh reaches its own, whatever it is named. The one rule of it, decided by the kind alone, for
+    /// every reader that keeps this machine's places from what a host reads.
+    /// </summary>
+    /// <param name="kind">The host's kind.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind"/> is no kind this build knows.</exception>
+    public static bool ReachesThisMachinesFiles(this HostKind kind) => kind switch
+    {
+        HostKind.Local or HostKind.Wsl => true,
+        HostKind.Ssh => false,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "No kind of host this build knows."),
+    };
+
+    /// <summary>
+    /// Whether a host of <paramref name="kind"/> reaches this machine's files through mounts of its own, which its mount table
+    /// lists (<see cref="WindowsMountTable"/>): a WSL distribution, by its mounts of this machine's drives and shares. This
+    /// machine judges where each reaches (<see cref="WindowsMountReach"/>), as it alone can ask where a place of it really is.
+    /// </summary>
+    /// <param name="kind">The host's kind.</param>
+    public static bool ReachesThroughItsMounts(this HostKind kind) => kind == HostKind.Wsl;
+
+    /// <summary>
+    /// The places of this machine <paramref name="host"/> is handed to keep its reads from, each as the host names it: none
+    /// for a host that reaches none of this machine's files (<see cref="ReachesThisMachinesFiles"/>); for this machine itself
+    /// every spelling Windows has for each (<paramref name="spelt"/>, <see cref="Agents.Isolation.PlaceSpellings"/>); for a
+    /// WSL distribution, where it reaches them through its mounts (<paramref name="mounted"/>, <see cref="WindowsMountReach"/>),
+    /// and a place in its own files by the share Windows serves them under (<c>\\wsl$\&lt;distribution&gt;</c>,
+    /// <c>\\wsl.localhost\&lt;distribution&gt;</c>) as the distribution names it (<see cref="WslShares.InDistribution"/>) -
+    /// another distribution reaches that one only through a mount of the share, which its mounts say. Each once, in order.
+    /// </summary>
+    /// <param name="host">The host.</param>
+    /// <param name="spelt">Each place of this machine by each of its spellings.</param>
+    /// <param name="mounted">
+    /// Where a host that reaches this machine's files through its mounts (<see cref="ReachesThroughItsMounts"/>) reaches
+    /// them, as it names them; none for another.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">The host is of no kind this build knows.</exception>
+    public static IReadOnlyList<Processes.IsolatedPath> HandedTo(this HostId host, IReadOnlyList<Processes.IsolatedPath> spelt, IReadOnlyList<Processes.IsolatedPath> mounted)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(spelt);
+        ArgumentNullException.ThrowIfNull(mounted);
+
+        return !host.Kind.ReachesThisMachinesFiles() ? []
+            : !host.Kind.ReachesThroughItsMounts() ? spelt
+            : [.. spelt.Select(place => WslShares.InDistribution(place.Path, host.Name) is { } own ? place with { Path = own } : null)
+                .OfType<Processes.IsolatedPath>()
+                .Concat(mounted)
+                .Distinct()];
+    }
+}
+
 /// <summary>
 /// A host, named the way the command line selects it: this machine, <c>--wsl &lt;distro&gt;</c> or
 /// <c>--ssh &lt;name&gt;</c>. Names compare ignoring case, as configuration keys do.
@@ -84,13 +141,19 @@ public sealed class HostId : IEquatable<HostId>
     /// </remarks>
     public string MachineKey => Kind == HostKind.Ssh ? $"ssh:{Name.ToLowerInvariant()}" : "machine:local";
 
-    /// <summary>The host as the command line names it: <c>local</c>, <c>wsl Ubuntu</c>, <c>ssh vps</c>.</summary>
-    public override string ToString() => Kind switch
+    /// <summary>
+    /// How the host is reached, as the command line names its kind - <c>local</c>, <c>wsl</c>, <c>ssh</c> - the first word of
+    /// <see cref="ToString"/>, and the first name of the place a pull by host lands its files under (<c>wsl/Ubuntu</c>).
+    /// </summary>
+    public string KindName => Kind switch
     {
         HostKind.Local => "local",
-        HostKind.Wsl => $"wsl {Name}",
-        _ => $"ssh {Name}",
+        HostKind.Wsl => "wsl",
+        _ => "ssh",
     };
+
+    /// <summary>The host as the command line names it: <c>local</c>, <c>wsl Ubuntu</c>, <c>ssh vps</c>.</summary>
+    public override string ToString() => Kind == HostKind.Local ? KindName : $"{KindName} {Name}";
 
     /// <summary>
     /// Reads a host as <see cref="ToString"/> spells it, which is how a machine that dispatches a leg

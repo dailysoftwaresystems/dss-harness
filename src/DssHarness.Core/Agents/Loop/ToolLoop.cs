@@ -10,6 +10,8 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Agents.Loop;
@@ -105,7 +107,8 @@ public sealed record ToolLoopTerms(
 /// the provider paused goes on as the same turn, and one thrown away, cut off while it called a tool or failed part way,
 /// is asked again as the same turn. Each counts against the step's <c>maxTurns</c> but a handoff turn's. Every request's
 /// usage is counted at the model's prices, and no request is sent once the step's budget is spent, but in the handoff
-/// turn. An answer cut off at its length, or paused, is gone on from: the answer is every piece of it, in order.
+/// turn. An answer cut off at its length, or paused, is gone on from: the answer is every piece of it, in order, but
+/// one the provider tells apart from its turn's text (<see cref="ChatTurn.Answer"/>), which is the whole answer.
 /// </para>
 /// <para>
 /// No call runs undecided: a run given no policy is never started, and every call is decided by the runtime - its tool
@@ -120,6 +123,11 @@ public sealed record ToolLoopTerms(
 /// </remarks>
 /// <param name="fileSystem">Keeps the conversation and the step's records.</param>
 /// <param name="tools">The host each run's tool runtime is opened on.</param>
+/// <param name="goesOnWith">
+/// How the loop's client goes on with a stored conversation (<see cref="AgentClientCapabilities.GoesOnWith"/>), handed by
+/// the client: what the one rule of a new conversation reads (<see cref="AgentPromptParts.NewConversation"/>), so the first
+/// message the loop sends and the one the runner records never disagree.
+/// </param>
 /// <param name="clock">Times the run's bounds - its duration, a stall, a handoff's bound - and each wait.</param>
 /// <param name="wait">Waits before a request is asked again; <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> on the clock where none is given.</param>
 /// <param name="jitter">
@@ -129,6 +137,7 @@ public sealed record ToolLoopTerms(
 public sealed class ToolLoop(
     IFileSystem fileSystem,
     AgentToolHost tools,
+    AgentConversationHandling goesOnWith,
     TimeProvider clock,
     Func<TimeSpan, CancellationToken, Task>? wait = null,
     Func<double>? jitter = null)
@@ -168,6 +177,7 @@ public sealed class ToolLoop(
 
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
     private readonly AgentToolHost _tools = tools ?? throw new ArgumentNullException(nameof(tools));
+    private readonly AgentConversationHandling _goesOnWith = goesOnWith;
     private readonly TimeProvider _clock = clock ?? throw new ArgumentNullException(nameof(clock));
     private readonly Func<TimeSpan, CancellationToken, Task> _wait = wait ?? ((delay, token) => Task.Delay(delay, clock, token));
     private readonly Func<double> _jitter = jitter ?? Random.Shared.NextDouble;
@@ -184,8 +194,8 @@ public sealed class ToolLoop(
     private readonly record struct RefusedFormat(string Api, string Model, string Envelope);
 
     /// <summary>
-    /// The most a run's first request asks for: a quarter of the most a reply of the model holds, rounded up (user,
-    /// 2026-10-26), so an ordinary turn reserves no more of the account's output allowance than it needs; a turn cut off
+    /// The most a run's first request asks for: a quarter of the most a reply of the model holds, rounded up,
+    /// so an ordinary turn reserves no more of the account's output allowance than it needs; a turn cut off
     /// while it calls a tool, before it wrote anything, or while its request held it to a schema doubles it, up to the most,
     /// for the rest of the run.
     /// </summary>
@@ -207,6 +217,14 @@ public sealed class ToolLoop(
     /// <param name="why">What the provider said when it refused it, masked.</param>
     public static string SchemaRefusedEarlier(string why)
         => $"The provider refused the step's envelope as a schema on this model earlier in this session ({why}): the run's requests send it none, and a message of the conversation says it in words; the harness's own check still holds every answer to it.";
+
+    /// <summary>
+    /// What the run is told where the model's answer matched nothing of the step's envelope as a schema: its requests send
+    /// none from then on, and a message of the conversation says it in words.
+    /// </summary>
+    /// <param name="why">What the provider said, masked.</param>
+    public static string SchemaUnmetSaid(string why)
+        => $"The model's answer matched nothing of the step's envelope as a schema ({why}): what it wrote is thrown away, the run's requests send the schema no more, and a message of the conversation says it in words; the harness's own check still holds every answer to it.";
 
     /// <summary>The wait before the <paramref name="retry"/>th try after a failure: <c>min(60 s, 2 s x 2^(n-1))</c>, up to a quarter of it taken off by <paramref name="jitter"/>.</summary>
     /// <param name="retry">Which try after the failure, from one.</param>
@@ -242,9 +260,22 @@ public sealed class ToolLoop(
         }
 
         var looping = new Looping(this, run, events, provider, terms);
-        var result = await looping.RunAsync(cancellationToken).ConfigureAwait(false);
+        AgentRunResult? result = null;
 
-        return result with { Duration = _clock.GetElapsedTime(began) };
+        try
+        {
+            result = await looping.RunAsync(cancellationToken).ConfigureAwait(false);
+
+            return result with { Duration = _clock.GetElapsedTime(began) };
+        }
+        finally
+        {
+            // Raised, the run answers nothing: what it did and used until then is told, for the run's result to hold.
+            if (result is null && looping.SoFar is { } did)
+            {
+                run.Raised?.Invoke(did with { Duration = _clock.GetElapsedTime(began) });
+            }
+        }
     }
 
     /// <summary>Why the run may not start, and the reason a run that never began gives; null where it may.</summary>
@@ -260,15 +291,33 @@ public sealed class ToolLoop(
             : run.Conversation is { } named && !OrchestratorLayout.IsSessionId(named.Id) ? (AgentNotStartedBecause.ConfigurationWrong, $"the conversation it was handed is named '{named.Id}', which is no conversation's id: {OrchestratorLayout.SessionIdShape}")
             : run.Credential is null ? (AgentNotStartedBecause.KeyMissing, "the run was given no credential, and every request is signed with a key")
             : run.Credential is { Keys.Count: 0 } credential ? (AgentNotStartedBecause.KeyMissing, AgentEndings.NoKey(credential.Auth))
-            : _tools.Unserved(AgentTools.Offered(ground, run.Commands, run.WebSearch)) is { } unserved ? (AgentNotStartedBecause.ConfigurationWrong, unserved)
+            : _tools.Unserved(AgentTools.Offered(ground, AgentToolOffer.Of(run))) is { } unserved ? (AgentNotStartedBecause.ConfigurationWrong, unserved)
             : null;
 
     /// <summary>
     /// One request answered - and whether that request held the answer to a schema - or how the run ends, or that the run
     /// left it: the run's pause or the handoff's bound abandoned it, or what failed requests used spent the step's budget,
-    /// which the loop's top ends the run on.
+    /// which the loop's top ends the run on. An answered one is kept as it was sent, for a decline's credit is of it alone.
     /// </summary>
-    private sealed record Sent(ChatTurn? Turn = null, AgentRunResult? Ending = null, bool Left = false, bool Held = false);
+    private sealed record Sent(ChatTurn? Turn = null, AgentRunResult? Ending = null, bool Left = false, bool Held = false, ChatRequest? Request = null);
+
+    /// <summary>The credit a declined request left, with the request it was given for: it goes with no other.</summary>
+    /// <param name="Credit">The credit.</param>
+    /// <param name="Declined">The request the model declined.</param>
+    private sealed record Credited(AgentFallbackCredit Credit, ChatRequest Declined);
+
+    /// <summary>A move taken and not yet said, for its entry's lane has not let the request in: what is said of it once it has.</summary>
+    private sealed class Unsaid
+    {
+        /// <summary>Each entry passed over to reach the one moved to, those whose lane never let a request in among them.</summary>
+        public List<FallbackPassedOver> Passed { get; } = [];
+
+        /// <summary>The move; null once its entry was passed over, until the one onward is taken.</summary>
+        public FallbackStarted? Started { get; set; }
+
+        /// <summary>What the conversation was told for the entry moved to: its level, the envelope in words, a handoff's question.</summary>
+        public List<AgentEvent> Told { get; } = [];
+    }
 
     /// <summary>Why the run can go no further from a turn: how it ends, and why.</summary>
     private sealed record Stuck(AgentRunStatus Status, string Why);
@@ -327,17 +376,37 @@ public sealed class ToolLoop(
         /// </summary>
         private sealed record Serving(string Model, string? Effort, AgentKey? Key, ToolLoopTerms? Terms, string? Unusable)
         {
+            /// <summary>The name of the entry's key, held or not: what the entry is said by where its key is not held.</summary>
+            public string? KeyName { get; init; } = Key?.Name;
+
             public bool Usable => Unusable is null && Key is not null && Terms is not null;
         }
 
         // The messages sent and not yet stored: the engine's, and what began the turn under way.
         private readonly List<string> _pending = [];
 
+        // What the run took of the engine's messages: each given once a request that carried it is answered and its turn
+        // stored, and the rest given back as the run ends; and how many of them the request under way carries.
+        private readonly AgentMessageTaking _taking = new(run.Messages);
+        private int _carried;
+
+        // The step's answer set aside for the engine's messages told after it, which no answered and stored request has
+        // carried yet (Store, the one owner of what was carried) - as written, or as its gate read it: where the run may
+        // take no other turn before one does, it stands.
+        private readonly AgentAnswerAside _aside = new();
+
         // The agent's messages the provider paused, sent again after the pending ones and stored with what goes on from them.
         private readonly List<string> _paused = [];
 
         private readonly AgentUsageTally _used = new();
         private readonly List<string> _keysRefused = [];
+
+        // How many keys the order holds, counted once a refusal first asks: a refused key is never asked again, so all are
+        // refused where as many are.
+        private int? _keysGiven;
+
+        // The order as the fallback's shared rules read it, once a move is planned (Entries).
+        private IReadOnlyList<AgentRunEntry>? _entries;
         private readonly CancellationTokenSource _pause = new();
 
         // The person's cut of the turn under way (the run's AgentTurnInterrupt): the request under way left where it
@@ -358,8 +427,13 @@ public sealed class ToolLoop(
         // Whether the step has a model after this one to go on with, on any client: a declined request is to leave it a credit.
         private readonly bool _goesOn = run.Fallback.Any(entry => entry.Usable);
 
-        // The answer so far: each piece cut off at its length or paused that the agent went on from, in order.
+        // The answer so far: each piece cut off at its length that the agent went on from, in order - each stored with the
+        // conversation, so whichever entry goes on from it goes on with this answer.
         private readonly StringBuilder _said = new();
+
+        // What the provider paused of the turn under way wrote of the answer: thrown away with it (LeavePaused), and part of
+        // the answer so far once the turn is stored.
+        private readonly StringBuilder _pausedSaid = new();
 
         private StoredConversation? _conversation;
         private AgentToolRuntime? _runtime;
@@ -372,8 +446,25 @@ public sealed class ToolLoop(
         private bool _inTurn;
 
         // Whether the provider began an answer of the model asked, or answered a request: the conversation is begun, and a
-        // model it does not serve, met after, fails the run, which began.
+        // model it does not serve, met after, fails the run, which began - but for an entry the run moved to that has begun
+        // no answer (_brought), which is passed over.
         private bool _answered;
+
+        // The move that brought the run to the entry serving it now, for as long as the provider has begun no answer of that
+        // entry's: one the provider does not serve is passed over, and the run goes on from what brought it there. Null on
+        // the run's first entry, and once an answer began.
+        private Planned? _brought;
+
+        // The move a declined turn planned, or a failed request that spent the budget: taken, and said, as the next turn
+        // begins (BeginTurnAsync) - the handoff's where no other may - and never where none does.
+        private Planned? _toTake;
+
+        // The move taken whose entry's lane has let no request in yet, said as it does (SayMoveAsync): a run that ends before
+        // it does stands on no entry never asked.
+        private Unsaid? _unsaid;
+
+        // The entry the run stands on where a move was said (StandsOn).
+        private Serving? _stands;
         private AgentUsage _turnUsage = AgentUsage.None;
         private long _maxTokens = FirstMaxTokens(terms.Model.MaxOutputTokens);
         private decimal _cost;
@@ -385,16 +476,18 @@ public sealed class ToolLoop(
         private readonly SemaphoreSlim _searchCounting = new(1, 1);
         private AgentRunResult? _searchUncounted;
 
-        // The credit a declined request left, sent back with the same request on the next model; dropped where the
-        // provider answers that retry naming it, and never sent where the move changes the level.
-        private AgentFallbackCredit? _credit;
+        // The credit a declined request left, sent back with that same request on the next model (Redeemable); dropped once
+        // an answer to the request that carried it begins, where the provider refuses it, and where any other request is
+        // sent in its place.
+        private Credited? _credit;
 
         // The gate of the step's answer, where it names an output; and whether the answer it last sent back read as no JSON.
         private readonly StructuredOutputGate? _gate = run.Output is { } output ? new(output, run.Mask) : null;
         private bool _jsonAlone;
 
-        // Whether the provider refused the step's envelope as a schema: the run's requests then send none, the envelope said
-        // in words in a message of the conversation - never in its system prompt, which every stored turn was made under.
+        // Whether the step's envelope failed as a schema, refused by the provider or matched by nothing the model wrote: the
+        // run's requests then send none, the envelope said in words in a message of the conversation - never in its system
+        // prompt, which every stored turn was made under.
         private bool _schemaRefused;
 
         // The level a provider that caches the conversation is sent top-level once a move has changed it
@@ -410,7 +503,27 @@ public sealed class ToolLoop(
 
         private Serving Now => _order[_at];
 
+        /// <summary>
+        /// The entry the run stands on, by the rule the walk reads its events with: the last a move was said to, whether it
+        /// served anything or not, but one the provider does not serve, which leaves the run on the entry that move left.
+        /// </summary>
+        private Serving StandsOn => _stands ?? _order[0];
+
         public async Task<AgentRunResult> RunAsync(CancellationToken stop)
+        {
+            try
+            {
+                return await RunTakingAsync(stop).ConfigureAwait(false);
+            }
+            finally
+            {
+                // However the run ends - raised among the ways - what it took of the engine's messages and no answered
+                // request carried is given back, once.
+                _taking.GiveBack();
+            }
+        }
+
+        private async Task<AgentRunResult> RunTakingAsync(CancellationToken stop)
         {
             loop._fileSystem.CreateDirectory(run.StepDirectory);
             JoinLaterEntries();
@@ -459,7 +572,7 @@ public sealed class ToolLoop(
             await Emit(new SessionStarted(
                 terms.Client,
                 run.Model!,
-                FileContentHash.Of(Encoding.UTF8.GetBytes(conversation.SystemPrompt)),
+                FileContentHash.OfText(conversation.SystemPrompt),
                 [.. runtime.Tools.Select(tool => tool.Name)],
                 run.Skills,
                 HandedConversation: run.Conversation is not null,
@@ -474,12 +587,13 @@ public sealed class ToolLoop(
             // is - the message exactly as AgentPromptParts writes it, so its one reader takes it apart again. Where the
             // message begins with the map, the provider is asked to carry it as its own part, a cache mark set on it
             // alone where the provider sets one.
-            string? mapPart = run.Compaction is null && run.Conversation is null && run.Map is { Length: > 0 } map
+            var newConversation = AgentPromptParts.NewConversation(loop._goesOnWith, run);
+            string? mapPart = run.Compaction is null && newConversation && run.Map is { Length: > 0 } map
                 ? AgentPromptParts.MapPart(map)
                 : null;
             var first = run.Compaction is { Length: > 0 } compacted
                 ? compacted
-                : AgentPromptParts.FirstMessage(run, newConversation: run.Conversation is null);
+                : await AgentPromptParts.FirstMessageAsync(run, newConversation, stop).ConfigureAwait(false);
 
             await SayAsync(first, AgentMessageKind.FirstPrompt, mapPart).ConfigureAwait(false);
 
@@ -514,24 +628,15 @@ public sealed class ToolLoop(
                 }
 
                 // The turn cut by the person's interrupt ends the run where it stands: what the conversation holds whole
-                // is stored, what the run used is counted, and the next message goes on from there.
-                if (CutAsked())
+                // is stored, what the run used is counted, and the next message goes on from there; so does a bound met.
+                // An answer set aside for messages no answered request carried yet stands instead, and they are given back.
+                if (NoTurnLeft() is { } ended)
                 {
-                    return Ended(AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut);
-                }
-
-                if (Bounded() is { } bounded)
-                {
-                    return bounded;
+                    return await _aside.StandingAsync().ConfigureAwait(false) ?? ended;
                 }
 
                 if (!_inTurn)
                 {
-                    if (run.Limits.MaxTurns is { } most && _counted >= most)
-                    {
-                        return Ended(AgentRunStatus.MaxTurns, $"the step took the {most} turns it may");
-                    }
-
                     _counted++;
                     await BeginTurnAsync().ConfigureAwait(false);
                 }
@@ -574,12 +679,14 @@ public sealed class ToolLoop(
                         _jsonAlone = false;
 
                         // The engine's message written while the answer was: the answer is not the step's, and the agent
-                        // goes on with what it was told.
-                        if (Told() is [_, ..] told)
+                        // goes on with what it was told - where the run may take another turn; else the answer stands, and
+                        // what waits is handed back as the run ends.
+                        if (NoTurnLeft() is null && Told() is [_, ..] told)
                         {
                             Store(Kept(turn));
                             await TellAsync(told).ConfigureAwait(false);
                             _pending.AddRange(provider.Answers(turn, [], told));
+                            _aside.SetAside(() => CheckedAsync(answer), _taking);
                             continue;
                         }
 
@@ -587,6 +694,17 @@ public sealed class ToolLoop(
 
                         if (await CheckedAsync(answer).ConfigureAwait(false) is { } checkedEnd)
                         {
+                            // The answer is the step's, and the run's messages end here, unless one was posted as it was
+                            // checked and the run may take another turn: that one is the agent's to go on with, and the
+                            // answer is not the step's.
+                            if (checkedEnd.Status == AgentRunStatus.Completed && NoTurnLeft() is null && EndedUnlessTold() is [_, ..] late)
+                            {
+                                await TellAsync(late).ConfigureAwait(false);
+                                _pending.AddRange(provider.Answers(turn, [], late));
+                                _aside.SetAside(checkedEnd, _taking);
+                                continue;
+                            }
+
                             return checkedEnd;
                         }
 
@@ -602,7 +720,7 @@ public sealed class ToolLoop(
                         // A pause asked before the calls began cuts them before they run, and outranks the budget. What a
                         // cut comes to - the handoff, the step past its time, its budget spent - the loop's top decides,
                         // in that order.
-                        var spent = !PauseAsked() && run.Limits.MaxBudgetUsd is { } cap && _cost >= cap;
+                        var spent = !PauseAsked() && Spent() is not null;
                         await RunCallsAsync(turn, stop, spent ? BudgetSpent : null).ConfigureAwait(false);
                         continue;
                     }
@@ -613,10 +731,10 @@ public sealed class ToolLoop(
 
                         // A decline moves the run to its next model of this provider and client, the declined turn
                         // thrown away - none of it the agent's - where one is left; where none is, the ending stands.
-                        if (PlannedDecline(turn.Category, turn.Credit, threwAway: true) is { } declined)
+                        if (PlannedDecline(turn.Category, turn.Credit is { } left ? new Credited(left, sent.Request!) : null, threwAway: true, () => TurnEnding(turn)) is { } declined)
                         {
                             await Emit(new TurnRestarted("the model declined the request: the turn is thrown away, and none of it is the agent's")).ConfigureAwait(false);
-                            await TakeAsync(declined).ConfigureAwait(false);
+                            _toTake = declined;
                             continue;
                         }
 
@@ -764,9 +882,18 @@ public sealed class ToolLoop(
             return handed;
         }
 
-        /// <summary>A turn begins: counted, told, its usage from naught.</summary>
+        /// <summary>
+        /// A turn begins: counted, told, its usage from naught - on the entry the turn before it planned to move to, the move
+        /// taken here, where a request follows it, and nowhere else.
+        /// </summary>
         private async Task BeginTurnAsync()
         {
+            if (_toTake is { } move)
+            {
+                _toTake = null;
+                Take(move);
+            }
+
             _turns++;
             _inTurn = true;
             _turnUsage = AgentUsage.None;
@@ -789,11 +916,12 @@ public sealed class ToolLoop(
                     // Kept, and gone on from as a turn of its own: the answer is every piece of it.
                     await AnsweredAsync(turn).ConfigureAwait(false);
                     Store(Kept(turn));
-                    _said.Append(turn.Text);
+                    _said.Append(_pausedSaid).Append(turn.Text);
+                    _pausedSaid.Clear();
 
                     if (_nudges >= MostNudges)
                     {
-                        return new Went(new Stuck(AgentRunStatus.Truncated, $"the answer was cut off at its length {_nudges + 1} times in a row, at {_maxTokens} tokens"));
+                        return new Went(new Stuck(AgentRunStatus.Truncated, $"the answer was cut off at its length {ReportText.Times(_nudges + 1)} in a row, at {_maxTokens} tokens"));
                     }
 
                     _nudges++;
@@ -869,7 +997,7 @@ public sealed class ToolLoop(
                     // Stored with what goes on from it: a paused message is no point where the history is whole.
                     await Emit(Assistant(paused)).ConfigureAwait(false);
                     _paused.Add(paused.Message);
-                    _said.Append(paused.Text);
+                    _pausedSaid.Append(paused.Text);
 
                     // A bound the paused answer met is the loop's top's to say, as every other: the request is left.
                     return !_handing && Bounded() is not null
@@ -887,8 +1015,9 @@ public sealed class ToolLoop(
 
         /// <summary>
         /// Sends the conversation and reads what it answers, asking again as each failure allows: the turn, or how the run
-        /// ends, or that the run left the request - the pause, outside the handoff turn, or the handoff's bound abandoned it,
-        /// or what failed requests used spent the step's budget - which the loop's top ends the run on. A schema the provider
+        /// ends, or that the run left the request - the pause, the person's cut or the step's time, outside the handoff turn, or
+        /// the handoff's bound abandoned it, or what failed requests used spent the step's budget - which the loop's top ends
+        /// the run on. A schema the provider
         /// refuses is said in words from then on, and the request sent again without it, no try of the service's.
         /// </summary>
         /// <param name="stop">The hard stop, which abandons the request and ends the run.</param>
@@ -909,7 +1038,10 @@ public sealed class ToolLoop(
                 // as a schema is sent it no more: said in words before the request.
                 await RefusedEarlierAsync().ConfigureAwait(false);
 
-                var request = new ChatRequest(Now.Model, Now.Effort, Conversation.SystemPrompt, Conversation.Tools, [.. Conversation.Messages(), .. _pending, .. _paused], _maxTokens, Now.Key, _schemaRefused ? null : _gate?.Envelope, Credit: _goesOn, ContextTokens: Now.Terms!.Model.ContextTokens, JsonAlone: _jsonAlone, CreditToken: _credit, FirstEffort: _firstEffort);
+                _carried = _taking.Count;
+                var request = new ChatRequest(Now.Model, Now.Effort, Conversation.SystemPrompt, Conversation.Tools, Messages(), _maxTokens, Now.Key, _schemaRefused ? null : _gate?.Envelope, Credit: _goesOn, ContextTokens: Now.Terms!.Model.ContextTokens, JsonAlone: _jsonAlone, FirstEffort: _firstEffort);
+                _credit = Redeemable(_credit);
+                request = request with { CreditToken = _credit?.Credit };
 
                 // The handoff turn is held to its bound, not to the step's time: it counts against none of the step's
                 // turns, budget or time.
@@ -948,6 +1080,8 @@ public sealed class ToolLoop(
 
                 if (failed is null)
                 {
+                    await SayMoveAsync(request).ConfigureAwait(false);
+
                     try
                     {
                         var enumerator = provider.SendAsync(request, asking.Token).GetAsyncEnumerator(asking.Token);
@@ -1055,7 +1189,7 @@ public sealed class ToolLoop(
                 if (answered is not null)
                 {
                     await BegunAsync().ConfigureAwait(false);
-                    return new Sent(Turn: answered, Held: HeldToSchema(request));
+                    return new Sent(Turn: answered, Held: HeldToSchema(request), Request: request);
                 }
 
                 var failure = failed!;
@@ -1066,18 +1200,21 @@ public sealed class ToolLoop(
                     await Emit(new TurnRestarted($"the answer failed part way: {Masked(failure.Message)}")).ConfigureAwait(false);
                 }
 
-                // A credit the provider refused - a failure naming the token, of the first request of a conversation
-                // among them, which the API classes as a model it will not serve - is answered by the same request
-                // sent again without it, no try of the service's.
-                if (request.CreditToken is { } notTaken && failure.Kind is ChatFailureKind.Fatal or ChatFailureKind.Unserved && failure.Message.Contains(notTaken.Token, StringComparison.Ordinal))
+                // A credit the provider refused is answered by the same request sent again without it, no try of the
+                // service's; one it cannot read for now is waited out as any failure of the service's is, and once the tries
+                // for it are spent the request goes on without it, with tries of its own: nothing but the credit failed.
+                var unread = failure.CreditUnread && Failure(failure, tried, silent: false) is not null;
+
+                if (request.CreditToken is not null && (failure.Kind == ChatFailureKind.CreditRefused || unread))
                 {
                     if (soFar is { } read)
                     {
                         await CountedAsync(read).ConfigureAwait(false);
                     }
 
-                    await Emit(new Notice($"The provider refused the credit token the declined request left ({Masked(failure.Message.Replace(notTaken.Token, "the token it named", StringComparison.Ordinal))}); the same request is sent again without it.")).ConfigureAwait(false);
+                    await Emit(new Notice($"The provider {(unread ? "could not read" : "refused")} the credit token the declined request left ({Masked(failure.Message)}); the same request is sent again without it.")).ConfigureAwait(false);
                     _credit = null;
+                    tried = unread ? 1 : tried;
                     continue;
                 }
 
@@ -1091,9 +1228,31 @@ public sealed class ToolLoop(
                 // here and taken only where a request will follow it: none is, once the budget is spent.
                 var move = PlannedFor(failure, tried, parts > 0);
 
-                // A schema the provider refused is said in words from now on, and the request sent again without it: no
-                // try of the service's. A request that sent no schema has none to drop, and its refusal ends the run.
-                var inWords = move is null && failure.Kind == ChatFailureKind.SchemaRefused && request.Schema is not null;
+                if (failure.Kind == ChatFailureKind.Unserved && _brought is { } unserved)
+                {
+                    _stands = unserved.From;
+                    await Emit(FallbackPassedOver.Of(Entries()[_at], Masked(failure.Message), unserved: true)).ConfigureAwait(false);
+                }
+
+                // An entry whose lane holds it past the longest wait was never asked: it is passed over, and no move to it said.
+                if (_unsaid is { } unsaid)
+                {
+                    unsaid.Started = null;
+                    unsaid.Passed.Add(FallbackPassedOver.Of(Entries()[_at], Masked(failure.Message)));
+
+                    if (move is null)
+                    {
+                        await PassedOverAsync(unsaid).ConfigureAwait(false);
+                        _unsaid = null;
+
+                        return new Sent(Ending: _brought!.Ending());
+                    }
+                }
+
+                // A schema the provider refused, or the model's answer never matched, is said in words from now on, and the
+                // request sent again without it: no try of the service's. A request that sent no schema has none to drop,
+                // and its failure ends the run.
+                var inWords = move is null && failure.Kind is ChatFailureKind.SchemaRefused or ChatFailureKind.SchemaUnmet && request.Schema is not null;
 
                 // The failure's own end outranks a cost that cannot be counted.
                 if (move is null && !inWords && Failure(failure, tried, stall.IsCancellationRequested) is { } ending)
@@ -1108,23 +1267,18 @@ public sealed class ToolLoop(
 
                 // No request is sent again once the budget is spent - by what the failed ones used - but the handoff turn's:
                 // the loop's top says how the run ends, the pause before the time and the time before the budget. The
-                // entry the failure moved to is the one a handoff turn asked meanwhile goes with, said by no event, for
-                // no request of it was sent.
-                if (!_handing && run.Limits.MaxBudgetUsd is { } budget && _cost >= budget)
+                // entry the failure moves to is the one a handoff turn asked meanwhile goes with: the move is taken and said
+                // as that turn begins, for no request is sent here.
+                if (!_handing && Spent() is not null)
                 {
-                    if (move is { } planned)
-                    {
-                        _at = planned.At;
-                        Forget();
-                    }
-
+                    _toTake = move;
                     return new Sent(Left: true);
                 }
 
                 if (move is { } take)
                 {
                     // The entry moved to is asked with tries of its own: the ones spent were the entry it left's.
-                    await TakeAsync(take).ConfigureAwait(false);
+                    Take(take);
                     tried = 1;
                     continue;
                 }
@@ -1180,7 +1334,7 @@ public sealed class ToolLoop(
             else if (sent)
             {
                 var unsaid = $"a request to '{Now.Model}' on {Now.Key!.Name} was left before its provider said what it used";
-                await TalliedAsync(Now.Model, AgentUsage.None, new AgentCost(MissingPrice: unsaid)).ConfigureAwait(false);
+                await TalliedAsync(Now.Model, AgentUsage.None, new AgentCost(MissingPrice: unsaid), unsaid).ConfigureAwait(false);
                 _unknown ??= unsaid;
             }
 
@@ -1192,7 +1346,8 @@ public sealed class ToolLoop(
                 await Emit(new TurnRestarted(_handing ? AgentHandoffSignal.BoundPassed : cut ? AgentTurnInterrupt.Cut : timedOut ? PastItsTime : Pausing)).ConfigureAwait(false);
             }
 
-            return timedOut ? new Sent(Ending: TimedOut()) : new Sent(Left: true);
+            // The loop's top says how the run ends - the time past among the ways, in the order it asks them.
+            return new Sent(Left: true);
         }
 
         /// <summary>
@@ -1220,7 +1375,7 @@ public sealed class ToolLoop(
 
                 if (!entry.Usable || entry.Entries is null)
                 {
-                    _order.Add(new Serving(entry.Model, entry.Effort, null, null, entry.Usable ? $"the run was given no entries of '{entry.Model}'" : entry.WhyNot ?? "it cannot be used on this machine"));
+                    _order.Add(new Serving(entry.Model, entry.Effort, null, null, entry.Usable ? $"the run was given no entries of '{entry.Model}'" : entry.WhyNot ?? "it cannot be used on this machine") { KeyName = entry.Key });
                     continue;
                 }
 
@@ -1228,17 +1383,24 @@ public sealed class ToolLoop(
                 var held = entry.Key is not { Length: > 0 } name ? null : (entry.Credential?.Keys ?? []).Concat(run.Credential?.Keys ?? []).FirstOrDefault(key => string.Equals(key.Name, name, StringComparison.Ordinal));
 
                 _order.Add(held is null
-                    ? new Serving(entry.Model, entry.Effort, null, null, $"its key {entry.Key} is held by neither its own credential nor the run's")
+                    ? new Serving(entry.Model, entry.Effort, null, null, $"its key {entry.Key} is held by neither its own credential nor the run's") { KeyName = entry.Key }
                     : new Serving(entry.Model, entry.Effort, held, ToolLoopTerms.Of(terms.Client, entry.Entries), null));
             }
         }
 
-        /// <summary>The loop's order as the shared rules of the fallback read one: each entry of this provider and client, usable or with why not.</summary>
+        /// <summary>The loop's order as the shared rules of the fallback read one: each entry of this provider and client, usable or with why not - read once, for the order never changes from there.</summary>
         private IReadOnlyList<AgentRunEntry> Entries()
-            => [.. _order.Select(entry => new AgentRunEntry(entry.Model, terms.Provider.Name, terms.Client, entry.Key?.Name, entry.Effort, entry.Usable, entry.Unusable))];
+            => _entries ??= [.. _order.Select(entry => new AgentRunEntry(entry.Model, terms.Provider.Name, terms.Client, entry.KeyName, entry.Effort, entry.Usable, entry.Unusable))];
 
         /// <summary>A move of the engine's fallback the loop has planned and not yet taken: where it goes, why, and what it throws away.</summary>
-        private sealed record Planned(int At, string Why, bool ThrewAway, AgentFallbackCredit? Credit, IReadOnlyList<(string Model, string Why)> PassedOver);
+        /// <param name="At">The place in the order it goes to.</param>
+        /// <param name="From">The entry it goes from: the one whose ending caused it.</param>
+        /// <param name="Why">Why, as the record says it.</param>
+        /// <param name="ThrewAway">Whether a part of an answer was thrown away.</param>
+        /// <param name="Credit">The credit a declined request left, with that request, where it left one.</param>
+        /// <param name="PassedOver">Each entry passed over to reach it, with why.</param>
+        /// <param name="Ending">How the run ends where no entry moved to could serve it: the ending it moved on from, written where it stands.</param>
+        private sealed record Planned(int At, Serving From, string Why, bool ThrewAway, Credited? Credit, IReadOnlyList<(AgentRunEntry Entry, string Why)> PassedOver, Func<AgentRunResult> Ending);
 
         /// <summary>
         /// Whether a rate limit is the account at its - past the client's tries, or naming a wait past its longest - and
@@ -1251,7 +1413,9 @@ public sealed class ToolLoop(
         /// The engine's fallback planned for a request that failed: a key the provider refused, an account at its limit
         /// and a declined request each move the run to its next entry of this provider and client. What the failure made
         /// true - a key refused, a limit met - is remembered here; the move itself is only planned, and taken where a
-        /// request will follow it. Null where no entry is left.
+        /// request will follow it. An entry the run moved to that the provider does not serve is passed over, as the runner
+        /// passes over one it moved to that cannot be started: the move that brought the run there goes on to the entry
+        /// after it. Null where no entry is left.
         /// </summary>
         /// <param name="failure">The failure.</param>
         /// <param name="tried">Which try after the failure this is, from one.</param>
@@ -1266,8 +1430,9 @@ public sealed class ToolLoop(
                     // next entry taken.
                     var refused = Now.Key!.Name;
                     _keysRefused.Add(refused);
+                    run.KeyRefused?.Invoke(refused);
 
-                    return Plan(Masked($"key refused: the provider refused {refused}: {failure.Message}"), decline: false, credit: null, threwAway);
+                    return Plan(Masked($"key refused: the provider refused {refused}: {failure.Message}"), decline: false, credit: null, threwAway, () => Failure(failure, tried, silent: false)!);
                 }
 
                 case ChatFailureKind.RateLimited when AtItsLimit(failure, tried):
@@ -1277,7 +1442,14 @@ public sealed class ToolLoop(
                     var limit = new AgentAccountLimit(false, failure.RetryAfter is { } after ? loop._clock.GetUtcNow() + after : failure.Lifts, Now.Key!.Name, Now.Model);
                     _limits.Add((limit, terms.Client));
 
-                    return Plan(LimitSaid(limit, failure), decline: false, credit: null, threwAway);
+                    if (_unsaid is not null)
+                    {
+                        return PlannedOnward(_brought!);
+                    }
+
+                    var ending = Failure(failure, tried, silent: false)!;
+
+                    return Plan(LimitSaid(limit, failure), decline: false, credit: null, threwAway, () => ending);
                 }
 
                 case ChatFailureKind.AccountLimit:
@@ -1287,12 +1459,24 @@ public sealed class ToolLoop(
                     var limit = new AgentAccountLimit(failure.BalanceSpent, failure.Lifts, Now.Key!.Name);
                     _limits.Add((limit, terms.Client));
 
-                    return Plan(LimitSaid(limit, failure), decline: false, credit: null, threwAway);
+                    if (_unsaid is not null)
+                    {
+                        return PlannedOnward(_brought!);
+                    }
+
+                    var ending = Failure(failure, tried, silent: false)!;
+
+                    return Plan(LimitSaid(limit, failure), decline: false, credit: null, threwAway, () => ending);
                 }
 
                 case ChatFailureKind.Declined:
                 {
-                    return PlannedDecline(failure.Category, credit: null, threwAway);
+                    return PlannedDecline(failure.Category, credit: null, threwAway, () => Failure(failure, tried, silent: false)!);
+                }
+
+                case ChatFailureKind.Unserved when _brought is { } brought:
+                {
+                    return PlannedOnward(brought);
                 }
 
                 default:
@@ -1301,13 +1485,23 @@ public sealed class ToolLoop(
         }
 
         /// <summary>
+        /// The move that brought the run to an entry that takes no request of its - its provider does not serve it, or its lane
+        /// holds it past the longest wait - gone on to the entry after it, made from where that move was. Null where none is
+        /// left.
+        /// </summary>
+        /// <param name="brought">The move that brought the run to the entry passed over.</param>
+        private Planned? PlannedOnward(Planned brought)
+            => Plan(brought.Why, decline: false, _credit, brought.ThrewAway, brought.Ending) is { } onward ? onward with { From = brought.From } : null;
+
+        /// <summary>
         /// The engine's fallback planned for a declined request: the next model of this provider and client takes over,
         /// past the model's other keys, which would be asked the same and answer the same. Null where none is left.
         /// </summary>
         /// <param name="category">What the declined request was of, where the provider names it.</param>
         /// <param name="credit">The credit the declined request left, where it left one.</param>
         /// <param name="threwAway">Whether a part of an answer was thrown away with the turn.</param>
-        private Planned? PlannedDecline(string? category, AgentFallbackCredit? credit, bool threwAway)
+        /// <param name="ending">How the decline ends the run where no entry moved to can serve it.</param>
+        private Planned? PlannedDecline(string? category, Credited? credit, bool threwAway, Func<AgentRunResult> ending)
         {
             // A decline the provider marks as being about what the prompt asks is no other model's to answer
             // differently: the step ends Refused with the category said.
@@ -1316,7 +1510,7 @@ public sealed class ToolLoop(
                 return null;
             }
 
-            return Plan(Masked($"declined ({category ?? "the request"})"), decline: true, credit, threwAway);
+            return Plan(Masked($"declined ({category ?? "the request"})"), decline: true, credit, threwAway, ending);
         }
 
         /// <summary>What a limit the run moved on was said to be, with when it lifts where the provider said.</summary>
@@ -1333,38 +1527,43 @@ public sealed class ToolLoop(
         /// <param name="decline">Whether the cause is a decline, which passes the model's other keys.</param>
         /// <param name="credit">The credit a declined request left, where it left one.</param>
         /// <param name="threwAway">Whether a part of an answer was thrown away with the turn.</param>
-        private Planned? Plan(string why, bool decline, AgentFallbackCredit? credit, bool threwAway)
-            => AgentFallback.Next(Entries(), _at, decline, _keysRefused, _limits, loop._clock.GetUtcNow()) is { } next
-                ? new Planned(next.At, why, threwAway, credit, next.PassedOver)
+        /// <param name="ending">How the cause ends the run where no entry moved to can serve it.</param>
+        private Planned? Plan(string why, bool decline, Credited? credit, bool threwAway, Func<AgentRunResult> ending)
+            => AgentFallback.Next(Entries(), _at, decline ? (Now.Model, AgentFallback.Decline) : null, _keysRefused, _limits, loop._clock.GetUtcNow()) is { At: { } at } next
+                ? new Planned(at, Now, why, threwAway, credit, next.PassedOver, ending)
                 : null;
 
         /// <summary>
-        /// Takes <paramref name="move"/>: the entries passed over and the move itself said and recorded, the answer so
-        /// far thrown away, the room a reply holds the new model's, and a level the step gives this model that differs
-        /// told in the conversation - with no credit token, for the request that follows is not the same request.
+        /// Takes <paramref name="move"/>: the entries passed over and the move itself kept to be said once the entry's lane lets
+        /// its request in (<see cref="SayMoveAsync"/>), what the provider
+        /// paused of the answer thrown away - the pieces cut off at their length, which the conversation holds, stand - the
+        /// room a reply holds the new model's, and a level the step gives this model that differs told in the conversation,
+        /// with no credit token, for the request that follows is not the same request.
         /// </summary>
         /// <param name="move">The move planned.</param>
-        private async Task TakeAsync(Planned move)
+        private void Take(Planned move)
         {
-            foreach (var (model, why) in move.PassedOver)
-            {
-                await Emit(new FallbackPassedOver(model, why)).ConfigureAwait(false);
-            }
+            _unsaid ??= new Unsaid();
+            _unsaid.Passed.AddRange(move.PassedOver.Select(over => FallbackPassedOver.Of(over.Entry, over.Why)));
 
             var from = Now;
             var to = _order[move.At];
             _at = move.At;
-            Forget();
+
+            // What the provider paused of the turn is thrown away: the entry that takes over is sent none,
+            // and the move onward from one not served says so too.
+            var anew = LeavePaused();
+            _brought = move = move with { ThrewAway = move.ThrewAway || anew };
             _maxTokens = FirstMaxTokens(to.Terms!.Model.MaxOutputTokens);
 
             var changed = !string.Equals(from.Effort, to.Effort, StringComparison.Ordinal);
 
-            // The credit goes with the same request on the next model, and only where the request is the same: a level
-            // the step gives that model makes it another.
-            _credit = changed ? null : move.Credit;
+            // The credit goes with the declined request on the next model, and only where the request is that one: a level the
+            // step gives the model makes it another, as whatever else changed does (Redeemable). The request says it is asked.
+            _credit = changed ? null : Redeemable(move.Credit);
 
-            await Emit(new FallbackStarted(
-                from.Model,
+            _unsaid.Started = new FallbackStarted(
+                move.From.Model,
                 terms.Provider.Name,
                 terms.Client,
                 to.Model,
@@ -1374,11 +1573,11 @@ public sealed class ToolLoop(
                 AgentFallback.SentAgain,
                 _turns,
                 move.ThrewAway,
-                CreditAsked: move.Credit is not null && !changed,
-                from.Key?.Name,
+                CreditAsked: false,
+                move.From.Key?.Name,
                 to.Key?.Name,
-                from.Effort,
-                to.Effort)).ConfigureAwait(false);
+                move.From.Effort,
+                to.Effort);
 
             if (!changed)
             {
@@ -1391,7 +1590,7 @@ public sealed class ToolLoop(
                 // change is told in the conversation, where the provider takes a message of its own for it.
                 _firstEffort ??= from.Effort ?? string.Empty;
 
-                await Emit(new MessageSent(Masked(EffortTold(level)), AgentMessageKind.Effort)).ConfigureAwait(false);
+                _unsaid.Told.Add(new MessageSent(Masked(EffortTold(level)), AgentMessageKind.Effort));
                 _pending.Add(message);
                 return;
             }
@@ -1406,7 +1605,51 @@ public sealed class ToolLoop(
                 _firstEffort = to.Effort ?? string.Empty;
             }
 
-            await Emit(new Notice(EffortSent(to.Effort))).ConfigureAwait(false);
+            _unsaid.Told.Add(new Notice(EffortSent(to.Effort)));
+        }
+
+        /// <summary>
+        /// Says the move the run took, where one is unsaid: <paramref name="request"/> is about to be sent to its entry, whose
+        /// lane let it in. The run stands on that entry from here.
+        /// </summary>
+        /// <param name="request">The request, whose credit is the move's to say.</param>
+        private async Task SayMoveAsync(ChatRequest request)
+        {
+            if (_unsaid is not { } unsaid)
+            {
+                return;
+            }
+
+            _unsaid = null;
+            _stands = Now;
+            await PassedOverAsync(unsaid).ConfigureAwait(false);
+            await Emit(unsaid.Started! with { CreditAsked = request.CreditToken is not null }).ConfigureAwait(false);
+
+            foreach (var told in unsaid.Told)
+            {
+                await Emit(told).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Says each entry <paramref name="unsaid"/> passed over.</summary>
+        private async Task PassedOverAsync(Unsaid unsaid)
+        {
+            foreach (var passed in unsaid.Passed)
+            {
+                await Emit(passed).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Says what the conversation is told: at once, or with the move not yet said, whose request is the first to carry it.</summary>
+        private async ValueTask EmitTold(AgentEvent told)
+        {
+            if (_unsaid is { } unsaid)
+            {
+                unsaid.Told.Add(told);
+                return;
+            }
+
+            await Emit(told).ConfigureAwait(false);
         }
 
         /// <summary>What a move to a level the provider is told in the conversation says, as the message that tells it.</summary>
@@ -1421,17 +1664,60 @@ public sealed class ToolLoop(
                 : $"The step goes on at effort '{level}': its requests name that level from now on.";
 
         /// <summary>
-        /// The provider refused the step's envelope as a schema on <paramref name="request"/>: the refusal remembered for the
-        /// client's life by the provider's API address, the request's model and the envelope exactly as it carried it, what
-        /// the provider said kept masked; and the run said in words from now on (<see cref="SaidInWordsAsync"/>).
+        /// The step's envelope failed as a schema on <paramref name="request"/>: the run is said in words from now on
+        /// (<see cref="SaidInWordsAsync"/>). A refusal of the provider's is remembered for the client's life by the
+        /// provider's API address, the request's model and the envelope exactly as it carried it, what the provider said
+        /// kept masked; an answer of the model's that matched nothing of it is remembered for no other run.
         /// </summary>
         private async Task InWordsAsync(ChatFailure failure, ChatRequest request)
         {
             var why = Masked(failure.Message);
+
+            if (failure.Kind == ChatFailureKind.SchemaUnmet)
+            {
+                await SaidInWordsAsync(SchemaUnmetSaid(why), request.Schema!).ConfigureAwait(false);
+                return;
+            }
+
             loop._refusedFormats.TryAdd(new RefusedFormat(terms.Provider.Api, request.Model, request.Schema!), why);
 
             await SaidInWordsAsync(SchemaSaidInWords(why), request.Schema!).ConfigureAwait(false);
         }
+
+        /// <summary>The messages the run's next request sends: the conversation's, what waits to be stored with its answer, and what the provider paused of it.</summary>
+        private IReadOnlyList<string> Messages() => [.. Conversation.Messages(), .. _pending, .. _paused];
+
+        /// <summary>
+        /// The envelope the run's next request is to hold its answer to; null where it names none, says it in words, or is about
+        /// to (<see cref="RefusedEarlierAsync"/>).
+        /// </summary>
+        private string? EnvelopeSent() => _schemaRefused || RefusedEarlier() is not null ? null : _gate?.Envelope;
+
+        /// <summary>
+        /// <paramref name="credit"/> where the run's next request is the declined one it was given for - its system prompt,
+        /// tools, messages, format and the level the conversation is sent at the same, as the provider that gave it asks -
+        /// null where it is any other: the credit goes with no other request, and one changed since is never what it was
+        /// given for again.
+        /// </summary>
+        /// <param name="credit">The credit, with the request it was given for; null where none was left.</param>
+        private Credited? Redeemable(Credited? credit)
+            => credit is { Declined: var declined }
+                && declined.System == Conversation.SystemPrompt
+                && declined.Tools == Conversation.Tools
+                && declined.Schema == EnvelopeSent()
+                && declined.FirstEffort == _firstEffort
+                && declined.Messages.SequenceEqual(Messages(), StringComparer.Ordinal)
+                    ? credit
+                    : null;
+
+        /// <summary>
+        /// What the provider said as it refused the step's envelope as a schema on the model the run asks now, earlier in the
+        /// client's life; null where it did not, where the provider's wire holds none, and where the run sends none.
+        /// </summary>
+        private string? RefusedEarlier()
+            => !_schemaRefused && provider.SendsSchema && _gate is { } gate
+                ? loop._refusedFormats.GetValueOrDefault(new RefusedFormat(terms.Provider.Api, Now.Model, gate.Envelope))
+                : null;
 
         /// <summary>
         /// Where the provider, whose wire holds an answer to a schema, refused the step's envelope as one on the model the
@@ -1440,26 +1726,24 @@ public sealed class ToolLoop(
         /// </summary>
         private async Task RefusedEarlierAsync()
         {
-            if (_schemaRefused
-                || !provider.SendsSchema
-                || _gate is not { } gate
-                || !loop._refusedFormats.TryGetValue(new RefusedFormat(terms.Provider.Api, Now.Model, gate.Envelope), out var why))
+            if (RefusedEarlier() is { } why)
             {
-                return;
+                await SaidInWordsAsync(SchemaRefusedEarlier(Masked(why)), _gate!.Envelope).ConfigureAwait(false);
             }
-
-            await SaidInWordsAsync(SchemaRefusedEarlier(Masked(why)), gate.Envelope).ConfigureAwait(false);
         }
 
         /// <summary>
         /// The run's requests send the step's envelope as no schema from now on, and it is said in words in a message of the
         /// conversation - stored with it as every message the engine sends is, so what was sent stays the history and a
-        /// step that goes on in it sends it again - which <paramref name="notice"/> tells first.
+        /// step that goes on in it sends it again - which <paramref name="notice"/> tells first. What the provider paused of
+        /// the turn was written to the schema, and is thrown away: the answer in words is a whole one, and nothing is ever
+        /// said ahead of a stored thinking that was made without it.
         /// </summary>
         private async Task SaidInWordsAsync(string notice, string schema)
         {
             _schemaRefused = true;
-            await Emit(new Notice(notice)).ConfigureAwait(false);
+            LeavePaused();
+            await EmitTold(new Notice(notice)).ConfigureAwait(false);
             await SayAsync(AgentEnvelope.InWords(schema), AgentMessageKind.EnvelopeInWords).ConfigureAwait(false);
         }
 
@@ -1474,8 +1758,9 @@ public sealed class ToolLoop(
         /// wait ends nothing; a rate limit past the tries, or naming a wait past the longest, is the account at its limit -
         /// the model's on the key - and a limit at once is the key's; a service still failing past the tries, or naming
         /// such a wait, ends the run - <see cref="AgentRunStatus.Stalled"/> where it went silent; a model the provider will
-        /// not serve the account means a run with no answer yet never began; and every other failure ends it at once, a
-        /// schema refused on a request that sent none among them.
+        /// not serve the account means a run with no answer yet never began - met on an entry the run moved to, the ending it
+        /// moved on from stands; and every other failure ends it at once, a schema refused on a request that sent none among
+        /// them.
         /// </summary>
         private AgentRunResult? Failure(ChatFailure failure, int tried, bool silent)
         {
@@ -1495,18 +1780,34 @@ public sealed class ToolLoop(
                 ChatFailureKind.Transient when tooLong is not null => Ended(AgentRunStatus.Failed, $"the provider {tooLong}: {said}") with { ServiceFailed = true },
                 ChatFailureKind.Transient or ChatFailureKind.RateLimited => null,
                 ChatFailureKind.AccountLimit => AgentEndings.AtLimit("the provider", new AgentAccountLimit(failure.BalanceSpent, failure.Lifts, Now.Key!.Name), said, run.Mask),
-                ChatFailureKind.KeyRefused => Ended(AgentRunStatus.Failed, $"the provider refused every key the run was given ({string.Join(", ", _keysRefused)}): {said}"),
+                ChatFailureKind.KeyRefused => Ended(AgentRunStatus.Failed, $"the provider refused {KeysRefusedSaid()}: {said}"),
                 ChatFailureKind.Declined => AgentEndings.Declined(failure.Category, said, run.Mask),
                 ChatFailureKind.ContextFull => Ended(AgentRunStatus.ContextExhausted, said),
+                ChatFailureKind.Unserved when _brought is { } brought => brought.Ending(),
                 ChatFailureKind.Unserved when !_answered => AgentEndings.NotStarted(terms.Client, AgentNotStartedBecause.ConfigurationWrong, said, Now.Model, run.Mask),
-                ChatFailureKind.Unserved or ChatFailureKind.Fatal or ChatFailureKind.SchemaRefused => Ended(AgentRunStatus.Failed, said),
+                ChatFailureKind.Unserved or ChatFailureKind.Fatal or ChatFailureKind.SchemaRefused or ChatFailureKind.SchemaUnmet or ChatFailureKind.CreditRefused => Ended(AgentRunStatus.Failed, said),
                 _ => throw new InvalidOperationException($"'{failure.Kind}' is no failure a provider classes."),
             };
         }
 
         /// <summary>
-        /// Runs a turn's calls and stores the turn with their answers - the engine's messages given after them - as the
-        /// point where the history is whole again. Where <paramref name="unrun"/> says why, no call runs, each answered so.
+        /// The keys the provider refused, by name: said to be every key the run was given only where no other of its order is
+        /// left, for an ending a move left may stand after another key was asked and its model not served.
+        /// </summary>
+        private string KeysRefusedSaid()
+        {
+            var names = string.Join(", ", _keysRefused);
+
+            _keysGiven ??= _order.Select(entry => entry.Key?.Name).OfType<string>().Distinct(StringComparer.Ordinal).Count();
+
+            return _keysRefused.Count == _keysGiven ? $"every key the run was given ({names})" : names;
+        }
+
+        /// <summary>
+        /// Runs a turn's calls and stores the turn with their answers as the point where the history is whole again, the
+        /// engine's messages told after them sent with the next request as a message of their own - stored, and given, only
+        /// with that request's answered turn, as after an answer (<see cref="Store"/>, the one owner of what was carried).
+        /// Where <paramref name="unrun"/> says why, no call runs, each answered so.
         /// </summary>
         private async Task RunCallsAsync(ChatTurn turn, CancellationToken stop, string? unrun)
         {
@@ -1524,10 +1825,13 @@ public sealed class ToolLoop(
             var results = await Runtime.RunTurnAsync([.. turn.Calls.Select(call => new AgentToolCallRequest(call.Id, call.Name, call.Input))], stop, cut).ConfigureAwait(false);
             var answers = results.Select(result => new ChatAnswer(result.Id, result.Ok, result.Text)).ToList();
 
-            // The engine's messages are given with the answers, unless the calls were cut: the step is being left.
-            var told = cut.Why is null ? Told() : [];
+            // The engine's messages are given after the answers, unless the calls were cut - the step is being left - or no
+            // turn may follow to carry them: never stored with the answers, for no request carried them yet, and one that
+            // fails gives them back.
+            var told = cut.Why is null && NoTurnLeft() is null ? Told() : [];
             await TellAsync(told).ConfigureAwait(false);
-            Store([turn.Message, .. provider.Answers(turn, answers, told)]);
+            Store([turn.Message, .. provider.Answers(turn, answers, [])]);
+            _pending.AddRange(provider.Answers(turn, [], told));
         }
 
         /// <summary>
@@ -1609,8 +1913,8 @@ public sealed class ToolLoop(
         /// waited, said as it is waited), a 429 it meets holding the lane's waiters it covers, and what it used counted at
         /// once, at that entry's prices, to that model's part on that key. The searches the provider ran of the one ask -
         /// as many as it chose to make - are carried out with the part, for the step's bound counts each of them. A request
-        /// that never answers in time, or that fails on the way, is a part that failed, saying why; the run's stop and the
-        /// turn's cut go on as stops.
+        /// that fails on the way, the system's abort of it among the ways, is a part that failed, saying why; one not
+        /// answered is waited for until the run's stop or the turn's cut ends it, which go on as stops.
         /// </summary>
         /// <param name="native">The provider's own search, which the run carries.</param>
         /// <param name="query">The query, as the agent wrote it.</param>
@@ -1660,10 +1964,9 @@ public sealed class ToolLoop(
                 // The searches the provider ran, as its usage counted them - the one count both the cost and the step's bound read.
                 return new AgentNativeAnswer(searched.Part, (int)Math.Min(searched.Used.Searches, int.MaxValue));
             }
-            catch (Exception ex) when (ex is IOException or System.Net.Http.HttpRequestException or JsonException
-                || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Net.Http.HttpRequestException or JsonException)
             {
-                return Failed(native, query, ex is OperationCanceledException ? "the provider did not answer the search in time" : ex.Message);
+                return Failed(native, query, ex.Message);
             }
         }
 
@@ -1705,8 +2008,14 @@ public sealed class ToolLoop(
         {
             if (AgentPrices.CostOf(Now.Terms!.Provider, Now.Terms.Model, usage) is { } cost)
             {
-                await TalliedAsync(Now.Model, usage, new AgentCost(Counted: (decimal)cost)).ConfigureAwait(false);
-                _cost += (decimal)cost;
+                // The cost and the run's with it as its usage keeps them, each refused past a decimal's range by the one rule
+                // of a cost's range, before anything of the request is counted.
+                string PricedAt() => AgentPrices.PricedAt(Now.Terms.Provider, Now.Terms.Model, usage);
+                var counted = AgentPrices.InDecimal(cost, "a request's cost", PricedAt);
+                var total = AgentPrices.Plus(_cost, counted, "what the run spent", PricedAt);
+
+                await TalliedAsync(Now.Model, usage, new AgentCost(Counted: counted)).ConfigureAwait(false);
+                _cost = total;
                 return null;
             }
 
@@ -1719,13 +2028,14 @@ public sealed class ToolLoop(
 
         /// <summary>
         /// Adds what a request used to the turn's, the run's and <paramref name="model"/>'s part on the key it was signed
-        /// with, with what it cost - null where nothing counted it - and says it.
+        /// with, with what it cost - null where nothing counted it - and says it, with why more was used than that where
+        /// <paramref name="unsaid"/> says so.
         /// </summary>
-        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null)
+        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null, string? unsaid = null)
         {
             _turnUsage = _turnUsage.Plus(usage);
             _used.Add(model, usage, _turns, Now.Key?.Name, cost);
-            await Emit(new UsageReported(usage, _used.Total)).ConfigureAwait(false);
+            await Emit(new UsageReported(usage, _used.Total, unsaid)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1743,10 +2053,11 @@ public sealed class ToolLoop(
                 _ => throw new InvalidOperationException($"'{turn.Stop}' is no way a turn ends."),
             };
 
-        /// <summary>The whole answer a turn gives: every piece the agent went on from, then the turn's own text; the pieces let go.</summary>
+        /// <summary>The whole answer a turn gives: the one the provider tells apart from its text, else every piece the agent went on from, then the turn's own text; the pieces let go.</summary>
         private string Said(ChatTurn turn)
         {
-            var said = _said.Append(turn.Text).ToString();
+            // An answer the turn tells apart from its text is the whole of it: what was written before it, paused, is none.
+            var said = turn.Answer ?? _said.Append(_pausedSaid).Append(turn.Text).ToString();
             Forget();
 
             return said;
@@ -1756,7 +2067,21 @@ public sealed class ToolLoop(
         private void Forget()
         {
             _said.Clear();
+            _pausedSaid.Clear();
             _nudges = 0;
+        }
+
+        /// <summary>
+        /// Throws away what the provider paused of the turn under way; whether it had paused any. The pieces of the answer the
+        /// conversation holds already stand: what follows goes on from them.
+        /// </summary>
+        private bool LeavePaused()
+        {
+            var any = _paused.Count > 0;
+            _paused.Clear();
+            _pausedSaid.Clear();
+
+            return any;
         }
 
         /// <summary>The messages a turn that calls no tool is stored with: its own, where it says anything.</summary>
@@ -1785,7 +2110,7 @@ public sealed class ToolLoop(
             if (_inTurn)
             {
                 _inTurn = false;
-                await Emit(new TurnFinished(_turns, Now.Model, _turnUsage, Masked(why))).ConfigureAwait(false);
+                await Emit(new TurnFinished(_turns, StandsOn.Model, _turnUsage, Masked(why))).ConfigureAwait(false);
             }
         }
 
@@ -1803,23 +2128,37 @@ public sealed class ToolLoop(
             Conversation.Append([.. _pending, .. _paused, .. messages]);
             _pending.Clear();
             _paused.Clear();
+
+            // The turn stored is the answer of the request that carried what the run had taken when it was sent: those
+            // messages are the agent's, and an answer set aside for them is not the step's. A request answered and never
+            // stored - cut off and asked again, declined to the next model - carried nothing, and the answer stays aside.
+            _taking.GivenThrough(_carried);
+            _aside.Drop();
         }
 
         /// <summary>
         /// Every message the engine has posted and the agent not yet been given, in order, each masked as every message the
-        /// engine sends is (<see cref="SayAsync"/>).
+        /// engine sends is (<see cref="SayAsync"/>): taken (<see cref="AgentMessageTaking"/>), so what no answered request
+        /// carries is given back as the run ends.
         /// </summary>
         private List<string> Told()
         {
             var told = new List<string>();
 
-            while (run.Messages.TryTake(out var message))
+            while (_taking.TryTake(out var message, out _))
             {
-                told.Add(Masked(message));
+                told.Add(Masked(message.Text));
             }
 
             return told;
         }
+
+        /// <summary>
+        /// Ends the run's messages where its answer is the step's and none waits (<see cref="AgentMessages.EndUnlessWaiting"/>):
+        /// every message posted after is refused, never taken by nobody; else what waits, each masked as <see cref="Told"/>
+        /// gives it, for the agent to go on with.
+        /// </summary>
+        private List<string> EndedUnlessTold() => [.. _taking.EndUnlessWaiting().Select(waiting => Masked(waiting.Message.Text))];
 
         /// <summary>Says each message the engine gives the agent, masked already, as the event that records it.</summary>
         private async Task TellAsync(IReadOnlyList<string> told)
@@ -1843,7 +2182,7 @@ public sealed class ToolLoop(
         if (mapBreak is null)
         {
             var masked = Masked(text);
-            await Emit(new MessageSent(masked, kind)).ConfigureAwait(false);
+            await EmitTold(new MessageSent(masked, kind)).ConfigureAwait(false);
             _pending.Add(provider.UserMessage(masked));
             return;
         }
@@ -1878,6 +2217,9 @@ public sealed class ToolLoop(
             return _cut.IsCancellationRequested;
         }
 
+        /// <summary>What the run did, used and left up to now, for one that raises (<see cref="AgentRun.Raised"/>); null before its tools were opened, nothing done yet.</summary>
+        public AgentRunResult? SoFar => _runtime is null ? null : Finished(new AgentRunResult(AgentRunStatus.Failed));
+
         /// <summary>The result with what the whole run used, did and left.</summary>
         private AgentRunResult Finished(AgentRunResult result)
         {
@@ -1896,14 +2238,16 @@ public sealed class ToolLoop(
                 Usage = usage,
                 Served = [.. _used.Served],
                 Files = Runtime.Tally.Files,
+                Written = Runtime.Tally.Written,
                 KeysRefused = [.. _keysRefused],
                 Uncontained = Runtime.Tally.Uncontained,
+                Reached = _taking.Reached,
             };
         }
 
         private AgentRunResult Ended(AgentRunStatus status, string error) => AgentEndings.Ended(status, error, run.Mask);
 
-        private AgentRunResult TimedOut() => Ended(AgentRunStatus.TimedOut, $"the step ran past its {run.Limits.MaxDuration}");
+        private AgentRunResult TimedOut() => AgentEndings.PastItsTime(run.Limits.MaxDuration, run.Mask);
 
         /// <summary>
         /// How the run ends where one of the step's bounds is met between its requests - past its time, a search whose cost
@@ -1912,11 +2256,29 @@ public sealed class ToolLoop(
         private AgentRunResult? Bounded()
             => _deadline!.HasPassed() ? TimedOut()
                 : _searchUncounted is { } uncountedSearch ? uncountedSearch
-                : run.Limits.MaxBudgetUsd is { } budget && _cost >= budget ? Spent(budget)
+                : Spent() is { } spent ? spent
                 : null;
 
-        private AgentRunResult Spent(decimal budget)
-            => Ended(AgentRunStatus.BudgetSpent, string.Create(CultureInfo.InvariantCulture, $"the step spent {_cost:0.######} of its {budget} {AgentPrices.BudgetCurrency} budget"));
+        /// <summary>
+        /// How the run ends where it may take no other turn - the person's cut, one of the step's bounds
+        /// (<see cref="Bounded"/>), or every turn it may take taken where none runs - null where one may follow: the one
+        /// owner of whether the run goes on, asked at the top of each turn and before the engine's messages are taken
+        /// for a turn to come. One met after they were taken and before a request carried them leaves the answer they were
+        /// taken past standing (<see cref="AgentAnswerAside.StandingAsync"/>), and they are given back as the run ends
+        /// (<see cref="AgentMessageTaking.GiveBack"/>).
+        /// </summary>
+        private AgentRunResult? NoTurnLeft()
+            => CutAsked() ? Ended(AgentRunStatus.Cancelled, AgentTurnInterrupt.Cut)
+                : Bounded() is { } bounded ? bounded
+                : !_inTurn && AgentEndings.TurnsTaken(_counted, run.Limits, run.Mask) is { } taken ? taken
+                : null;
+
+        /// <summary>
+        /// How the run ends where what it cost reached the step's budget, null where it did not: the one owner of whether the
+        /// budget is spent, which the loop's top ends the run on (<see cref="Bounded"/>), a turn's calls are cut by before they
+        /// run, and a failed request is not sent again past.
+        /// </summary>
+        private AgentRunResult? Spent() => AgentEndings.BudgetSpent(_cost, run.Limits, run.Mask);
 
         private AgentRunResult WrongModel(string named) => AgentEndings.WrongModel(Now.Model, named, $"its turn {_turns}", run.Mask);
 
@@ -1924,10 +2286,14 @@ public sealed class ToolLoop(
 
         /// <summary>
         /// The provider began an answer of the model asked - or answered a request, where it named no model first: the
-        /// conversation is begun, and the run never ends NotStarted from here. Its sink is told so, once.
+        /// conversation is begun, and the run never ends NotStarted from here. Its sink is told so, once. The credit the
+        /// request carried is spent with it.
         /// </summary>
         private async ValueTask BegunAsync()
         {
+            _brought = null;
+            _credit = null;
+
             if (_answered)
             {
                 return;

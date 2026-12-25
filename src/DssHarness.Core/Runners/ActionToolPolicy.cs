@@ -55,8 +55,13 @@ public sealed class ActionToolPolicy(IHostPlatform platform)
     /// Why <paramref name="program"/> may run, or <see cref="ProgramAllowance.Undeclared"/>.
     /// </summary>
     /// <remarks>
-    /// A bare name is matched against <see cref="ToolConfig.Name"/> case-insensitively, with and
-    /// without an executable extension, because <c>cmake</c> and <c>cmake.exe</c> name one tool.
+    /// A bare name is matched against <see cref="ToolConfig.Name"/> by the exact reading of the program a step starts by it
+    /// on the system it runs on (<see cref="ProgramTable.Starts"/>), both sides read alike: on Windows without regard to
+    /// case, a Windows program's end folded away and its trailing dots and spaces gone, so <c>cmake</c>, <c>cmake.exe</c>
+    /// and <c>CMAKE.CMD</c> name one tool there; on Linux and macOS the file's name as written, compared as the system
+    /// compares names, so <c>cmake.</c> is no <c>cmake</c> there; on every system an <c>@</c> before it, which nothing
+    /// that starts a step takes off, makes it another name, and any other ending a name of its own, so <c>cmake.sh</c>,
+    /// a script, is no <c>cmake</c>.
     /// Anything carrying a separator is treated as a path and must resolve strictly inside the
     /// repository, read from the directory the step runs in - where the run itself reads it; existence
     /// is deliberately not required, because the program a step runs is often one the build in an
@@ -82,11 +87,9 @@ public sealed class ActionToolPolicy(IHostPlatform platform)
                 : ProgramAllowance.Undeclared;
         }
 
-        var bare = Path.GetFileNameWithoutExtension(program);
+        var windows = _platform.Current == PlatformId.Windows;
 
-        return tools.Any(tool =>
-            tool.Name.Equals(program, StringComparison.OrdinalIgnoreCase)
-            || tool.Name.Equals(bare, StringComparison.OrdinalIgnoreCase))
+        return tools.Any(tool => ProgramTable.Starts(program, tool.Name, windows, _platform.PathComparison))
             ? ProgramAllowance.DeclaredTool
             : ProgramAllowance.Undeclared;
     }
@@ -221,7 +224,7 @@ public sealed class ActionToolPolicy(IHostPlatform platform)
 
             var masked = redact(started.Program);
 
-            return $" (read as '{(ProcessRunner.IsPath(masked) ? Path.GetRelativePath(repositoryRoot, masked) : masked).Replace('\\', '/')}')";
+            return $" (read as '{PathContainment.Forward(ProcessRunner.IsPath(masked) ? Path.GetRelativePath(repositoryRoot, masked) : masked)}')";
         }
         catch (ArgumentException)
         {

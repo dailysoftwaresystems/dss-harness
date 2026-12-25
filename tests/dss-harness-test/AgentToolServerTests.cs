@@ -198,6 +198,34 @@ public sealed class AgentToolServerTests : IDisposable
             Json(reply));
     }
 
+    /// <summary>
+    /// A call its client cancels whose stop left something of the call's making it could not take away - a leg tool's copy
+    /// of the commit - is answered as cancelled saying what the stop left after the cancel's words: never the cancel alone.
+    /// </summary>
+    [Fact]
+    public async Task ACallCancelledHavingLeftSomething_IsAnsweredAsCancelled_SayingWhatItLeft()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var (server, _) = Serve(legs: new AgentLegs
+        {
+            Measure = async (_, token) =>
+            {
+                await cancelled.CancelAsync();
+                throw new DssHarness.Core.Results.StoppedLeavingException(Left, token);
+            },
+        });
+
+        var (reply, result) = await server.CallAsync(
+            Assert.IsType<AgentToolServerMessage.Call>(server.Read(Call(AgentMeasureSupport.ToolName, new JsonObject { ["leg"] = "windows", ["cell"] = "the cell" }, "toolu_1"))),
+            cancelled.Token);
+
+        Assert.Null(result);
+        Assert.Equal(
+            """{"jsonrpc":"2.0","id":2,"error":{"code":-32800,"message":"the call of '""" + AgentMeasureSupport.ToolName + "' was cancelled. Then, met beside it: " + Left + """."}}""",
+            Json(reply));
+    }
+
     /// <summary>A call the engine never allowed is answered as an error the model reads, with why, and nothing run.</summary>
     [Fact]
     public void ACallRefused_IsAnErrorSayingWhy()
@@ -243,8 +271,11 @@ public sealed class AgentToolServerTests : IDisposable
     /// <summary>A server over a runtime of the web's tools, with a source to search where <paramref name="search"/> is given.</summary>
     private AgentToolServer Server(AgentWebSearch? search = null) => Serve(search).Server;
 
-    /// <summary>A server over a runtime of the web's tools, answering from <paramref name="endpoint"/>, held to <paramref name="restrictions"/>.</summary>
-    private (AgentToolServer Server, AgentToolRuntime Runtime) Serve(AgentWebSearch? search = null, WebEndpoint? endpoint = null, IReadOnlyList<AgentRestriction>? restrictions = null)
+    /// <summary>
+    /// A server over a runtime of the web's tools, answering from <paramref name="endpoint"/>, held to <paramref name="restrictions"/>;
+    /// and the run's measure tool beside them, where <paramref name="legs"/> gives the run one.
+    /// </summary>
+    private (AgentToolServer Server, AgentToolRuntime Runtime) Serve(AgentWebSearch? search = null, WebEndpoint? endpoint = null, IReadOnlyList<AgentRestriction>? restrictions = null, AgentLegs? legs = null)
     {
         var fetch = new HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, endpoint ?? new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
         var files = _harness.FileSystem;
@@ -257,9 +288,9 @@ public sealed class AgentToolServerTests : IDisposable
             TimeProvider.System);
         var host = new AgentToolHost(files, _harness.Platform, _harness.GitClient, new PhaseRunner(_harness.ProcessRunner, files, _harness.Output), _harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System, search: searching);
         var ground = PolicyGrounds.Of(_worktree, [_worktree], [_worktree], [], [], restrictions ?? []);
-        var run = AgentRuns.Of(_step, _worktree, ground: ground, webSearch: search);
+        var run = AgentRuns.Of(_step, _worktree, ground: ground, webSearch: search) with { Legs = legs };
         var records = new AgentCallRecords(files, run, TimeProvider.System, _events);
-        var runtime = host.Serve(run, _events, records, [AgentTools.WebFetch, AgentTools.WebSearch]);
+        var runtime = host.Serve(run, _events, records, legs is null ? [AgentTools.WebFetch, AgentTools.WebSearch] : [AgentTools.WebFetch, AgentTools.WebSearch, AgentMeasureSupport.ToolName]);
 
         _opened.Add(fetch);
         _opened.Add(records);

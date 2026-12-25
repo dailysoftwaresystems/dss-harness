@@ -6,6 +6,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Hosts;
 
@@ -120,12 +121,12 @@ public sealed class DeveloperEnvironmentProbe(
     {
         ArgumentNullException.ThrowIfNull(environment);
 
-        if (!string.Equals(environment.Kind, DeveloperEnvironmentKinds.VisualStudio, StringComparison.OrdinalIgnoreCase))
+        if (!DeveloperEnvironmentKinds.Is(environment.Kind, DeveloperEnvironmentKinds.VisualStudio))
         {
             return DeveloperEnvironmentCheck.Nowhere($"this build does not know how to set up a '{environment.Kind}' environment");
         }
 
-        if (!string.Equals(_platform.PlatformKey, PlatformNames.Windows, StringComparison.Ordinal))
+        if (!PlatformNames.Same(_platform.PlatformKey, PlatformNames.Windows))
         {
             return DeveloperEnvironmentCheck.Nowhere($"Visual Studio is set up on windows, and this host runs {_platform.PlatformKey}");
         }
@@ -161,7 +162,7 @@ public sealed class DeveloperEnvironmentProbe(
         }
         catch (ProgramStartException ex)
         {
-            return DeveloperEnvironmentCheck.Unreadable($"'{vswhere}' could not be started: {ex.Message}");
+            return DeveloperEnvironmentCheck.Unreadable($"'{vswhere}' could not be started: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         if (result.ExitCode != 0)
@@ -189,7 +190,7 @@ public sealed class DeveloperEnvironmentProbe(
         }
         catch (JsonException ex)
         {
-            return DeveloperEnvironmentCheck.Unreadable($"vswhere answered in a form this build cannot read: {ex.Message}");
+            return DeveloperEnvironmentCheck.Unreadable($"vswhere answered in a form this build cannot read: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         if (instances.Count == 0)
@@ -219,10 +220,10 @@ public sealed class DeveloperEnvironmentProbe(
                 // none, which is a fact about it rather than a look that failed.
                 toolsets = [];
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // Not known either way: an older instance chosen past this one might be the wrong one.
-                return DeveloperEnvironmentCheck.Unreadable($"the MSVC toolsets in '{directory}' could not be listed: {ex.Message}");
+                return DeveloperEnvironmentCheck.Unreadable($"the MSVC toolsets in '{directory}' could not be listed: {ex.Message.TrimEnd().TrimEnd('.')}");
             }
 
             if (VisualStudioToolsets.Newest(toolsVersion, toolsets) is { } toolset)
@@ -246,7 +247,7 @@ public sealed class DeveloperEnvironmentProbe(
     /// <exception cref="JsonException">It is not JSON.</exception>
     private static List<(string Path, string? Version)> Instances(string json)
     {
-        using var document = JsonDocument.Parse(json, JsonDepth.Document);
+        using var document = JsonDepth.ParseDocument(json);
         var instances = new List<(string Path, string? Version)>();
 
         if (document.RootElement.ValueKind != JsonValueKind.Array)

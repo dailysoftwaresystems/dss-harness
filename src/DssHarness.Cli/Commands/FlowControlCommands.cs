@@ -43,7 +43,7 @@ internal static class StopOrchestratorCommand
 
     private static readonly Option<bool> NowOption = new("--now")
     {
-        Description = "End the engine's process and all it started, without asking it - only an engine of this machine, and only the process its owner names by its start: for an engine that no longer answers. What its steps left running - a contained child's session, the process group of what its legs started - is ended with it.",
+        Description = "End the engine's process and all it started, without asking it - only an engine of this machine, and only the process its owner names by its start: for an engine that no longer answers. What its steps left running - a contained child's session, the process group of what its legs started - is ended with it, and a pause or a stop asked of it before is taken back.",
     };
 
     internal static Command Create()
@@ -73,7 +73,7 @@ internal static class AskOrchestratorStatusCommand
 
     internal static Command Create()
     {
-        var command = new Command(Name, "The tool's own question of a run - what is happening now, what is done, what is left, what it waits for, and when it may finish - answered with the engine's facts and, where the workflow names a reporter, its words. Reads only: nothing of the run is written or locked but the command's own record under the run's asks/, and what the answer costs is the person's, never the run's. Where no model words the facts, they are still the answer, and the command says why no model did.");
+        var command = new Command(Name, "The tool's own question of a run - what is happening now, what is done, what is left, what it waits for, and when it may finish - answered with the engine's facts and, where the workflow names a reporter, its words. Reads only: nothing of the run is written but the command's own record under the run's asks/, the only lock taken is the run's own section, held for the write of the command's record alone, and what the answer costs is the person's, never the run's. Where no model words the facts, they are still the answer, and the command says why no model did.");
         command.Arguments.Add(RunArgument);
         command.Options.Add(OrchestrationArguments.Json);
         GlobalOptions.AddTo(command);
@@ -97,7 +97,7 @@ internal static class ReadOrchestratorReportCommand
 
     private static readonly Option<string[]> StepsOption = new("--steps")
     {
-        Description = "The step instances whose rows alone the steps table keeps, by their instance ids - one the run does not hold refused, named; every one where none is given.",
+        Description = "The step instances whose rows alone the steps table keeps, by their spellings as list-orchestrator --steps lists them - one the run does not hold refused, named; every one where none is given.",
         AllowMultipleArgumentsPerToken = true,
     };
 
@@ -121,7 +121,7 @@ internal static class ReadOrchestratorReportCommand
 
     internal static Command Create()
     {
-        var command = new Command(Name, "A run's report, built from its records alone - the same bytes for the same records and the same state of its engine, never a model's words: what the run was and how it stands, what it spent, one row per step with its waits and its run, the chain of steps a faster run must shorten, every failed attempt, every question a person answered, what its reviews converged to, and the deterministic flags a reader starts from. A run still going is said so at the time of its last record, marked partial. Reads only: nothing of the run is written.");
+        var command = new Command(Name, "A run's report, built from its records alone - the same bytes for the same records and the same state of its engine, never a model's words: what the run was and how it stands, what it spent, one row per step with its waits and its run, the chain of steps a faster run must shorten, every failed attempt, every attempt's answer kept nowhere in the run's record of affected tests, every question a person answered, what its reviews converged to, the tests each work item affected with what the graph missed, and the deterministic flags a reader starts from. A run still going is said so at the time of its last record, marked partial. Reads only: nothing of the run is written.");
         command.Arguments.Add(RunArgument);
         command.Options.Add(StepsOption);
         command.Options.Add(ByOption);

@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Secrets;
 
@@ -29,13 +30,15 @@ public static class AgentStepOrder
     /// What each key spent in the last seven days, by provider and the key's name, where the configuration balances
     /// them (<c>balanceKeyUsage</c>); null where the keys keep the list's order.
     /// </param>
+    /// <param name="refusedKeys">The keys, by name, the providers refused earlier in the run (<see cref="AgentRunEntry.KeyRefused"/>); null for none.</param>
     public static IReadOnlyList<AgentRunEntry> Of(
         AgentProviders providers,
         AgentResolution resolution,
         HarnessLayout layout,
         AgentKeyStore keys,
         string? toolConfigDirectory,
-        IReadOnlyDictionary<(string Provider, string Key), decimal>? spent = null)
+        IReadOnlyDictionary<(string Provider, string Key), decimal>? spent = null,
+        IReadOnlySet<string>? refusedKeys = null)
     {
         ArgumentNullException.ThrowIfNull(providers);
         ArgumentNullException.ThrowIfNull(resolution);
@@ -43,7 +46,7 @@ public static class AgentStepOrder
         ArgumentNullException.ThrowIfNull(keys);
 
         var appointed = providers.Appointed();
-        var answers = new Dictionary<string, AgentKeyAnswer>(StringComparer.OrdinalIgnoreCase);
+        var answers = new Dictionary<string, AgentKeyAnswer>(EnvironmentVariables.ConfiguredNames);
 
         AgentKeyAnswer Asked(string name)
             => answers.TryGetValue(name, out var held) ? held : answers[name] = keys.Value(layout, appointed, name);
@@ -74,8 +77,17 @@ public static class AgentStepOrder
                     ? $"model '{entry.Model}' is not in the configuration"
                     : answer.Value is { Length: > 0 } ? null : answer.Problem ?? $"the slot holds nothing for the key '{key}'";
 
+            // A key the slot holds and its provider refused earlier in the run is passed over, never asked again in it.
+            var keyRefused = refused is null && refusedKeys?.Contains(key) == true;
+
+            if (keyRefused)
+            {
+                refused = $"its key {key} was refused earlier in this run";
+            }
+
             return new AgentRunEntry(entry.Model, entry.Provider, entry.Client, key, entry.Effort, Usable: refused is null, refused)
             {
+                KeyRefused = keyRefused,
                 Entries = entries,
                 Credential = CredentialOf(providers, entry, answer, Asked, toolConfigDirectory),
             };

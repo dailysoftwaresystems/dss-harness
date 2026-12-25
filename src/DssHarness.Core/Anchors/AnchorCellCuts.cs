@@ -3,6 +3,40 @@ using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Anchors;
 
+/// <summary>How a cell's text is cut (<see cref="AnchorCellCuts"/>).</summary>
+public enum AnchorCutKind
+{
+    /// <summary>An id cut where a line ends.</summary>
+    IdAtALineEnd,
+
+    /// <summary>An id with a space after one of its hyphens.</summary>
+    IdWithASpace,
+
+    /// <summary>A path broken across a line after a '/'.</summary>
+    PathAtALineEnd,
+
+    /// <summary>A path with a space after a '/'.</summary>
+    PathWithASpace,
+}
+
+/// <summary>One id or path a cell would store broken.</summary>
+/// <param name="Kind">How it is cut.</param>
+/// <param name="Heading">The cell, by its heading.</param>
+/// <param name="Shown">The cut text, on one line, as a refusal shows it.</param>
+/// <param name="Stored">As the cell would store it.</param>
+public sealed record AnchorCellCut(AnchorCutKind Kind, string Heading, string Shown, string Stored)
+{
+    /// <summary>Why it is refused, as the commands that write a row say it; whoever says it otherwise says it by <see cref="Kind"/>.</summary>
+    public string Why => $"The {Heading} holds " + Kind switch
+    {
+        AnchorCutKind.IdAtALineEnd => $"an anchor id cut where a line ends ('{Shown}'): stored, the line break is a space, "
+            + "so the row would hold an id no search for the real one finds. Keep every id whole on one line.",
+        AnchorCutKind.IdWithASpace => $"an anchor id with a space after one of its hyphens ('{Shown}'), which cuts it in two. Keep every id whole.",
+        AnchorCutKind.PathAtALineEnd => $"a path broken across a line after a '/' ('{Shown}'): stored, the path has a space in it. Write every path whole on one line.",
+        _ => $"a path with a space after a '/' ('{Shown}', as it would be stored), which cuts it in two. Write every path whole.",
+    };
+}
+
 /// <summary>
 /// What a cell would store broken, refused before it is written: a cell is stored on one line, each line break a space
 /// (<see cref="AnchorCells.Flatten"/>), so an id or a path that a line break or a space cuts is stored as a false one no
@@ -44,9 +78,22 @@ public sealed class AnchorCellCuts
     /// <summary>A file's name, as a word that could be one: holding '_', '.' or '-', and ending in a letter or a digit.</summary>
     private const string FileName = @"\.?[A-Za-z0-9]+[_.-][A-Za-z0-9_./-]*[A-Za-z0-9]";
 
+    /// <summary>
+    /// A file's name at a sentence's end, the period after it no part of it: one ending in two letters or digits, so the
+    /// abbreviations prose is full of - "e.g.", "i.e.", "a.m." - are none.
+    /// </summary>
+    private const string FileNameEndingASentence = @"\.?[A-Za-z0-9]+[_.-][A-Za-z0-9_./-]*[A-Za-z0-9]{2}";
+
+    /// <summary>
+    /// A path cut as <paramref name="before"/> says before its file's name: within a sentence, or at its end - the group
+    /// <c>cut</c> or the group <c>ended</c>.
+    /// </summary>
+    private static string PathOf(string before)
+        => $@"{NotAfterPathCharacter}(?:(?<cut>{before}{FileName}){NotBeforePathCharacter}|(?<ended>{before}{FileNameEndingASentence})\.+{NotBeforePathCharacter})";
+
     /// <summary>A directory ending a line, and a file's name opening the next: a path the line cut after its '/'.</summary>
     private static readonly Regex WrappedPath = LinearRegex.Compile(
-        $@"{NotAfterPathCharacter}(?<cut>[A-Za-z0-9_.-]+/{Directories}[ \t]*{AnchorCells.LineBreakPattern}[ \t]*{FileName}){NotBeforePathCharacter}");
+        PathOf($@"[A-Za-z0-9_.-]+/{Directories}[ \t]*{AnchorCells.LineBreakPattern}[ \t]*"));
 
     /// <summary>One line break, each boundary a value is broken at (<see cref="AnchorCells.LineBreakPattern"/>).</summary>
     private static readonly Regex LineBreak = LinearRegex.Compile(AnchorCells.LineBreakPattern);
@@ -74,61 +121,49 @@ public sealed class AnchorCellCuts
 
         _spacedPath = named.Count == 0
             ? null
-            : LinearRegex.Compile($@"{NotAfterPathCharacter}(?<cut>(?:{string.Join('|', named)})/{Directories}[ \t]+{FileName}){NotBeforePathCharacter}");
+            : LinearRegex.Compile(PathOf($@"(?:{string.Join('|', named)})/{Directories}[ \t]+"));
     }
 
-    /// <summary>Why <paramref name="text"/> would be stored broken: one sentence for each cut, but for those it held already.</summary>
+    /// <summary>What <paramref name="text"/> would store broken: each cut once, but for those it held already.</summary>
     /// <param name="text">The value as its author wrote it.</param>
     /// <param name="heading">The cell, as a refusal names it.</param>
     /// <param name="stored">What the cell holds now, whose cuts are history; null for a row not written yet.</param>
-    /// <param name="rows">The ids there are rows for, which say whether a line carries an id on.</param>
-    public IReadOnlyList<string> Of(string text, string heading, string? stored, IReadOnlySet<string> rows)
+    /// <param name="hasRow">Whether an id has a row, which says whether a line carries an id on.</param>
+    public IReadOnlyList<AnchorCellCut> Of(string text, string heading, string? stored, Func<string, bool> hasRow)
     {
         ArgumentNullException.ThrowIfNull(text);
-        ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(hasRow);
 
         var history = stored is null
             ? []
-            : Cuts(stored, heading, rows).Select(cut => cut.Stored).ToHashSet(StringComparer.Ordinal);
+            : Cuts(stored, heading, hasRow).Select(cut => cut.Stored).ToHashSet(StringComparer.Ordinal);
 
-        return [.. Cuts(text, heading, rows).DistinctBy(cut => cut.Stored).Where(cut => !history.Contains(cut.Stored)).Select(cut => cut.Why)];
+        return [.. Cuts(text, heading, hasRow).DistinctBy(cut => cut.Stored).Where(cut => !history.Contains(cut.Stored))];
     }
 
-    /// <summary>Every cut <paramref name="text"/> holds: as the cell would store it, and why it is one.</summary>
-    private IEnumerable<(string Stored, string Why)> Cuts(string text, string heading, IReadOnlySet<string> rows)
+    /// <summary>Every cut <paramref name="text"/> holds.</summary>
+    private IEnumerable<AnchorCellCut> Cuts(string text, string heading, Func<string, bool> hasRow)
     {
-        foreach (var citation in _scanner.Scan(heading, AnchorCells.WithLineFeeds(text), rows).Where(citation => citation.Cut))
+        foreach (var citation in _scanner.Scan(heading, AnchorCells.WithLineFeeds(text), hasRow).Where(citation => citation.Cut))
         {
-            yield return (
-                citation.Written,
-                $"The {heading} holds an anchor id cut where a line ends ('{citation.Written}'): stored, the line break is a space, "
-                + "so the row would hold an id no search for the real one finds. Keep every id whole on one line.");
+            yield return new(AnchorCutKind.IdAtALineEnd, heading, citation.Written, citation.Written);
         }
 
         foreach (var cut in CutsOf(_spacedId, text))
         {
-            yield return (
-                AnchorCells.Flatten(cut),
-                $"The {heading} holds an anchor id with a space after one of its hyphens ('{cut}'), which cuts it in two. "
-                + "Keep every id whole.");
+            yield return new(AnchorCutKind.IdWithASpace, heading, cut, AnchorCells.Flatten(cut));
         }
 
         foreach (var cut in CutsOf(WrappedPath, text))
         {
-            yield return (
-                AnchorCells.Flatten(cut),
-                $"The {heading} holds a path broken across a line after a '/' ('{Shown(cut)}'): stored, the path has a space "
-                + "in it. Write every path whole on one line.");
+            yield return new(AnchorCutKind.PathAtALineEnd, heading, Shown(cut), AnchorCells.Flatten(cut));
         }
 
         if (_spacedPath is not null)
         {
             foreach (var cut in CutsOf(_spacedPath, AnchorCells.Flatten(text)))
             {
-                yield return (
-                    cut,
-                    $"The {heading} holds a path with a space after a '/' ('{cut}', as it would be stored), which cuts it in "
-                    + "two. Write every path whole.");
+                yield return new(AnchorCutKind.PathWithASpace, heading, cut, cut);
             }
         }
     }
@@ -137,14 +172,14 @@ public sealed class AnchorCellCuts
     private static string Shown(string text) => LineBreak.Replace(text, @"\n");
 
     /// <summary>
-    /// Each cut <paramref name="pattern"/> finds in <paramref name="text"/>, in order: its group <c>cut</c>, the search going
+    /// Each cut <paramref name="pattern"/> finds in <paramref name="text"/>, in order: its group <c>cut</c>, or <c>ended</c> where a sentence ends there, the search going
     /// on from where that group ends, so the character after one cut may be the one before the next.
     /// </summary>
     private static IEnumerable<string> CutsOf(Regex pattern, string text)
     {
         for (var match = pattern.Match(text); match.Success;)
         {
-            var cut = match.Groups["cut"];
+            var cut = match.Groups["cut"] is { Success: true } within ? within : match.Groups["ended"];
 
             yield return cut.Value;
 

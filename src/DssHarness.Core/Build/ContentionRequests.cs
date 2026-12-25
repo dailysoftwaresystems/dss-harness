@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Build;
@@ -69,7 +70,7 @@ public static class ContentionRequests
         IReadOnlyList<RepositoryTree> beside)
     {
         var legs = config.Legs
-            .Where(pair => string.Equals(pair.Value.Os, platformKey, StringComparison.OrdinalIgnoreCase))
+            .Where(pair => PlatformNames.Same(pair.Value.Os, platformKey))
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => (Name: pair.Key, Variant: VariantKey.For(config, pair.Value, platformKey)))
             .ToList();

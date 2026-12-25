@@ -67,7 +67,7 @@ public sealed record LegPlan
 /// One entry per leg that reached a verdict, in the order the legs were selected rather than the
 /// order they finished, so two runs of the same gate print the same table.
 /// </param>
-/// <param name="Unfinished">Legs that were still running when the run was interrupted.</param>
+/// <param name="Unfinished">Legs the run's interruption left without a verdict (<see cref="LegLedger.Unfinished"/>).</param>
 /// <param name="Cancelled">
 /// Whether the run was interrupted. A cancelled run reached no verdict and must not be read as a
 /// red one, so the caller reports it as interrupted rather than as a failure.
@@ -142,7 +142,11 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
     /// </param>
     /// <exception cref="HarnessException">
     /// Nothing was selected, a leg was selected twice, or two legs resolve to the same build
-    /// directory. Raised before any leg starts, because the point of the check is that neither ran.
+    /// directory: raised before any leg starts, because the point of the check is that neither ran.
+    /// Or a leg ended the run, raised once every leg has ended: one leg's end as it came, and more than
+    /// one raised together, each said once (<see cref="KnownCauses.EndsOfTheRun"/>) - after the run's own stop where it was
+    /// stopped, which the run then ends as, the legs left without a verdict said and kept all the same
+    /// (<see cref="LegLedger.Unfinished"/>).
     /// </exception>
     public async Task<LegExecution> RunAsync(
         LegExecutionRequest request,
@@ -183,13 +187,18 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
                 cancellationToken))
             .ToList();
 
-        var entries = await Task.WhenAll(running).ConfigureAwait(false);
+        var all = Task.WhenAll(running);
+        await ((Task)all).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-        var finished = entries.Where(entry => entry is not null).Select(entry => entry!).ToList();
-        var unfinished = request.Legs
-            .Where((_, index) => entries[index] is null)
-            .Select(leg => leg.Name)
-            .ToList();
+        foreach (var machine in machines.Values)
+        {
+            machine?.Dispose();
+        }
+
+        // Whether the run was stopped is asked once, here: whatever the legs then ended the run with is raised beside that
+        // stop, never in its place, and the legs it left without a line are said and kept before anything is raised.
+        var cancelled = cancellationToken.IsCancellationRequested;
+        var unfinished = cancelled ? ledger.LeftWithoutALine(request.Legs.Select(leg => leg.Name)) : [];
 
         if (unfinished.Count > 0)
         {
@@ -198,12 +207,20 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
                 $"The run was interrupted; {ReportText.Counted(unfinished.Count, "leg")} reached no verdict: {string.Join(", ", unfinished)}");
         }
 
-        foreach (var machine in machines.Values)
+        // Every end a leg raised to end the run with, in the order the legs were selected, made one by the one maker of several
+        // raised together and each said once (KnownCauses.EndsOfTheRun): awaiting the legs raises the first alone, and what a
+        // second host refused the run for was then said by nothing. The same refusal met by every leg is one, as it came, and
+        // one host's one cause is one, its legs named together.
+        if (KnownCauses.EndsOfTheRun(
+                running.Where(leg => leg.IsFaulted).SelectMany(leg => leg.Exception!.InnerExceptions),
+                cancelled ? new OperationCanceledException(cancellationToken) : null) is { } ended)
         {
-            machine?.Dispose();
+            ExceptionDispatchInfo.Throw(ended);
         }
 
-        return new LegExecution(finished, unfinished, cancellationToken.IsCancellationRequested);
+        var entries = await all.ConfigureAwait(false);
+
+        return new LegExecution([.. entries.OfType<LegEntry>()], unfinished, cancelled);
     }
 
     /// <summary>A semaphore for <paramref name="limit"/>, or none when nothing is being limited.</summary>
@@ -280,15 +297,16 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
                 leg => CompositeKey.Of(leg.TreeKey, Path.TrimEndingDirectorySeparator(Path.GetFullPath(leg.BuildDirectory))),
                 comparer)
             .Where(group => group.Count() > 1)
-            .Select(group => $"{string.Join(", ", group.Select(leg => leg.Name))} all build in "
-                + $"'{Path.TrimEndingDirectorySeparator(Path.GetFullPath(group.First().BuildDirectory))}'")
             .ToList();
 
         if (shared.Count > 0)
         {
+            var said = shared.Select(group => $"{ReportText.Listed(group.Select(leg => leg.Name), "and")} {ReportText.All(group.Count())} build in "
+                + $"'{Path.TrimEndingDirectorySeparator(Path.GetFullPath(group.First().BuildDirectory))}'");
+
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"Selected legs share a build directory, so neither result would describe its own leg: {string.Join("; ", shared)}");
+                $"Selected legs share a build directory, so {ReportText.None(shared.Sum(group => group.Count()))} result would describe its own leg: {string.Join("; ", said)}");
         }
     }
 
@@ -320,7 +338,7 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
                 held = 2;
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Whatever was taken before the wait was cancelled is given back, or a run interrupted
             // while legs were queued would leave the slots they hold taken for the rest of it.
@@ -356,41 +374,67 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
             // not read one. What was left is named in the report.
             return null;
         }
-        catch (HarnessException ex) when (HarnessExit.RefusesTheRun(ex.ExitCode))
+        catch (Exception ex) when (KnownCauses.RefusalBegun(ex) is { } ending)
         {
-            // Left to propagate, and it ends the run. A configuration or a policy a leg cannot
+            // Decided by the end the leg raised (KnownCauses.RefusalBegun), never by the type it was raised together as with
+            // what was met: a failure, a not-admitted or an unmeasured kept beside a place met letting the leg go is that end's
+            // line, recorded below, the place refusing the run after it; a refusal of the run kept so ends the run here, each
+            // said, in its own code. Left to propagate, and it ends the run. A configuration or a policy a leg cannot
             // satisfy — an action file naming an undeclared program, a leg whose project declares no
-            // toolchain — is the same fact for every leg. Turned into a verdict it would be reported
+            // toolchain, a configuration that does not load, read by what it means (KnownCauses.RefusalOfTheRun) — is the
+            // same fact for every leg. Turned into a verdict it would be reported
             // once per leg, under a name that said the wrong cause, when what the reader has to do
-            // is edit one file.
+            // is edit one file. A path whose destination could not be told is raised as the refusal it
+            // comes to, naming the place: the harness could not run there, which is neither this leg
+            // failing nor a defect, and what the reader has to do is let this user look there.
             // The one refusal that IS about this leg alone, a lock another run holds - on its variant,
             // or on its host's tree while that is synced - never reaches here: the caller turns it
             // into a verdict itself, precisely so that the other legs still report. The slot is
             // released by the finally below, as on every other path out.
-            throw;
+            if (ReferenceEquals(ending, ex))
+            {
+                throw;
+            }
+
+            throw ending;
         }
-        catch (Exception ex) when (Verdicts.ForFailure(ex) is { } reached)
+        catch (HarnessException ex) when (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(ex))
         {
-            // What the failure comes to, read where every unit of work reads it. A refusal that is
-            // genuinely about this leg keeps its own verdict: a host that is switched off, or a tree
-            // git cannot answer in, is skipped-unavailable, neither of them a defect in the tool. What
-            // a phase printed that could not be read back from its log decides nothing, and says so.
-            // And a cause this build can name, read from the table the command runner reads too, is
-            // not a defect either: recorded as poisoned, a program that would not start read as exit
-            // 70 and sent the reader looking for a bug that was not there. Nor is it a skip. The
-            // survey turned away, before anything started, every leg whose host lacks a program it
-            // requires there; a program that still will not start once the leg is running is one it
-            // could not require - a file the build was to make, a script in the tree, one a phase's
-            // own PATH finds, a binary for another processor - and a leg that cannot start its own
-            // program has failed. Read as a skip, a build that never produced what its next step runs
-            // would pass a gate that accepts an incomplete run. The other legs still report.
-            entry = Entry(leg, reached);
+            // The run's stop kept beside what was met on the way out of the leg's work - its set-ups let go - and raised
+            // together with it as the stop's own code, what was met said after its words: it ends the run as a stop does,
+            // never read as the type the two were raised together as. Two raised together as a defect are no such end
+            // (KnownCauses.StoppedWithoutDefect), and are read below.
+            throw;
         }
         catch (Exception ex)
         {
-            // The harness could not produce a verdict, which is what poisoned means. Recorded
-            // rather than rethrown, so one broken leg does not take the other legs' results with it.
-            entry = Entry(leg, ReachedVerdict.Of(LegVerdict.Poisoned, $"{ex.GetType().Name}: {ex.Message}{Held()}"));
+            // What the failure comes to, read where every unit of work reads it (Verdicts.ForFailure). A refusal that is
+            // genuinely about this leg keeps its own verdict: a host that is switched off, or a tree git cannot answer in, is
+            // skipped-unavailable, neither of them a defect in the tool. What a phase printed that could not be read back
+            // from its log decides nothing, and says so. And a cause this build can name, read from the table the command
+            // runner reads too, is not a defect either: recorded as poisoned, a program that would not start read as exit 70
+            // and sent the reader looking for a bug that was not there. Nor is it a skip. The survey turned away, before
+            // anything started, every leg whose host lacks a program it requires there; a program that still will not start
+            // once the leg is running is one it could not require - a file the build was to make, a script in the tree, one a
+            // phase's own PATH finds, a binary for another processor - and a leg that cannot start its own program has
+            // failed. Read as a skip, a build that never produced what its next step runs would pass a gate that accepts an
+            // incomplete run. A failure of a file - a full disk, a denied path, a pipe that closed - is read by what it means,
+            // the failure a command it ended exits 16 for, so the leg is file-failed in its own words, and a run it decides
+            // exits 16 - never failed, which is the wrapped command's, nor poisoned: the line and the code of the same end
+            // come from one reading (KnownCauses.Meaning, Verdicts.ForRefusal).
+            // Where nobody named it, the harness could not produce a verdict, which is what poisoned means
+            // (Verdicts.Unnamed). An end kept beside what was met on the way out of the work is read as that end alone, by
+            // its own type, what was met said after it - but where a defect of this tool's is among them, a stop or a refusal
+            // of the run or a place raised together with it, as the defect it is: poisoned, each said (Verdicts.ForFailure,
+            // KnownCauses.MeaningAmong). Recorded rather than rethrown, so one broken leg does not take the other legs' results
+            // with it; and a refusal of the run either of the two is - the place a walk could not see past among them - ends
+            // the run once the line is recorded, but beside a defect, which no place hides: the run then ends 70 by the
+            // poisoned line, the place said on it (LegEntry.WithRefusalMet).
+            // Memory that ran out is said with what this process held, as a defect is.
+            entry = Entry(leg, Verdicts.ForFailure(ex) is { } named
+                ? named with { Detail = KnownCauses.OutOfMemory(ex) ? $"{named.Detail}{Held()}" : named.Detail }
+                : ReachedVerdict.Of(LegVerdict.Poisoned, $"{Verdicts.Unnamed(ex)}{Held()}"))
+                .WithRefusalMet(ex);
         }
         finally
         {
@@ -442,7 +486,7 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
     /// memory the system has given it, and how much of that is its managed heap.
     /// </summary>
     /// <remarks>
-    /// Said of every leg poisoned by an exception, because the exception's words alone send the reader the wrong way. A
+    /// Said of every leg poisoned by an exception, and of one the harness ran out of memory in, because their words alone send the reader the wrong way. A
     /// consumer's leg ended "OutOfMemoryException: Insufficient memory to continue the execution of the program." with 34 GB
     /// of the machine free: the runtime raises it for one object too large to make - a string past a billion characters - as
     /// readily as for a machine with nothing left, and only what the process held tells the two apart.
@@ -459,6 +503,7 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
             Verdict = reached.Verdict,
             Detail = reached.Detail,
             Named = reached.Named,
+            Lacks = reached.Lacks,
             Emulated = leg.Emulated,
         };
 }

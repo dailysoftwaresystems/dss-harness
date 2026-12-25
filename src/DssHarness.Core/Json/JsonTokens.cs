@@ -7,7 +7,8 @@ namespace DssHarness.Core.Json;
 /// A JSON document read from a stream a token at a time, at any depth (<see cref="JsonDepth.Reader"/>), never held whole:
 /// the bytes held are the token being read and, where a reader takes one value whole (<see cref="TakeNode"/>) - one result
 /// of a large log - that value's alone. A document a stop cut short gives every token before the break, and the break
-/// is thrown as the reader's own <see cref="JsonException"/>.
+/// is thrown as the reader's own <see cref="JsonException"/>; so is a string, or a member name, that is no Unicode text
+/// (<see cref="JsonDepth.TextOf"/>), and a value taken whole is read as every node is (<see cref="JsonDepth.ParseUtf8"/>).
 /// </summary>
 /// <param name="stream">The UTF-8 JSON, at the document's start; a byte order mark at its start is no part of it. Left open: its caller owns it.</param>
 public sealed class JsonTokens(Stream stream)
@@ -44,7 +45,7 @@ public sealed class JsonTokens(Stream stream)
                 TokenType = reader.TokenType;
                 CurrentDepth = reader.CurrentDepth;
                 _tokenStart = _start + (int)reader.TokenStartIndex;
-                _text = TokenType is JsonTokenType.PropertyName or JsonTokenType.String ? reader.GetString() : null;
+                _text = TokenType is JsonTokenType.PropertyName or JsonTokenType.String ? JsonDepth.TextOf(ref reader) : null;
                 _start += (int)reader.BytesConsumed;
                 _state = reader.CurrentState;
                 return true;
@@ -61,6 +62,7 @@ public sealed class JsonTokens(Stream stream)
 
     /// <summary>The text of the token read last, where it is a member's name or a string; null for any other.</summary>
     public string? GetString() => _text;
+
 
     /// <summary>
     /// Reads past the value whose first token was read last: an object's or an array's every token to its end, a single

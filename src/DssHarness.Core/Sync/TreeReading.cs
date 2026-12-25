@@ -65,3 +65,30 @@ public sealed record CopyReading(string? ReadBy, string? Commit, int Uncommitted
             ? $"tree staged {TreeReading.At(Commit, UncommittedChanges, named: false)}" + (ReadBy is { } run ? $" by {RunLine.Message(run)}" : string.Empty)
             : $"tree read {TreeReading.At(Commit, UncommittedChanges, named: false)}";
 }
+
+/// <summary>
+/// Which tree of which machine a host's copy is a copy of, as its marker records it once a sync of it finishes: the one
+/// thing that tells a sync into it from another tree - a separate clone of the repository, which is its own main checkout
+/// and so names the same copy - from one of its own, wherever that tree keeps its record of copies.
+/// </summary>
+/// <param name="Tree">The tree, as the machine that synced it spells it.</param>
+/// <param name="Machine">
+/// The machine the tree lies on, by what tells it from every other - its system's own identifier, the Windows machine's
+/// <c>MachineGuid</c> for a tree a WSL distribution reaches on one of its places (<see cref="Hosts.TreeMachines"/>) - never
+/// its name; <see langword="null"/> where the marker names none, written by a release that recorded the tree alone.
+/// </param>
+/// <param name="Place">
+/// The tree as the Windows machine it lies on names it, where a WSL distribution of that machine spelt it through its mount
+/// of that machine's drive (<see cref="Hosts.WindowsMountTable.PlaceOf"/>): <c>D:\work\repo</c> for <c>/mnt/d/work/repo</c>.
+/// <see langword="null"/> where it lies on none, where it is spelt by Windows itself, and where the marker names none.
+/// </param>
+public sealed record CopiedFrom(string Tree, string? Machine, string? Place = null)
+{
+    /// <summary>
+    /// Which tree it is, whatever system spelt it: its place on the Windows machine it lies on where one is named, and
+    /// otherwise the tree as spelt - so one checkout synced from Windows and from its WSL is one tree. Never sent: what a
+    /// host's answer holds is what the copy's marker says.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Identity => Place ?? Tree;
+}

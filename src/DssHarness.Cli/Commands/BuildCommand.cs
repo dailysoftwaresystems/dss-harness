@@ -24,7 +24,7 @@ internal static class BuildCommand
 
     private static readonly Option<bool> ForceLockOption = new("--force-lock")
     {
-        Description = "Take a lock another run holds, on this host or another. Always a human decision.",
+        Description = "Take a lock another run held as this command began, on this host or another; one taken since is met as without it. Always a human decision.",
     };
 
     private static readonly Option<bool> UseStagedOption = DispatchOptions.UseStaged("Build");
@@ -62,7 +62,7 @@ internal static class BuildCommand
                         LegNames = arguments.GetResult(LegsOption) is { Implicit: false }
                             ? arguments.GetValue(LegsOption) ?? []
                             : null,
-                        ForceLock = arguments.GetValue(ForceLockOption),
+                        ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                         Json = context.Json,
                         UseStaged = arguments.GetValue(UseStagedOption),
                         Time = arguments.GetValue(TimeOption),

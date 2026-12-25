@@ -28,6 +28,34 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// The tools topic shows how tools is written, an entry of each kind, and config.json reads it as it is shown.
+    /// </summary>
+    [Fact]
+    public void TheToolsTopic_ShowsHowToolsIsWritten_AnEntryOfEachKind()
+    {
+        var sample = DssHarness.Core.Help.HelpTopics.ToolsSample.ReplaceLineEndings("\n");
+        var said = HelpText.Of("tools").StandardOutput.ReplaceLineEndings("\n");
+
+        Assert.All(sample.Split('\n'), line => Assert.Contains($"  {line}\n", said, StringComparison.Ordinal));
+
+        // Read as config.json reads it, and each kind among them.
+        using var temp = new TempDirectory();
+        var tools = new HarnessFactory().ConfigStore.Load(temp.WriteFile(
+            "config.json",
+            $$"""
+            { "buildConfigs": { "debug": {} },
+              "toolchains": { "msvc": { "platforms": ["windows"], "env": { "CC": "cl" } } },
+              "legs": { "win": { "os": "windows", "processor": "x86_64", "config": "debug", "toolchain": "msvc" } },
+              {{sample}} }
+            """)).Tools;
+
+        Assert.Contains(tools, tool => tool.Install.Values.Any(install => install.Manager is not null) && tool is { MinVersion: not null, Probe.Regex: not null });
+        Assert.Contains(tools, tool => tool.Install.Values.Any(install => install.Command is not null));
+        Assert.Contains(tools, tool => tool.Install.Count == 0 && tool is { Platforms: null, Toolchains: null });
+        Assert.Contains(tools, tool => tool is { Platforms: not null, Toolchains: not null });
+    }
+
+    /// <summary>
     /// The tools topic says a minVersion holds every copy a leg could start, the one that meets it raised ahead of the
     /// PATH and a leg with none turned away; that install-missing-tools judges a tool by the host's own survey, a shadowed
     /// one outdated and one it could not establish unknown, installing neither; and that the package manager an install
@@ -42,6 +70,9 @@ public sealed partial class HelpTests
         {
             "The package manager an install runs is started the same way, where the search found it - brew in /opt/homebrew/bin, "
                 + "which no login-free PATH on macOS names - save one run through sudo, which sudo looks up on a PATH of its own.",
+            "A copy is started by its bare name only where the PATH of a command run there names that same copy, never in place of the one "
+                + "the survey found: one whose path a command line to an ssh host cannot carry as its program - a space, a quote, an '=' - is "
+                + "refused as it starts, naming the path and why; move it to a path of letters, digits and any of '._-/:+' alone.",
             "A minVersion holds every copy of the tool a leg could start: the first one - on the PATH, then in the searched "
                 + "directories - whose version meets it is the one a leg there starts",
             "That tool is found where its first copy that meets it is, and that copy's directory goes ahead of the PATH of every "

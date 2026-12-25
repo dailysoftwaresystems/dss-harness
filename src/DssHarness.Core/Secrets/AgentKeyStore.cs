@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 
@@ -24,8 +25,18 @@ public sealed record AgentSlotPresent(
     IReadOnlyDictionary<string, string> Origins,
     IReadOnlyList<string> Problems)
 {
+    /// <summary>
+    /// Why each appointed name the slot holds cannot be used, by the name as the configuration appoints it: the refusal a run
+    /// that needs its value is given (<see cref="AgentKeyStore.Value"/>), naming the file, who may reach it and the command
+    /// that mends it, and never a value. None for a name the slot does not hold, and none asked of where no name was given.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Unusable { get; init; } = new Dictionary<string, string>();
+
     /// <summary>Whether a name is declared there, holding something.</summary>
-    public bool Holds(string name) => Names.Contains(name, StringComparer.OrdinalIgnoreCase);
+    public bool Holds(string name) => Names.Contains(name, EnvironmentVariables.ConfiguredNames);
+
+    /// <summary>Whether a name is declared there, holding something a run is given.</summary>
+    public bool Gives(string name) => Holds(name) && !Unusable.ContainsKey(name);
 }
 
 /// <summary>One key asked of the slot: its value, or the one thing to fix.</summary>
@@ -40,8 +51,8 @@ public sealed record AgentKeyAnswer(string? Value, string? Problem);
 /// </summary>
 /// <remarks>
 /// <para>
-/// What a name holds never leaves through <see cref="Present"/>: a listing asks which names are there, and the answer
-/// holds names and files alone - a line whose name is no variable's name said by its number, never by its text - so
+/// What a name holds never leaves through <see cref="Present"/>: a listing asks which names are there, and which of them
+/// a run could use (<see cref="AgentSlotPresent.Unusable"/>), and the answer holds names, files and reasons alone - a line whose name is no variable's name said by its number, never by its text - so
 /// nothing the tool writes for a person to read could carry a value. A value is answered only to the one that runs
 /// with it, through <see cref="Value"/>, which also asks who may reach the file it was declared in: the one rule of
 /// <see cref="ItemEnvironment.Unprotected"/>, the host items' own, asked of the file each name came from with the kind
@@ -89,11 +100,61 @@ public sealed partial class AgentKeyStore(IFileSystem fileSystem, IFilePermissio
     /// The problems are the reader's own to report, together, in the order they were found.
     /// </summary>
     /// <param name="layout">The repository's layout: the slot is the main checkout's, so worktrees share it.</param>
-    public AgentSlotPresent Present(HarnessLayout layout)
+    /// <param name="appointed">
+    /// Every name the configuration appoints, where the reader says whether each can be used
+    /// (<see cref="AgentSlotPresent.Unusable"/>), by the very rule its value is answered by (<see cref="Value"/>); null where
+    /// it asks only which are there.
+    /// </param>
+    public AgentSlotPresent Present(HarnessLayout layout, IReadOnlyList<AppointedKey>? appointed = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
 
-        return Read(layout).Present;
+        var (present, declared) = Read(layout);
+
+        if (appointed is null || present.Problems.Count > 0)
+        {
+            return present;
+        }
+
+        var held = new Held(present, declared, appointed);
+        var unusable = new Dictionary<string, string>(EnvironmentVariables.ConfiguredNames);
+
+        foreach (var key in appointed)
+        {
+            if (held.Declared(key.Name) is { } where && Refused(held, where) is { } why)
+            {
+                unusable[key.Name] = why;
+            }
+        }
+
+        return present with { Unusable = unusable };
+    }
+
+    /// <summary>
+    /// Every secret the slot holds that <paramref name="appointed"/> names, by its name: what everything kept is masked of. One
+    /// whose file other users may read or change is among them - no run is given it (<see cref="Value"/>), and it is a secret all
+    /// the same, which what is kept must not hold - and so is what a slot with a file that does not read holds in its others.
+    /// </summary>
+    /// <param name="layout">The repository, whose slot holds the secrets.</param>
+    /// <param name="appointed">Every key the configuration appoints.</param>
+    /// <exception cref="UntoldPathException">The way to a file of the slot passes a place this process cannot see past.</exception>
+    public EnvironmentVariables Secrets(HarnessLayout layout, IReadOnlyList<AppointedKey> appointed)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(appointed);
+
+        var held = new EnvironmentVariables(Read(layout).Declared.Where(pair => pair.Value.Length > 0).GroupBy(pair => pair.Key, EnvironmentVariables.ConfiguredNames).ToDictionary(named => named.Key, named => named.First().Value));
+        var secrets = new EnvironmentVariables();
+
+        foreach (var name in appointed.Where(key => key.Secret).Select(key => key.Name))
+        {
+            if (held.TryGetValue(name, out var value))
+            {
+                secrets[name] = value;
+            }
+        }
+
+        return secrets;
     }
 
     /// <summary>
@@ -119,31 +180,80 @@ public sealed partial class AgentKeyStore(IFileSystem fileSystem, IFilePermissio
             return new AgentKeyAnswer(null, problem);
         }
 
-        AppointedKey? Of(string held) => appointed.FirstOrDefault(key => string.Equals(key.Name, held, StringComparison.OrdinalIgnoreCase));
+        var held = new Held(present, declared, appointed);
 
-        var where = declared.Keys.FirstOrDefault(held => string.Equals(held, name, StringComparison.OrdinalIgnoreCase));
-
-        if (where is null || declared[where] is not { Length: > 0 })
+        if (held.Declared(name) is not { } where)
         {
-            return new AgentKeyAnswer(null, Missing(present, appointed, [name], Of(name) ?? new(name, "the configuration", "its key's value", Under: null)));
+            return new AgentKeyAnswer(null, Missing(present, appointed, [name], held.Of(name) ?? new(name, "the configuration", "its key's value", Under: null)));
         }
 
-        var file = present.Origins[where];
+        return Refused(held, where) is { } why ? new AgentKeyAnswer(null, why) : new AgentKeyAnswer(declared[where], null);
+    }
 
-        // The secret the file holds, the asked name first: each name it declares holding something, of the secret kind
-        // as the configuration appoints it - the asked name a secret too where nothing appoints it.
-        var unprotected = _environment.Unprotected(
+    /// <summary>
+    /// The one owner of whether a name the slot holds can be used, whoever asks - the run that needs its value and the listing
+    /// that says its state alike: why the file it was declared in refuses it, naming who may reach the file and the command
+    /// that mends it; null where it can be used.
+    /// </summary>
+    /// <param name="held">What the slot holds, and who appoints it.</param>
+    /// <param name="where">The name asked, as the slot declares it.</param>
+    private string? Refused(Held held, string where)
+    {
+        var file = held.Present.Origins[where];
+
+        return _environment.Unprotected(
             file,
             file,
             ItemEnvironment.HowToProtect(_platform, file),
             "and whoever can change it can point a run at another key",
-            () => declared
-                .Where(pair => pair.Value.Length > 0 && string.Equals(present.Origins[pair.Key], file, StringComparison.Ordinal))
-                .Select(pair => pair.Key)
-                .OrderBy(held => string.Equals(held, where, StringComparison.Ordinal) ? 0 : 1)
-                .FirstOrDefault(held => Of(held) is { } kind ? kind.Secret : string.Equals(held, where, StringComparison.Ordinal)));
+            () => held.SecretBeside(where, file));
+    }
 
-        return unprotected is null ? new AgentKeyAnswer(declared[where], null) : new AgentKeyAnswer(null, unprotected);
+    /// <summary>What the slot holds beside what the configuration appoints, each looked for by its name.</summary>
+    /// <param name="present">Which names it holds, and the file of each.</param>
+    /// <param name="declared">What each holds.</param>
+    /// <param name="appointed">Every name the configuration appoints.</param>
+    private sealed class Held(AgentSlotPresent present, IReadOnlyDictionary<string, string> declared, IReadOnlyList<AppointedKey> appointed)
+    {
+        private readonly Dictionary<string, AppointedKey> _appointed = appointed
+            .GroupBy(key => key.Name, EnvironmentVariables.ConfiguredNames)
+            .ToDictionary(named => named.Key, named => named.First(), EnvironmentVariables.ConfiguredNames);
+
+        private readonly Dictionary<string, string> _names = declared
+            .Where(pair => pair.Value.Length > 0)
+            .GroupBy(pair => pair.Key, EnvironmentVariables.ConfiguredNames)
+            .ToDictionary(named => named.Key, named => named.First().Key, EnvironmentVariables.ConfiguredNames);
+
+        /// <summary>The first secret each file declares, made the first time one is asked for.</summary>
+        private Dictionary<string, string>? _secrets;
+
+        /// <summary>Which names the slot holds, and the file of each.</summary>
+        public AgentSlotPresent Present => present;
+
+        /// <summary>Who appoints <paramref name="name"/>; null where nothing does.</summary>
+        public AppointedKey? Of(string name) => _appointed.GetValueOrDefault(name);
+
+        /// <summary><paramref name="name"/> as the slot declares it, holding something; null where it declares none.</summary>
+        public string? Declared(string name) => _names.GetValueOrDefault(name);
+
+        /// <summary>
+        /// The secret <paramref name="file"/> holds, <paramref name="asked"/> first: a name of the secret kind as the
+        /// configuration appoints it - the asked one a secret too where nothing appoints it; null where it holds none.
+        /// </summary>
+        public string? SecretBeside(string asked, string file)
+        {
+            if (Of(asked) is null or { Secret: true })
+            {
+                return asked;
+            }
+
+            _secrets ??= _names.Values
+                .Where(name => Of(name) is { Secret: true })
+                .GroupBy(name => present.Origins[name], StringComparer.Ordinal)
+                .ToDictionary(named => named.Key, named => named.First(), StringComparer.Ordinal);
+
+            return _secrets.GetValueOrDefault(file);
+        }
     }
 
     /// <summary>
@@ -195,28 +305,15 @@ public sealed partial class AgentKeyStore(IFileSystem fileSystem, IFilePermissio
 
         var slot = HarnessLayout.WorkflowsEnvSlotRelative + "/";
         var unappointed = string.Join(", ", present.Names
-            .Where(held => !appointed.Any(key => string.Equals(key.Name, held, StringComparison.OrdinalIgnoreCase))));
+            .Where(held => !appointed.Any(key => EnvironmentVariables.ConfiguredNames.Equals(key.Name, held))));
         var one = missing.Count == 1;
-        var declared = Joined(missing.Select(name => $"'{name}'"), "or");
-        var add = Joined(missing.Select(name => $"{name}="), "or");
+        var declared = ReportText.Listed(missing.Select(name => $"'{name}'"), "or");
+        var add = ReportText.Listed(missing.Select(name => $"{name}="), "or");
 
         return $"no file under '{slot}' declares {declared}, the name{(one ? string.Empty : "s")} {of.By} appoints "
             + $"for its {(of.Secret ? "key" : "setting")}{(one ? string.Empty : "s")}{(of.Under is { } under ? $" (its {under})" : string.Empty)}; add {add} to a file there, holding {of.What} "
             + $"(it is read from this slot and nowhere else)"
             + (readBy is not [_, ..] ? string.Empty : $". The steps that would read {(one ? "it" : "one of them")}: {string.Join(", ", readBy)}")
             + (unappointed.Length == 0 ? string.Empty : $". Declared there and appointed by nothing: {unappointed}");
-    }
-
-    /// <summary>A list said as the tool says one: comma-separated, the last apart, the separator before it.</summary>
-    private static string Joined(IEnumerable<string> items, string last)
-    {
-        var list = items.ToList();
-
-        return list.Count switch
-        {
-            0 => string.Empty,
-            1 => list[0],
-            _ => $"{string.Join(", ", list[..^1])} {last} {list[^1]}",
-        };
     }
 }

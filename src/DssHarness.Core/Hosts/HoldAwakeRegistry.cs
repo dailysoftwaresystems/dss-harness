@@ -49,8 +49,9 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
     /// <param name="cancellationToken">Stops the asking.</param>
     /// <exception cref="AggregateException">
     /// More than one host's hold met a defect of this tool: each of them, where awaiting them all would rethrow the first
-    /// alone and say nothing of the rest. A host that refused, could not be asked, or whose stream went is said by name
-    /// as a warning, and throws nothing.
+    /// alone and say nothing of the rest - raised together by the one maker of several raised together
+    /// (<see cref="KnownCauses.Together"/>), so the command's end reads them as every end raised beside another is. A host
+    /// that refused, could not be asked, or whose stream went is said by name as a warning, and throws nothing.
     /// </exception>
     public async Task LeaveHoldsAsync(string commandName, CancellationToken cancellationToken)
     {
@@ -64,7 +65,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
         }
         catch when (holds.Count(hold => hold.IsFaulted) > 1)
         {
-            throw new AggregateException(holds.Where(hold => hold.IsFaulted).SelectMany(hold => hold.Exception!.InnerExceptions));
+            throw KnownCauses.Together([.. holds.Where(hold => hold.IsFaulted).SelectMany(hold => hold.Exception!.InnerExceptions)]);
         }
     }
 
@@ -93,7 +94,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
 
             return finished == HarnessExit.Success;
         }
-        catch (HarnessException)
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
             return false;
         }
@@ -113,7 +114,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
                         Kind = HostAgentRequestKind.Hold,
                         HoldAwakeSeconds = host.HoldAwakeSeconds,
                         KeepAwake = [.. host.KeepAwake],
-                        KeepAwakeEnvironment = new(host.KeepAwakeEnvironment, StringComparer.Ordinal),
+                        KeepAwakeEnvironment = new(host.KeepAwakeEnvironment),
                         KeepAwakeDirectories = [.. host.ProgramDirectories.All],
                         Nonce = nonce,
                     },
@@ -134,7 +135,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
                 $"{host.Host}: could not be held awake until the next command: "
                 + (said ?? (finished is { } code ? $"it exited {code}" : HostProbes.NeverFinished("the hold", result, session.Connection))));
         }
-        catch (Exception ex) when (ex is HarnessException or ProgramStartException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
             // A host that refused, that could not be asked or whose stream went is that host's, said by its name; each of
             // the others is still asked, and says its own.

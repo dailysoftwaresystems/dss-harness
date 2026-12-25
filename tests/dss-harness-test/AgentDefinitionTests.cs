@@ -1,5 +1,6 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Help;
 using DssHarness.Core.Orchestration.Flow;
 
 namespace DssHarness.Tests;
@@ -27,7 +28,7 @@ public sealed class AgentDefinitionTests
             capabilities: [read, run]
             writes: false
             restrictions:
-              - Run(git push *)
+              - Write(.github/**)
             ---
             You do the work.
 
@@ -50,7 +51,78 @@ public sealed class AgentDefinitionTests
         Assert.Equal(90, definition?.StallSeconds);
         Assert.Equal(["read", "run"], definition?.Capabilities);
         Assert.False(definition?.Writes);
-        Assert.Equal(["Run(git push *)"], definition?.AddedRules);
+        Assert.Equal(["Write(.github/**)"], definition?.AddedRules);
+    }
+
+    /// <summary>
+    /// A restriction a definition declares is held where the file is read, as agentPolicy's are where config.json is: a
+    /// Run(...) rule - retired, for no agent runs a command - and a rule that does not read are each refused at their
+    /// line, and a rule that reads beside them is not.
+    /// </summary>
+    [Fact]
+    public void ARestrictionThatDoesNotRead_IsRefusedWhereTheFileIsRead()
+    {
+        var (definition, problems) = AgentDefinitionParser.Parse(
+            """
+            ---
+            name: worker
+            description: does the work
+            restrictions:
+              - Read(secrets/**)
+              - Run(git push *)
+              - Fly(away)
+            ---
+            You do the work.
+            """,
+            "worker");
+
+        Assert.Null(definition);
+        Assert.Equal(
+            [
+                "line 6, column 5: 'restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 7, column 5: 'restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// An agent's file an earlier release kept - a remote workflow's, read from the run's own copy - reads a Run(...) rule
+    /// as the run's frozen definition does: dropped and said, never refused, the rules beside it kept in their order; a
+    /// rule that never read is refused all the same. A run reads a remote workflow's file so, and the repository's own as
+    /// a person edits it (<see cref="DefinitionReading.OfRun"/>).
+    /// </summary>
+    [Fact]
+    public void AFileAnEarlierReleaseKept_DropsARunRule_SayingIt_AndRefusesARuleThatNeverRead()
+    {
+        const string Text = """
+            ---
+            name: worker
+            description: does the work
+            restrictions:
+              - Read(secrets/**)
+              - Run(git push *)
+              - Write(gen/**)
+            ---
+            You do the work.
+            """;
+        var kept = DefinitionReading.Kept();
+
+        var (definition, problems) = AgentDefinitionParser.Parse(Text, "worker", kept);
+
+        Assert.Empty(problems);
+        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition!.AddedRules);
+        Assert.Equal(
+            ["agent 'worker' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it"],
+            kept.Dropped);
+        Assert.Single(AgentDefinitionParser.Parse(Text, "worker").Problems);
+
+        var (never, refused) = AgentDefinitionParser.Parse(Text.Replace("Write(gen/**)", "Fly(away)", StringComparison.Ordinal), "worker", DefinitionReading.Kept());
+
+        Assert.Null(never);
+        Assert.Equal(["line 7, column 5: 'restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web"], refused);
+        Assert.True(DefinitionReading.OfRun(WorkflowRemote.Name(WorkflowRemote.Source("acme/shared/workflows/review/review.yml@v1")!, new string('a', 40))).IsKept);
+        Assert.False(DefinitionReading.OfRun("implementation").IsKept);
+        Assert.False(DefinitionReading.OfRun(null).IsKept);
     }
 
     [Fact]
@@ -209,13 +281,13 @@ public sealed class AgentDefinitionTests
     [Fact]
     public void TheShippedAgentFiles_ReadWholeAndNameNoModelTierOrEffort()
     {
-        foreach (var file in WorkflowTemplates.Files.Where(file => file.StartsWith("agents/", StringComparison.Ordinal)))
+        foreach (var file in WorkflowTemplates.Files.Where(file => $"/{file}".Contains("/agents/", StringComparison.Ordinal)))
         {
             var text = WorkflowTemplates.TextOf(file);
 
             Assert.NotNull(text);
 
-            var (definition, problems) = AgentDefinitionParser.Parse(text!, file["agents/".Length..][..^".md".Length]);
+            var (definition, problems) = AgentDefinitionParser.Parse(text!, Path.GetFileNameWithoutExtension(file));
 
             Assert.True(problems.Count == 0, $"{file}: {string.Join("; ", problems)}");
             Assert.Null(definition?.Tier);
@@ -224,6 +296,34 @@ public sealed class AgentDefinitionTests
             Assert.Null(definition?.EffortByModel);
             Assert.Null(definition?.Client);
         }
+    }
+
+    /// <summary>
+    /// No shipped file writes a count of turns or minutes an agent may take, and each shipped agent's definition reads with
+    /// none: an agent cut at its work is all paid and nothing answered; and the help says why. Red where a shipped file
+    /// names either key.
+    /// </summary>
+    [Fact]
+    public void NoShippedFile_HoldsAnAgentToTurnsOrMinutes_AndTheHelpSaysWhy()
+    {
+        // What init writes, and what the tool keeps for itself - the report's analyst among it.
+        List<string> shipped = [.. WorkflowTemplates.Files.Concat(WorkflowTemplates.ToolOwnFiles).Distinct(StringComparer.Ordinal)];
+
+        Assert.All(shipped, file => Assert.DoesNotMatch("(?m)^\\s*(?:- )?max(?:Turns|Minutes)\\s*:", WorkflowTemplates.TextOf(file)!));
+
+        var agents = shipped.Where(file => $"/{file}".Contains("/agents/", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains($"agents/{WorkflowTemplates.AnalystAgent}.md", agents);
+        Assert.All(agents, file =>
+        {
+            var definition = AgentDefinitionParser.Parse(WorkflowTemplates.TextOf(file)!, Path.GetFileNameWithoutExtension(file)).Definition!;
+
+            Assert.Equal((file, null, null), (file, definition.MaxTurns, definition.MaxMinutes));
+        });
+        Assert.Contains(
+            "The agents this tool ships name neither maxTurns nor maxMinutes: one that cuts an agent at its work leaves all it did paid for and nothing answered.",
+            Prose.Words(HelpTopics.Render("agent-definitions")),
+            StringComparison.Ordinal);
     }
 
     /// <summary>

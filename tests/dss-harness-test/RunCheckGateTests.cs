@@ -205,14 +205,44 @@ public sealed class RunCheckGateTests
             entry,
             window: null,
             steps: [],
-            (name, _) =>
+            (check, _) =>
             {
-                invoked.Add(name);
+                invoked.Add(check.Runner);
                 return Task.FromResult(RunOutcome.Ok("quiet"));
             },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(["probe", "probe-two"], invoked);
+    }
+
+    /// <summary>
+    /// A check's records go by the runner it names, and where another check of the entry names it too - in any case, or by a
+    /// name kept as the same directory - by its own place in the entry as well, so the second never writes over what the first
+    /// measured.
+    /// </summary>
+    [Fact]
+    public async Task ConfirmAsync_GivesEachCheckAPlaceOfItsOwn_NumberedOnlyWhereTwoNameOneRunner()
+    {
+        var asked = new List<RunCheckCall>();
+        var entry = ExpectedExceptionMatcherTests.Entry(
+            messages: ["busy"],
+            runChecks: [.. new[] { "quiet", "alone", "Quiet", "a:b", "a/b" }.Select(runner => Check(runner, new RunCheckExpectation()))]);
+
+        await new RunCheckGate(Output()).ConfirmAsync(
+            Scope(),
+            entry,
+            window: null,
+            steps: [],
+            (check, _) =>
+            {
+                asked.Add(check);
+                return Task.FromResult(RunOutcome.Ok("quiet"));
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [new RunCheckCall("quiet", "quiet (1/5)"), new("alone", "alone"), new("Quiet", "Quiet (3/5)"), new("a:b", "a:b (4/5)"), new("a/b", "a/b (5/5)")],
+            asked);
     }
 
     /// <summary>
@@ -309,7 +339,7 @@ public sealed class RunCheckGateTests
             entry,
             window,
             steps ?? [],
-            (name, _) => Task.FromResult(respond(name)),
+            (check, _) => Task.FromResult(respond(check.Runner)),
             TestContext.Current.CancellationToken);
 
     private static RunCheck Check(

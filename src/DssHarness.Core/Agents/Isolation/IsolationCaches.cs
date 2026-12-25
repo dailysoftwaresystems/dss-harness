@@ -1,8 +1,7 @@
-using System.Security.Cryptography;
-using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -11,8 +10,8 @@ namespace DssHarness.Core.Agents.Isolation;
 /// where its cache is, pointed inside the cache directory of the child's write scope (<see cref="Directory"/>) - never at the
 /// user's own cache. A package or build cache is code a later build runs: a package the global NuGet folder holds is
 /// restored without a check and its build files run, a crate's or a module's extracted sources are compiled as they lie,
-/// a wheel or an object file is used as it is. Written by an agent's commands, the user's own cache would carry what they
-/// planted into every build outside, so the user's caches stay read-only and isolated children are given caches of their
+/// a wheel or an object file is used as it is. Written by the agents' work as it is built, tested and run, the user's own
+/// cache would carry what it planted into every build outside, so the user's caches stay read-only and isolated children are given caches of their
 /// own, which nothing outside the isolation reads. Cargo, Gradle and Dart's pub keep their caches in a home of theirs,
 /// which the variable moves whole, so what the user keeps there - a registry, a property, a tool pub activated - is not
 /// read inside; Maven's local repository has no variable of its own, so a Maven build inside finds the
@@ -39,12 +38,12 @@ public static class IsolationCaches
     /// <summary>The ending of the file beside a scope's cache directory that names the places its scope writes, one to a line.</summary>
     public const string ScopeRecordExtension = ".scope";
 
-    /// <summary>The directory under the isolation's own that holds each launch's temporary directory.</summary>
+    /// <summary>The directory under the isolation's own that holds each execution's temporary directory.</summary>
     public const string TempDirectory = "tmp";
 
     /// <summary>
     /// The directory under the isolation's own that holds, for each leg's work held inside the isolation, the empty
-    /// directory what the tool starts outside it for that work - a set-up's lines - runs from: beside the caches and the
+    /// directory what the tool starts outside it for that work - a set-up's commands - runs from: beside the caches and the
     /// temporary directories, written by no isolated child, with no tree above it.
     /// </summary>
     public const string OutsideDirectory = "outside";
@@ -119,7 +118,7 @@ public static class IsolationCaches
         ArgumentNullException.ThrowIfNull(writableRoots);
         ArgumentNullException.ThrowIfNull(sockets);
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', ScopeLines(writableRoots, sockets)))))[..16];
+        return FileContentHash.OfText(string.Join('\n', ScopeLines(writableRoots, sockets)))[..16];
     }
 
     /// <summary>
@@ -140,7 +139,7 @@ public static class IsolationCaches
         var directory = Path.Combine(caches, name);
 
         fileSystem.CreateDirectory(caches);
-        fileSystem.WriteAllTextAtomic(directory + ScopeRecordExtension, string.Join('\n', ScopeLines(writableRoots, sockets)) + "\n");
+        fileSystem.WriteAllTextAtomic(directory + ScopeRecordExtension, string.Join('\n', ScopeLines(writableRoots, sockets)) + "\n", CancellationToken.None);
         fileSystem.CreateDirectory(directory);
 
         return directory;
@@ -159,7 +158,7 @@ public static class IsolationCaches
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(caches);
 
-        if (!fileSystem.DirectoryExists(caches))
+        if (!fileSystem.IsDirectoryOrUnlooked(caches))
         {
             return;
         }
@@ -175,7 +174,7 @@ public static class IsolationCaches
                     .Where(line => line.StartsWith(WrittenLine, StringComparison.Ordinal))
                     .Select(line => line[WrittenLine.Length..]);
 
-                if (places.Any(place => fileSystem.DirectoryExists(place) || fileSystem.FileExists(place)))
+                if (places.Any(fileSystem.StandsAtNameOrUnlooked))
                 {
                     recorded.Add(Path.GetFileName(directory));
                     continue;
@@ -184,18 +183,18 @@ public static class IsolationCaches
                 // The directory before its record, so a scope never stands with a directory and no record while its
                 // children may still write it.
                 fileSystem.DeleteDirectory(directory);
-                fileSystem.DeleteFile(record);
+                FileHolds.RemoveRecord(fileSystem, record);
             }
 
             foreach (var unnamed in fileSystem.EnumerateDirectories(caches).Where(directory => !recorded.Contains(Path.GetFileName(directory))))
             {
-                if (!fileSystem.FileExists(unnamed + ScopeRecordExtension))
+                if (!fileSystem.IsFileOrUnlooked(unnamed + ScopeRecordExtension))
                 {
                     fileSystem.DeleteDirectory(unnamed);
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Another process sweeping, or a file still held open by a child: left for the next sweep, which finds it again.
         }

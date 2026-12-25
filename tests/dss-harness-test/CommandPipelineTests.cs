@@ -47,6 +47,30 @@ public sealed class CommandPipelineTests : IDisposable
     }
 
     /// <summary>
+    /// A directory that could not be looked at - under a parent this user may not search - stops the command before the
+    /// body runs in the code of a file failure the harness met (16), its document the whole of standard output: never a
+    /// usage error saying the directory does not exist, which it may.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryThatCouldNotBeLookedAt_EndsInTheCodeOfAFileFailure_NeverAsAUsageError()
+    {
+        var hidden = Path.Combine(_tree.Path, "hidden");
+        var kit = Begin(
+            directory: hidden,
+            document: DocumentKind.Own,
+            stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}");
+        kit.Services.Set(typeof(IFileSystem), new UnlookedAt(new PhysicalFileSystem(FilePermissionsFactory.Create()), hidden));
+
+        var completion = await kit.Session.RunAsync((scope, _) => Task.FromResult(CommandOutcome.Ok("never reached")), CancellationToken.None);
+
+        Assert.Equal(HarnessExit.FileFailed, completion.ExitCode);
+        Assert.Null(completion.Outcome);
+        Assert.Equal(
+            $"stopped {HarnessExit.FileFailed}: Directory '{hidden}' could not be looked at: {UnlookedAt.Why}." + kit.Output.NewLine,
+            kit.Output.ToString());
+    }
+
+    /// <summary>
     /// The run is named in the command's first line, before anything could refuse it - and read back by the one reader
     /// that has to find it again, wherever the command went on to fail.
     /// </summary>
@@ -112,6 +136,117 @@ public sealed class CommandPipelineTests : IDisposable
     }
 
     /// <summary>
+    /// A body that met a path whose destination could not be told, and let it through, ends refused - the harness could not
+    /// run past the place, which is neither what was asked about failing nor a defect, and no trace is shown - with the
+    /// stopped form of its document and the line that names the place.
+    /// </summary>
+    [Fact]
+    public async Task AnUntoldPathTheBodyLetThrough_EndsRefused_NamingThePlace_InTheStoppedFormOfItsDocument()
+    {
+        var kit = Begin(document: DocumentKind.Own, stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}");
+        var untold = new UntoldPathException(Path.Combine(_tree.Path, "locked", "x"), Path.Combine(_tree.Path, "locked"), "is a directory this process may not look in");
+        var refused = KnownCauses.Refusal(untold).Message;
+
+        var completion = await kit.Session.RunAsync((_, _) => throw untold, CancellationToken.None);
+
+        Assert.Equal(HarnessExit.Refused, completion.ExitCode);
+        Assert.Equal([$"stopped {HarnessExit.Refused}: {refused}"], Lines(kit.Output));
+        Assert.Equal([$"test: FAIL - {refused}"], Lines(kit.Error));
+    }
+
+    /// <summary>
+    /// A failure of a file the body let through - a full disk, or the system's abort of a call, raised as a cancellation
+    /// nobody gave - ends the command in a file failure's code, 16 (HarnessExit.FileFailed), in its own words, alone as beside
+    /// another failure of a file, the stopped form of its document carrying it: one reader at the session
+    /// (CommandSession.FailAsync, KnownCauses.MeaningAmong). Never the wrapped command's failure, 20: the harness could not
+    /// do its work here. Red where a lone one is read by the reader of a command's end alone, an unexpected IOException, 70,
+    /// or where a file failure is coded as the wrapped command failing.
+    /// </summary>
+    /// <param name="how">How the failure is met: a full disk alone, the system's abort alone, or the full disk beside a pipe that closed.</param>
+    [Theory]
+    [InlineData("alone")]
+    [InlineData("aborted")]
+    [InlineData("beside")]
+    public async Task AFileFailureTheBodyLetThrough_EndsSixteenInItsOwnWords_AloneAsBesideAnother(string how)
+    {
+        const string Full = "There is not enough space on the disk.";
+        const string Closed = "The pipe has been ended.";
+        var kit = Begin(document: DocumentKind.Own, stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}");
+        using var standing = new CancellationTokenSource();
+        Exception raised = how switch
+        {
+            "alone" => new IOException(Full),
+            "aborted" => new OperationCanceledException(Full, standing.Token),
+            _ => KnownCauses.BesideFailure(new IOException(Full), new IOException(Closed)),
+        };
+
+        var completion = await kit.Session.RunAsync((_, _) => throw raised, CancellationToken.None);
+        var said = Assert.Single(Lines(kit.Error));
+
+        Assert.Equal(HarnessExit.FileFailed, completion.ExitCode);
+        Assert.StartsWith($"test: FAIL - {Full.TrimEnd('.')}", said, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unexpected", said, StringComparison.Ordinal);
+        Assert.Equal(how == "beside", said.Contains(Closed.TrimEnd('.'), StringComparison.Ordinal));
+        Assert.Equal([$"stopped {HarnessExit.FileFailed}: {said["test: FAIL - ".Length..]}"], Lines(kit.Output));
+    }
+
+    /// <summary>
+    /// Several things the body let through raised together - a defect beside a full disk, or beside a place the walk could
+    /// not see past - are answered by what they mean together, each in its own words, the first first: a defect of this
+    /// tool's, 70, the stopped form of its document written with that line
+    /// (CommandSession.FailAsync, KnownCauses.MeaningAmong). Red where the session reads them by the type they were raised
+    /// together as, saying an unexpected AggregateException.
+    /// </summary>
+    /// <param name="place">Whether what was met beside the defect is a place, rather than a full disk.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SeveralRaisedTogetherTheBodyLetThrough_AreAnsweredByWhatEachIs(bool place)
+    {
+        var kit = Begin(document: DocumentKind.Own, stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}");
+        var untold = new UntoldPathException(Path.Combine(_tree.Path, "locked", "x"), Path.Combine(_tree.Path, "locked"), "is a directory this process may not look in");
+        var met = place ? KnownCauses.Refusal(untold).Message : "There is not enough space on the disk.";
+        var raised = place
+            ? KnownCauses.BesideFailure(new InvalidOperationException("the table is broken"), untold)
+            : KnownCauses.BesideFailure(new InvalidOperationException("the table is broken"), new IOException("There is not enough space on the disk."));
+        var line = $"Unexpected InvalidOperationException: the table is broken. Then, met beside it: {met}";
+
+        var completion = await kit.Session.RunAsync((_, _) => throw raised, CancellationToken.None);
+
+        Assert.Equal(HarnessExit.InternalError, completion.ExitCode);
+        Assert.Equal([$"stopped {HarnessExit.InternalError}: {line}"], Lines(kit.Output));
+        Assert.Equal([$"test: FAIL - {line}"], Lines(kit.Error));
+        Assert.Contains(
+            Prose.Words("A command ended by several things raised together (`KnownCauses.KeptBeside`) is answered by what they mean together, each in its own words (`KnownCauses.MeaningAmong`), never as the type .NET raised them together as."),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A failure the body let through as it came, carrying the stopped form of this command's document, is answered with
+    /// that form - written with the code and the line the failure means, so it says what the work did before it - and the
+    /// failure is read exactly as it came; one carrying another command's form is answered with this command's own, for a
+    /// document is never another command's. Red where the session writes its front end's form whatever the failure carries
+    /// (CommandSession.FailAsync, RaisedDocuments).
+    /// </summary>
+    [Theory]
+    [InlineData("test", "carried")]
+    [InlineData("other", "stopped")]
+    public async Task AFailureTheBodyLetThrough_AnswersWithTheFormItCarriesForThisCommand_AndNoOther(string carriedFor, string answered)
+    {
+        var kit = Begin(document: DocumentKind.Own, stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}");
+        var raised = new HarnessException(HarnessExit.CommandFailed, "the console has gone");
+
+        RaisedDocuments.Carry(raised, carriedFor, (exitCode, summary) => $"carried {exitCode}: {summary}");
+
+        var completion = await kit.Session.RunAsync((_, _) => throw raised, CancellationToken.None);
+
+        Assert.Equal(HarnessExit.CommandFailed, completion.ExitCode);
+        Assert.Equal([$"{answered} {HarnessExit.CommandFailed}: the console has gone"], Lines(kit.Output));
+        Assert.Equal(["test: FAIL - the console has gone"], Lines(kit.Error));
+    }
+
+    /// <summary>
     /// A body that answered without a document answers with the stopped form of the one it was asked for, so a reader
     /// of the document reads one shape whatever happened.
     /// </summary>
@@ -143,7 +278,7 @@ public sealed class CommandPipelineTests : IDisposable
         {
             "answered" => await kit.Session.RunAsync((_, _) => Task.FromResult(CommandOutcome.Ok("done")), CancellationToken.None),
             "threw" => await kit.Session.RunAsync((_, _) => throw new HarnessException(HarnessExit.Refused, "refused"), CancellationToken.None),
-            _ => await kit.Session.RunAsync((_, _) => throw new OperationCanceledException(), CancellationToken.None),
+            _ => await kit.Session.RunAsync((_, _) => throw new OperationCanceledException(new CancellationToken(canceled: true)), CancellationToken.None),
         };
 
         Assert.Equal(ended switch
@@ -180,7 +315,7 @@ public sealed class CommandPipelineTests : IDisposable
                 {
                     "answered" => Task.FromResult(CommandOutcome.Ok("done")),
                     "threw" => throw new HarnessException(HarnessExit.Refused, "refused"),
-                    _ => throw new OperationCanceledException(),
+                    _ => throw new OperationCanceledException(new CancellationToken(canceled: true)),
                 };
             },
             CancellationToken.None);
@@ -202,7 +337,7 @@ public sealed class CommandPipelineTests : IDisposable
                     "threw" => ["test: FAIL - refused"],
                     _ => ["test: FAIL - Interrupted before completion."],
                 },
-                "test: WARN - an end this operation was handed could not run: Unexpected IOException: the host is gone",
+                "test: WARN - an end this operation was handed could not run: the host is gone.",
             ],
             Lines(kit.Error));
     }
@@ -262,7 +397,7 @@ public sealed class CommandPipelineTests : IDisposable
             {
                 "answered" => Task.FromResult(CommandOutcome.Ok("done") with { Data = ["""{"exitCode":0,"summary":"done","legs":["a"]}"""], Quiet = true }),
                 "refused" => Task.FromResult(CommandOutcome.Refused("nothing was changed")),
-                _ => throw new HarnessException(HarnessExit.CommandFailed, "git would not answer."),
+                _ => throw DssHarness.Core.Git.GitFailure.Of("git would not answer."),
             },
             CancellationToken.None);
 
@@ -270,7 +405,7 @@ public sealed class CommandPipelineTests : IDisposable
         {
             "answered" => (HarnessExit.Success, "done", new JsonArray("a")),
             "refused" => (HarnessExit.Refused, "nothing was changed", new JsonArray()),
-            "threw" => (HarnessExit.CommandFailed, "git would not answer.", new JsonArray()),
+            "threw" => (HarnessExit.FileFailed, "git would not answer.", new JsonArray()),
             _ => (HarnessExit.UsageError, $"Directory '{Path.Combine(_tree.Path, "not-there")}' does not exist.", new JsonArray()),
         };
 
@@ -304,7 +439,13 @@ public sealed class CommandPipelineTests : IDisposable
     /// <summary>
     /// A document says the code the process exits with, a defect its end meets included: where a document is asked for,
     /// the end runs before it is written - the answered document's code made the defect's, its other members as the body
-    /// gave them, and a stopped one's too - and the event that says the operation ended still comes last.
+    /// gave them, and a stopped one's too - and the last line of standard error, which a machine that ran the command here
+    /// reads how it ended off, says the defect after what its body came to (CommandSession.Concluded), as the stopped
+    /// document's summary does. Each document says each defect apart too, in metAtItsEnd, in those same words: a machine that
+    /// ran the command on this one tells by it a defect its end met from a leg's own, whose code is the same. So too where the
+    /// operation stops before its body runs - its directory not there - and its own end cannot even be built: the stop's
+    /// words, then the defect, on its last line and in its stopped document's summary. Red where the operation ends on its
+    /// body's words alone, or a stop's, beside a code that says a defect, or where a document says no defect apart.
     /// </summary>
     [Fact]
     public async Task ADocument_SaysTheCodeTheProcessExitsWith_ADefectAtItsEndIncluded()
@@ -330,16 +471,40 @@ public sealed class CommandPipelineTests : IDisposable
             },
             CancellationToken.None);
 
+        var missing = Path.Combine(_tree.Path, "not-there");
+        var stopped = Begin(directory: missing, document: DocumentKind.Own, stopped: Stopped);
+        stopped.Services.Remove(typeof(CommandEnd));
+        var stoppedEnded = await stopped.Session.RunAsync((_, _) => Task.FromResult(CommandOutcome.Ok("never run")), CancellationToken.None);
+
         var answeredDocument = JsonNode.Parse(answered.Output.ToString())!.AsObject();
         var failedDocument = JsonNode.Parse(failed.Output.ToString())!.AsObject();
+        var stoppedDocument = JsonNode.Parse(stopped.Output.ToString())!.AsObject();
 
-        Assert.Equal((HarnessExit.InternalError, HarnessExit.InternalError), (answeredEnded.ExitCode, failedEnded.ExitCode));
+        Assert.Equal(
+            (HarnessExit.InternalError, HarnessExit.InternalError, HarnessExit.InternalError),
+            (answeredEnded.ExitCode, failedEnded.ExitCode, stoppedEnded.ExitCode));
         Assert.Equal(
             (HarnessExit.InternalError, "done", "a"),
             (answeredDocument["exitCode"]!.GetValue<int>(), answeredDocument["summary"]!.GetValue<string>(), answeredDocument["legs"]![0]!.GetValue<string>()));
         Assert.Equal(
-            (HarnessExit.InternalError, "refused"),
+            (HarnessExit.InternalError, "refused. Then, met beside it: an end this operation was handed could not run: Unexpected InvalidOperationException: boom."),
             (failedDocument["exitCode"]!.GetValue<int>(), failedDocument["summary"]!.GetValue<string>()));
+
+        const string Met = "an end this operation was handed could not run: Unexpected InvalidOperationException: boom.";
+
+        Assert.Equal([Met], answeredDocument[CommandSession.MetAtItsEnd]!.AsArray().Select(said => said!.GetValue<string>()));
+        Assert.Equal([Met], failedDocument[CommandSession.MetAtItsEnd]!.AsArray().Select(said => said!.GetValue<string>()));
+        Assert.Equal([$"test: FAIL - {Met}", $"test: FAIL - done. Then, met beside it: {Met}"], Lines(answered.Error));
+        Assert.Equal([$"test: FAIL - {Met}", $"test: FAIL - refused. Then, met beside it: {Met}"], Lines(failed.Error));
+
+        var ownEnd = $"this operation's own end could not run: Unexpected InvalidOperationException: No service for type '{typeof(CommandEnd).FullName}' has been registered.";
+        var stoppedSaid = $"Directory '{missing}' does not exist. Then, met beside it: {ownEnd}";
+
+        Assert.Equal(
+            (HarnessExit.InternalError, stoppedSaid, 0),
+            (stoppedDocument["exitCode"]!.GetValue<int>(), stoppedDocument["summary"]!.GetValue<string>(), stoppedDocument["legs"]!.AsArray().Count));
+        Assert.Equal([ownEnd], stoppedDocument[CommandSession.MetAtItsEnd]!.AsArray().Select(said => said!.GetValue<string>()));
+        Assert.Equal([$"test: FAIL - {ownEnd}", $"test: FAIL - {stoppedSaid}"], Lines(stopped.Error));
     }
 
     /// <summary>
@@ -365,14 +530,16 @@ public sealed class CommandPipelineTests : IDisposable
         var lines = Lines(kit.Error);
 
         Assert.Equal(HarnessExit.InternalError, completion.ExitCode);
-        Assert.Equal("test: FAIL - an end this operation was handed could not run: Unexpected InvalidOperationException: boom", lines[0]);
+        Assert.Equal("test: FAIL - an end this operation was handed could not run: Unexpected InvalidOperationException: boom.", lines[0]);
         Assert.Equal(verbose, lines.Any(line => line.StartsWith("   at ", StringComparison.Ordinal)));
         Assert.Equal(verbose ? "System.InvalidOperationException: boom" : null, lines.ElementAtOrDefault(1));
     }
 
     /// <summary>
-    /// An end that failed for several hosts at once says each failure, each as what it is - a host gone a warning, a
-    /// defect a failure - never the first alone.
+    /// An end that failed for several hosts at once, raised together by the one maker of several, says each failure, each as
+    /// the one reader reads it - a host gone a warning in its own words, a defect a failure - never the first alone, nor the
+    /// two read as one by the type they were raised together as (CommandSession.Say). Red where Say flattens a bare
+    /// AggregateException and reads each part alone by KnownCauses.Meaning.
     /// </summary>
     [Fact]
     public async Task AnEndThatFailedForSeveralHosts_SaysEachFailure()
@@ -382,7 +549,7 @@ public sealed class CommandPipelineTests : IDisposable
         var completion = await kit.Session.RunAsync(
             (_, _) =>
             {
-                kit.Host.Defer(kit.Session.Id, () => throw new AggregateException(new IOException("mac went"), new InvalidOperationException("mini broke")));
+                kit.Host.Defer(kit.Session.Id, () => throw KnownCauses.Together([new IOException("mac went"), new InvalidOperationException("mini broke")]));
                 return Task.FromResult(CommandOutcome.Ok("done"));
             },
             CancellationToken.None);
@@ -390,20 +557,25 @@ public sealed class CommandPipelineTests : IDisposable
         Assert.Equal(HarnessExit.InternalError, completion.ExitCode);
         Assert.Equal(
             [
-                "test: WARN - an end this operation was handed could not run: Unexpected IOException: mac went",
-                "test: FAIL - an end this operation was handed could not run: Unexpected InvalidOperationException: mini broke",
+                "test: WARN - an end this operation was handed could not run: mac went.",
+                "test: FAIL - an end this operation was handed could not run: Unexpected InvalidOperationException: mini broke.",
             ],
             Lines(kit.Error));
     }
 
     /// <summary>
     /// A step whose end, handed to its run, meets a defect says it on its own output, once, and the run ends with the code
-    /// a defect has: the run's own lines say nothing more of it, and nothing of it is lost because the step had finished.
+    /// a defect has: the run has no line of its own for it, and nothing of it is lost because the step had finished. Where the
+    /// run answers with a document, its ends run before it says how it ended, and the line it ends on says the step's defect
+    /// after its own words, in that defect's. Red where the step's words never reach the run (CommandSession.DefectSaid).
     /// </summary>
-    [Fact]
-    public async Task AStepsEndThatMeetsADefect_EndsItsRunAsADefect_SaidOnceByTheStep()
+    /// <param name="document">Whether the run answers with a document.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepsEndThatMeetsADefect_EndsItsRunAsADefect_SaidOnceByTheStep(bool document)
     {
-        var kit = Begin();
+        var kit = document ? Begin(document: DocumentKind.Own, stopped: (_, exitCode, summary) => $"stopped {exitCode}: {summary}") : Begin();
         Kit? step = null;
 
         var completion = await kit.Session.RunAsync(
@@ -423,7 +595,11 @@ public sealed class CommandPipelineTests : IDisposable
         Assert.Equal(
             [$"step: FAIL - this operation's own end could not run: Unexpected InvalidOperationException: No service for type '{typeof(CommandEnd).FullName}' has been registered."],
             Lines(step!.Error));
-        Assert.Empty(Lines(kit.Error));
+        Assert.Equal(
+            document
+                ? [$"test: FAIL - the run's answer. Then, met beside it: an end this operation was handed could not run: Unexpected InvalidOperationException: No service for type '{typeof(CommandEnd).FullName}' has been registered."]
+                : Array.Empty<string>(),
+            Lines(kit.Error));
     }
 
     /// <summary>
@@ -443,7 +619,7 @@ public sealed class CommandPipelineTests : IDisposable
 
         Assert.Equal(["handed"], ran);
         Assert.True(kit.Services.Disposed);
-        Assert.Equal(["test: WARN - an end this operation was handed could not run: Unexpected IOException: the host is gone"], Lines(kit.Error));
+        Assert.Equal(["test: WARN - an end this operation was handed could not run: the host is gone."], Lines(kit.Error));
     }
 
     /// <summary>
@@ -468,7 +644,7 @@ public sealed class CommandPipelineTests : IDisposable
             sink: sink);
 
         var completion = await kit.Session.RunAsync(
-            (_, _) => ended == "threw" ? throw new HarnessException(HarnessExit.Refused, "refused") : throw new OperationCanceledException(),
+            (_, _) => ended == "threw" ? throw new HarnessException(HarnessExit.Refused, "refused") : throw new OperationCanceledException(new CancellationToken(canceled: true)),
             CancellationToken.None);
         await kit.Session.DisposeAsync();
 
@@ -524,6 +700,194 @@ public sealed class CommandPipelineTests : IDisposable
     }
 
     /// <summary>
+    /// An operation's body runs under its own stop as the stop of every wait for a program that holds a file it makes with
+    /// none of its own - a record's read or write in a section, a ledger's line - and the stop before it stands again once
+    /// the operation ended: so no command waits past its stop for a holder that never lets go, whichever command it is.
+    /// </summary>
+    [Fact]
+    public async Task AnOperationsBody_RunsUnderItsOwnStop_AsTheStopOfEveryWaitForAHolder()
+    {
+        var session = ServiceRegistration.Host().Begin(new SessionOptions { Command = "test", Directory = _tree.Path, Prompting = false });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        CancellationToken seen = default;
+
+        await using (session.ConfigureAwait(false))
+        {
+            var completion = await session.RunAsync(
+                (_, _) =>
+                {
+                    seen = FileHolds.StopOf(CancellationToken.None);
+                    return Task.FromResult(CommandOutcome.Ok("done") with { Quiet = true });
+                },
+                stop.Token);
+
+            Assert.Equal(HarnessExit.Success, completion.ExitCode);
+        }
+
+        Assert.Equal(stop.Token, seen);
+        Assert.Equal(CancellationToken.None, FileHolds.StopOf(CancellationToken.None));
+    }
+
+    /// <summary>
+    /// The stop of a work stands for that work alone: once it ends, the stop of the work around it is the stop again, in the
+    /// same frame - so the next work, or what the outer work does after, never waits under the stop of one that ended. Held
+    /// in one synchronous frame, which an async method's own put-back of what it set cannot stand in for.
+    /// </summary>
+    [Fact]
+    public void TheStopOfAWork_GivesWayToTheStopAroundIt_AsTheWorkEnds()
+    {
+        using var outer = new CancellationTokenSource();
+        using var inner = new CancellationTokenSource();
+
+        using (FileHolds.StoppedBy(outer.Token))
+        {
+            using (FileHolds.StoppedBy(inner.Token))
+            {
+                Assert.Equal(inner.Token, FileHolds.StopOf(CancellationToken.None));
+            }
+
+            Assert.Equal(outer.Token, FileHolds.StopOf(CancellationToken.None));
+        }
+
+        Assert.Equal(CancellationToken.None, FileHolds.StopOf(CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A command past a point of no return - a fold of an agent's work, which writes the main tree and then records what it
+    /// wrote - interrupted once, goes on: its own token says the interrupt, and the stop of its work is the hard stop alone,
+    /// so a wait for a program that holds the record it writes next is never ended there, and the record lands once the
+    /// holder lets go. Any other command's work stops with its token. The choice is the command line's, as it runs the
+    /// command (<see cref="CommandInterrupts.WorkStopOf"/>), and the session reads it.
+    /// </summary>
+    /// <param name="command">The command run.</param>
+    /// <param name="pastNoReturn">Whether it passes a point of no return.</param>
+    [Theory]
+    [InlineData(DssHarness.Core.Orchestration.AgentService.FoldCommand, true)]
+    [InlineData("test", false)]
+    public async Task ACommandPastAPointOfNoReturn_InterruptedOnce_HasTheHardStopAloneForItsWorksStop(string command, bool pastNoReturn)
+    {
+        using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var root = new System.CommandLine.RootCommand("one command");
+        var action = new System.CommandLine.Command(command);
+        (bool Interrupted, CancellationToken Work)? seen = null;
+        CancellationToken given = default;
+
+        action.SetAction(async (_, cancellationToken) =>
+        {
+            given = cancellationToken;
+            var session = ServiceRegistration.Host().Begin(new SessionOptions { Command = command, Directory = _tree.Path, Prompting = false });
+
+            await using (session.ConfigureAwait(false))
+            {
+                var completion = await session.RunAsync(
+                    async (_, token) =>
+                    {
+                        // The first interrupt, once the command is under way.
+                        await interrupt.CancelAsync();
+                        seen = (token.IsCancellationRequested, FileHolds.StopOf(CancellationToken.None));
+                        return CommandOutcome.Ok("done") with { Quiet = true };
+                    },
+                    cancellationToken);
+
+                return completion.ExitCode;
+            }
+        });
+        root.Subcommands.Add(action);
+
+        _ = await CommandInterrupts.InvokeAsync(root.Parse([command]), [command], atTheTerminal: false, TextWriter.Null, interrupt.Token);
+
+        // The command's own token said the interrupt either way; its work's stop is that token, or none.
+        Assert.Equal((true, pastNoReturn ? CancellationToken.None : given), seen);
+        Assert.True(given.CanBeCanceled);
+        Assert.False(FileHolds.StopOf(CancellationToken.None).CanBeCanceled);
+    }
+
+    /// <summary>
+    /// A fold of an agent's work interrupted once as it records what it wrote into the main tree - another program holding
+    /// the agent's seed - records it all the same once the holder lets go, and ends folded: past its point of no return the
+    /// stop of its work is the hard stop alone, so the first interrupt never ends that wait part way, leaving the main tree
+    /// written and the record of it not. End to end, as the command line runs the command.
+    /// </summary>
+    [Fact]
+    public async Task AFoldInterruptedOnceAsItsSeedWaitsForAHolder_RecordsWhatItWrote_AndEndsFolded()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var held = new SeedHeldPastTheWrites(kit.Harness.FileSystem, kit.Layout.SeedFile("ag"), Path.Combine(kit.Main, "b.txt"), "two\nagent edit\n", interrupt);
+        var agents = kit.Harness.Agents(held, kit.Harness.AnchorRegistryService);
+        var command = DssHarness.Core.Orchestration.AgentService.FoldCommand;
+        var root = new System.CommandLine.RootCommand("one command");
+        var action = new System.CommandLine.Command(command);
+        CommandOutcome? folded = null;
+
+        action.SetAction(async (_, cancellationToken) =>
+        {
+            var session = ServiceRegistration.Host().Begin(new SessionOptions { Command = command, Directory = kit.Main, Prompting = false });
+
+            await using (session.ConfigureAwait(false))
+            {
+                var completion = await session.RunAsync(
+                    async (_, token) => folded = await agents.FoldAsync(kit.Main, "o1", "ag", new DssHarness.Core.Orchestration.FoldAllowances(), apply: true, token),
+                    cancellationToken);
+
+                return completion.ExitCode;
+            }
+        });
+        root.Subcommands.Add(action);
+
+        _ = await CommandInterrupts.InvokeAsync(root.Parse([command]), [command], atTheTerminal: false, TextWriter.Null, interrupt.Token);
+
+        // The interrupt came as the seed's write waited on its holder, and the wait went on to the write.
+        Assert.Equal((true, false), (held.Held, held.Stopped));
+        Assert.Equal(HarnessExit.Success, folded!.ExitCode);
+        Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+        Assert.Equal(["b.txt"], kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Paths.Keys);
+    }
+
+    /// <summary>
+    /// The real file system, but that another program holds an agent's seed from the moment the main tree holds what the
+    /// agent's fold writes there: the first whole write of the seed from then on presses the command's first interrupt, and
+    /// waits on the holder as the real wait does - ended by the stop it was handed where that has come
+    /// (<see cref="Stopped"/>), nothing written, and otherwise going on into the write as the holder lets go.
+    /// </summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="seed">The agent's seed.</param>
+    /// <param name="written">A file of the main tree the fold writes.</param>
+    /// <param name="text">What the fold writes there.</param>
+    /// <param name="interrupt">Pressed as the seed's write waits.</param>
+    private sealed class SeedHeldPastTheWrites(IFileSystem inner, string seed, string written, string text, CancellationTokenSource interrupt) : PassThroughFileSystem(inner)
+    {
+        /// <summary>Whether a write of the seed waited on the holder.</summary>
+        public bool Held { get; private set; }
+
+        /// <summary>Whether the stop it was handed ended that wait, the seed not written.</summary>
+        public bool Stopped { get; private set; }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (!Held
+                && string.Equals(Path.GetFullPath(path), Path.GetFullPath(seed), StringComparison.Ordinal)
+                && File.Exists(written)
+                && string.Equals(File.ReadAllText(written), text, StringComparison.Ordinal))
+            {
+                Held = true;
+                interrupt.Cancel();
+                Stopped = cancellationToken.IsCancellationRequested;
+
+                if (Stopped)
+                {
+                    throw StoppedLeavingException.LeftUndone(StoppedWhileHeld.Undone(path), cancellationToken);
+                }
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// The current directory is read only where it is needed: a directory asked for whole is acted on without it, so a
     /// shell standing in a directory since removed - whose current directory Linux and macOS cannot read - still runs a
     /// command given one; and one asked for relative to it reads it, and is refused as a usage error, saying what to give,
@@ -549,7 +913,7 @@ public sealed class CommandPipelineTests : IDisposable
 
         Assert.Equal(HarnessExit.Success, wholeEnded.ExitCode);
         Assert.Equal(_tree.Path, actedOn);
-        Assert.Equal(HarnessExit.UsageError, relativeEnded.ExitCode);
+        Assert.Equal(CurrentDirectory.Read(() => new UnreadableProcessContext().CurrentDirectory, "--directory", out var unread) is null ? unread!.ExitCode : -1, relativeEnded.ExitCode);
         Assert.Equal(
             [$"test: FAIL - the current directory cannot be read ({UnreadableProcessContext.Why}); give a whole path with --directory."],
             Lines(relative.Error));
@@ -724,6 +1088,54 @@ public sealed class CommandPipelineTests : IDisposable
     }
 
     /// <summary>
+    /// A host whose home leads past a place its walk of links cannot see past serves what it is asked all the same: the
+    /// output every line is written through is built before the lifecycle that would say what went wrong, so it is built
+    /// whatever the home is, and says once, under <c>--verbose</c>, why a path may still spell the home.
+    /// </summary>
+    [Fact]
+    public async Task AHostWhoseHomeCannotBeFollowed_ServesAllTheSame_SayingWhyUnderVerbose()
+    {
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var options = new SessionOptions { Command = HostAgentProtocol.CommandName, Prompting = false, Verbose = true, Origin = CommandOrigin.Agent };
+        var home = Path.TrimEndingDirectorySeparator(Elevation.User.HomeDirectory);
+        var files = new UnseenHome(home);
+        var host = new DssHarnessHost(
+            (_, operation) => TestRegistrations.Of(options, operation, output: provider => new ConsoleHarnessOutput(output, error, verbose: true, provider.GetRequiredService<HomeShorthand>()))
+                .AddSingleton<IFileSystem>(files)
+                .BuildServiceProvider());
+
+        var session = host.Begin(options);
+
+        // Only as the output is built, which nothing later asks again: what follows is the operation's own.
+        files.Told = true;
+
+        await using (session.ConfigureAwait(false))
+        {
+            var completion = await session.RunAsync((_, _) => Task.FromResult(CommandOutcome.Ok("served")), CancellationToken.None);
+
+            Assert.Equal(HarnessExit.Success, completion.ExitCode);
+        }
+
+        var said = $"{HostAgentProtocol.CommandName}: a path spelt by where this machine's home leads is written as it stands, and its home as ~ only as its system names it: "
+            + "Where '~' leads cannot be told past '~', which is a link whose target could not be read.";
+        Assert.Equal([said], Lines(output).Where(line => line.Contains("this machine's home", StringComparison.Ordinal)));
+        Assert.Empty(Lines(error));
+    }
+
+    /// <summary>A file system whose walk of the links along <paramref name="home"/> cannot see past it, until it is <see cref="Told"/>.</summary>
+    private sealed class UnseenHome(string home) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        /// <summary>Whether the walk sees past it.</summary>
+        public bool Told { get; set; }
+
+        public override string ResolveLinks(string path)
+            => !Told && string.Equals(Path.TrimEndingDirectorySeparator(path), home, PathCase.Compared)
+                ? throw new UntoldPathException(home, home, "is a link whose target could not be read")
+                : base.ResolveLinks(path);
+    }
+
+    /// <summary>
     /// An operation begun as a step of a run leaves its end to that run: the step's own end - what it says and leaves
     /// on the hosts it reached - runs in the run's end, never cut short by the step finishing.
     /// </summary>
@@ -796,7 +1208,7 @@ public sealed class CommandPipelineTests : IDisposable
 
         Assert.Equal(HarnessExit.InternalError, quietEnded.ExitCode);
         Assert.Equal(HarnessExit.InternalError, verboseEnded.ExitCode);
-        Assert.Equal(["test: FAIL - Unexpected InvalidOperationException: boom"], Lines(quiet.Error));
+        Assert.Equal(["test: FAIL - Unexpected InvalidOperationException: boom."], Lines(quiet.Error));
         Assert.Contains(Lines(verbose.Error), line => line.StartsWith("   at ", StringComparison.Ordinal));
     }
 
@@ -958,17 +1370,5 @@ public sealed class CommandPipelineTests : IDisposable
         public List<RunEvent> Seen { get; } = [];
 
         public void Emit(RunEvent @event) => Seen.Add(@event);
-    }
-
-    /// <summary>
-    /// The current directory of a process standing in a directory since removed, as Linux and macOS answer it: it cannot
-    /// be read at all.
-    /// </summary>
-    private sealed class UnreadableProcessContext : IProcessContext
-    {
-        /// <summary>Why it cannot be read.</summary>
-        public const string Why = "the directory this process stands in was removed";
-
-        public string CurrentDirectory => throw new FileNotFoundException(Why);
     }
 }

@@ -148,6 +148,28 @@ public sealed class CiDigestTests
     }
 
     /// <summary>
+    /// An annotation no tool's line of the log was read as is the forge's own - its place and its title, which the log,
+    /// holding its message at most, does not say - so a check's digest holding one says it holds what its log does not, and
+    /// a model is handed its root however little the log costs; one whose every annotation is a tool's line of the log says
+    /// nothing of it. Red where an annotation of the forge's own was not marked (CiDigest.Of).
+    /// </summary>
+    [Fact]
+    public void AnAnnotationTheLogDoesNotSay_IsHandedInTheRoot_HoweverShortTheLog()
+    {
+        const string Log = "##[error]src/Program.cs(12,35): error CS0103: The name 'x' does not exist\n##[error]Missing semicolon\n";
+        var matched = new CiAnnotation("src/Program.cs", 12, 12, 35, 35, "failure", null, "The name 'x' does not exist", null);
+        var own = new CiAnnotation("src/app.ts", 4, 4, null, null, "failure", "Lint", "Missing semicolon", null);
+
+        var both = CiDigest.Of(Log, [matched, own], "app", said => said, [])!;
+        var logs = CiDigest.Of(Log, [matched], "app", said => said, [])!;
+        var handed = ResultDigest.Handed(both, [], CiLog.TextOf, WholeLog.OfText(Log, (_, line) => line));
+
+        Assert.Equal((true, false), (both.BeyondItsLog, logs.BeyondItsLog));
+        Assert.Empty(handed.Lines);
+        Assert.Contains("src/app.ts(4): Lint: Missing semicolon", handed.Digest!["items"]!.AsArray().Select(row => row!["said"]!.GetValue<string>()).Single(said => said.Contains("Lint", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The sentences the forge marked in a log that no form reads - the runner's that a step failed, a workflow's
     /// <c>::error::</c> with no file - are said among the lines no parser held, each once, never as an error ahead of a
     /// tool's: the job's own error is the first.

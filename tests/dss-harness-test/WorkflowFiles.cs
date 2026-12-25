@@ -58,6 +58,26 @@ internal static class WorkflowFiles
         return [.. lines[named..(next < 0 ? lines.Length : next)].Select(line => line.Trim())];
     }
 
+    /// <summary>
+    /// The script the one step of <paramref name="workflow"/> named <paramref name="step"/> runs: its run block's lines, as
+    /// the runner writes them to the file its shell reads.
+    /// </summary>
+    /// <param name="workflow">The workflow's file name, under <c>.github/workflows</c>.</param>
+    /// <param name="step">The step's name.</param>
+    public static string Script(string workflow, string step)
+    {
+        var lines = Lines(workflow);
+        var named = Assert.Single(Enumerable.Range(0, lines.Length), line => lines[line].Trim() == "- name: " + step);
+        var run = Array.FindIndex(lines, named, line => line.Trim() == "run: |");
+
+        Assert.True(run > 0, $"The step '{step}' of '{workflow}' runs no script.");
+
+        var held = lines.Skip(run + 1).TakeWhile(line => line.Trim().Length == 0 || Indent(line) > Indent(lines[run])).ToList();
+        var within = Indent(held[0]);
+
+        return string.Concat(held.Select(line => (line.Length > within ? line[within..] : string.Empty) + "\n"));
+    }
+
     /// <summary>The lines of <paramref name="workflow"/>, as written.</summary>
     /// <param name="workflow">The workflow's file name, under <c>.github/workflows</c>.</param>
     public static string[] Lines(string workflow)

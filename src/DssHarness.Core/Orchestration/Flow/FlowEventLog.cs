@@ -57,38 +57,36 @@ public sealed class FlowEventLog : IDisposable
     public string? SetAside { get; }
 
     /// <summary>
-    /// Opens the run's event log for appending, taking back the half of a torn line a killed engine left and what a power
-    /// loss left of the pass it cut off, from the first NUL on - read strictly first, the lines it takes back set aside and
-    /// said (<see cref="SetAside"/>), so a log refused is left as it was. Its last whole line's seq is where the run's
-    /// events go on.
+    /// Opens the run's event log for appending over the log as <paramref name="read"/> holds it - read strictly
+    /// (<see cref="Read"/>), by whoever reads it for the session, so the session reads its events once: a run's records open
+    /// it on the read the store's door gave (<see cref="OrchestrationStore.ReadEvents"/>), and there is no other way to open
+    /// it. The half of a torn line a killed engine left and what a power loss left of the pass it cut off, from the first
+    /// NUL on, are taken back - the lines the read set aside, said (<see cref="SetAside"/>), so a log refused is left as it
+    /// was. Its last whole line's seq is where the run's events go on.
     /// </summary>
     /// <param name="fileSystem">Writes the lines.</param>
     /// <param name="file">The log's path, its directory already there.</param>
-    /// <exception cref="HarnessException">A whole line of the log is not an event, or not the next one (<see cref="HarnessExit.Refused"/>).</exception>
-    public static FlowEventLog Open(IFileSystem fileSystem, string file)
+    /// <param name="read">Each event the log holds, and what its reader set aside, as it was read.</param>
+    public static FlowEventLog Open(IFileSystem fileSystem, string file, (IReadOnlyList<FlowEvent> Events, string? Torn) read)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(read.Events);
 
-        var (events, setAside) = Read(fileSystem, file);
+        var (events, setAside) = read;
         return new FlowEventLog(AppendLog.Open(fileSystem, file, batched: true), events.Count > 0 ? events[^1].Seq : 0, SessionsOf(events), setAside);
     }
 
     /// <summary>
     /// The sessions of a run its events tell of: the highest session an event names - one whose engine wrote events and never
-    /// recorded its beginning, its start refused or a crash ending it, among them - and no fewer than the sessions whose
-    /// beginning they record, as an older build's events, which name none, tell of theirs; 0 for a run with none.
+    /// recorded its beginning, its start refused or a crash ending it, among them; 0 for a run with none.
     /// </summary>
     /// <param name="events">The run's events, in the order written.</param>
     public static int SessionsOf(IReadOnlyList<FlowEvent> events)
     {
         ArgumentNullException.ThrowIfNull(events);
 
-        string[] beginnings = [FlowEvent.KindOf(FlowChangeKind.SessionBegan), FlowEvent.KindOf(FlowChangeKind.Resumed)];
-
-        return Math.Max(
-            events.Select(@event => @event.Session ?? 0).DefaultIfEmpty(0).Max(),
-            events.Count(@event => beginnings.Contains(@event.Kind, StringComparer.Ordinal)));
+        return events.Select(@event => @event.Session ?? 0).DefaultIfEmpty(0).Max();
     }
 
     /// <summary>
@@ -97,20 +95,21 @@ public sealed class FlowEventLog : IDisposable
     /// </summary>
     /// <param name="at">When the event happened.</param>
     /// <param name="kind">What changed: the event's kind is its name (<see cref="FlowEvent.KindOf"/>).</param>
+    /// <param name="session">The run's session the event belongs to (<see cref="FlowEvent.Session"/>).</param>
     /// <param name="instance">The instance it tells of; null for the run's own.</param>
-    /// <param name="step">The instance's declaration path; null where no instance is named.</param>
+    /// <param name="step">The declared step the instance is one of, by its own name; null where no instance is named.</param>
     /// <param name="from">The state the instance stood in before it.</param>
     /// <param name="to">The state the instance stands in now.</param>
     /// <param name="attempt">Which attempt the event tells of.</param>
     /// <param name="detail">What the event says in words, where the kinds alone cannot.</param>
-    /// <param name="session">The run's session the event belongs to (<see cref="FlowEvent.Session"/>); null where none is named.</param>
-    public FlowEvent Append(DateTimeOffset at, FlowChangeKind kind, string? instance = null, string? step = null, string? from = null, string? to = null, int? attempt = null, string? detail = null, int? session = null)
+    /// <param name="place">The declared step's number in the run's definition (<see cref="FlowEvent.Place"/>); null where no instance is named.</param>
+    public FlowEvent Append(DateTimeOffset at, FlowChangeKind kind, int session, string? instance = null, string? step = null, string? from = null, string? to = null, int? attempt = null, string? detail = null, int? place = null)
     {
         FlowEvent written;
 
         lock (_gate)
         {
-            written = new FlowEvent(_seq + 1, at, FlowEvent.KindOf(kind), instance, step, from, to, attempt, detail, session);
+            written = new FlowEvent(_seq + 1, at, FlowEvent.KindOf(kind), instance, step, from, to, attempt, detail, session, place);
 
             if (written.Problem() is { } problem)
             {

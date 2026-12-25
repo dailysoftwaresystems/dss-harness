@@ -18,7 +18,7 @@ namespace DssHarness.Core.Codebase;
 /// (<c>Logging.LogLevel['Microsoft.AspNetCore']</c>). A key node is named by its own name where that stands alone on a
 /// line (<see cref="NodeName"/>), <c>Microsoft.AspNetCore</c> of <c>Logging.LogLevel["Microsoft.AspNetCore"]</c>, whatever
 /// its path holds. The one owner of both: every reader of data files writes a key's path by it, and the keys' join reads a
-/// string literal and a node's path by it.
+/// node's path, and the section a document is bound below, by it.
 /// </summary>
 public static class CodeKeyPaths
 {
@@ -69,7 +69,7 @@ public static class CodeKeyPaths
     /// <summary>
     /// The name a key node of the member <paramref name="name"/> is named by: the name itself where it stands alone
     /// (<see cref="StandsAlone"/>), <c>Microsoft.AspNetCore</c> of the path <c>Logging.LogLevel["Microsoft.AspNetCore"]</c>
-    /// - so a key is reached by its name as its file writes the name, by the keys' join, by a <c>$(Name)</c> and by name;
+    /// - so a key is reached by its name as its file writes the name, by a <c>$(Name)</c> and by name;
     /// else its place as a path writes it (<see cref="Name"/>), <c>[""]</c> and <c>["a\nb"]</c>, which no plain name writes.
     /// </summary>
     /// <param name="name">The member's name.</param>
@@ -333,6 +333,22 @@ public static class CodeKeyPaths
     }
 
     /// <summary>
+    /// The name each place of <paramref name="path"/> stands for, in order (<see cref="Places"/>): a plain name's text, a
+    /// quoted one's read back - <c>Microsoft.AspNetCore</c> of <c>["Microsoft.AspNetCore"]</c> - and <see langword="null"/>
+    /// for an item, and for a quoted place that names nothing: what a member that holds the place is named for.
+    /// </summary>
+    /// <param name="path">A key's path, as <see cref="Of"/> writes one.</param>
+    public static IEnumerable<string?> Names(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        foreach (var place in Parts(path))
+        {
+            yield return NameAt(path, place).Name;
+        }
+    }
+
+    /// <summary>
     /// The last place <paramref name="path"/> is written of (<see cref="Places"/>), as a key node of that place is named:
     /// a name as it is written, a quoted name by the name it reads (<see cref="NodeName"/>) - <c>Microsoft.AspNetCore</c> of
     /// <c>["Microsoft.AspNetCore"]</c> and of <c>['Microsoft.AspNetCore']</c> - an item or a quoted place that names nothing
@@ -524,12 +540,17 @@ public static class CodeKeyPaths
             return node.Qualified.Whole();
         }
 
-        if (node.Kind == CodeNodeKinds.Section)
-        {
-            var qualified = node.Qualified.Whole();
-            return qualified.Length > file.Length && qualified.StartsWith(file, StringComparison.Ordinal) && qualified[file.Length] == '#' ? qualified[(file.Length + 1)..] : null;
-        }
+        return node.Kind == CodeNodeKinds.Section ? OfSection(node.Qualified.Whole(), file) : null;
+    }
 
-        return null;
+    /// <summary>The path a section of <paramref name="file"/> stands at: its qualified name past the file's own and its <c>#</c>; <see langword="null"/> where it does not begin so.</summary>
+    /// <param name="qualified">The section's qualified name.</param>
+    /// <param name="file">The file's path, as the section's qualified name begins with it.</param>
+    public static string? OfSection(string qualified, string file)
+    {
+        ArgumentNullException.ThrowIfNull(qualified);
+        ArgumentNullException.ThrowIfNull(file);
+
+        return qualified.Length > file.Length && qualified.StartsWith(file, StringComparison.Ordinal) && qualified[file.Length] == '#' ? qualified[(file.Length + 1)..] : null;
     }
 }

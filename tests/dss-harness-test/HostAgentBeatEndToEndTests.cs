@@ -14,8 +14,6 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class HostAgentBeatEndToEndTests
 {
-    private const string Nonce = "0123456789abcdef0123456789abcdef";
-
     /// <summary>How long the step sleeps: far longer than either test takes, so only its being stopped ends it early.</summary>
     private const int NapSeconds = 90;
 
@@ -31,20 +29,23 @@ public sealed class HostAgentBeatEndToEndTests
     {
         using var temp = new TempDirectory();
         await NappingRepositoryAsync(temp);
+        var nonce = HostAgentProtocol.NewNonce();
 
         var result = await new HarnessFactory().ProcessRunner.RunAsync(
-            Agent(temp, beatSeconds: 1) with { StandardInputBeat = null },
+            Agent(temp, nonce, beatSeconds: 1) with { StandardInputBeat = null },
             Token);
 
         Assert.False(result.TimedOut, "The host went on running its leg with nobody writing a beat.");
-        Assert.InRange(result.Duration, TimeSpan.FromSeconds(HostAgentProtocol.BeatsMissed), TimeSpan.FromSeconds(NapSeconds - 30));
+        Assert.True(
+            result.Duration >= TimeSpan.FromSeconds(HostAgentProtocol.BeatsMissed) && result.Duration <= TimeSpan.FromSeconds(NapSeconds - 30),
+            $"The host ended its leg after {result.Duration}, not once its asker was silent for {HostAgentProtocol.BeatsMissed} s: {result.StandardError}");
         Assert.Contains(
             $"host-agent: FAIL - the machine that asked has gone - it wrote nothing on the input it holds open here for {HostAgentProtocol.BeatsMissed} s, "
             + "where it writes a beat while it is there - so what it started here is stopped",
             result.StandardError,
             StringComparison.Ordinal);
         Assert.NotEqual(HarnessExit.Success, result.ExitCode);
-        Assert.True(HostAgentProtocol.TryReadCompletionLine(result.StandardError.TrimEnd().Split('\n')[^1].TrimEnd('\r'), Nonce, out var finished));
+        Assert.True(HostAgentProtocol.TryReadCompletionLine(result.StandardError.TrimEnd().Split('\n')[^1].TrimEnd('\r'), nonce, out var finished));
         Assert.Equal(result.ExitCode, finished);
     }
 
@@ -61,7 +62,7 @@ public sealed class HostAgentBeatEndToEndTests
         // Half as long again as eight beats unheard, then this end stops, which ends the input.
         var patience = TimeSpan.FromSeconds(HostAgentProtocol.BeatsMissed * 1.5);
 
-        var result = await new HarnessFactory().ProcessRunner.RunAsync(Agent(temp, beatSeconds: 1) with { Timeout = patience }, Token);
+        var result = await new HarnessFactory().ProcessRunner.RunAsync(Agent(temp, HostAgentProtocol.NewNonce(), beatSeconds: 1) with { Timeout = patience }, Token);
 
         Assert.True(result.TimedOut, $"The host stopped its leg, though its asker was beating: {result.StandardError}");
         Assert.DoesNotContain("has gone", result.StandardError, StringComparison.Ordinal);
@@ -81,7 +82,8 @@ public sealed class HostAgentBeatEndToEndTests
         using var temp = new TempDirectory();
         await NappingRepositoryAsync(temp);
 
-        var asked = Asked(temp, beatSeconds: 0);
+        var nonce = HostAgentProtocol.NewNonce();
+        var asked = Asked(temp, nonce, beatSeconds: 0);
         var start = new ProcessStartInfo(TestHost.DotnetExecutable)
         {
             UseShellExecute = false,
@@ -112,7 +114,7 @@ public sealed class HostAgentBeatEndToEndTests
                             said.AppendLine(line);
                         }
 
-                        if (HostAgentProtocol.IsStartedLine(line, Nonce))
+                        if (HostAgentProtocol.IsStartedLine(line, nonce))
                         {
                             serving.TrySetResult();
                         }
@@ -145,7 +147,7 @@ public sealed class HostAgentBeatEndToEndTests
             }
 
             Assert.NotEqual(HarnessExit.Success, agent.ExitCode);
-            Assert.True(HostAgentProtocol.TryReadCompletionLine(all.TrimEnd().Split('\n')[^1].TrimEnd('\r'), Nonce, out var finished), all);
+            Assert.True(HostAgentProtocol.TryReadCompletionLine(all.TrimEnd().Split('\n')[^1].TrimEnd('\r'), nonce, out var finished), all);
             Assert.Equal(agent.ExitCode, finished);
         }
         finally
@@ -157,21 +159,27 @@ public sealed class HostAgentBeatEndToEndTests
         }
     }
 
-    /// <summary>The request to run the napping step in <paramref name="temp"/>, its asker writing a beat every <paramref name="beatSeconds"/> seconds; none where zero.</summary>
-    private static HostAgentRequest Asked(TempDirectory temp, int beatSeconds)
+    /// <summary>
+    /// The request to run the napping step in <paramref name="temp"/>, as <paramref name="nonce"/>, its asker writing a beat
+    /// every <paramref name="beatSeconds"/> seconds; none where zero. Each request carries a nonce of its own, as every
+    /// machine that asks a host makes one: an agent records the run it serves under its nonce, and one these rows end
+    /// outright keeps that record in the state every process of the test shares, where a later request of the same nonce
+    /// would meet it.
+    /// </summary>
+    private static HostAgentRequest Asked(TempDirectory temp, string nonce, int beatSeconds)
         => new()
         {
             Kind = HostAgentRequestKind.Run,
             Directory = temp.Path,
             Arguments = ["run", "nap", "--legs", "native"],
-            Nonce = Nonce,
+            Nonce = nonce,
             BeatSeconds = beatSeconds,
         };
 
-    /// <summary>This build's agent, asked to run the napping step in <paramref name="temp"/>, its input held open and its beat written.</summary>
-    private static ProcessRequest Agent(TempDirectory temp, int beatSeconds)
+    /// <summary>This build's agent, asked as <paramref name="nonce"/> to run the napping step in <paramref name="temp"/>, its input held open and its beat written.</summary>
+    private static ProcessRequest Agent(TempDirectory temp, string nonce, int beatSeconds)
     {
-        var request = Asked(temp, beatSeconds);
+        var request = Asked(temp, nonce, beatSeconds);
 
         return new ProcessRequest
         {
@@ -191,8 +199,8 @@ public sealed class HostAgentBeatEndToEndTests
         var harness = new HarnessFactory();
         var platform = harness.Platform;
         var (tool, nap) = OperatingSystem.IsWindows()
-            ? ("ping", $"ping -n {NapSeconds + 1} 127.0.0.1")
-            : ("sleep", $"sleep {NapSeconds}");
+            ? ("ping", $"[ping, -n, '{NapSeconds + 1}', 127.0.0.1]")
+            : ("sleep", $"[sleep, '{NapSeconds}']");
 
         await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig
         {
@@ -208,7 +216,7 @@ public sealed class HostAgentBeatEndToEndTests
             name: nap
             steps:
               - name: nap
-                run: {nap}
+                run: [{nap}]
             """);
     }
 }

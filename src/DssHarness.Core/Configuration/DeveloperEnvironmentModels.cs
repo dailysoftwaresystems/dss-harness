@@ -14,6 +14,15 @@ public static class DeveloperEnvironmentKinds
 
     /// <summary>Every kind, in the order a refusal lists them.</summary>
     public static IReadOnlyList<string> All { get; } = [VisualStudio];
+
+    /// <summary>Whether <paramref name="kind"/>, as a configuration spells it, is the kind <paramref name="named"/>: in any case, as every name the configuration declares is.</summary>
+    /// <param name="kind">A developer environment's kind, as declared.</param>
+    /// <param name="named">One of <see cref="All"/>.</param>
+    public static bool Is(string? kind, string named) => string.Equals(kind, named, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="kind"/> is one this build sets up (<see cref="All"/>), in any case.</summary>
+    /// <param name="kind">A developer environment's kind, as declared.</param>
+    public static bool Known(string? kind) => All.Any(known => Is(kind, known));
 }
 
 /// <summary>

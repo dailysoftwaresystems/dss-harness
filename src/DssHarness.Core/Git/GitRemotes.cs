@@ -1,6 +1,6 @@
-using System.Text.RegularExpressions;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
-using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Git;
 
@@ -38,12 +38,26 @@ public static partial class GitRemotes
     /// <summary>The remote looked for where nothing names one: the one git's own clone names.</summary>
     public const string ConventionalRemote = "origin";
 
+    /// <summary>
+    /// Whether git reads a remote of the name <paramref name="word"/> from its legacy files - <c>remotes/&lt;name&gt;</c>
+    /// and <c>branches/&lt;name&gt;</c> of the common directory (git's <c>valid_remote_nick</c>): a word that is not empty,
+    /// <c>.</c> or <c>..</c>, and holds no directory separator. A remote its configuration names is git's by any name that
+    /// does not start with <c>/</c> (<see cref="Chosen"/>).
+    /// </summary>
+    /// <param name="word">The word the command line gives.</param>
+    public static bool IsNick(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+
+        return word is not ("" or "." or "..") && !word.Contains('/') && !word.Contains(Path.DirectorySeparatorChar);
+    }
+
     /// <summary>The address <paramref name="remote"/> fetches from, as git's configuration says it.</summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">A directory inside the repository.</param>
     /// <param name="remote">The remote's name.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
-    /// <exception cref="HarnessException">Git could not read it (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">Git could not read it (<see cref="GitFailure.Exit"/>).</exception>
     public static async Task<string> UrlAsync(this IGitClient gitClient, string directory, string remote, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
@@ -53,92 +67,57 @@ public static partial class GitRemotes
 
         return read.Succeeded && read.StandardOutput.Trim() is { Length: > 0 } url
             ? url
-            : throw new HarnessException(HarnessExit.CommandFailed, $"git could not read the address of remote '{remote}': {read.FailureMessage}");
+            : throw GitFailure.Of($"git could not read the address of remote '{remote}': {read.FailureSentence}");
     }
 
     /// <summary>
-    /// The repository on a forge an address names: its host, owner and name, of <c>https://host/owner/name.git</c>,
-    /// <c>ssh://user@host:port/owner/name</c> and <c>user@host:owner/name.git</c> alike - the user left out, and the port
-    /// but where the address is the forge's web one, whose port is its own. Null where the address names none: a path on
-    /// this machine, a <c>file://</c> address, an absolute path on an ssh server, one of more or fewer parts than an owner
-    /// and a name.
+    /// The repository on a forge an address names, by the one reading of a git address
+    /// (<see cref="HostedOperands.GitAddressOf"/>): its host, owner and name, of <c>https://host/owner/name.git</c>,
+    /// <c>ssh://user@host:port/owner/name</c> and <c>user@host:owner/name.git</c> alike - the user left out, an IPv6 host in
+    /// its brackets, and the port but where the address is the forge's web one, whose port is its own. Null where the
+    /// address names none: a path on the machine git runs on, a <c>file://</c> address, an absolute path on an ssh server,
+    /// one of more or fewer parts than an owner and a name, or a host or a port no address holds - its port as its transport
+    /// reads one (<see cref="GitAddress.PortRead"/>, the one reading of it: <c>ssh://git@host:+22/o/n</c> is port 22, as git
+    /// reads it, and <c>https://host:x/o/n</c> none a web client reads).
     /// </summary>
     /// <param name="url">The remote's address.</param>
-    public static GitForgeAddress? ForgeAddress(string url)
+    /// <param name="platform">The system git runs on, which says how it reads an address: on Windows one that starts with a drive's name is a path (<see cref="HostedOperands.GitAddressOf"/>).</param>
+    public static GitForgeAddress? ForgeAddress(string url, IHostPlatform platform)
     {
         ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(platform);
 
-        string authority;
-        string path;
-        bool overSsh;
-        bool web;
-        var scheme = url.IndexOf("://", StringComparison.Ordinal);
+        var address = HostedOperands.GitAddressOf(url, platform.Current == PlatformId.Windows);
 
-        if (scheme > 0)
-        {
-            if (url[..scheme] is not ("https" or "http" or "ssh" or "git"))
-            {
-                return null;
-            }
-
-            var rest = url[(scheme + 3)..];
-            var slash = rest.IndexOf('/', StringComparison.Ordinal);
-
-            if (slash <= 0)
-            {
-                return null;
-            }
-
-            authority = rest[..slash];
-            path = rest[(slash + 1)..];
-            overSsh = url[..scheme] == "ssh";
-            web = url[..scheme] is "https" or "http";
-        }
-        else
-        {
-            // The scp-like form, [user@]host:path, as git reads it: a colon before any slash, and no drive letter (C:\x).
-            var colon = url.IndexOf(':', StringComparison.Ordinal);
-
-            if (colon <= 1 || url.IndexOf('/', StringComparison.Ordinal) is var slash && slash >= 0 && slash < colon)
-            {
-                return null;
-            }
-
-            authority = url[..colon];
-            path = url[(colon + 1)..];
-            overSsh = true;
-            web = false;
-
-            // A path from the server's root is a repository on that machine, no owner and name on a forge.
-            if (path.StartsWith('/'))
-            {
-                return null;
-            }
-        }
-
-        var parts = path.Trim('/').Split('/');
-
-        if (Authority.Match(authority) is not { Success: true } reached || parts.Length != 2 || parts.Any(part => part.Length == 0))
+        // A path from an ssh server's root is a repository on that machine, no owner and name on a forge.
+        if (address is not { Transport: "https" or "http" or "ssh" or "git", Hosted: { } hosted }
+            || hosted.Host.Length == 0
+            || hosted.Host.AsSpan().IndexOfAny('@', '[', ']') >= 0
+            || !address.PortRead
+            || (!address.Url && hosted.Path.StartsWith('/')))
         {
             return null;
         }
 
-        var host = reached.Groups["host"].Value;
-        var port = reached.Groups["port"].Value;
+        var parts = hosted.Path.Trim('/').Split('/');
 
+        if (parts.Length != 2 || parts.Any(part => part.Length == 0))
+        {
+            return null;
+        }
+
+        var host = hosted.Host.Contains(':', StringComparison.Ordinal) ? $"[{hosted.Host}]" : hosted.Host;
+        var web = address.Transport is "https" or "http";
         var name = parts[1].EndsWith(".git", StringComparison.Ordinal) ? parts[1][..^4] : parts[1];
 
-        return name.Length == 0 ? null : new GitForgeAddress(web && port.Length > 0 ? $"{host}:{port}" : host, parts[0], name, overSsh);
+        return name.Length == 0 ? null : new GitForgeAddress(web && address.Port is { Length: > 0 } port ? $"{host}:{port}" : host, parts[0], name, address.Transport == "ssh");
     }
-
-    /// <summary>An address's authority: a user up to its last '@', the host - an IPv6 one in brackets - and a port after a colon.</summary>
-    private static readonly Regex Authority = LinearRegex.Compile(@"^(?:.*@)?(?<host>\[[^\]]*\]|[^@:\[\]]+)(?::(?<port>[0-9]*))?$");
 
     /// <summary>The names of the repository's remotes, as git lists them.</summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">A directory inside the repository.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
-    /// <exception cref="HarnessException">Git could not list them (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">Git could not list them (<see cref="GitFailure.Exit"/>).</exception>
     public static async Task<IReadOnlyList<string>> ListRemotesAsync(this IGitClient gitClient, string directory, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
@@ -147,7 +126,7 @@ public static partial class GitRemotes
 
         return listed.Succeeded
             ? listed.OutputLines
-            : throw new HarnessException(HarnessExit.CommandFailed, $"git could not list the repository's remotes: {listed.StandardError.Trim()}");
+            : throw GitFailure.Of($"git could not list the repository's remotes: {listed.StandardError.Trim()}");
     }
 
     /// <summary>
@@ -158,7 +137,7 @@ public static partial class GitRemotes
     /// <param name="directory">A directory inside the repository.</param>
     /// <param name="branch">The local branch.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
-    /// <exception cref="HarnessException">Git could not read the configuration (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">Git could not read the configuration (<see cref="GitFailure.Exit"/>).</exception>
     public static async Task<string?> TrackedRemoteAsync(this IGitClient gitClient, string directory, string branch, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
@@ -168,7 +147,7 @@ public static partial class GitRemotes
 
         if (!tracked.Succeeded && (tracked.TimedOut || tracked.ExitCode != 1))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not read the remote branch '{branch}' tracks: {tracked.StandardError.Trim()}");
+            throw GitFailure.Of($"git could not read the remote branch '{branch}' tracks: {tracked.StandardError.Trim()}");
         }
 
         var remote = tracked.Succeeded ? tracked.StandardOutput.Trim() : string.Empty;

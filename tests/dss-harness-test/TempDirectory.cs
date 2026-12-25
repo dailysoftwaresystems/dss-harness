@@ -35,6 +35,25 @@ public sealed class TempDirectory : IDisposable
     public string Combine(params string[] parts)
         => System.IO.Path.Combine([Path, .. parts]);
 
+    private readonly List<string> _beside = [];
+
+    /// <summary>
+    /// A path beside this directory, never in it, whole and named from <paramref name="prefix"/> as no other is: for what a
+    /// test puts outside the tree it works on. Nothing is made; whatever stands there goes with this directory.
+    /// </summary>
+    /// <param name="prefix">What its name begins with.</param>
+    public string Beside(string prefix)
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!, prefix + Guid.NewGuid().ToString("N")[..8]);
+
+        lock (_beside)
+        {
+            _beside.Add(path);
+        }
+
+        return path;
+    }
+
     /// <summary>Writes a file, creating parent directories as needed.</summary>
     public string WriteFile(string relativePath, string contents = "")
     {
@@ -64,17 +83,34 @@ public sealed class TempDirectory : IDisposable
 
     public void Dispose()
     {
+        // What the runs of the test say stands in it: held to name no step by its key before it goes.
+        SaidKeys.HoldRuns(Path);
+
+        foreach (var path in _beside.Prepend(Path))
+        {
+            Remove(path);
+        }
+    }
+
+    private static void Remove(string path)
+    {
         try
         {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+                return;
+            }
+
             // The harness's own delete, which handles the read only files git leaves
             // behind. Plain Directory.Delete refuses those on Windows.
-            Cleaner.DeleteDirectory(Path);
+            Cleaner.DeleteDirectory(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Cleanup must not fail a test that passed, but a failure here is also a signal
             // about the delete code under test, so it is surfaced rather than swallowed.
-            TestContext.Current.AddWarning($"Could not remove temporary directory '{Path}': {ex.Message}");
+            TestContext.Current.AddWarning($"Could not remove temporary directory '{path}': {ex.Message}");
         }
     }
 }

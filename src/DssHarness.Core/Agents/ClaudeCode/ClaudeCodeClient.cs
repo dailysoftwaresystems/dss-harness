@@ -1,13 +1,17 @@
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Agents.ClaudeCode;
@@ -29,7 +33,9 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <para>
 /// A turn of the run's is one answer of the model's, as on the API clients and as Claude Code counts the turns its
 /// <c>--max-turns</c> holds: each response the launch writes - its lines sharing one message id, a line that names none its
-/// own - counted over every launch as it arrives, the run's <see cref="AgentRunResult.Turns"/>. The engine's own exchanges
+/// own - counted over every launch as it arrives, the run's <see cref="AgentRunResult.Turns"/>. Claude Code counts its
+/// <c>--max-turns</c> afresh for each message it takes, so the harness holds a launch to the step's turns over every message
+/// itself (<see cref="Launch.NoTurnLeft"/>, asked as each answer arrives). The engine's own exchanges
 /// with a launch - each message of the engine's a turn took, which may hold many answers - number the turns' events
 /// (<see cref="TurnStarted"/>, <see cref="TurnFinished"/>), and each exchange's end says the answers it held
 /// (<see cref="TurnFinished.Answers"/>).
@@ -41,7 +47,8 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </para>
 /// <para>
 /// Every tool a launch has is served by the engine's tool server (<see cref="AgentToolServer"/>): the tool runtime's tools
-/// of the agent's capabilities - its file tools, its command tool and the web's - and the run's graph and measure tools,
+/// of the agent's capabilities - its file tools, its reads of history and of this tool's own state, and the web's -
+/// read_result, which every step is given, and the run's graph, leg tools and search_issues,
 /// from one MCP server of type <c>sdk</c>, the one <c>--mcp-config</c> names, served in the engine's own process over the
 /// launch's control channel. Each call of it is asked of the engine first, by its ask rule, and run by the tool runtime as
 /// on the API clients; a call the engine never allowed runs nothing and fails the step. Claude Code's own shell and file
@@ -59,16 +66,17 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <param name="platform">The machine's case rule and home, for the policy and Claude Code's directory.</param>
 /// <param name="sessions">Where the contained launch records its session, so a killed engine's launch is ended by the next command.</param>
 /// <param name="clock">When each thing happened, the bounds of a handoff, and how long each wait of a launch has lasted.</param>
+/// <param name="tools">The host of the tool runtime the engine's tool server answers from - every launch takes its tools from it, read_result at the least.</param>
 /// <param name="environment">The tool's own environment, which a launch would otherwise inherit; the process's where none is given.</param>
-/// <param name="tools">The host of the tool runtime the engine's tool server answers from; none for a client whose launches are given no tool.</param>
+/// <exception cref="ArgumentNullException">A service is null - the tool runtime's host among them, without which no launch would have a tool.</exception>
 public sealed class ClaudeCodeClient(
     IProcessRunner processes,
     IFileSystem fileSystem,
     IHostPlatform platform,
     ChildSessions sessions,
     TimeProvider clock,
-    Func<IReadOnlyDictionary<string, string>>? environment = null,
-    AgentToolHost? tools = null) : IAgentClient
+    AgentToolHost tools,
+    Func<IReadOnlyDictionary<string, string>>? environment = null) : IAgentClient
 {
     /// <summary>The client's key under <c>agentClients</c>.</summary>
     public const string ClientName = "claude-code";
@@ -100,10 +108,18 @@ public sealed class ClaudeCodeClient(
     private readonly ChildSessions _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
     private readonly TimeProvider _clock = clock ?? throw new ArgumentNullException(nameof(clock));
     private readonly Func<IReadOnlyDictionary<string, string>> _environment = environment ?? AgentChildEnvironment.Own;
-    private readonly AgentToolHost? _tools = tools;
+    private readonly AgentToolHost _tools = tools ?? throw new ArgumentNullException(nameof(tools));
 
-    /// <summary>The host of the tool runtime the engine's tool server answers from; none for a client whose launches are given no tool.</summary>
-    internal AgentToolHost? Tools => _tools;
+    /// <summary>The host of the tool runtime the engine's tool server answers from - every launch takes its tools from it, read_result at the least.</summary>
+    internal AgentToolHost Tools => _tools;
+
+    /// <summary>
+    /// Awaited by a launch's pump once a message is posted, before it hands what was posted to the loop: what a test holds
+    /// the pump at, so a message posted stands untaken as the launch's loop reads on - an answer checked with it waiting
+    /// (the launch's GoesOnPastTheAnswer) - never by a wait on the clock. Null where nothing holds it; given as the client
+    /// is made, never changed after.
+    /// </summary>
+    internal Func<Task>? PumpHeld { get; init; }
 
     /// <summary>What this client can do, as the capabilities table states it.</summary>
     public static AgentClientCapabilities Descriptor { get; } = new(
@@ -167,57 +183,63 @@ public sealed class ClaudeCodeClient(
             return NotStarted(AgentNotStartedBecause.ConfigurationWrong, refusal, run);
         }
 
-        // Claude Code's own process opens no agent's file and runs no agent's command: --tools names a side-task's own web
+        // Claude Code's own process opens no agent's file and runs nothing of the agents' work: --tools names a side-task's own web
         // tools alone, and every other tool the launch has is the engine's tool server's.
         var totals = new Totals();
         var tools = ClaudeCodeTools.Of(ground.Given, ground.SideTask);
         var policy = new AgentPolicy(_fileSystem, _platform, ground);
 
         // The runtime's tools the launch takes from the engine's tool server: every one the runtime offers the step - its
-        // file tools, its command tool and the web's, by the step's capabilities - and the graph tool, on a step that has
-        // one (graph: tools), each with an ask rule, from the same owner the API clients' tools come from: the tool runtime.
-        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, run.Commands, run.WebSearch));
+        // file tools, its reads of history and of this tool's own state and the web's by the step's capabilities, read_result
+        // to every step, and the run's graph, leg tools and search_issues
+        // where the run gives them - each with an ask rule, from the one owner the API clients' tools come from
+        // (AgentTools.Offered), so the launch is never told to take a tool the server does not list.
+        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentToolOffer.Of(run)));
+        AgentRunResult? ended = null;
 
-        if (run.Graph is not null && !served.Contains(AgentGraphSupport.ToolName, StringComparer.Ordinal))
+        try
         {
-            served = [.. served, AgentGraphSupport.ToolName];
-        }
-
-        // The run's measure tool, served the same way where its run is given one: what an agent measures a neighbour of
-        // a class with, from the same owner the API clients' tool comes from - and by the one rule that owner offers it
-        // by, on a ground that runs commands alone, so the launch is never told to take a tool the server does not list.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground) && !served.Contains(AgentMeasureSupport.ToolName, StringComparer.Ordinal))
-        {
-            served = [.. served, AgentMeasureSupport.ToolName];
-        }
-
-        if (served.Count > 0 && _tools is null)
-        {
-            return NotStarted(AgentNotStartedBecause.ConfigurationWrong, $"the launch takes {string.Join(", ", served)} from the engine's tool server, and this client was given no tool runtime to serve them with", run);
-        }
-
-        for (var entry = 0; ; entry++)
-        {
-            var launch = new Launch(this, run, model, program, events, policy, tools, served, keys[entry], settings, totals);
-            var outcome = await launch.RunAsync(cancellationToken).ConfigureAwait(false);
-
-            if (outcome.KeyRefused && keys[entry] is { } refused)
+            for (var entry = 0; ; entry++)
             {
-                totals.Refused.Add(refused.Name);
+                // Each launch's records of its calls, and the tool runtime its engine's tool server answers through, its own.
+                LaunchOutcome outcome;
 
-                // A chat's run is one launch: a second would answer the chat's first message again, on the channel the
-                // first had read the person's lines from. The refused key ends it, and the walk moves the chat on.
-                if (entry + 1 < keys.Count && !totals.Worked && !run.Chat)
+                using (var records = new AgentCallRecords(_fileSystem, run, _clock, events))
+                using (var runtime = _tools.Serve(run, events, records, served))
                 {
-                    await events.EmitAsync(FallbackStarted.KeyRefused(
-                        model, run.Provider ?? string.Empty, ClientName, refused.Name, keys[entry + 1]!.Name,
-                        $"Claude Code reported {refused.Name} invalid", "a new launch with the step's prompt",
-                        totals.Answers, threwAway: false)).ConfigureAwait(false);
-                    continue;
+                    outcome = await new Launch(this, run, model, program, events, policy, tools, served, keys[entry], settings, totals, records, runtime).RunAsync(cancellationToken).ConfigureAwait(false);
                 }
-            }
 
-            return Finished(outcome.Result, run, totals, _clock.GetElapsedTime(began));
+                if (outcome.KeyRefused && keys[entry] is { } refused)
+                {
+                    totals.Refused.Add(refused.Name);
+                    run.KeyRefused?.Invoke(refused.Name);
+
+                    // A chat's run is one launch: a second would answer the chat's first message again, on the channel the
+                    // first had read the person's lines from. The refused key ends it, and the walk moves the chat on. The
+                    // next key's launch begins a new conversation with the step's prompt: what reached the refused one's
+                    // agent is given back for it to take first, as the walk gives back wherever it begins one.
+                    if (entry + 1 < keys.Count && !totals.Worked && !run.Chat)
+                    {
+                        run.Messages.GiveBack(outcome.Result.Reached);
+                        await events.EmitAsync(FallbackStarted.KeyRefused(
+                            model, run.Provider ?? string.Empty, ClientName, refused.Name, keys[entry + 1]!.Name,
+                            $"Claude Code reported {refused.Name} invalid", "a new launch with the step's prompt",
+                            totals.Answers, threwAway: false)).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                return ended = Finished(outcome.Result, run, totals, _clock.GetElapsedTime(began));
+            }
+        }
+        finally
+        {
+            // Raised, the run answers nothing: what its launches did and used until then is told, for the run's result to hold.
+            if (ended is null)
+            {
+                run.Raised?.Invoke(Finished(new AgentRunResult(AgentRunStatus.Failed) { MessagesAnswered = totals.Settled }, run, totals, _clock.GetElapsedTime(began)));
+            }
         }
     }
 
@@ -235,6 +257,8 @@ public sealed class ClaudeCodeClient(
             Denials = totals.Denials,
             WebRequests = totals.WebRequests,
             FilesWritten = totals.FilesWritten,
+            Files = totals.Files.All,
+            Written = totals.Files.Written,
             Duration = duration,
             Session = totals.Session,
             Usage = totals.Used.Report(totals.Cost is { } reported ? new AgentCost(Reported: reported) : null),
@@ -280,6 +304,9 @@ public sealed class ClaudeCodeClient(
 
         public int FilesWritten { get; set; }
 
+        /// <summary>The files the calls of every launch's tool server read and wrote: Claude Code's own process opens none.</summary>
+        public AgentFilesTouched Files { get; } = new();
+
         public bool Worked { get; set; }
 
         /// <summary>Whether the run did anything that stands: a call ran, or a turn ended.</summary>
@@ -296,6 +323,9 @@ public sealed class ClaudeCodeClient(
         public List<string> Removed { get; } = [];
 
         public List<string> Uncontained { get; } = [];
+
+        /// <summary>How many of a chat's messages its launch settled, as the launch ended (<see cref="AgentRunResult.MessagesAnswered"/>); null for every run but a chat's.</summary>
+        public int? Settled { get; set; }
     }
 
     /// <summary>
@@ -314,7 +344,8 @@ public sealed class ClaudeCodeClient(
 
         public sealed record HandoffAsked(AgentHandoffAsked Asked) : Arrival;
 
-        public sealed record Posted(string Text) : Arrival;
+        /// <summary>A message of the engine's, the <paramref name="Taken"/>th the launch took from the run's (from zero).</summary>
+        public sealed record Posted(string Text, int Taken) : Arrival;
 
         public sealed record Bound(string Why, Handing While) : Arrival;
 
@@ -351,7 +382,10 @@ public sealed class ClaudeCodeClient(
         Asking,
     }
 
-    /// <summary>One launch: one process, and the one loop that reads everything that reaches it, in order.</summary>
+    /// <summary>
+    /// One launch: one process, and the one loop that reads everything that reaches it, in order - its calls recorded in
+    /// <paramref name="records"/>, and every tool of the engine's tool server answered through <paramref name="runtime"/>.
+    /// </summary>
     private sealed class Launch(
         ClaudeCodeClient client,
         AgentRun run,
@@ -363,7 +397,9 @@ public sealed class ClaudeCodeClient(
         IReadOnlyList<string> served,
         AgentKey? key,
         ClaudeUserSettings.Reading settings,
-        Totals totals)
+        Totals totals,
+        AgentCallRecords records,
+        AgentToolRuntime runtime)
     {
         // Every tool the launch has, as Claude Code names it: a side-task's own web tools --tools names, and those of the
         // engine's tool server.
@@ -374,14 +410,31 @@ public sealed class ClaudeCodeClient(
         // whose input did not read, Claude Code gives back as any tool's error, which it says ran.
         private readonly Dictionary<string, CancellationTokenSource> _serving = new(StringComparer.Ordinal);
         private readonly List<Task> _calling = [];
-        private readonly Dictionary<string, (string? File, bool Ran)> _servedFiles = new(StringComparer.Ordinal);
-        private AgentToolServer? _server;
+        private readonly Dictionary<string, (string? File, bool Ran, GraphPageAsk? GraphPage)> _servedFiles = new(StringComparer.Ordinal);
+        private readonly AgentToolServer _server = new(runtime);
+
+        // The tool runtime the server serves through, which keeps what each call a stop ended left (TakeStopLeft).
+        private readonly AgentToolRuntime _runtime = runtime;
         private CancellationToken _ending;
 
         private readonly Channel<Arrival> _arrivals = Channel.CreateUnbounded<Arrival>(new UnboundedChannelOptions { SingleReader = true });
 
         /// <summary>Held while the engine's messages, their end and the run's interrupt are handed to the loop, so each reaches it in the order it was given.</summary>
         private readonly Lock _handingOn = new();
+
+        // How many of the messages handed to the loop (_taking) the loop has read: an end the launch decides is the run's
+        // only where none it was handed waits to be read.
+        private int _postedRead;
+
+        // Every message of the engine's the launch took from the run's and handed to the loop, in the order taken (under
+        // _handingOn), each given as Claude Code echoes the line it was written in: what the launch took and never gave is
+        // given back as it ends (GiveBackUnsaid), and no more is taken once it has.
+        private readonly AgentMessageTaking _taking = new(run.Messages);
+
+        // The model's answers this launch wrote, and when its process was started: what the step's turns and its duration
+        // hold it to (NoTurnLeft).
+        private int _answers;
+        private long _began;
         private readonly Channel<string> _input = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
         private readonly Dictionary<string, (string Tool, string Input, JsonNode? Asked, long Started)> _calls = new(StringComparer.Ordinal);
         private readonly Dictionary<int, string> _callAt = [];
@@ -405,7 +458,7 @@ public sealed class ClaudeCodeClient(
         private readonly string _auth = run.Credential?.Auth ?? AgentAuth.Login;
 
         private AppendLog? _control;
-        private AgentCallRecords? _records;
+        private readonly AgentCallRecords _records = records;
         private bool _started;
         private bool _initialized;
         private string? _version = run.ProgramVersion;
@@ -413,6 +466,27 @@ public sealed class ClaudeCodeClient(
 
         // How many of the model's answers the turn under way - or the one last ended - holds, which its end says.
         private int _turnAnswers;
+
+        // What the turn under way used, answer by answer, as each ended: told as it was, so the run's budget is charged while
+        // its agent works and a launch cut before its turn's result loses none of it.
+        private AgentUsage _turnUsed = AgentUsage.None;
+
+        // What the answer being written has used so far, as its start said it - what it read, and next to nothing of what it
+        // writes, which its stop alone says - by the one reader of the API's usage; null while none is, or it said nothing.
+        private ClaudeApiUsage? _answerUsed;
+
+        // What the launch's ended turns used of the model serving it, and of each other its program asked beside the agent with what
+        // that cost: what Claude Code's account of the launch, which only grows, is read past at a turn's end. That account, and its cost,
+        // begin at nothing with each launch only because none is started with --resume (ClaudeLaunch): one that was would hold what
+        // the launches before it used, to be read past as well. And whether
+        // the launch's cache writes are kept for the hour, as its answers say, for that account says no lifetime.
+        private AgentUsage _launchUsed = AgentUsage.None;
+        private readonly Dictionary<string, (AgentUsage Usage, decimal CostUsd)> _besideUsed = new(StringComparer.Ordinal);
+        private bool _writesForAnHour;
+
+        // Whether a request of the turn under way may be at work: from the turn's beginning, and from the last result of a call the
+        // answer before it made, till an answer's stop says all that it used.
+        private bool _requestAtWork;
 
         // The ids of the messages written that no turn has taken yet, in the order they were written.
         private readonly List<string> _pending = [];
@@ -424,6 +498,10 @@ public sealed class ClaudeCodeClient(
         // chat's run settled, the rest its to send again.
         private int _answeredTaken;
         private int _dropped;
+
+        /// <summary>How many of a chat's messages are settled: those turns took and answered, and those interrupts dropped; null for every run but a chat's.</summary>
+        private int? Settled => run.Chat ? _answeredTaken + _dropped : null;
+
         private string? _declined;
         private AgentAccountLimit? _limit;
         private DateTimeOffset? _resets;
@@ -438,9 +516,23 @@ public sealed class ClaudeCodeClient(
         private string? _chatText;
         private string? _chatInterruptId;
 
-        // Whether a chat's interrupt was sent and the result it cuts has not come yet: that result is the cut turn's end,
-        // never the launch's - an interrupted turn ends on an error of its own, and the chat goes on.
+        // Whether an interrupt that cuts a turn was sent - the person's, or a bound's an answer was begun past - and the
+        // result it cuts has not come yet: in a chat that result is the cut turn's end, never the launch's - an interrupted
+        // turn ends on an error of its own, and the chat goes on; a one shot ends at its own interrupt's result, on the
+        // person's cut or the bound's.
         private bool _chatCut;
+
+        // How the launch ends where an answer was begun past a bound it is held to (NoTurnLeft): its turn cut, and the
+        // launch ended on that bound at the cut turn's result.
+        private AgentRunResult? _pastItsBound;
+
+        // The step's answer set aside at a result a message's turn follows, until that turn's first counted answer: where
+        // a bound or the person's cut ends the launch before then, it stands, as on the tool loop.
+        private readonly AgentAnswerAside _aside = new();
+
+        // Whether an answer's beginning was read (its message_start piece) and its first line not yet: the bound was asked
+        // where it began, and is not asked again at that line (BeganPastItsBoundAsync).
+        private bool _begun;
         private decimal _cost;
 
         // Whether the person left the chat - its messages ended - while a turn ran or a line waited: the launch interrupts
@@ -467,41 +559,38 @@ public sealed class ClaudeCodeClient(
             var settings = Path.Combine(directory, ClaudeLaunch.SettingsFileName);
             var system = Path.Combine(directory, ClaudeLaunch.SystemFileName);
 
-            // The isolation Claude Code's own process runs inside, where it has one: the whole launch, or the outer layer of
-            // its own the mechanism gives it. Every command and file of the agent's is the tool runtime's, run under the
-            // isolation of the agent's commands, never Claude Code's.
-            var whole = run.Isolation?.ClaudeCode;
+            // The isolation Claude Code's own process runs inside, where it has one: one profile on every mechanism. Every
+            // file of the agent's is the tool runtime's, never Claude Code's, and no agent runs a command.
+            var whole = run.Isolation;
 
-            if (whole is { Profile.Outer: true })
+            if (whole is not null)
             {
-                // Inside its outer layer Claude Code can make neither its own directory nor the file it keeps its state
-                // in, and it ends at once without them: where it has never run here, each is made as it would make it -
-                // the file holding no state yet.
+                // Inside it Claude Code can make neither its own directory nor the file it keeps its state in, and it ends
+                // at once without them: where it has never run here, each is made as it would make it - the file holding
+                // no state yet.
                 var own = client.Transcripts(run);
                 files.CreateDirectory(own.ConfigDirectory);
 
                 if (!files.FileExists(own.StateFile) && !files.DirectoryExists(own.StateFile))
                 {
-                    files.WriteAllTextAtomic(own.StateFile, "{}\n");
+                    files.WriteAllTextAtomic(own.StateFile, "{}\n", cancellationToken);
                 }
 
-                // Its own temporary directory, put away with the run: the layer binds it as its /tmp, which fails where
-                // it is not there, and the launch's directory is the run's to make. The profile names it - beside the
-                // launch's commands' in the run's temp - for the one owner of the path is the isolation. An outer
-                // profile always names one: ClaudeCodeOf makes it with the outer layer it gives.
+                // Its own temporary directory, put away with its records: bubblewrap binds it as its /tmp, which fails where
+                // it is not there, no mechanism lets it be made inside, and the launch's directory is its caller's to make.
+                // The profile names it - in the run's temp, named for the launch, for a step's of a run; in the launch's own
+                // records for a side-task's, a reporter's or an analyst's - for the one owner of the path is the isolation. A launch's profile always names one: ClaudeCodeOf makes it with the profile it gives.
                 files.CreateDirectory(whole.Profile.Temp!);
             }
 
-            files.WriteAllTextAtomic(settings, ClaudeSettings.Render(_given, run.Ground!, client._platform.PathComparison, isolated: whole is not null, cacheTtl: ClaudeSettings.CacheTtlOf(run.Entries?.Client)));
-            files.WriteAllTextAtomic(system, run.Mask.Redact(run.SystemPrompt));
+            // A deny rule is left out only where it would cover a root the launch writes, as names compare beneath each root
+            // on its own volume: exactly where it cannot say, so no deny is dropped for another place.
+            files.WriteAllTextAtomic(settings, ClaudeSettings.Render(_given, run.Ground!, new PathCase.Asking(files).Permitting, isolated: whole is not null, cacheTtl: ClaudeSettings.CacheTtlOf(run.Entries?.Client)), cancellationToken);
+            files.WriteAllTextAtomic(system, run.Mask.Redact(run.SystemPrompt), cancellationToken);
 
-            // The engine's tool server, named where the launch takes its tools and nowhere else.
-            var mcp = served.Count > 0 ? Path.Combine(directory, ClaudeLaunch.McpFileName) : null;
-
-            if (mcp is not null)
-            {
-                files.WriteAllTextAtomic(mcp, ClaudeLaunch.McpConfiguration);
-            }
+            // The engine's tool server, which every launch takes its tools from - read_result, every step's, at the least.
+            var mcp = Path.Combine(directory, ClaudeLaunch.McpFileName);
+            files.WriteAllTextAtomic(mcp, ClaudeLaunch.McpConfiguration, cancellationToken);
 
             var working = run.Workspace.WorkingDirectory;
             var comparison = StringComparer.FromComparison(client._platform.PathComparison);
@@ -510,12 +599,9 @@ public sealed class ClaudeCodeClient(
                 .ToList();
 
             using var control = _control = AppendLog.Open(files, Path.Combine(directory, ClaudeLaunch.ControlFileName));
-            using var records = _records = new AgentCallRecords(files, run, client._clock, events);
-            using var runtime = served.Count > 0 ? client._tools!.Serve(run, events, records, served) : null;
             using var stderr = AppendLog.Open(files, Path.Combine(directory, ClaudeLaunch.ErrorFileName));
             using var ending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var answering = CancellationTokenSource.CreateLinkedTokenSource(ending.Token);
-            _server = runtime is null ? null : new AgentToolServer(runtime);
             _ending = ending.Token;
 
             var request = new ProcessRequest
@@ -527,13 +613,22 @@ public sealed class ClaudeCodeClient(
                 StandardInput = ChildInput.WrittenBy((stream, exited) => Pump(_input.Reader, stream, exited)),
                 OnOutputLine = line => _arrivals.Writer.TryWrite(new Arrival.Line(line)),
                 OutputKept = StreamKept.TailOfWholeLines,
-                OnErrorLine = line => stderr.Append(run.Mask.Redact(line).ReplaceLineEndings(" ")),
+
+                // A program's text holds what it holds: it is kept a line to a line, as every text a program says is.
+                OnErrorLine = line =>
+                {
+                    foreach (var one in AppendLog.LinesOf(run.Mask.Redact(line)))
+                    {
+                        stderr.Append(one);
+                    }
+                },
                 ErrorKept = StreamKept.Tail,
                 CutLine = run.Mask.Cut,
                 Contained = true,
                 Isolation = whole,
                 SessionRecord = client._sessions.For(directory),
                 Timeout = run.Limits.MaxDuration,
+                OnStarted = run.ProcessStarted,
             };
 
             totals.Session = _session;
@@ -546,8 +641,9 @@ public sealed class ClaudeCodeClient(
                 ["request_id"] = InitializeId,
                 ["request"] = new JsonObject { ["subtype"] = "initialize" },
             });
-            await SayAsync(UserPrompt(), AgentMessageKind.FirstPrompt).ConfigureAwait(false);
+            await SayAsync(await UserPromptAsync(ending.Token).ConfigureAwait(false), AgentMessageKind.FirstPrompt).ConfigureAwait(false);
 
+            _began = client._clock.GetTimestamp();
             var process = client._processes.RunAsync(request, ending.Token);
             _ = process.ContinueWith(
                 ended => _arrivals.Writer.TryWrite(new Arrival.Ended(ended)),
@@ -562,6 +658,10 @@ public sealed class ClaudeCodeClient(
             // The person's interrupt reaches the loop in the order they gave it: after each message they posted before it,
             // handed on as it is raised, and before any posted after.
             using var interrupted = run.Interrupt?.WhenAsked(Interrupted);
+
+            // The run's stop gives back what the launch took and never gave at once, on the thread that raises it: before
+            // the engine closes the run's messages after it, which then names them untaken whether the launch ends or not.
+            using var givingBackAtTheStop = cancellationToken.Register(GiveBackUnsaid);
             var posting = PostAsync(ending.Token);
 
             // The launch's answer to the host's initialize request is waited on for as long as it takes - a first start
@@ -572,9 +672,22 @@ public sealed class ClaudeCodeClient(
                 new WaitWatch($"{Claude} to answer the host's initialize request", Tell, Bound: null, client._clock),
                 answering.Token);
 
+            // How the loop ended: its outcome, or the hard stop, once caught - each said once the launch and its calls have
+            // ended, with what the calls its end stopped left; neither is a fault of the loop's, which goes on as it came.
+            LaunchOutcome? ended = null;
+            OperationCanceledException? hardStop = null;
+
+            // What the calls of the engine's tool server the launch's end stopped left, which the tool runtime kept as each
+            // ended (AgentToolRuntime.ServeAsync): taken once, however the loop ended, for no reply to such a call is read.
+            string? left = null;
+
             try
             {
                 var outcome = await LoopAsync(ending.Token).ConfigureAwait(false);
+
+                // The launch has its outcome: it takes no message of the engine's more, and gives back what it took and
+                // never gave, before its end is waited for; what reached its agent its result hands on (Reached).
+                GiveBackUnsaid();
 
                 // The loop has its outcome: nothing is waited on for the launch's initialize any more.
                 await answering.CancelAsync().ConfigureAwait(false);
@@ -599,20 +712,28 @@ public sealed class ClaudeCodeClient(
                 // A chat's run says how many of the messages it was given are settled, from its own count of what each
                 // turn took and what each interrupt dropped, so the chat sends again what no turn answered; and every run
                 // whether it ended at its last turn's own end.
-                return outcome with
+                ended = outcome with
                 {
                     Result = outcome.Result with
                     {
-                        MessagesAnswered = run.Chat ? _answeredTaken + _dropped : outcome.Result.MessagesAnswered,
+                        MessagesAnswered = Settled ?? outcome.Result.MessagesAnswered,
                         EndedWithItsLastTurn = _withItsLastTurn,
+                        Reached = run.Chat ? [] : _taking.Reached,
                     },
                 };
+            }
+            catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
+            {
+                hardStop = stopped;
             }
             finally
             {
                 // A launch still running is ended whole here, however the loop ended: one whose outcome came has ended by
                 // itself once its input was closed, or was ended at once; a fault or the hard stop ends it now.
                 _input.Writer.TryComplete();
+
+                // Raised or stopped, the launch gives back what it took and never gave all the same, once.
+                GiveBackUnsaid();
                 await ending.CancelAsync().ConfigureAwait(false);
                 await Quietly(posting).ConfigureAwait(false);
                 await Quietly(initializing).ConfigureAwait(false);
@@ -621,32 +742,97 @@ public sealed class ClaudeCodeClient(
                 // they asked of the web and were refused is the run's, as on every client. Each said how it ended as an
                 // arrival, and none is thrown here.
                 await Ended(Task.WhenAll(_calling)).ConfigureAwait(false);
-
-                if (runtime is not null)
-                {
-                    totals.Denials += runtime.Tally.Denials;
-                    totals.WebRequests += runtime.Tally.WebRequests;
-                    totals.FilesWritten += runtime.Tally.FilesWritten;
-                }
+                left = _runtime.TakeStopLeft();
+                totals.Settled = Settled;
+                totals.Denials += _runtime.Tally.Denials;
+                totals.WebRequests += _runtime.Tally.WebRequests;
+                totals.FilesWritten += _runtime.Tally.FilesWritten;
+                totals.Files.Add(_runtime.Tally.Files, _runtime.Tally.Written);
+                totals.Uncontained.AddRange(_runtime.Tally.Uncontained);
 
                 try
                 {
+                    // A fault of the loop's goes on as it came, and what the calls its end stopped left is said beside it
+                    // in the run's stream, before the fault ends the run.
+                    if (left is not null && ended is null && hardStop is null)
+                    {
+                        await Emit(new Notice(Masked(LeftByTheEnd(left))) { SaysLeft = true }).ConfigureAwait(false);
+                    }
+
+                    await TurnCutAsync().ConfigureAwait(false);
+
                     // However the launch ended - its outcome, a fault of the loop's, the hard stop - what its end left is
                     // said once it has gone: what its end could not reach or end, and a session file it kept all the same.
                     await EndedAsync(process).ConfigureAwait(false);
                     await RemoveSessionFileAsync().ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException ex) when (KnownCauses.Stop(ex))
                 {
                     // The run stopped with no room left in its record: what is left to say reaches nothing, and how the
                     // launch ended stands as it is.
                 }
             }
+
+            if (hardStop is not null)
+            {
+                // The hard stop ended the loop before the replies of the calls it ended were read: what they left is carried
+                // by the stop, said where every stop's leftover is, never dropped with the replies.
+                if (left is not null)
+                {
+                    throw new StoppedLeavingException(left, hardStop.CancellationToken, hardStop);
+                }
+
+                ExceptionDispatchInfo.Throw(hardStop);
+            }
+
+            return left is null ? ended! : await SaidWithAsync(ended!, left).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// What the calls of the engine's tool server the launch's end stopped left, as a clause of the launch's: the calls
+        /// its end stopped, and what they left (<see cref="AgentToolRuntime.TakeStopLeft"/>).
+        /// </summary>
+        /// <param name="left">What the calls left, as one clause.</param>
+        private static string LeftByTheEnd(string left) => $"the launch's end stopped the calls of the engine's tool server still running, and {left}";
+
+        /// <summary>
+        /// <paramref name="ended"/>, the launch's own outcome, saying what the calls its end stopped left, once: after the
+        /// error its ending says (<see cref="StoppedLeavingException.Told(string, string?)"/>), kept apart from it too
+        /// (<see cref="AgentRunResult.StopLeft"/>), so whoever reads how the run ended reads it - its record, the step's end,
+        /// an error that takes its place; and where its ending says no error - a run that completed - in the run's stream, as
+        /// a call Claude Code cancelled says its own (<see cref="OnServedAsync"/>).
+        /// </summary>
+        /// <param name="ended">The launch's outcome.</param>
+        /// <param name="left">What the calls its end stopped left, as one clause.</param>
+        private async Task<LaunchOutcome> SaidWithAsync(LaunchOutcome ended, string left)
+        {
+            var said = Masked(LeftByTheEnd(left));
+
+            if (ended.Result.Error is { } error)
+            {
+                return ended with { Result = ended.Result with { Error = StoppedLeavingException.Told(error, said), StopLeft = said } };
+            }
+
+            try
+            {
+                await Emit(new Notice(said) { SaysLeft = true }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped))
+            {
+                // The run stopped as the notice waited for room in its record: the stop carries what the calls left on, said
+                // where every stop's leftover is.
+                throw new StoppedLeavingException(said, stopped.CancellationToken, stopped);
+            }
+
+            return ended;
         }
 
         /// <summary>The step's prompt, as the first message of a launch.</summary>
-        private string UserPrompt()
-            => run.Compaction is { Length: > 0 } compacted ? compacted : AgentPromptParts.FirstMessage(run, newConversation: true);
+        /// <param name="cancellationToken">Stops the making of the continuation the message sends.</param>
+        private async Task<string> UserPromptAsync(CancellationToken cancellationToken)
+            => run.Compaction is { Length: > 0 } compacted
+                ? compacted
+                : await AgentPromptParts.FirstMessageAsync(run, AgentPromptParts.NewConversation(Descriptor.GoesOnWith, run), cancellationToken).ConfigureAwait(false);
 
         /// <summary>Reads what reaches the launch, one thing at a time, until it has ended one way or another.</summary>
         private async Task<LaunchOutcome> LoopAsync(CancellationToken cancellationToken)
@@ -658,15 +844,15 @@ public sealed class ClaudeCodeClient(
                 var outcome = arrival switch
                 {
                     Arrival.Line line => await OnLineAsync(line.Text).ConfigureAwait(false),
-                    Arrival.Ended ended => OnEnded(ended.Process),
+                    Arrival.Ended ended => await OnEndedAsync(ended.Process).ConfigureAwait(false),
                     Arrival.HandoffAsked asked => await OnHandoffAskedAsync(asked.Asked).ConfigureAwait(false),
-                    Arrival.Posted posted => await OnPostedAsync(posted.Text).ConfigureAwait(false),
+                    Arrival.Posted posted => await OnPostedAsync(posted).ConfigureAwait(false),
                     Arrival.Bound bound => Bounded(bound),
                     Arrival.Told told => await SaidAsync(told).ConfigureAwait(false),
                     Arrival.Untaken untaken => untaken.Taken == _taken && _pending.Count > 0 && !_inTurn
                         ? Ends(Failed(AgentRunStatus.Stalled, $"Claude Code did not take the engine's message within {run.Limits.StallSeconds} s ({Claude})"), killNow: true)
                         : null,
-                    Arrival.Served answered => OnServed(answered),
+                    Arrival.Served answered => await OnServedAsync(answered).ConfigureAwait(false),
                     Arrival.ServeFailed failed => OnServeFailed(failed),
                     Arrival.ChatEnded => ChatEnded(),
                     Arrival.TurnInterrupted => await OnTurnInterruptedAsync().ConfigureAwait(false),
@@ -764,26 +950,24 @@ public sealed class ClaudeCodeClient(
                     : $"{Claude} offered the tool '{offered}', which this launch was not given");
             }
 
-            // No MCP server but the engine's own, and that one only where the launch takes its tools: connected, every tool
-            // of it taken - a launch that did not take it has not the web, or the file tools, it was given.
-            if (init.McpServers.Select(server => server.Name).FirstOrDefault(name => name != ClaudeCodeTools.Server || _server is null) is { } other)
+            // No MCP server but the engine's own, which every launch takes its tools from - read_result, every step's, at the
+            // least: connected, every tool of it taken - a launch that did not take it has not the web, or the file tools, it
+            // was given.
+            if (init.McpServers.Select(server => server.Name).FirstOrDefault(name => name != ClaudeCodeTools.Server) is { } other)
             {
                 return NotHost($"{Claude} connected the MCP server '{other}', which this launch was not given: --strict-mcp-config names none but the engine's own");
             }
 
-            if (_server is not null)
+            var status = init.McpServers.Where(server => server.Name == ClaudeCodeTools.Server).Select(server => server.Status ?? "no status").FirstOrDefault();
+
+            if (status != "connected")
             {
-                var status = init.McpServers.Where(server => server.Name == ClaudeCodeTools.Server).Select(server => server.Status ?? "no status").FirstOrDefault();
+                return NotHost($"{Claude} did not connect the engine's tool server ({(status is null ? "its init names none" : $"it says '{status}'")}), which serves this launch {string.Join(", ", served)}, given to Claude Code through it alone");
+            }
 
-                if (status != "connected")
-                {
-                    return NotHost($"{Claude} did not connect the engine's tool server ({(status is null ? "its init names none" : $"it says '{status}'")}), which serves this launch {string.Join(", ", served)}, given to Claude Code through it alone");
-                }
-
-                if (served.Select(ClaudeCodeTools.ServedName).FirstOrDefault(name => !init.Tools.Contains(name, StringComparer.Ordinal)) is { } untaken)
-                {
-                    return NotHost($"{Claude} did not take '{untaken}' from the engine's tool server, which serves it this launch");
-                }
+            if (served.Select(ClaudeCodeTools.ServedName).FirstOrDefault(name => !init.Tools.Contains(name, StringComparer.Ordinal)) is { } untaken)
+            {
+                return NotHost($"{Claude} did not take '{untaken}' from the engine's tool server, which serves it this launch");
             }
 
             var sources = ClaudeLaunch.ApiKeySources(_auth);
@@ -804,7 +988,7 @@ public sealed class ClaudeCodeClient(
                 await Emit(new SessionStarted(
                     ClientName,
                     named,
-                    FileContentHash.Of(Encoding.UTF8.GetBytes(Masked(run.SystemPrompt))),
+                    FileContentHash.OfText(Masked(run.SystemPrompt)),
                     init.Tools,
                     run.Skills,
                     HandedConversation: false,
@@ -825,13 +1009,16 @@ public sealed class ClaudeCodeClient(
         {
             if (user.Replay)
             {
-                // Messages are taken in the order they were written: the echo is of the oldest still waiting.
+                // Messages are taken in the order they were written: the echo is of the oldest still waiting - a message of
+                // the engine's, where it was one, reached the agent.
                 if (_pending.Count > 0)
                 {
+                    _taking.Given(_pending[0]);
                     _pending.RemoveAt(0);
                 }
 
                 _taken++;
+                _requestAtWork = true;
 
                 if (!_inTurn)
                 {
@@ -839,6 +1026,8 @@ public sealed class ClaudeCodeClient(
                     _declined = null;
                     _limit = null;
                     _turnAnswers = 0;
+                    _turnUsed = AgentUsage.None;
+                    _answerUsed = null;
                     totals.Exchanges++;
                     await Emit(new TurnStarted(totals.Exchanges)).ConfigureAwait(false);
 
@@ -870,9 +1059,9 @@ public sealed class ClaudeCodeClient(
                 var served = _servedFiles.Remove(result.CallId, out var kept);
                 var (content, file) = served
                     ? (Masked(result.Content), kept.File)
-                    : _records!.Kept(result.CallId, result.Content);
+                    : _records.Kept(result.CallId, result.Content);
 
-                await Emit(new ToolCallFinished(result.CallId, result.Ok, client._clock.GetElapsedTime(call.Started), call.Input, content, file, result.Ran && (!served || kept.Ran))).ConfigureAwait(false);
+                await Emit(new ToolCallFinished(result.CallId, result.Ok, client._clock.GetElapsedTime(call.Started), call.Input, content, file, result.Ran && (!served || kept.Ran), served ? kept.GraphPage : null)).ConfigureAwait(false);
 
                 // A call Claude Code's own deny rules refused as it read the call - never asked of the engine - is told by its
                 // result alone: it is Claude Code's refusal as one its permission_denied line tells.
@@ -901,11 +1090,30 @@ public sealed class ClaudeCodeClient(
                 }
             }
 
+            // With the last of the calls answered, Claude Code asks the model again.
+            _requestAtWork |= user.Results.Count > 0 && _calls.Count == 0;
+
             return null;
         }
 
         private async Task OnPieceAsync(ClaudeLine.Piece piece)
         {
+            // What an answer used is the run's whatever is told of the answer, one cut at a bound included.
+            await UsedAsync(piece).ConfigureAwait(false);
+
+            // An answer begins with its message_start piece, which every launch's partial messages write before anything of
+            // it: the bound is asked there, and no piece of an answer begun past it - a delta, a call - is told or counted.
+            if (piece.Kind == "start")
+            {
+                _begun = true;
+                await BeganPastItsBoundAsync().ConfigureAwait(false);
+            }
+
+            if (_pastItsBound is not null)
+            {
+                return;
+            }
+
             switch (piece.Kind)
             {
                 case "text" when piece.Text is { Length: > 0 } text:
@@ -948,10 +1156,36 @@ public sealed class ClaudeCodeClient(
             // its turn's result still counts what it answered: Claude Code writes a line for each block of a response, every
             // line of it naming the response's id, and a line that names none is an answer of its own. A message Claude Code
             // wrote itself is no answer of a model's.
-            if (assistant.Model != ClaudeLine.Synthetic && (assistant.Id is not { Length: > 0 } id || totals.Answered.Add(id)))
+            var answer = assistant.Model != ClaudeLine.Synthetic && (assistant.Id is not { Length: > 0 } response || !totals.Answered.Contains(response));
+
+            // An answer whose beginning was read was held to the bound there (OnPieceAsync); one that came with none - its
+            // first line its beginning - is held to it here.
+            if (answer && !_begun)
             {
+                await BeganPastItsBoundAsync().ConfigureAwait(false);
+            }
+
+            _begun &= !answer;
+
+            // What the cut answer goes on to write is none of the run's.
+            if (_pastItsBound is not null)
+            {
+                return null;
+            }
+
+            if (answer)
+            {
+                if (assistant.Id is { Length: > 0 } id)
+                {
+                    totals.Answered.Add(id);
+                }
+
                 totals.Answers++;
                 _turnAnswers++;
+                _answers++;
+
+                // The agent answers the messages told after an answer set aside: that answer is not the step's.
+                _aside.Drop();
             }
 
             switch (assistant.Error)
@@ -1001,6 +1235,22 @@ public sealed class ClaudeCodeClient(
             return null;
         }
 
+        /// <summary>
+        /// Where an answer begins: an answer begun past a bound the launch is held to - the step's turns, which Claude Code
+        /// counts afresh for each message it takes, its cost or its time (<see cref="NoTurnLeft"/>) - is cut where it
+        /// stands, no piece, line or call of it told or counted and its calls' asks denied, and the launch ends on that bound
+        /// at the cut turn's result, what it used counted, as the tool loop ends at its top. The person's interrupt cuts its
+        /// own turn, and a handoff's turn is the engine's own. A chat's lines are the person's, each a turn of its own.
+        /// </summary>
+        private async Task BeganPastItsBoundAsync()
+        {
+            if (!run.Chat && _handing == Handing.No && _pastItsBound is null && NoTurnLeft() is { Status: not AgentRunStatus.Cancelled } past)
+            {
+                _pastItsBound = past;
+                await CutTheTurnAsync($"the turn was cut where it stands: {past.Error}").ConfigureAwait(false);
+            }
+        }
+
         private async Task StartedAsync(string id, string tool)
         {
             if (_calls.ContainsKey(id))
@@ -1028,6 +1278,13 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
+            // A call of an answer begun past the launch's bound is none of the run's: never decided, never run.
+            if (_pastItsBound is { } past)
+            {
+                Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "deny", ["message"] = past.Error }));
+                return null;
+            }
+
             var tool = asked.Tool ?? string.Empty;
             var answer = Decide(tool, asked.Input);
 
@@ -1039,7 +1296,7 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            // Allowed as asked: what the call does - a side-task's write or command holding the main tree's lock among it -
+            // Allowed as asked: what the call does - a side-task's write holding the main tree's lock among it -
             // is the tool runtime's, as it runs the call.
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.DeepClone() ?? new JsonObject() }));
             return null;
@@ -1055,7 +1312,7 @@ public sealed class ClaudeCodeClient(
             totals.Denials++;
             var subject = ClaudeToolDecider.SubjectOf(tool, asked.Input, run.Workspace.WorkingDirectory) ?? asked.Input?.ToJsonString(ClaudeLine.Written) ?? string.Empty;
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "deny", ["message"] = Masked(denied.Reason) }));
-            await _records!.DeniedAsync(tool, subject, denied).ConfigureAwait(false);
+            await _records.DeniedAsync(tool, subject, denied).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1065,13 +1322,13 @@ public sealed class ClaudeCodeClient(
         /// </summary>
         private LaunchOutcome? OnMcpMessage(ClaudeLine.ControlRequest asked)
         {
-            if (_server is not { } server || asked.Server != ClaudeCodeTools.Server)
+            if (asked.Server != ClaudeCodeTools.Server)
             {
                 Control(Error(asked.RequestId, $"this host serves no MCP server '{asked.Server}' to this launch"));
                 return null;
             }
 
-            switch (server.Read(asked.Message))
+            switch (_server.Read(asked.Message))
             {
                 case AgentToolServerMessage.Cancelled cancelled:
                     if (_serving.TryGetValue(cancelled.RequestId, out var running))
@@ -1093,7 +1350,9 @@ public sealed class ClaudeCodeClient(
 
                     var serving = CancellationTokenSource.CreateLinkedTokenSource(_ending);
                     _serving[AgentToolServer.Key(call.Id)] = serving;
-                    _calling.Add(Task.Run(() => ServeAsync(asked.RequestId, call, serving)));
+
+                    // It takes its place among the calls here, as its message is read, so they run in the order they were asked.
+                    _calling.Add(ServeAsync(asked.RequestId, call, serving));
                     return null;
 
                 case AgentToolServerMessage.Answered answered:
@@ -1129,7 +1388,7 @@ public sealed class ClaudeCodeClient(
         {
             try
             {
-                var (reply, result) = await _server!.CallAsync(call, serving.Token).ConfigureAwait(false);
+                var (reply, result) = await _server.CallAsync(call, serving.Token).ConfigureAwait(false);
                 _arrivals.Writer.TryWrite(new Arrival.Served(requestId, call, reply, result));
             }
             catch (OperationCanceledException) when (_ending.IsCancellationRequested)
@@ -1142,8 +1401,11 @@ public sealed class ClaudeCodeClient(
             }
         }
 
-        /// <summary>A call of the engine's tool server answered: its reply sent back, and the file its whole answer is kept in noted for its result.</summary>
-        private LaunchOutcome? OnServed(Arrival.Served served)
+        /// <summary>
+        /// A call of the engine's tool server answered: its reply sent back, the file its whole answer is kept in noted for
+        /// its result, and - for a call Claude Code cancelled - what its stop left said in the run's stream.
+        /// </summary>
+        private async Task<LaunchOutcome?> OnServedAsync(Arrival.Served served)
         {
             if (_serving.Remove(AgentToolServer.Key(served.Call.Id), out var serving))
             {
@@ -1152,17 +1414,29 @@ public sealed class ClaudeCodeClient(
 
             if (served.Result is { } result)
             {
-                _servedFiles[served.Call.CallId!] = (result.File, result.Ran);
+                _servedFiles[served.Call.CallId!] = (result.File, result.Ran, result.GraphPage);
             }
 
             Control(McpAnswer(served.RequestId, served.Reply));
+
+            // A call Claude Code cancelled, the launch going on: the reply that says what its stop left is one Claude Code
+            // ignores, so the run's stream says it, once - taken from the runtime that kept it.
+            if (served.Result is null && _runtime.TakeStopLeft(served.Call.CallId) is { } left)
+            {
+                await Emit(new Notice(Masked($"the call of '{served.Call.Tool}' Claude Code cancelled was stopped, and {left}")) { SaysLeft = true }).ConfigureAwait(false);
+            }
+
             return null;
         }
 
         /// <summary>
         /// A call of the engine's tool server the runtime failed on by a fault of the engine's own, not of the tool: answered
-        /// as an error, and the step failed by it, as it fails on every client.
+        /// as an error, and the step failed by it, as it fails on every client. A place the walk could not see past - met by
+        /// the graph's sync after the call's write, which stands (<see cref="AgentToolRuntime.ServeAsync"/>) - is raised once
+        /// the error is answered, as on every client: the launch ended as the loop ends, the run's record kept, and the place
+        /// named (<see cref="Results.KnownCauses.Refusal"/>), never a failed run.
         /// </summary>
+        /// <exception cref="UntoldPathException">The place the call's serving met, which is named.</exception>
         private LaunchOutcome OnServeFailed(Arrival.ServeFailed failed)
         {
             if (_serving.Remove(AgentToolServer.Key(failed.Call.Id), out var serving))
@@ -1172,6 +1446,11 @@ public sealed class ClaudeCodeClient(
 
             var why = $"the engine's tool server failed on '{ClaudeCodeTools.ServedName(failed.Call.Tool)}': {failed.Fault.Message.TrimEnd('.')}";
             Control(Error(failed.RequestId, Masked(why)));
+
+            if (failed.Fault is UntoldPathException untold)
+            {
+                ExceptionDispatchInfo.Throw(untold);
+            }
 
             return new LaunchOutcome(Failed(AgentRunStatus.Failed, why), KillNow: true);
         }
@@ -1196,7 +1475,7 @@ public sealed class ClaudeCodeClient(
             {
                 return ClaudeToolDecider.Decide(policy, _given, tool, input, run.Workspace.WorkingDirectory);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!KnownCauses.Stop(ex))
             {
                 return new AgentPolicyAnswer.Denied(AgentPolicy.UndecidedRule, AgentPolicySource.Builtin, $"the engine could not decide this call ({ex.Message.TrimEnd('.')}): it denies what it cannot decide");
             }
@@ -1241,7 +1520,7 @@ public sealed class ClaudeCodeClient(
             totals.Denials++;
 
             // Claude Code's own refusal is recorded as every denial is: a line of the step's denials, and its event.
-            await _records!.DeniedAsync(tool ?? string.Empty, string.Empty, new AgentPolicyAnswer.Denied(string.Empty, AgentPolicySource.ClaudeCode, message)).ConfigureAwait(false);
+            await _records.DeniedAsync(tool ?? string.Empty, string.Empty, new AgentPolicyAnswer.Denied(string.Empty, AgentPolicySource.ClaudeCode, message)).ConfigureAwait(false);
 
             if (callId is null || call is not { } made || _decided.ContainsKey(callId))
             {
@@ -1250,7 +1529,7 @@ public sealed class ClaudeCodeClient(
 
             // What the engine cannot decide it would not have allowed: such a call is a denial, as its refusal said.
             return Decide(made.Tool, made.Asked) is AgentPolicyAnswer.Allowed
-                ? NotHost($"Claude Code refused '{made.Tool}' without asking the engine, which allows it ({Claude}): {message}; this tool runs Claude Code only as its host")
+                ? NotHost($"Claude Code refused '{made.Tool}' without asking the engine, which allows it ({Claude}): {ReportText.Clause(message)}; this tool runs Claude Code only as its host")
                 : null;
         }
 
@@ -1303,7 +1582,10 @@ public sealed class ClaudeCodeClient(
                 {
                     _chatCut = false;
                     await Emit(new Notice($"Claude Code refused the turn's interrupt: {Masked(answered.Error ?? "no reason given")}")).ConfigureAwait(false);
-                    return null;
+
+                    // A turn past a bound that cannot be cut is ended with the launch, at once - on an answer set aside, where
+                    // one stands.
+                    return _pastItsBound is { } past ? new LaunchOutcome(await _aside.StandingAsync().ConfigureAwait(false) ?? past, KillNow: true) : null;
                 }
 
                 // The receipt names each waiting message the interrupt dropped, by the id the engine gave it: no turn
@@ -1325,7 +1607,7 @@ public sealed class ClaudeCodeClient(
                     // A run that is no chat's - a one shot - ends where its interrupt left nothing to come.
                     if (!run.Chat && _pending.Count == 0)
                     {
-                        return new LaunchOutcome(Failed(AgentRunStatus.Cancelled, TurnCut));
+                        return new LaunchOutcome(await _aside.StandingAsync().ConfigureAwait(false) ?? _pastItsBound ?? Failed(AgentRunStatus.Cancelled, TurnCut));
                     }
                 }
 
@@ -1368,6 +1650,112 @@ public sealed class ClaudeCodeClient(
             return await AskWhenCutAsync().ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Tells what each answer of the model's used, as its own pieces say it: its start what it read, its stop all of it.
+        /// Told as the answer stops, one request's usage a report, as every client tells it - its price is chosen by one
+        /// request's prompt. An answer another begins after, its stop never read, is told as far as it said.
+        /// </summary>
+        private async Task UsedAsync(ClaudeLine.Piece piece)
+        {
+            switch (piece.Kind)
+            {
+                case "start":
+                    await AnswerCutAsync().ConfigureAwait(false);
+                    (_answerUsed, _requestAtWork) = (Said(piece, null), true);
+                    break;
+
+                case "stop":
+                    if (Said(piece, _answerUsed)?.Used() is { } used)
+                    {
+                        _turnUsed = _turnUsed.Plus(used);
+                        await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), piece.Usage is null ? Unsaid : null)).ConfigureAwait(false);
+                    }
+
+                    (_answerUsed, _requestAtWork) = (null, false);
+                    break;
+            }
+
+            static ClaudeApiUsage? Said(ClaudeLine.Piece piece, ClaudeApiUsage? before)
+            {
+                if (piece.Usage is not { } usage)
+                {
+                    return before;
+                }
+
+                var said = before ?? new ClaudeApiUsage(cacheTtl: null);
+                said.Take(JsonSerializer.SerializeToElement(usage, ClaudeLine.Written));
+                return said;
+            }
+        }
+
+        /// <summary>Tells what the answer being written used as far as it said, that more was used than that, where one is.</summary>
+        private async Task AnswerCutAsync()
+        {
+            if (_answerUsed?.Used() is not { } used)
+            {
+                return;
+            }
+
+            _answerUsed = null;
+            _turnUsed = _turnUsed.Plus(used);
+            await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), Unsaid)).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Settles what the turn under way used, where the launch ended before that turn's result - a stop, its time, a fault, its
+        /// process gone: what its answers told is the run's, and a request at work then used more than anyone said.
+        /// </summary>
+        private async Task TurnCutAsync()
+        {
+            if (!_inTurn)
+            {
+                return;
+            }
+
+            var unsaid = _requestAtWork && _answerUsed is null;
+            await AnswerCutAsync().ConfigureAwait(false);
+
+            if (_turnUsed != AgentUsage.None)
+            {
+                totals.Used.Add(_held ?? model, _turnUsed, 1, key?.Name);
+                _turnUsed = AgentUsage.None;
+            }
+
+            if (unsaid)
+            {
+                await Emit(new UsageReported(AgentUsage.None, totals.Used.Total, Unsaid)).ConfigureAwait(false);
+            }
+
+            _requestAtWork = false;
+        }
+
+        /// <summary>What each model but <paramref name="served"/> used since the turn's end before, as Claude Code accounts for it, with what that cost; none that used nothing.</summary>
+        private List<(string Model, AgentUsage Usage, decimal CostUsd)> BesideOf(IReadOnlyDictionary<string, ClaudeLine.ModelUsed> models, string served)
+        {
+            List<(string Model, AgentUsage Usage, decimal CostUsd)> beside = [];
+
+            foreach (var (named, said) in models)
+            {
+                if (AgentModelIds.Same(served, named))
+                {
+                    continue;
+                }
+
+                var (usage, spent) = _besideUsed.GetValueOrDefault(named, (AgentUsage.None, 0m));
+
+                if (said.Usage.Past(usage, _writesForAnHour) is var rest && rest != AgentUsage.None)
+                {
+                    beside.Add((named, rest, said.CostUsd - spent));
+                    _besideUsed[named] = (usage.Plus(rest), said.CostUsd);
+                }
+            }
+
+            return beside;
+        }
+
+        /// <summary>Why more was used than an answer said.</summary>
+        private string Unsaid => $"an answer of '{_held ?? model}' was cut before Claude Code said all it used";
+
         /// <summary>A turn's result, and where the launch ends at it, the launch's ending its own.</summary>
         private async Task<LaunchOutcome?> OnResultAsync(ClaudeLine.Result result)
         {
@@ -1380,26 +1768,78 @@ public sealed class ClaudeCodeClient(
         private async Task<LaunchOutcome?> OnTurnEndedAsync(ClaudeLine.Result result)
         {
             _inTurn = false;
+
+            // A turn a bound cut ends here, and with it what the bound swallows (OnAssistantAsync, the calls' asks): what
+            // follows is the engine's own - a handoff asked meanwhile, whose turn is never cut and ends the launch handed
+            // off, as the tool loop answers its pause before its bounds - or the launch's end on that bound, below. The one
+            // decision of what ends a launch at the cut turn's result.
+            var bound = _pastItsBound;
+            _pastItsBound = null;
+            _begun = false;
+
             await ActedAsync().ConfigureAwait(false);
             var served = _held ?? model;
 
+            var told = _turnUsed;
+            var begun = _answerUsed?.Used();
+            var atWork = _requestAtWork;
+            (_turnUsed, _answerUsed, _requestAtWork) = (AgentUsage.None, null, false);
+            _writesForAnHour |= Math.Max(result.Usage.CacheWrite1hTokens, Math.Max(told.CacheWrite1hTokens, begun?.CacheWrite1hTokens ?? 0)) > 0;
+
+            // What no answer of it told. Claude Code's own account of each model holds every request it made - one the turn's cut
+            // ended, whose use the turn's count leaves out, and those it asked beside its agent - so what it says past what was
+            // told is the rest. Where it gives none, the turn's count stands beside the answers', which it sums: of each kind the
+            // one that says more, for a turn cut on its budget says nothing.
+            var whole = result.Models?.Where(model => AgentModelIds.Same(served, model.Key)).Select(model => model.Value.Usage).ToList() is { Count: > 0 } said
+                ? said.Aggregate((one, other) => one.Plus(other))
+                : null;
+            var rest = whole is not null
+                ? whole.Past(_launchUsed.Plus(told), _writesForAnHour)
+                : result.Usage.Most(told.Plus(begun ?? AgentUsage.None)).Less(told);
+            var used = told.Plus(rest);
+            _launchUsed = _launchUsed.Plus(used);
+
+            // An answer the turn's cut ended before all it used was said by any of them: no more of it is known than its beginning told.
+            var unsaid = result.TerminalReason == ClaudeLine.CutInAnAnswer && atWork && (whole is null || rest.OutputTokens <= (begun?.OutputTokens ?? 0));
+
+            if (unsaid && begun is not null)
+            {
+                var least = rest.Most(begun);
+                used = told.Plus(least);
+                _launchUsed = _launchUsed.Plus(least.Less(rest));
+                rest = least;
+            }
+
+            // What Claude Code asked of another model beside its agent - a page it had read for it, a name for the session.
+            var beside = whole is null ? [] : BesideOf(result.Models!, served);
             AgentCost? part = null;
 
             if (result.CostUsd is { } cost)
             {
                 // The launch's running total, never another launch's: what the run cost is each launch's last, and what
                 // this result added to it is the part's of the key the launch signed in with.
-                part = new AgentCost(Reported: cost - _cost);
+                part = new AgentCost(Reported: cost - _cost - beside.Sum(one => one.CostUsd));
                 totals.Cost = (totals.Cost ?? 0) - _cost + cost;
                 _cost = cost;
             }
 
             // The first model to serve the run serves it from its first turn: a launch's turns are all of one model, on
             // the one key it signed in with.
-            totals.Used.Add(served, result.Usage, 1, key?.Name, part);
+            totals.Used.Add(served, used, 1, key?.Name, part);
 
-            await Emit(new TurnFinished(totals.Exchanges, served, result.Usage, result.StopReason, _turnAnswers)).ConfigureAwait(false);
-            await Emit(new UsageReported(result.Usage, totals.Used.Total)).ConfigureAwait(false);
+            await Emit(new TurnFinished(totals.Exchanges, served, used, result.StopReason, _turnAnswers)).ConfigureAwait(false);
+
+            // Nothing where the answers told it all.
+            if (rest != AgentUsage.None || told == AgentUsage.None || unsaid)
+            {
+                await Emit(new UsageReported(rest, totals.Used.Total, unsaid ? Unsaid : null)).ConfigureAwait(false);
+            }
+
+            foreach (var (named, usage, spent) in beside)
+            {
+                totals.Used.Add(named, usage, 1, key?.Name, new AgentCost(Reported: spent), beside: true);
+                await Emit(new UsageReported(usage, totals.Used.Total, Model: named)).ConfigureAwait(false);
+            }
 
             switch (_handing)
             {
@@ -1422,22 +1862,42 @@ public sealed class ClaudeCodeClient(
                 _answeredTaken = _taken;
             }
 
-            // A run that is no chat's - a one shot - ends at the turn its interrupt cut, with what it said and used.
+            // A run that is no chat's - a one shot - ends at the turn its interrupt cut, with what it said and used: the
+            // person's cut, or the bound an answer was begun past - on an answer set aside for the messages that turn was
+            // told, where one stands.
             if (cut && !run.Chat)
             {
-                return new LaunchOutcome(Failed(AgentRunStatus.Cancelled, TurnCut));
+                return new LaunchOutcome(await _aside.StandingAsync().ConfigureAwait(false) ?? bound ?? Failed(AgentRunStatus.Cancelled, TurnCut));
             }
 
-            // A message the launch has not taken yet begins a turn of its own: this result is not the step's answer.
-            if (_pending.Count > 0)
-            {
-                Watch();
-                return null;
-            }
-
+            // A key refused ends the launch at once, before any turn a message written and not taken yet would begin: where
+            // nothing worked yet the run goes on in a launch of another key begun again with the step's prompt; else the
+            // step ends on the refused key, and the walk goes on where it goes on.
             if (_keyRefused)
             {
-                return new LaunchOutcome(Failed(AgentRunStatus.Failed, $"Claude Code reported the key {key?.Name ?? "it signed in with"} invalid: {result.Text ?? "no text"}"), KeyRefused: true);
+                return new LaunchOutcome(Failed(AgentRunStatus.Failed, $"Claude Code reported the key {key?.Name ?? "it signed in with"} invalid: {result.Text ?? "no text"}"), KeyRefused: true, KillNow: _pending.Count > 0);
+            }
+
+            // A message written and not taken yet begins a turn of its own where the launch may take one: this result is
+            // not the step's answer. Where it may take none (NoTurnLeft, asked before the turn that message queued is
+            // waited for), the result is the step's - unless the gate sends a repair - and the launch is ended at once, so
+            // the turn Claude Code would begin for the message, which the step's bound leaves no room for, never runs;
+            // what it wrote and no turn took is given back as it ends (GiveBackUnsaid). A chat's lines are the person's,
+            // each a turn of its own.
+            var queued = _pending.Count > 0;
+            var answer = Answer(result);
+
+            if (queued && (run.Chat || NoTurnLeft() is null))
+            {
+                // A one shot's answer is set aside for the message's turn: where a bound or the person's cut ends the
+                // launch before that turn answers, it stands, read by the step's gate then (AgentAnswerAside).
+                if (!run.Chat && Ending(result) is null)
+                {
+                    _aside.SetAside(() => answer(StandingRepairAsync), _taking);
+                }
+
+                Watch();
+                return null;
             }
 
             // A chat's launch stays open between the person's messages: this turn's end is not the run's. The run ends
@@ -1454,25 +1914,52 @@ public sealed class ClaudeCodeClient(
 
             if (Ending(result) is { } ended)
             {
-                return new LaunchOutcome(ended);
-            }
-
-            if (_gate is not { } gate)
-            {
-                return new LaunchOutcome(new AgentRunResult(AgentRunStatus.Completed, FinalText: Masked(result.Text ?? _lastText ?? string.Empty)));
+                return new LaunchOutcome(ended, KillNow: queued);
             }
 
             // The envelope Claude Code held the answer to, read by the gate: what its own retries passed, the harness's
             // validator may still send back, to the same launch.
-            return await gate.CheckedAsync(result.Structured, result.Text ?? string.Empty, events, repair => SayAsync(repair, AgentMessageKind.Repair)).ConfigureAwait(false) is { } answered
-                ? new LaunchOutcome(answered)
-                : null;
+            var answered = await answer(repair => SayAsync(repair, AgentMessageKind.Repair)).ConfigureAwait(false);
+
+            if (answered is null)
+            {
+                return null;
+            }
+
+            // An answer that is the step's ends the launch where no message of the engine's waits; one that waits begins a
+            // turn of its own, and the answer is not the step's - set aside, it stands where that turn cannot answer.
+            if (answered.Status == AgentRunStatus.Completed && GoesOnPastTheAnswer())
+            {
+                _aside.SetAside(answered, _taking);
+                return null;
+            }
+
+            return new LaunchOutcome(answered, KillNow: queued);
         }
+
+        /// <summary>
+        /// A result's answer as the step's gate reads it, given how a repair is sent back: the answer as the result ended it,
+        /// read now or where it comes to stand (<see cref="AgentAnswerAside"/>). Null where the gate sent a repair.
+        /// </summary>
+        private Func<Func<string, Task>, Task<AgentRunResult?>> Answer(ClaudeLine.Result result)
+        {
+            var text = result.Text ?? _lastText ?? string.Empty;
+
+            return sendBack => _gate is not { } gate
+                ? Task.FromResult<AgentRunResult?>(new AgentRunResult(AgentRunStatus.Completed, FinalText: Masked(text)))
+                : gate.CheckedAsync(result.Structured, result.Text ?? string.Empty, events, sendBack);
+        }
+
+        /// <summary>
+        /// A repair the gate sends back to an answer that stands where the launch may take no other turn: said, as the tool
+        /// loop says one its bound leaves unanswered, and never written, for no turn answers it.
+        /// </summary>
+        private Task StandingRepairAsync(string repair) => Emit(new MessageSent(Masked(repair), AgentMessageKind.Repair)).AsTask();
 
         /// <summary>How a turn that ended on an error, a decline or the account's limit ends the step, where it did; null for a success.</summary>
         private AgentRunResult? Ending(ClaudeLine.Result result)
         {
-            var said = Masked(string.Join("; ", result.Errors.Count > 0 ? result.Errors : [result.Text ?? result.Subtype]));
+            var said = Masked(ReportText.Apart(result.Errors.Count > 0 ? result.Errors : [result.Text ?? result.Subtype]));
 
             if (_limit is { } limit)
             {
@@ -1581,15 +2068,19 @@ public sealed class ClaudeCodeClient(
 
         private LaunchOutcome HandedOff(string? answer, string? whyNone) => new(AgentEndings.HandedOff(answer, whyNone, run.Mask));
 
-        private async Task<LaunchOutcome?> OnPostedAsync(string text)
+        private async Task<LaunchOutcome?> OnPostedAsync(Arrival.Posted posted)
         {
+            // Read by the loop: no longer a message handed to it that waits (GoesOnPastTheAnswer).
+            _postedRead++;
+
+            // One read while the agent is asked for its handoff is never written: it is given back as the launch ends.
             if (_handing != Handing.No)
             {
                 return null;
             }
 
             // A chat's posted message is the person's next line; any other run's is what a plan update changes for it.
-            await SayAsync(text, run.Chat ? AgentMessageKind.ChatMessage : AgentMessageKind.PlanUpdate).ConfigureAwait(false);
+            await SayAsync(posted.Text, run.Chat ? AgentMessageKind.ChatMessage : AgentMessageKind.PlanUpdate, posted.Taken).ConfigureAwait(false);
 
             return null;
         }
@@ -1603,19 +2094,30 @@ public sealed class ClaudeCodeClient(
                 ? null
                 : HandedOff(null, bound.Why);
 
-        private LaunchOutcome OnEnded(Task<ProcessResult> process)
+        private async Task<LaunchOutcome> OnEndedAsync(Task<ProcessResult> process)
         {
-            if (process.IsCanceled || process.Exception?.InnerException is OperationCanceledException)
+            var raised = TaskEnding.RaisedBy(process);
+
+            // The launch's stop, raised on the token that gave it, read as the end it began as - a stop raised beside what was
+            // met is the stop, what was met said once the launch has ended (EndedAsync); a stop raised beside a defect of this
+            // tool's is the defect, raised as it came, ending 70 (KnownCauses.StoppedWithoutDefect); the system's abort of a
+            // call of the launch's is no stop, but the failure it is, said below as every other.
+            if (raised is not null && KnownCauses.Stopped(raised) && KnownCauses.MeaningAmong(raised).Defect)
             {
-                throw new OperationCanceledException(AgentRunner.StoppedError);
+                ExceptionDispatchInfo.Throw(raised);
             }
 
-            if (process.Exception?.InnerException is ProgramStartException unstarted)
+            if (raised is not null && KnownCauses.StoppedWithoutDefect(raised) && KnownCauses.FirstEnd(raised) is OperationCanceledException stopped)
+            {
+                throw new OperationCanceledException(AgentRunner.StoppedError, stopped, stopped.CancellationToken);
+            }
+
+            if (raised is ProgramStartException unstarted)
             {
                 return new LaunchOutcome(AgentEndings.NotStarted(ClientName, AgentNotStartedBecause.ProgramMissing, unstarted.Message, run.Model, run.Mask));
             }
 
-            var ended = process.Exception?.InnerException is { } failure
+            var ended = raised is { } failure
                 ? $"Claude Code could not be run: {failure.Message}"
                 : process.Result.TimedOut
                     ? null
@@ -1626,8 +2128,11 @@ public sealed class ClaudeCodeClient(
                 return HandedOff(null, "the client had already ended");
             }
 
+            // The process ended at the step's time is the step past its time, in the words every client ends it in - unless
+            // an answer set aside stands, or the launch was cut for a bound already, which it ends on, as it would at the cut
+            // turn's result.
             return ended is null
-                ? new LaunchOutcome(Failed(AgentRunStatus.TimedOut, $"the launch ran past its {run.Limits.MaxDuration}"))
+                ? new LaunchOutcome(await _aside.StandingAsync().ConfigureAwait(false) ?? _pastItsBound ?? AgentEndings.PastItsTime(run.Limits.MaxDuration, run.Mask))
                 : new LaunchOutcome(Failed(AgentRunStatus.Failed, ended));
         }
 
@@ -1684,13 +2189,22 @@ public sealed class ClaudeCodeClient(
         /// Writes a user message, as the event that says so first - masked, as the system prompt is: the agent is never told
         /// a secret of the run's, and nothing Claude Code keeps of what it was told holds one the engine wrote.
         /// </summary>
-        private async Task SayAsync(string text, AgentMessageKind kind)
+        /// <param name="text">The message.</param>
+        /// <param name="kind">What it is.</param>
+        /// <param name="taken">Where it is a message of the engine's the launch took, which it was (<see cref="Arrival.Posted.Taken"/>); null for the launch's own.</param>
+        private async Task SayAsync(string text, AgentMessageKind kind, int? taken = null)
         {
             var masked = Masked(text);
             await Emit(new MessageSent(masked, kind)).ConfigureAwait(false);
-            // Each message carries an id of the engine's, by which the interrupt's receipt names the messages it dropped.
+            // Each message carries an id of the engine's, by which the interrupt's receipt names the messages it dropped, and
+            // by which Claude Code's echo says a message of the engine's reached the agent.
             var id = Guid.NewGuid().ToString("D");
             _pending.Add(id);
+
+            if (taken is { } at)
+            {
+                _taking.Carrying(at, id);
+            }
             Write(new JsonObject
             {
                 ["type"] = "user",
@@ -1758,9 +2272,21 @@ public sealed class ClaudeCodeClient(
         {
             while (await run.Messages.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (client.PumpHeld is { } held)
+                {
+                    await held().WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 lock (_handingOn)
                 {
                     HandOnPosted();
+
+                    // The launch has its outcome and takes nothing more (AgentMessageTaking.TryTake): what waits is the run's
+                    // next launch's, or handed back as the run ends, and the pump ends.
+                    if (_taking.GaveBack)
+                    {
+                        return;
+                    }
                 }
             }
 
@@ -1778,19 +2304,100 @@ public sealed class ClaudeCodeClient(
         {
             lock (_handingOn)
             {
-                HandOnPosted();
-                _arrivals.Writer.TryWrite(new Arrival.TurnInterrupted());
+                if (!_taking.GaveBack)
+                {
+                    HandOnPosted();
+                    _arrivals.Writer.TryWrite(new Arrival.TurnInterrupted());
+                }
             }
         }
 
         /// <summary>Hands the loop each message posted and not yet taken, in order: under <see cref="_handingOn"/>, which keeps what reaches the loop in the order it was given.</summary>
         private void HandOnPosted()
         {
-            while (run.Messages.TryTake(out var message))
+            while (_taking.TryTake(out var message, out var taken))
             {
-                _arrivals.Writer.TryWrite(new Arrival.Posted(message));
+                HandOn(message, taken);
             }
         }
+
+        /// <summary>Hands the loop <paramref name="message"/>, the launch's <paramref name="taken"/>th, under <see cref="_handingOn"/>.</summary>
+        private void HandOn(AgentMessage message, int taken) => _arrivals.Writer.TryWrite(new Arrival.Posted(message.Text, taken));
+
+        /// <summary>
+        /// Takes no message of the engine's more, and gives back to the run's messages every one the launch took and never
+        /// gave the agent (<see cref="AgentMessageTaking.GiveBack"/>), in the order posted: handed to the loop and not read, read
+        /// while the agent was asked for its handoff, written and dropped by an interrupt's receipt, or written and never
+        /// taken by a turn - so the run's next launch takes them first, and what none takes is named as untaken where the
+        /// run ends (<see cref="AgentMessages.Close"/>). Once, as the launch has its outcome, as the run's stop is raised - at
+        /// once, on the thread that raises it, so the engine's closing of the messages after the stop finds them - or as it
+        /// ends another way. A chat's
+        /// lines are its own to count (<see cref="AgentRunResult.MessagesAnswered"/>), and none is given back.
+        /// </summary>
+        private void GiveBackUnsaid()
+        {
+            lock (_handingOn)
+            {
+                if (run.Chat)
+                {
+                    _taking.StopTaking();
+                    return;
+                }
+
+                _taking.GiveBack();
+            }
+        }
+
+        /// <summary>
+        /// Whether the launch goes on past an answer that is the step's. Where it may take no other turn
+        /// (<see cref="NoTurnLeft"/>), false, and nothing waiting is taken: the messages are left open, for the run's end to
+        /// hand back what waits (<see cref="AgentMessages.Close"/>) and the launch's end what it took (<see cref="GiveBackUnsaid"/>).
+        /// Else a message of the engine's handed to the loop and not read yet, or one posted as the answer was checked -
+        /// handed to the loop now - begins a turn of its own; where none waits, the run's messages are ended there
+        /// (<see cref="AgentMessages.EndUnlessWaiting"/>), so one posted after is refused, never taken by nobody.
+        /// </summary>
+        private bool GoesOnPastTheAnswer()
+        {
+            // A launch that may take no other turn ends on its answer, and takes nothing that waits: the run hands it back.
+            if (NoTurnLeft() is not null)
+            {
+                return false;
+            }
+
+            lock (_handingOn)
+            {
+                if (_taking.Count != _postedRead)
+                {
+                    return true;
+                }
+
+                var waiting = _taking.EndUnlessWaiting();
+
+                foreach (var (message, taken) in waiting)
+                {
+                    HandOn(message, taken);
+                }
+
+                return waiting.Count > 0;
+            }
+        }
+
+        /// <summary>
+        /// How the launch ends where it may take no other turn - the person's interrupt raised, the step's <c>maxTurns</c>
+        /// answered over every message the launch took, the cost its <c>--max-budget-usd</c> holds reached, or its duration passed - null where one
+        /// may follow: the one owner of whether the launch goes on. Claude Code takes each message of the engine's as it is
+        /// posted, and counts its <c>--max-turns</c> afresh for each - only its budget is a bound it keeps across messages -
+        /// so the harness holds the step's turns over the run itself: this is asked at a turn's result, before the turn a
+        /// message written and not taken yet would begin is waited for, and before what waits is handed on past an answer
+        /// that is the step's - where a bound is met the answer stands, and the launch is ended at once - and as each answer
+        /// of the model's begins, one begun past a bound cut where it stands (<see cref="BeganPastItsBoundAsync"/>).
+        /// </summary>
+        private AgentRunResult? NoTurnLeft()
+            => run.Interrupt?.Asked.IsCompleted == true ? Failed(AgentRunStatus.Cancelled, TurnCut)
+                : AgentEndings.TurnsTaken(_answers, run.Limits, run.Mask) is { } taken ? taken
+                : AgentEndings.BudgetSpent(_cost, run.Limits, run.Mask) is { } spent ? spent
+                : run.Limits.MaxDuration is { } duration && client._clock.GetElapsedTime(_began) >= duration ? AgentEndings.PastItsTime(duration, run.Mask)
+                : null;
 
         /// <summary>
         /// The chat's messages ended - the person left - and the launch that was held open for them ends with its last
@@ -1854,9 +2461,10 @@ public sealed class ClaudeCodeClient(
         }
 
         /// <summary>
-        /// The engine interrupted the agent's current turn alone: the interrupt control request is sent, the launch
-        /// left open for the chat's next message - the turn it cuts ends by itself, and what it had said stands.
-        /// Between turns there is nothing to cut.
+        /// The engine interrupted the agent's current turn alone: the interrupt control request is sent - the turn it cuts
+        /// ends by itself, and what it had said stands - and a chat's launch is left open for the chat's next message,
+        /// while a one shot ends at that interrupt's result (<see cref="OnTurnEndedAsync"/>). Between turns there is nothing
+        /// to cut.
         /// </summary>
         private Task<LaunchOutcome?> OnTurnInterruptedAsync()
         {
@@ -1867,9 +2475,21 @@ public sealed class ClaudeCodeClient(
                 return Task.FromResult<LaunchOutcome?>(null);
             }
 
-            _chatInterruptId = "chat-interrupt";
+            _ = CutTheTurnAsync("the turn was interrupted where it stands; the conversation keeps what was said").ConfigureAwait(false);
+
+            return Task.FromResult<LaunchOutcome?>(null);
+        }
+
+        /// <summary>
+        /// Interrupts the turn under way, said as <paramref name="why"/>: the interrupt control request is sent, and the result
+        /// that follows is the cut turn's - the person's interrupt's, or a bound's (<see cref="_pastItsBound"/>).
+        /// </summary>
+        /// <param name="why">What the notice says of the cut.</param>
+        private ValueTask CutTheTurnAsync(string why)
+        {
             _chatCut = true;
-            _ = Emit(new Notice("the turn was interrupted where it stands; the conversation keeps what was said")).ConfigureAwait(false);
+            _chatInterruptId = "chat-interrupt";
+            var said = Emit(new Notice(why));
             Control(new JsonObject
             {
                 ["type"] = "control_request",
@@ -1877,7 +2497,7 @@ public sealed class ClaudeCodeClient(
                 ["request"] = new JsonObject { ["subtype"] = "interrupt", ["cancel_queued"] = true },
             });
 
-            return Task.FromResult<LaunchOutcome?>(null);
+            return said;
         }
 
         /// <summary>
@@ -1922,21 +2542,28 @@ public sealed class ClaudeCodeClient(
         /// <summary>
         /// Waits for the launch to have ended, and says what its end could not reach or end - its container, a process of its
         /// tree a stop could not end - where it could not reach and end all it was to, however it ended, stopped among the
-        /// ways: what the launch started may still run, which the step's stream and its result say.
+        /// ways: what the launch started may still run, which the step's stream and its result say. A stop raised beside what
+        /// was met - a place this tool could not look past among it - says that after the stop in the step's stream, the
+        /// stop's own end standing (<see cref="KnownCauses.ApartFromTheStop"/>); a stop raised beside a defect is no stop, and
+        /// the defect, which the launch's end raises as it came, goes on.
         /// </summary>
         private async Task EndedAsync(Task<ProcessResult> process)
         {
             string? unreached;
+            string? beside = null;
 
             try
             {
                 unreached = (await process.ConfigureAwait(false)).Uncontained;
             }
-            catch (ProcessStoppedException stopped)
+            catch (Exception ex) when (KnownCauses.StoppedWithoutDefect(ex) && KnownCauses.FirstEnd(ex) is ProcessStoppedException stopped)
             {
+                // The stop's own end stands - the launch's end read it as the stop it began as (OnEndedAsync) - and what was met
+                // beside it, a place this tool could not look past among it, is said after it, never dropped with it.
                 unreached = stopped.Uncontained;
+                beside = KnownCauses.ApartFromTheStop(ex);
             }
-            catch (Exception ex) when (ex is OperationCanceledException or ProgramStartException or IOException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || ex is ProgramStartException)
             {
                 // A launch that never started, or a stop that says nothing of its container: how it ended was seen to
                 // where it mattered.
@@ -1947,9 +2574,17 @@ public sealed class ClaudeCodeClient(
             {
                 var said = Masked($"Claude Code's launch ended, and {unreached}");
                 totals.Uncontained.Add(said);
-                await Emit(new Notice(said)).ConfigureAwait(false);
+                await Emit(new Notice(said) { SaysLeft = true }).ConfigureAwait(false);
+            }
+
+            if (beside is not null)
+            {
+                await Emit(new Notice(Masked(KnownCauses.Then(StoppedLaunch, beside)))).ConfigureAwait(false);
             }
         }
+
+        /// <summary>What a launch whose process was stopped says of it, before what was met beside the stop.</summary>
+        private const string StoppedLaunch = "Claude Code's launch was stopped";
 
         /// <summary>
         /// Removes the session file the launch left all the same, told to keep none - its own, by its id, and nothing else -
@@ -1970,10 +2605,10 @@ public sealed class ClaudeCodeClient(
                 {
                     client._fileSystem.DeleteFile(file);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
                     // The launch's work stands: the file it left is said, and so is why it is still there.
-                    await Emit(new Notice($"Claude Code kept a session file though told to keep none, and it could not be removed: '{file}': {Masked(ex.Message)}")).ConfigureAwait(false);
+                    await Emit(new Notice($"Claude Code kept a session file though told to keep none, and it could not be removed: '{file}': {Masked(ex.Message)}") { SaysLeft = true }).ConfigureAwait(false);
                     continue;
                 }
 
@@ -1999,7 +2634,7 @@ public sealed class ClaudeCodeClient(
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex))
             {
                 // The launch has stopped reading, or has gone: what is left to write reaches nothing, and its end says why.
             }
@@ -2029,7 +2664,7 @@ public sealed class ClaudeCodeClient(
             {
                 await task.ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is OperationCanceledException or ProgramStartException or IOException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || ex is ProgramStartException)
             {
                 // Its end was seen to where it mattered.
             }

@@ -37,10 +37,6 @@ public static class Paging
         return $"its result could not be written ({why}): a resumed conversation counts its later pages again, and says so";
     }
 
-    /// <summary>What a page asked below the first is refused with: pages are counted from 1.</summary>
-    /// <param name="asked">The page asked.</param>
-    public static string BelowTheFirst(long asked) => $"page is {asked.ToString(CultureInfo.InvariantCulture)}: pages start at 1";
-
     /// <summary>How a header says the next page is asked for where the tool that gave the answer is asked it again: with its <c>page</c>.</summary>
     public const string AskAgain = "ask again with";
 

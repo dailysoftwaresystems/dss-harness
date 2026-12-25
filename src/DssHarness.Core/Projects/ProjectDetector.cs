@@ -1,6 +1,4 @@
-using System.Text.Json;
 using DssHarness.Core.FileSystem;
-using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Projects;
 
@@ -18,31 +16,21 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
         ("pubspec.yaml", "dart"),
     ];
 
-    /// <summary>The .NET SDK's file of settings at a tree's root.</summary>
-    private const string GlobalJson = "global.json";
-
-    /// <summary>The <c>test.runner</c> of a global.json that puts <c>dotnet test</c> on Microsoft.Testing.Platform.</summary>
-    private const string TestingPlatformRunner = "Microsoft.Testing.Platform";
+    /// <summary>What a project is found by at the tree's root, as a line that found none says it.</summary>
+    internal static string Looked { get; } = $"{string.Join(", ", Markers.Select(marker => marker.Marker))}, a .NET solution or a .csproj";
 
     private readonly IFileSystem _fileSystem = fileSystem;
 
-    public IReadOnlyList<DetectedProject> Detect(string treeRoot)
+    public ProjectDetection Detect(string treeRoot, string os)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(treeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(os);
 
         var detected = new List<DetectedProject>();
 
-        if (!_fileSystem.DirectoryExists(treeRoot))
+        if (!_fileSystem.IsDirectoryOrUnlooked(treeRoot))
         {
-            return detected;
-        }
-
-        foreach (var (marker, type) in Markers)
-        {
-            if (_fileSystem.FileExists(Path.Combine(treeRoot, marker)))
-            {
-                detected.Add(new DetectedProject(type, ".", marker));
-            }
+            return new(detected, []);
         }
 
         var names = _fileSystem
@@ -52,57 +40,49 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // Read from the listing, never asked for one by one: a root that may be listed and not searched answers no look at a
+        // file in it, and its project would be passed over unsaid.
+        foreach (var (marker, type) in Markers)
+        {
+            if (names.Any(name => string.Equals(name, marker, SolutionFile.ComparisonOn(os))))
+            {
+                detected.Add(new DetectedProject(type, ".", marker));
+            }
+        }
+
         // A solution names the whole .NET build. A repository with project files but no
         // solution is still recognised, through its first project file.
-        var dotnet = names.FirstOrDefault(IsSolution) ?? names.FirstOrDefault(IsProject);
+        var dotnet = names.FirstOrDefault(name => IsSolution(name, os)) ?? names.FirstOrDefault(IsProject);
+
+        // A solution's name only in another letter case, which MSBuild there reads as a project's: said, never seeded.
+        IReadOnlyList<string> misread =
+        [
+            .. names
+                .Where(name => SolutionFile.Renamed(name, os) is { } renamed && IsSolution(renamed, os))
+                .Select(name => SolutionFile.Misread(name, os, "the legs init seeds run"))
+                .OfType<string>(),
+        ];
 
         if (dotnet is not null)
         {
-            detected.Add(new DetectedProject("dotnet", dotnet, dotnet, RunsOnTestingPlatform(treeRoot))
+            // The one the SDK reads: the nearest at the root or above it, whose own words alone count.
+            var settings = DotnetTestPlatform.SettingsFrom(_fileSystem, treeRoot);
+
+            detected.Add(new DetectedProject("dotnet", dotnet, dotnet, settings is not null && DotnetTestPlatform.IsTestingPlatformIn(_fileSystem, Path.GetDirectoryName(settings)!))
             {
+                TestSettings = settings,
                 BuildOutputs = DotnetBuildOutputs.Of(_fileSystem, treeRoot, dotnet),
             });
         }
 
-        return detected;
+        return new(detected, misread);
     }
 
     /// <summary>
-    /// Whether the tree root's <c>global.json</c> sets <c>test.runner</c> to Microsoft.Testing.Platform, which the .NET SDK
-    /// reads to run <c>dotnet test</c> on it - its name matched without regard to case, as the SDK matches it. No file, one
-    /// that does not read as JSON, or any other runner leaves VSTest, the SDK's own default.
+    /// Whether <paramref name="name"/> is a solution's to MSBuild on <paramref name="os"/>, and no filter's: a filter names
+    /// part of a build, never the whole of it.
     /// </summary>
-    private bool RunsOnTestingPlatform(string treeRoot)
-    {
-        var path = Path.Combine(treeRoot, GlobalJson);
-
-        if (!_fileSystem.FileExists(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            // Read as the SDK reads it: comments and trailing commas allowed.
-            using var document = JsonDocument.Parse(_fileSystem.ReadAllText(path), JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("test", out var test)
-                && test.ValueKind == JsonValueKind.Object
-                && test.TryGetProperty("runner", out var runner)
-                && runner.ValueKind == JsonValueKind.String
-                && string.Equals(runner.GetString(), TestingPlatformRunner, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (JsonException)
-        {
-            // A global.json the SDK could not read either: dotnet refuses to start over it, whatever init seeds.
-            return false;
-        }
-    }
-
-    private static bool IsSolution(string name)
-        => name.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
+    private static bool IsSolution(string name, string os) => SolutionFile.IsSolutionOn(name, os) && !SolutionFile.IsFilterOn(name, os);
 
     private static bool IsProject(string name)
         => name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);

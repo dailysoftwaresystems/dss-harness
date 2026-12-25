@@ -1,0 +1,32 @@
+{
+  "units": [
+    { "unit": "adds", "file": "units.cpp", "line": 27 },
+    { "unit": "  Scenario: a cart empties", "file": "units.cpp", "line": 32 },
+    { "unit": "in a suite", "file": "units.cpp", "line": 44 },
+    { "unit": "decorated", "file": "units.cpp", "line": 46 },
+    { "unit": "  Scenario: nested scenario", "file": "units.cpp", "line": 50 },
+    { "unit": "in a begun suite", "file": "units.cpp", "line": 59 },
+    { "unit": "in a decorated suite", "file": "units.cpp", "line": 62 },
+    { "unit": "holds a fixture", "file": "units.cpp", "line": 64 },
+    { "unit": "sizes<int>", "file": "units.cpp", "line": 69 },
+    { "unit": "sizes<double>", "file": "units.cpp", "line": 69 },
+    { "unit": "shapes<char>", "file": "units.cpp", "line": 75 },
+    { "unit": "shapes<long>", "file": "units.cpp", "line": 75 },
+    { "unit": "shapes<float>", "file": "units.cpp", "line": 75 },
+    { "unit": "shapes<short>", "file": "units.cpp", "line": 75 },
+    { "unit": "expected failure", "file": "units.cpp", "line": 85 },
+    { "unit": "fails", "file": "units.cpp", "line": 87 },
+    { "unit": "with a, comma and \\ backslash", "file": "units.cpp", "line": 90 },
+    { "unit": "with * stars? and", "file": "units.cpp", "line": 91 },
+    { "unit": "Adds", "file": "units.cpp", "line": 92 },
+    { "unit": "a \"quoted\" name", "file": "units.cpp", "line": 93 },
+    { "unit": "with : colons and / slashes", "file": "units.cpp", "line": 94 },
+    {
+      "unit": "over two lines", "file": "units.cpp", "line": 97,
+      "unheld": "doctest's listing writes a name of two lines in an XML attribute, which a reader reads with a blank for the line's end, and no filter of doctest's chooses the test by that name"
+    },
+    { "unit": "café ✓", "file": "units.cpp", "line": 99 },
+    { "unit": "twice", "file": "units.cpp", "line": 103 },
+    { "unit": "twice", "file": "units.cpp", "line": 107 }
+  ]
+}

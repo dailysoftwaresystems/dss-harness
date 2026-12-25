@@ -3,11 +3,12 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What the engine hands a step where it starts (slice 20a): the agent a create-agent step makes, named by the engine
+/// What the engine hands a step where it starts: the agent a create-agent step makes, named by the engine
 /// with the model it is made for and written to the step's record before its runner is asked, never given twice and
 /// named anew once spent; what a validate-plan step's items and scope read and the pull request's base an orient step
 /// says; and the run the step belongs to.
@@ -43,7 +44,7 @@ public sealed class FlowStepStartTests
         {
             Runs.Add(run);
 
-            if (Records?.Last(run.Instance) is { } recorded)
+            if (Records?.Last(run.Spelling) is { } recorded)
             {
                 RecordedWhenAsked.Add((recorded.Made, recorded.Model));
             }
@@ -59,19 +60,22 @@ public sealed class FlowStepStartTests
     {
         private readonly List<FlowSnapshotStep> _written = [];
 
-        /// <summary>Every name the engine asked to name over, by each ask.</summary>
-        public List<IReadOnlyCollection<string>> Asked { get; } = [];
+        /// <summary>What followed every name the engine asked to name over, by each ask.</summary>
+        public List<string> Asked { get; } = [];
 
         public void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
         {
             lock (_written)
             {
-                if (instance is not null && snapshot.Steps.FirstOrDefault(step => step.Instance == instance) is { } step)
+                if (snapshot.Said(instance) is { } spelt && snapshot.Said().Steps.FirstOrDefault(step => step.Instance == spelt) is { } step)
                 {
                     _written.Add(step);
                 }
             }
         }
+
+        /// <inheritdoc/>
+        public bool Owes(string instance) => false;
 
         public void Question(IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowRefusedAnswer>? refused)
         {
@@ -81,14 +85,20 @@ public sealed class FlowStepStartTests
         {
         }
 
-        public void AffectedTests(IReadOnlyList<FlowAffectedTests> entries)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
         {
         }
 
-        public string NameAgent(IReadOnlyCollection<string> recorded)
+        public string NameAgent(OrchestrationRules.AgentNames names)
         {
-            Asked.Add(recorded);
-            return OrchestrationRules.NextAgentName([.. recorded, .. onDisk]);
+            Asked.Add(names.Following);
+
+            foreach (var held in onDisk)
+            {
+                names.Take(held);
+            }
+
+            return names.Give();
         }
 
         /// <summary>The last record written of <paramref name="instance"/>.</summary>
@@ -165,7 +175,7 @@ public sealed class FlowStepStartTests
         _ = await coordinator.RunAsync(Token);
 
         Assert.Equal(["a9", "a10"], runner.Runs.Select(run => run.Made!.Name));
-        Assert.Equal(["a9"], records.Asked[1]);
+        Assert.Equal(["a1", "a10"], records.Asked);
     }
 
     /// <summary>A step run again after an attempt that did not finish is given the same agent: the record names it, and the next call asks for that one.</summary>
@@ -256,11 +266,11 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        var check = runner.Runs.Single(run => run.Instance == "check");
+        var check = runner.Runs.Single(run => run.Spelling == "check");
         Assert.Equal("""[{"name":"one"}]""", check.Read!["items"].ToNode()!.ToJsonString());
         Assert.Equal("[]", check.Read["scope"].ToNode()!.ToJsonString());
         Assert.Same(place, check.Place);
-        Assert.Empty(runner.Runs.Single(run => run.Instance == "plan").Read!);
+        Assert.Empty(runner.Runs.Single(run => run.Spelling == "plan").Read!);
     }
 
     /// <summary>
@@ -306,17 +316,104 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        string Read(string instance, string key) => runner.Runs.Single(run => run.Instance == instance).Read![key].ToNode()!.ToJsonString();
+        string Read(string instance, string key) => runner.Runs.Single(run => run.Spelling == instance).Read![key].ToNode()!.ToJsonString();
 
         Assert.Equal("""["A-ONE","A-TWO"]""", Read("balance", "rows"));
         Assert.Equal("[]", Read("empty", "rows"));
         Assert.Equal("[]", Read("unread", "rows"));
         Assert.Equal("""["src/a.cs"]""", Read("cites", "paths"));
-        Assert.Empty(runner.Runs.Single(run => run.Instance == "written").Read!);
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "wrong");
+        Assert.Empty(runner.Runs.Single(run => run.Spelling == "written").Read!);
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "wrong");
         Assert.Equal(
             (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'paths' of 'wrong': 'fold.count' yields no list of names"),
             (coordinator.Instances["wrong"].State, coordinator.Instances["wrong"].Exit, coordinator.Instances["wrong"].Error));
+    }
+
+    /// <summary>
+    /// An anchor check's paths yielded where it starts are held to the rule its paths written out are: one with a '.' segment
+    /// or a doubled separator fails the step as an unreadable expression does, naming the spelling to write, its runner never
+    /// asked - read as yielded, it held the check to a file no citation names, and the check passed. Red where the yielded
+    /// paths were handed on with no spelling asked.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchorChecksPathYieldedWithADotOrADoubledSeparator_FailsTheStep_NamingTheSpellingToWrite()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: fold
+                type: orient
+              - name: kept
+                type: anchor-citations
+                dependsOn: [fold]
+                paths: 'fold.kept'
+              - name: dotted
+                type: anchor-citations
+                dependsOn: [fold]
+                paths: 'fold.dotted'
+                onFailure: continue
+              - name: doubled
+                type: anchor-citations
+                dependsOn: [fold]
+                paths: 'fold.doubled'
+                onFailure: continue
+            """);
+        var runner = new Runner().On("fold", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"dotted": ["src/b/a.cs", "src/./b/c.cs"], "doubled": ["src//b/c.cs"], "kept": ["src/b/c.cs"]}""")));
+        var coordinator = Coordinator(definition, runner);
+
+        _ = await coordinator.RunAsync(Token);
+
+        (FlowInstanceState, int?, string?) Ended(string instance)
+            => (coordinator.Instances[instance].State, coordinator.Instances[instance].Exit, coordinator.Instances[instance].Error);
+
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'paths' of 'dotted': 'fold.dotted' yields 'src/./b/c.cs', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'"),
+            Ended("dotted"));
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'paths' of 'doubled': 'fold.doubled' yields 'src//b/c.cs', which holds a '.' segment or a doubled separator, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'"),
+            Ended("doubled"));
+        Assert.Equal(["fold", "kept"], runner.Runs.Select(run => run.Spelling));
+        Assert.Equal("""["src/b/c.cs"]""", runner.Runs.Single(run => run.Spelling == "kept").Read!["paths"].ToNode()!.ToJsonString());
+    }
+
+    /// <summary>
+    /// An anchor check's path yielded where it starts that is no path from the tree's root - rooted on any system, holding a
+    /// '..' segment, or naming nothing - fails the step by the rule a path written out is held to, naming the spelling to
+    /// write where there is one, its runner never asked: handed on, it held the check to a file no citation names, and the
+    /// check passed. Red where the rule asked the '.' segments and doubled separators alone.
+    /// </summary>
+    /// <param name="path">The path, as the expression yields it.</param>
+    /// <param name="why">Why it is refused.</param>
+    [Theory]
+    [InlineData("/repo/src/b.cs", "is rooted, where a citation names its file by its path from the tree's root; write that path")]
+    [InlineData(@"C:\repo\src\b.cs", "is rooted, where a citation names its file by its path from the tree's root; write that path")]
+    [InlineData("src/../src/b/c.cs", "holds a '..' segment, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'")]
+    [InlineData("src/x/../b/c.cs", "holds a '..' segment, which the file system reads past and a comparison of paths never does; write 'src/b/c.cs'")]
+    [InlineData("../b/c.cs", "climbs out of the tree, where no citation names a file; name a file inside it")]
+    [InlineData("./", "names no file of the tree; name the file whose citations the check is held to")]
+    [InlineData(".", "names no file of the tree; name the file whose citations the check is held to")]
+    public async Task AnAnchorChecksPathYieldedRootedClimbingOrNamingNothing_FailsTheStep_NamingTheSpellingToWriteWhereThereIsOne(string path, string why)
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: fold
+                type: orient
+              - name: yielded
+                type: anchor-citations
+                dependsOn: [fold]
+                paths: 'fold.paths'
+                onFailure: continue
+            """);
+        var runner = new Runner().On("fold", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["paths"] = new JsonArray("src/b/a.cs", path) }));
+        var coordinator = Coordinator(definition, runner);
+
+        _ = await coordinator.RunAsync(Token);
+
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, $"expression 'paths' of 'yielded': 'fold.paths' yields '{path}', which {why}"),
+            (coordinator.Instances["yielded"].State, coordinator.Instances["yielded"].Exit, coordinator.Instances["yielded"].Error));
+        Assert.Equal(["fold"], runner.Runs.Select(run => run.Spelling));
     }
 
     /// <summary>
@@ -360,13 +457,13 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        string Read(string instance, string key) => runner.Runs.Single(run => run.Instance == instance).Read![key].ToNode()!.ToJsonString();
+        string Read(string instance, string key) => runner.Runs.Single(run => run.Spelling == instance).Read![key].ToNode()!.ToJsonString();
 
         Assert.Equal("""["src/a.cs"]""", Read("fold", "within"));
         Assert.Equal("""["A-ONE"]""", Read("fold", "allow.new"));
         Assert.Equal("[]", Read("fold", "allow.merge"));
         Assert.Equal("[]", Read("lenient", "allow.new"));
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "blind");
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "blind");
         Assert.Equal((FlowInstanceState.Failed, HarnessExit.ConfigInvalid), (coordinator.Instances["blind"].State, coordinator.Instances["blind"].Exit));
         Assert.StartsWith("expression 'within' of 'blind': ", coordinator.Instances["blind"].Error, StringComparison.Ordinal);
     }
@@ -418,12 +515,12 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        var narrowed = runner.Runs.Single(run => run.Instance == "narrow");
+        var narrowed = runner.Runs.Single(run => run.Spelling == "narrow");
         Assert.Equal(["src/a.cs", "src/b.cs"], narrowed.Step.Writes!.Written);
         Assert.Null(narrowed.Step.Writes.Expression);
         Assert.False(narrowed.Read!.ContainsKey("writes"));
-        Assert.Equal(["docs/**"], runner.Runs.Single(run => run.Instance == "listed").Step.Writes!.Written);
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "empty");
+        Assert.Equal(["docs/**"], runner.Runs.Single(run => run.Spelling == "listed").Step.Writes!.Written);
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "empty");
         Assert.Equal(
             (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'writes' of 'empty': 'find.none' names no path"),
             (coordinator.Instances["empty"].State, coordinator.Instances["empty"].Exit, coordinator.Instances["empty"].Error));
@@ -463,7 +560,7 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        string Read(string instance, string key) => runner.Runs.Single(run => run.Instance == instance).Read![key].ToNode()!.ToJsonString();
+        string Read(string instance, string key) => runner.Runs.Single(run => run.Spelling == instance).Read![key].ToNode()!.ToJsonString();
 
         Assert.Equal("""["src/a.cs"]""", Read("refresh", "paths"));
         Assert.Equal("[]", Read("refresh", "except"));
@@ -502,7 +599,7 @@ public sealed class FlowStepStartTests
         _ = await coordinator.RunAsync(Token);
         var refresh = coordinator.Instances["refresh"];
 
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "refresh");
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "refresh");
         Assert.Equal((FlowInstanceState.Failed, HarnessExit.ConfigInvalid), (refresh.State, refresh.Exit));
         Assert.StartsWith($"expression '{key}' of 'refresh': ", refresh.Error, StringComparison.Ordinal);
     }
@@ -539,9 +636,9 @@ public sealed class FlowStepStartTests
 
         _ = await Coordinator(definition, runner).RunAsync(Token);
 
-        Assert.Equal("222", runner.Runs.Single(run => run.Instance == "wait").Read!["commit"].AsTemplateText());
-        Assert.False(runner.Runs.Single(run => run.Instance == "named").Read!.ContainsKey("commit"));
-        Assert.False(runner.Runs.Single(run => run.Instance == "early").Read!.ContainsKey("commit"));
+        Assert.Equal("222", runner.Runs.Single(run => run.Spelling == "wait").Read!["commit"].AsTemplateText());
+        Assert.False(runner.Runs.Single(run => run.Spelling == "named").Read!.ContainsKey("commit"));
+        Assert.False(runner.Runs.Single(run => run.Spelling == "early").Read!.ContainsKey("commit"));
     }
 
     /// <summary>
@@ -586,7 +683,7 @@ public sealed class FlowStepStartTests
 
         _ = await TestAdvice.Coordinator(definition, runner, new ConfiguredRunnerFacts(new HarnessConfig()), clock, null, null, runName: "r1").RunAsync(Token);
 
-        Assert.Equal("222", runner.Runs.Single(run => run.Instance == "wait").Read!["commit"].AsTemplateText());
+        Assert.Equal("222", runner.Runs.Single(run => run.Spelling == "wait").Read!["commit"].AsTemplateText());
 
         // Two pushes never run together - each writes the remote - but one that failed and is run again ends after a push
         // made since it began: the commit is the one pushed last, not the one whose step the run made first.
@@ -614,8 +711,8 @@ public sealed class FlowStepStartTests
         Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
         _ = await coordinator.RunAsync(Token);
 
-        Assert.Equal([("early", 1), ("late", 1), ("early", 2), ("wait", 1)], pushes.Runs.Select(run => (run.Instance, run.Attempt)));
-        Assert.Equal("early", pushes.Runs.Single(run => run.Instance == "wait").Read!["commit"].AsTemplateText());
+        Assert.Equal([("early", 1), ("late", 1), ("early", 2), ("wait", 1)], pushes.Runs.Select(run => (run.Spelling, run.Attempt)));
+        Assert.Equal("early", pushes.Runs.Single(run => run.Spelling == "wait").Read!["commit"].AsTemplateText());
 
         FlowStepResult PushedLater(FlowStepResult result)
         {
@@ -692,7 +789,7 @@ public sealed class FlowStepStartTests
         Assert.Equal(FlowInstanceState.Failed, check.State);
         Assert.Equal(HarnessExit.ConfigInvalid, check.Exit);
         Assert.Equal("expression 'items' of 'check': 'plan.items' reads nothing", check.Error);
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "check");
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "check");
     }
 
     /// <summary>A validate-plan step whose scope reads nothing is no update: it is handed nothing for it, and runs.</summary>
@@ -716,7 +813,7 @@ public sealed class FlowStepStartTests
         var end = await coordinator.RunAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.True(runner.Runs.Single(run => run.Instance == "check").Read!["scope"].IsMissing);
+        Assert.True(runner.Runs.Single(run => run.Spelling == "check").Read!["scope"].IsMissing);
     }
 
     /// <summary>An orient step is handed the flow's pull request's base, filled from the run's inputs and its name; with no pull-request base, none.</summary>
@@ -742,7 +839,7 @@ public sealed class FlowStepStartTests
 
         _ = await Coordinator(definition, runner).RunAsync(Token);
 
-        Assert.Equal("develop-r1", runner.Runs.Single(run => run.Instance == "orient").Read!["base"].AsTemplateText());
+        Assert.Equal("develop-r1", runner.Runs.Single(run => run.Spelling == "orient").Read!["base"].AsTemplateText());
 
         var without = Parse("""
             name: flow
@@ -816,7 +913,12 @@ public sealed class FlowStepStartTests
 
     /// <summary>
     /// A pull request's body that cannot be read - its file not there, a run that reads no file of its workflow - or that
-    /// reads nothing fails the step as an unreadable expression does (12), and its runner is never asked.
+    /// reads nothing fails the step as an unreadable expression does (12), and its runner is never asked; so does one changed
+    /// after the check that reads the run's own with no name after them, which the check refuses, saying what they are -
+    /// never read as the run's values whole - and one that holds such a read, or a text with no name, on the side of a ?? the
+    /// run would pass over: it is refused from what it reads, before it reads anything of that placeholder - a text of a name
+    /// the workflow declares none of among them. Red where such a read is read whole (FlowRunValues.ReadBy), or passed over
+    /// (FlowRefusedReads.Checked).
     /// </summary>
     [Fact]
     public async Task APullRequestsBodyThatCannotBeRead_FailsTheStep_AndItsRunnerIsNeverAsked()
@@ -844,12 +946,28 @@ public sealed class FlowStepStartTests
         var unread = await PullRequestAsync(null);
         var missing = await PullRequestAsync((owner, _) => throw new HarnessException(HarnessExit.ConfigInvalid, "'body.md', a pull request's body, is not there"));
         var empty = await PullRequestAsync((owner, _) => "{input.x}");
+        var whole = await PullRequestAsync((owner, _) => "# {run}");
+        var passedOver = await PullRequestAsync((owner, _) => "# {run.status ?? run}");
+        var textPassedOver = await PullRequestAsync((owner, _) => "# {run.status ?? text}");
+        var undeclaredPassedOver = await PullRequestAsync((owner, _) => "# {run.status ?? text.nope}");
 
         Assert.Equal(
             (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'body' of 'pr': 'body.md', its body, is a file of the workflow, and this run reads none"),
             (unread.State, unread.Exit, unread.Error));
         Assert.Equal((FlowInstanceState.Failed, "expression 'body' of 'pr': 'body.md', a pull request's body, is not there"), (missing.State, missing.Error));
         Assert.Equal((FlowInstanceState.Failed, "expression 'body' of 'pr': '{input.x}' reads nothing"), (empty.State, empty.Error));
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, $"expression 'body' of 'pr': '{{run}}': the run's own are read by name alone, and this names none: {FlowRunValues.Own}"),
+            (whole.State, whole.Exit, whole.Error));
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, $"expression 'body' of 'pr': '{{run.status ?? run}}': the run's own are read by name alone, and this names none: {FlowRunValues.Own}"),
+            (passedOver.State, passedOver.Exit, passedOver.Error));
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'body' of 'pr': '{run.status ?? text}': a text is read by its name alone: {text.<name>} with nothing under it"),
+            (textPassedOver.State, textPassedOver.Exit, textPassedOver.Error));
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'body' of 'pr': '{run.status ?? text.nope}': the workflow 'flow' declares no text 'nope'"),
+            (undeclaredPassedOver.State, undeclaredPassedOver.Exit, undeclaredPassedOver.Error));
     }
 
     /// <summary>The next agent's name: one past the highest a&lt;N&gt; there, names of another shape counting for none.</summary>
@@ -860,7 +978,141 @@ public sealed class FlowStepStartTests
     [InlineData(new[] { "a01", "ab", "b7", "a", "a-1", "A5" }, "a1")]
     [InlineData(new[] { "a4", "a99999999999999999999", "a9223372036854775807" }, "a5")]
     public void TheNextAgentName_IsOnePastTheHighest(string[] taken, string next)
-        => Assert.Equal(next, OrchestrationRules.NextAgentName(taken));
+    {
+        var names = new OrchestrationRules.AgentNames("r1");
+
+        foreach (var name in taken)
+        {
+            names.Take(name);
+        }
+
+        Assert.Equal(next, names.Following);
+        Assert.Equal(next, names.Give());
+        Assert.NotEqual(next, names.Give());
+    }
+
+    /// <summary>
+    /// A run's agents pass over the run's own name, where it is one the run would give, and over nothing else: the names begin
+    /// and go on as in any run, and the longest a run may give counts the one passed over. Red where the run's name is not asked
+    /// (OrchestrationRules.AgentNames), or raises the numbers with it.
+    /// </summary>
+    [Theory]
+    [InlineData("a1", new string[0], "a2", "a3")]
+    [InlineData("a2", new string[0], "a1", "a3")]
+    [InlineData("a5", new[] { "a4" }, "a6", "a7")]
+    [InlineData("a900", new string[0], "a1", "a2")]
+    [InlineData("a01", new string[0], "a1", "a2")]
+    public void AnAgentsName_PassesOverItsRunsOwn_AndNothingElse(string run, string[] taken, string first, string second)
+    {
+        var names = new OrchestrationRules.AgentNames(run);
+
+        foreach (var name in taken)
+        {
+            names.Take(name);
+        }
+
+        Assert.Equal((first, second), (names.Give(), names.Give()));
+        Assert.Equal((2, 3, 3), (OrchestrationRules.LongestGeneratedAgentName(9, "r1"), OrchestrationRules.LongestGeneratedAgentName(9, "a9"), OrchestrationRules.LongestGeneratedAgentName(9)));
+        Assert.Equal(2, OrchestrationRules.LongestGeneratedAgentName(9, "a10"));
+    }
+
+    /// <summary>
+    /// A run names each of its agents by one look, however many it named before and however many its steps held as the session
+    /// took it up: of none of them is asked twice.
+    /// </summary>
+    [Fact]
+    public void ARunsAgents_AreNamedByOneLookEach_HoweverManyWereNamedBefore()
+        => LinearWork.Holds(
+            size => () =>
+            {
+                var names = new OrchestrationRules.AgentNames("r1");
+
+                for (var at = 0; at < size; at++)
+                {
+                    names.Take(names.Give());
+                }
+            },
+            500);
+
+    /// <summary>
+    /// A run with records names each agent its create-agent steps make by one look, however many agents the run held as the
+    /// session took it up: the engine hands the records the one set of names it keeps, never one rebuilt at each name, and
+    /// the records list the run's agents once - so naming n agents over n held costs work linear in n, each name one past
+    /// the highest held. The run allows as many open agents as it holds and makes, for none is let go.
+    /// </summary>
+    [Fact]
+    public async Task ARunsAgentsWithRecords_AreNamedByOneLookEach_OverTheOneSetOfNamesTheEngineKeeps()
+    {
+        var counted = new Dictionary<int, long>();
+
+        foreach (var size in new[] { 10, 20, 30 })
+        {
+            using var temp = new TempDirectory();
+            var harness = new HarnessFactory();
+            var layout = OrchestratorLayout.Of(new DssHarness.Core.Repository.HarnessLayout(temp.Path, temp.Path), "r1");
+
+            // Room for every agent the run holds and every one it makes: the run's agents count against its open agents, and
+            // none of these is ever let go, so a run allowed fewer never frees the rest.
+            var definition = Parse($"name: flow\nmaxOpenAgents: {2 * size}\nsteps:\n" + string.Concat(Enumerable.Range(1, size).Select(at => $"  - name: w{at}\n    type: create-agent\n    agent: worker.md\n")));
+
+            for (var at = 1; at <= size; at++)
+            {
+                _ = Directory.CreateDirectory(layout.AgentDirectory($"a{at}"));
+            }
+
+            var runner = new Runner();
+
+            using (var inner = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition), new JumpingClock()))
+            {
+                var records = new NamingCounted(inner);
+                var coordinator = Coordinator(definition, runner, records);
+                var end = await coordinator.RunAsync(Token);
+
+                Assert.True(FlowRunStatus.Done == end.Status, string.Join("\n", coordinator.Instances.Values.Where(instance => instance.Error is not null).Select(instance => $"{instance.Id}: {instance.Error}")));
+                Assert.Equal(1, records.Sets);
+                Assert.Equal(Enumerable.Range(size + 1, size).Select(at => $"a{at}").Order(StringComparer.Ordinal), runner.Runs.Select(run => run.Made!.Name).Order(StringComparer.Ordinal));
+                counted[size] = records.Work;
+            }
+        }
+
+        _ = LinearWork.Grows(size => counted[size], 10, "the naming of a run's agents");
+    }
+
+    /// <summary>
+    /// The run's records, counting the work of each naming of an agent and the sets of names the engine hands them.
+    /// </summary>
+    private sealed class NamingCounted(IFlowRecords inner) : RecordsOver(inner)
+    {
+        private readonly HashSet<OrchestrationRules.AgentNames> _sets = new(ReferenceEqualityComparer.Instance);
+        private long _work;
+
+        /// <summary>How many sets of names the engine handed.</summary>
+        public int Sets
+        {
+            get
+            {
+                lock (_sets)
+                {
+                    return _sets.Count;
+                }
+            }
+        }
+
+        /// <summary>The work every naming took.</summary>
+        public long Work => Interlocked.Read(ref _work);
+
+        public override string NameAgent(OrchestrationRules.AgentNames names)
+        {
+            lock (_sets)
+            {
+                _ = _sets.Add(names);
+            }
+
+            var name = string.Empty;
+            _ = Interlocked.Add(ref _work, DssHarness.Core.Work.Counted(() => name = base.NameAgent(names)));
+            return name;
+        }
+    }
 
     /// <summary>
     /// A leg step is handed the agent its in names, as that step's create-agent made it, and its record says the tree is
@@ -915,8 +1167,8 @@ public sealed class FlowStepStartTests
 
         _ = await Coordinator(definition, runner, records, models: new Dictionary<string, string> { ["work"] = "model-one" }).RunAsync(Token);
 
-        Assert.Equal("a1", runner.Runs.Single(run => run.Instance == "checks").WorksIn);
-        Assert.Null(runner.Runs.Single(run => run.Instance == "work").WorksIn);
+        Assert.Equal("a1", runner.Runs.Single(run => run.Spelling == "checks").WorksIn);
+        Assert.Null(runner.Runs.Single(run => run.Spelling == "work").WorksIn);
         Assert.Equal(letGo, records.Last("checks")!.Copied);
     }
 
@@ -959,8 +1211,8 @@ public sealed class FlowStepStartTests
 
         _ = await coordinator.RunAsync(Token);
 
-        Assert.Equal("a1", runner.Runs.Single(run => run.Instance == "again").WorksIn);
-        Assert.Equal(runner.Runs.Single(run => run.Instance == "think").WorksIn, runner.Runs.Single(run => run.Instance == "again").WorksIn);
+        Assert.Equal("a1", runner.Runs.Single(run => run.Spelling == "again").WorksIn);
+        Assert.Equal(runner.Runs.Single(run => run.Spelling == "think").WorksIn, runner.Runs.Single(run => run.Spelling == "again").WorksIn);
         Assert.Contains(new FlowClaim("a1", FlowClaimKind.Write), held!);
     }
 
@@ -1002,7 +1254,7 @@ public sealed class FlowStepStartTests
 
         _ = await Coordinator(definition, runner).RunAsync(Token);
 
-        string? WorksIn(string instance) => runner.Runs.Single(run => run.Instance == instance).WorksIn;
+        string? WorksIn(string instance) => runner.Runs.Single(run => run.Spelling == instance).WorksIn;
 
         Assert.Equal(WorksIn("items[0].think"), WorksIn("items[0].again"));
         Assert.Equal(WorksIn("items[1].think"), WorksIn("items[1].again"));
@@ -1148,12 +1400,12 @@ public sealed class FlowStepStartTests
 
         _ = await Coordinator(definition, runner).RunAsync(Token);
 
-        var verify = runner.Runs.Single(run => run.Instance == "verify").Step;
+        var verify = runner.Runs.Single(run => run.Spelling == "verify").Step;
         Assert.Null(verify.Filter);
         Assert.Equal(["slow-suite", "fixed"], verify.Exclude);
         Assert.Empty(verify.Labels);
-        Assert.Equal(["only-slow-suite", "only-fixed"], runner.Runs.Single(run => run.Instance == "verify-some").Step.Filter!.Written);
-        Assert.Equal("slow-suite-r1", runner.Runs.Single(run => run.Instance == "shape").Step.Inputs["target"]);
+        Assert.Equal(["only-slow-suite", "only-fixed"], runner.Runs.Single(run => run.Spelling == "verify-some").Step.Filter!.Written);
+        Assert.Equal("slow-suite-r1", runner.Runs.Single(run => run.Spelling == "shape").Step.Inputs["target"]);
 
         var unreadable = Parse("""
             name: flow
@@ -1177,7 +1429,8 @@ public sealed class FlowStepStartTests
     /// Each reviewer whose answer a route-findings step routes - every reason step of the group its findings read, which
     /// gathers the member it reads - is handed, where it starts, what the route will refuse of that member, over the
     /// classes the route reads from the item's plan and its record: so a wrong class is asked again at the reviewer's own
-    /// answer. A reason step no route reads is handed nothing.
+    /// answer. The classes are read where the route stands, never where the reviewer does, so a step of the group named as the
+    /// one that gives them hides nothing. A reason step no route reads is handed nothing.
     /// </summary>
     [Fact]
     public async Task AReviewerWhoseFindingsARouteRoutes_IsHeldToWhatTheRouteTakes()
@@ -1190,15 +1443,19 @@ public sealed class FlowStepStartTests
                 agent: worker.md
               - name: plan
                 type: orient
+                dependsOn: [made]
               - name: review
                 gather: [findings]
                 dependsOn: [plan]
                 steps:
+                  - name: plan
+                    type: orient
                   - name: correctness
                     type: reason
                     prompt: review.md
                     outputs: review.json
                     independent: true
+                    dependsOn: [plan]
                   - name: tests
                     type: reason
                     prompt: review.md
@@ -1218,7 +1475,9 @@ public sealed class FlowStepStartTests
                 dependsOn: [route]
             """);
         var runner = new Runner()
-            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"classes":[{"id":"c-rate","home":{"path":"src/Home.cs","symbol":"Home"}}],"record":[{"class":"N1"}]}""")))
+            .On("plan", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(run.Spelling == "plan"
+                ? """{"classes":[{"id":"c-rate","home":{"path":"src/Home.cs","symbol":"Home"}}],"record":[{"class":"N1"}]}"""
+                : """{"classes":[{"id":"C9","home":{"path":"src/Home.cs","symbol":"Home"}}],"record":[]}""")))
             .On("correctness", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"findings":[]}""")))
             .On("tests", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"findings":[]}""")));
 
@@ -1230,13 +1489,415 @@ public sealed class FlowStepStartTests
 
         foreach (var reviewer in new[] { "review.correctness", "review.tests" })
         {
-            var holds = runner.Runs.Single(run => run.Instance == reviewer).AnswerHolds;
+            var holds = runner.Runs.Single(run => run.Spelling == reviewer).AnswerHolds;
 
             Assert.NotNull(holds);
-            Assert.Equal(["findings[0].reopens: 'C9' is no class of the item: the item's are 'c-rate', 'N1'; name one exactly, or class the finding introduced"], holds(answer));
+            Assert.Equal(["findings[0].reopens: 'C9' is no class of the item: the item's are 'c-rate', 'N1'; name one exactly, or name none where the change made the defect"], holds(answer));
         }
 
-        Assert.Null(runner.Runs.Single(run => run.Instance == "other").AnswerHolds);
+        Assert.Null(runner.Runs.Single(run => run.Spelling == "other").AnswerHolds);
+    }
+
+    /// <summary>The flow of <paramref name="steps"/> after an agent's making and an orientation that gives the class C1, run to its end, and what each reason step was held to.</summary>
+    private static async Task<Func<string, int, IReadOnlyList<string>?>> HeldInAsync(string steps, Runner runner)
+    {
+        var definition = Parse($"""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: orient
+                type: orient
+                dependsOn: [made]
+            {steps}
+            """);
+
+        FlowStepResult Gives(string output) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(output));
+
+        runner.On("orient", _ => Gives("""{"classes":[{"id":"C1","home":{"path":"src/Home.cs","symbol":"Home"}}]}"""));
+
+        foreach (var reason in FlowScope.Of(definition).Declared.Where(placed => placed.Step.Type == "reason"))
+        {
+            runner.On(reason.Name, _ => Gives("""{"findings":[],"classes":[{"id":"C1","home":{"path":"src/Home.cs","symbol":"Home"}},{"id":"C2","home":{"path":"src/Home.cs","symbol":"Home"}}],"closure":[{"class":"C2"}]}"""));
+        }
+
+        _ = await Coordinator(definition, runner).RunAsync(Token);
+
+        return (step, visit) => runner.Runs.Where(run => run.Step.Name == step).ElementAt(visit).AnswerHolds?.Invoke(JsonNode.Parse("""{"findings":[{"class":"reopened","reopens":"C2","severity":"high"}]}""")!);
+    }
+
+    /// <summary>What a reviewer that reopens the class C2 is told where the route takes C1 alone.</summary>
+    private static readonly string[] UnknownClass = ["findings[0].reopens: 'C2' is no class of the item: the item's are 'C1'; name one exactly, or name none where the change made the defect"];
+
+    /// <summary>
+    /// A step that goes on with a reviewer's work after the route, which has read the reviewer's answer, is held to nothing -
+    /// one that sends the run back to the route too, whose answer is the route's own to refuse - and holds nothing of the
+    /// reviewer's off. Red where every step that goes on with the work is held.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatGoesOnWithAReviewersWorkAfterTheRoute_IsHeldToNothing()
+    {
+        const string Route = """
+              - name: review
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [orient]
+              - name: route
+                type: route-findings
+                in: made
+                findings: 'review.findings'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [review]
+              - name: again
+                type: reason
+                resume: review
+                prompt: review.md
+                outputs: review.json
+
+            """;
+
+        var after = await HeldInAsync(Route + "    dependsOn: [route]", new Runner());
+
+        Assert.Equal(UnknownClass, after("review", 0));
+        Assert.Null(after("again", 0));
+
+        var routed = 0;
+        var back = await HeldInAsync(
+            Route + "    on: {step: route, outcome: failure}\n    then: route",
+            new Runner().On("route", _ => routed++ == 0
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "red")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
+        Assert.Equal(2, routed);
+        Assert.Equal(UnknownClass, back("review", 0));
+        Assert.Null(back("again", 0));
+    }
+
+    /// <summary>
+    /// Each reviewer is held to the route straight after it, by that route's own classes: a step that goes on with the first
+    /// reviewer's work to those of the route it comes before. One two routes read is left to them. Red where an answer is held
+    /// to a route that is not straight after it.
+    /// </summary>
+    [Fact]
+    public async Task AReviewer_IsHeldToTheRouteStraightAfterIt_AndToNoneWhereTwoAre()
+    {
+        var held = await HeldInAsync(
+            """
+              - name: review
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [orient]
+              - name: route-1
+                type: route-findings
+                in: made
+                findings: 'review.findings'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [review]
+              - name: replan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [route-1]
+              - name: again
+                type: reason
+                resume: review
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [replan]
+              - name: route-2
+                type: route-findings
+                in: made
+                findings: 'again.findings'
+                classes: 'replan.classes'
+                record: 'orient.record'
+                dependsOn: [again]
+              - name: both
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [route-2]
+              - name: route-3
+                type: route-findings
+                in: made
+                findings: 'both.findings'
+                classes: 'replan.classes'
+                record: 'orient.record'
+                dependsOn: [both]
+              - name: route-4
+                type: route-findings
+                in: made
+                findings: 'both.findings'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [both]
+            """,
+            new Runner());
+
+        Assert.Equal(UnknownClass, held("review", 0));
+        Assert.Empty(held("again", 0)!);
+        Assert.Null(held("both", 0));
+    }
+
+    /// <summary>
+    /// The classes and the record are read as they stand where the reviewer starts: classes of a plan made before it are
+    /// taken, a record a step after the route gives is none yet, and classes that cannot be read are the route's to refuse.
+    /// Red where classes that cannot be read are taken for none.
+    /// </summary>
+    [Theory]
+    [InlineData("orient.none", "orient.record", "left")]
+    [InlineData("orient.classes", "later.closure", "refused")]
+    [InlineData("plan.classes", "orient.record", "taken")]
+    public async Task WhatARouteReads_IsReadWhereItsReviewerStarts(string classes, string record, string expected)
+    {
+        var held = await HeldInAsync(
+            $$"""
+              - name: plan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [orient]
+              - name: review
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [plan]
+              - name: route
+                type: route-findings
+                in: made
+                findings: 'review.findings'
+                classes: '{{classes}}'
+                record: '{{record}}'
+                dependsOn: [review]
+              - name: later
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [route]
+            """,
+            new Runner());
+
+        var said = held("review", 0);
+
+        Assert.Equal(expected, said is null ? "left" : said.Count == 0 ? "taken" : "refused");
+        Assert.True(said is null or [] || said.SequenceEqual(UnknownClass));
+    }
+
+    /// <summary>
+    /// A reviewer is held to a route with a <c>when</c> where that, read as the route's classes are, holds as the reviewer
+    /// starts: one that does not, that cannot be read, or that the reviewer's own answer decides leaves the answer to
+    /// the route, which may never run. Red where a route's <c>when</c> is not read, or is read as it stands before what decides it.
+    /// </summary>
+    [Theory]
+    [InlineData("!empty(orient.classes)", true)]
+    [InlineData("empty(orient.classes)", false)]
+    [InlineData("orient.none", false)]
+    [InlineData("review.clean ?? true", false)]
+    public async Task ARoutesWhen_IsReadWhereAReviewerStarts_AndLeavesTheAnswerWhereItDoesNotHold(string when, bool held)
+    {
+        var said = await HeldInAsync(
+            $$"""
+              - name: review
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [orient]
+              - name: route
+                type: route-findings
+                in: made
+                when: '{{when}}'
+                findings: 'review.findings'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [review]
+            """,
+            new Runner());
+
+        Assert.Equal(held ? UnknownClass : null, said("review", 0));
+    }
+
+    /// <summary>
+    /// A check judged at the answer for the iteration after reads its other keys as that iteration will: what it reads through
+    /// <c>previous</c> is what this iteration's step gave, never the one before's, and a step outside the loop as it stands;
+    /// one that reads a step of the loop by its name, or through <c>previous</c> one the reasoner does not wait for - a later
+    /// one, or one raised by the success of a step it waits for, which may still run - is left to its own start. Red where
+    /// its keys are read as they stand now.
+    /// </summary>
+    [Fact]
+    public async Task ACheckOfTheIterationAfter_ReadsItsOtherKeysAsThatIterationWill()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: rounds
+                dependsOn: [orient]
+                repeat:
+                  until: audit.clean
+                  maxIterations: 2
+                steps:
+                  - name: plan
+                    type: reason
+                    prompt: plan.md
+                    outputs: plan.json
+                  - name: audit
+                    type: reason
+                    prompt: plan.md
+                    outputs: plan.json
+                    dependsOn: [plan]
+                  - name: ended
+                    type: validate-plan
+                    when: 'iteration == 2'
+                    items: 'previous.audit.items'
+                    scope: 'previous.plan.scope'
+                    dependsOn: [audit]
+                  - name: outside
+                    type: validate-plan
+                    when: 'iteration == 2'
+                    items: 'previous.audit.items'
+                    scope: 'orient.scope'
+                    dependsOn: [ended]
+                  - name: anew
+                    type: validate-plan
+                    when: 'iteration == 2'
+                    items: 'previous.audit.items'
+                    scope: 'plan.scope'
+                    dependsOn: [outside]
+                  - name: to-come
+                    type: validate-plan
+                    when: 'iteration == 2'
+                    items: 'previous.audit.items'
+                    scope: 'previous.after.scope'
+                    dependsOn: [anew]
+                  - name: noted
+                    type: reason
+                    prompt: plan.md
+                    outputs: plan.json
+                    on: {step: plan, outcome: success}
+                  - name: raised
+                    type: validate-plan
+                    when: 'iteration == 2'
+                    items: 'previous.audit.items'
+                    scope: 'previous.noted.scope'
+                    dependsOn: [to-come]
+                  - name: after
+                    type: reason
+                    prompt: plan.md
+                    outputs: plan.json
+                    dependsOn: [to-come]
+            """);
+        FlowStepResult Gives(FlowStepRun run) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse($$"""{"clean":{{(run.Iteration == 2 ? "true" : "false")}},"items":[],"scope":["{{run.Step.Name}} {{run.Iteration ?? 0}}"]}"""));
+        var runner = new Runner().On("orient", Gives).On("plan", Gives).On("audit", Gives).On("noted", Gives).On("after", Gives);
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        var audits = runner.Runs.Where(run => run.Step.Name == "audit").Select(run => string.Join("; ", run.AnswerChecks.Select(check => $"{check.Run.Step.Name} {check.Run.Read!["scope"].ToNode()!.ToJsonString()}")));
+
+        Assert.Equal(["""ended ["plan 1"]; outside ["orient 0"]""", """ended ["plan 2"]; outside ["orient 0"]"""], audits);
+    }
+
+    /// <summary>
+    /// A check whose keys read what raised it, or its visit, is left to its own start: what raised the reason step beside it
+    /// may be another ending. Red where they are read as the reason step stands.
+    /// </summary>
+    [Fact]
+    public async Task ACheckThatReadsWhatRaisedIt_IsLeftToItsOwnStart()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: verify
+                type: orient
+              - name: mend
+                on: {step: verify, outcome: failure}
+                steps:
+                  - name: plan
+                    type: reason
+                    prompt: plan.md
+                    outputs: plan.json
+                  - name: judged
+                    type: validate-plan
+                    items: 'plan.items'
+                    dependsOn: [plan]
+                  - name: raised
+                    type: validate-plan
+                    items: 'plan.items'
+                    scope: 'source.scope'
+                    dependsOn: [judged]
+            """);
+        var runner = new Runner()
+            .On("verify", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "red", output: JsonNode.Parse("""{"scope":[]}""")))
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"items":[]}""")));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        Assert.Equal(["judged"], runner.Runs.Single(run => run.Step.Name == "plan").AnswerChecks.Select(check => check.Run.Step.Name));
+    }
+
+    /// <summary>
+    /// A reviewer is held to the findings the route's own expression takes of its answer: both lists a <c>union</c> joins,
+    /// each problem at its place in the answer, and of a <c>??</c> the side it reads alone, so a wrong finding the route will
+    /// never read sends no answer back. Of two reviewers an expression joins, the one straight before the route is held to its
+    /// own and the other is left to the route; and one read where the iteration before gave none is held. An expression the answer leaves unreadable - a <c>union</c> of a list it holds nothing by - is the
+    /// route's to refuse. Red where one path of the expression is taken for it, or every path is.
+    /// </summary>
+    [Theory]
+    [InlineData("union(first.x, first.y)", "x[0] y[1]", "", "-")]
+    [InlineData("first.x ?? first.y", "x[0]", "y[1]", "-")]
+    [InlineData("union(first.x, second.y)", "x[0]", "", "-")]
+    [InlineData("first.x ?? second.y", "x[0]", "", "-")]
+    [InlineData("second.y ?? first.x", "", "", "-")]
+    [InlineData("previous.first.x ?? first.y", "y[1]", "y[1]", "-")]
+    public async Task AReviewer_IsHeldToTheFindingsTheRoutesExpressionTakes(string findings, string whole, string withoutX, string second)
+    {
+        var definition = Parse($$"""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: orient
+                type: orient
+              - name: first
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [second]
+              - name: second
+                type: reason
+                prompt: review.md
+                outputs: review.json
+                dependsOn: [orient, made]
+              - name: route
+                type: route-findings
+                in: made
+                findings: '{{findings}}'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [first]
+            """);
+        const string X = """[{"class":"reopened","reopens":"C1","severity":"high"}]""";
+        const string Y = """[{"class":"introduced","severity":"low"},{"class":"reopened","reopens":"C2","severity":"high"}]""";
+        var runner = new Runner()
+            .On("orient", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"classes":[{"id":"c-rate","home":{"path":"src/Home.cs","symbol":"Home"}}]}""")))
+            .On("first", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"x":[]}""")));
+
+        _ = await Coordinator(definition, runner).RunAsync(Token);
+
+        // The places the problems name, or '-' for a step no route reads.
+        string Places(string reviewer, string answer)
+            => runner.Runs.Single(run => run.Spelling == reviewer).AnswerHolds is { } holds
+                ? string.Join(' ', holds(JsonNode.Parse(answer)!).Select(problem => problem[..problem.IndexOf(".reopens: 'C", StringComparison.Ordinal)]))
+                : "-";
+
+        Assert.Equal(whole, Places("first", $$"""{"x":{{X}},"y":{{Y}}}"""));
+        Assert.Equal(withoutX, Places("first", $$"""{"y":{{Y}}}"""));
+        Assert.Equal(second, Places("second", $$"""{"x":{{X}},"y":{{Y}}}"""));
     }
 
     /// <summary>
@@ -1315,31 +1976,289 @@ public sealed class FlowStepStartTests
         // The builder and the step that goes on with its work are each handed the class closure, and nothing else.
         foreach (var builder in new[] { "implement", "mend" })
         {
-            var check = Assert.Single(runner.Runs.Single(run => run.Instance == builder).AnswerChecks);
+            var check = Assert.Single(runner.Runs.Single(run => run.Spelling == builder).AnswerChecks);
 
-            Assert.Equal(("closure", "closure", made), (check.Run.Instance, check.Run.Path, check.Run.WorksIn));
+            Assert.Equal(("closure", "closure", made), (check.Run.Spelling, check.Run.Declared!.Path, check.Run.WorksIn));
             Assert.Same(place, check.Run.Place);
-            Assert.Equal(["arms", "record"], check.Answered.Keys.Order(StringComparer.Ordinal));
-            Assert.Equal(["closure"], check.Answered["record"]);
-            Assert.Equal(["arms"], check.Answered["arms"]);
+            Assert.Equal(["arms", "record"], check.Answered.Select(key => key.Key).Order(StringComparer.Ordinal));
             Assert.Equal(["classes"], check.Run.Read!.Keys);
             Assert.Equal("""[{"id":"c-rate"}]""", check.Run.Read["classes"].ToNode()!.ToJsonString());
 
             // What the check reads of an answer is the answer's own members, under the keys it reads them by.
-            var read = check.ReadOf(JsonNode.Parse("""{"closure":[{"class":"c-rate"}],"arms":["a-1"]}""")!);
+            var read = check.ReadOf(JsonNode.Parse("""{"closure":[{"class":"c-rate"}],"arms":["a-1"]}""")!)!;
             Assert.Equal(("""[{"class":"c-rate"}]""", """["a-1"]""", """[{"id":"c-rate"}]"""), (read["record"].ToNode()!.ToJsonString(), read["arms"].ToNode()!.ToJsonString(), read["classes"].ToNode()!.ToJsonString()));
         }
 
         // The plan is handed the check beside it, which reads its items and its scope - and not the one after its group.
-        var planCheck = Assert.Single(runner.Runs.Single(run => run.Instance == "planning.plan").AnswerChecks);
+        var planCheck = Assert.Single(runner.Runs.Single(run => run.Spelling == "planning.plan").AnswerChecks);
 
-        Assert.Equal(("planning.check", "planning.check"), (planCheck.Run.Instance, planCheck.Run.Path));
-        Assert.Equal(["items", "scope"], planCheck.Answered.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal(["items"], planCheck.Answered["items"]);
-        Assert.Equal(["scope"], planCheck.Answered["scope"]);
+        Assert.Equal(("planning.check", "planning.check"), (planCheck.Run.Spelling, planCheck.Run.Declared!.Path));
+        Assert.Equal(["items", "scope"], planCheck.Answered.Select(key => key.Key).Order(StringComparer.Ordinal));
         Assert.Empty(planCheck.Run.Read!);
-        Assert.True(planCheck.ReadOf(JsonNode.Parse("""{"items":[{"name":"one"}]}""")!)["scope"].IsMissing);
+        Assert.True(planCheck.ReadOf(JsonNode.Parse("""{"items":[{"name":"one"}]}""")!)!["scope"].IsMissing);
 
-        Assert.Empty(runner.Runs.Single(run => run.Instance == "other").AnswerChecks);
+        // An answer that holds nothing where the judged key reads decides nothing: the check's own start says so.
+        Assert.Null(planCheck.ReadOf(JsonNode.Parse("""{"scope":[]}""")!));
+
+        Assert.Empty(runner.Runs.Single(run => run.Spelling == "other").AnswerChecks);
+    }
+
+    /// <summary>
+    /// A check whose key goes on past an index, or ends in one, judges what its own start will read there: the first phase's
+    /// items, the first batch, a result's closure record - by name, through <c>latest</c> and through <c>previous</c> alike -
+    /// so a right answer is never handed back as wrong for what stands around it. A route's findings past an index are held
+    /// there too. Red where the way down the answer is cut at its first index, or its indexes are left out.
+    /// </summary>
+    [Fact]
+    public async Task ACheckThatReadsAnAnswerPastAnIndex_JudgesWhatItWillReadThere()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: orient
+                type: orient
+              - name: plan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [orient, made]
+              - name: phase-check
+                type: validate-plan
+                items: 'plan.phases[0].items'
+                scope: 'plan.latest.phases[1].items'
+                dependsOn: [plan]
+              - name: batch-check
+                type: validate-plan
+                items: 'plan.batches[0]'
+                dependsOn: [phase-check]
+              - name: build
+                type: reason
+                in: made
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [batch-check]
+              - name: closure
+                type: class-closure
+                in: made
+                classes: 'orient.classes'
+                record: 'build.results[0].closure'
+                dependsOn: [route]
+              - name: route
+                type: route-findings
+                in: made
+                findings: 'build.results[0].findings'
+                classes: 'orient.classes'
+                record: 'orient.record'
+                dependsOn: [build]
+              - name: later-check
+                type: validate-plan
+                items: 'previous.plan.phases[1].items'
+                dependsOn: [route]
+            """);
+        const string Plan = """{"phases":[{"items":[{"name":"one"}]},{"items":[{"name":"two"}]}],"batches":[[{"name":"first"}],[{"name":"second"}]]}""";
+        const string Built = """{"results":[{"closure":[{"class":"c-rate"}],"findings":[{"class":"reopened","reopens":"C9","severity":"high"}]}]}""";
+        var runner = new Runner()
+            .On("orient", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"classes":[{"id":"c-rate","home":{"path":"src/Home.cs","symbol":"Home"}}],"record":[]}""")))
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(Plan)))
+            .On("build", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(Built)));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        var checks = runner.Runs.Single(run => run.Spelling == "plan").AnswerChecks.ToDictionary(check => check.Run.Spelling, check => check.ReadOf(JsonNode.Parse(Plan)!)!, StringComparer.Ordinal);
+
+        Assert.Equal(["batch-check", "later-check", "phase-check"], checks.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("""[{"name":"one"}]""", checks["phase-check"]["items"].ToNode()!.ToJsonString());
+        Assert.Equal("""[{"name":"two"}]""", checks["phase-check"]["scope"].ToNode()!.ToJsonString());
+        Assert.Equal("""[{"name":"first"}]""", checks["batch-check"]["items"].ToNode()!.ToJsonString());
+        Assert.Equal("""[{"name":"two"}]""", checks["later-check"]["items"].ToNode()!.ToJsonString());
+
+        var build = runner.Runs.Single(run => run.Spelling == "build");
+
+        Assert.Equal("""[{"class":"c-rate"}]""", Assert.Single(build.AnswerChecks).ReadOf(JsonNode.Parse(Built)!)!["record"].ToNode()!.ToJsonString());
+        Assert.Equal(["results[0].findings[0].reopens: 'C9' is no class of the item: the item's are 'c-rate'; name one exactly, or name none where the change made the defect"], build.AnswerHolds!(JsonNode.Parse(Built)!));
+    }
+
+    /// <summary>
+    /// A check's key is read of an answer by its own expression, as the check's start will read it: a join of two of the
+    /// answer's lists is judged whole, never by the first of them; one that takes the answer's side of a <c>??</c> is judged,
+    /// and one that reads another step's output beside the answer is not judged there at all, nor is one whose value the
+    /// answer leaves to the other side. Red where the first read of the answer in a key is taken for the key.
+    /// </summary>
+    [Fact]
+    public async Task ACheckOfAnAnswer_ReadsItsKeysOwnExpressionOverIt_AndLeavesWhatTheAnswerDoesNotDecide()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: plan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [orient]
+              - name: joined
+                type: validate-plan
+                items: 'union(plan.first, plan.second)'
+                dependsOn: [plan]
+              - name: taken
+                type: validate-plan
+                items: 'plan.first ?? orient.items'
+                dependsOn: [joined]
+              - name: beside
+                type: validate-plan
+                items: 'union(plan.first, orient.items)'
+                dependsOn: [taken]
+              - name: over
+                type: validate-plan
+                items: 'orient.items ?? plan.first'
+                dependsOn: [beside]
+            """);
+        const string Plan = """{"first":[{"name":"one"}],"second":[{"name":"two"}]}""";
+        var runner = new Runner()
+            .On("orient", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"items":[{"name":"zero"}]}""")))
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(Plan)));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        var checks = runner.Runs.Single(run => run.Spelling == "plan").AnswerChecks.ToDictionary(check => check.Run.Spelling, StringComparer.Ordinal);
+
+        Assert.Equal("""[{"name":"one"},{"name":"two"}]""", checks["joined"].ReadOf(JsonNode.Parse(Plan)!)!["items"].ToNode()!.ToJsonString());
+        Assert.Equal("""[{"name":"one"}]""", checks["taken"].ReadOf(JsonNode.Parse(Plan)!)!["items"].ToNode()!.ToJsonString());
+        Assert.Null(checks["taken"].ReadOf(JsonNode.Parse("""{"second":[]}""")!));
+        Assert.Null(checks["beside"].ReadOf(JsonNode.Parse(Plan)!));
+        Assert.Null(checks["over"].ReadOf(JsonNode.Parse(Plan)!));
+    }
+
+    /// <summary>
+    /// A judged key that reads this answer both now and through <c>previous</c> is judged at the answer in whichever of the
+    /// two moments the answer decides it, whatever order its paths are written in, and at one of them alone: the check is
+    /// handed for each, and reads something in one. Red where the moment is taken from the first path met.
+    /// </summary>
+    [Fact]
+    public async Task ACheckWhoseKeyReadsTheAnswerNowAndInTheIterationAfter_IsJudgedAtTheMomentTheAnswerDecides()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+              - name: carried
+                type: validate-plan
+                items: 'previous.revise.items ?? plan.latest.items'
+                dependsOn: [plan]
+              - name: own
+                type: validate-plan
+                items: 'plan.items ?? previous.plan.items'
+                dependsOn: [carried]
+              - name: revise
+                type: reason
+                resume: plan
+                prompt: plan.md
+                outputs: plan.json
+                dependsOn: [own]
+            """);
+        const string Items = """{"items":[{"name":"one"}]}""";
+        var runner = new Runner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(Items)))
+            .On("revise", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse(Items)));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        // What each check handed the reason step reads of an answer, this iteration's moment before the one after.
+        IEnumerable<(string Check, string? Items)> Read(string reason, string answer)
+            => runner.Runs.Single(run => run.Spelling == reason).AnswerChecks
+                .Select(check => (check.Run.Spelling, check.ReadOf(JsonNode.Parse(answer)!)?["items"].ToNode()!.ToJsonString()));
+
+        Assert.Equal([("carried", null), ("carried", """[{"name":"one"}]""")], Read("revise", Items));
+        Assert.Equal([("carried", null), ("own", """[{"name":"one"}]"""), ("own", null)], Read("plan", Items));
+        Assert.Equal([("carried", null), ("own", null), ("own", null)], Read("plan", """{"scope":[]}"""));
+    }
+
+    /// <summary>
+    /// A check that reads this answer in the iteration after, and by another of its keys the answer that iteration gives, is
+    /// left to its own start, for no answer holds that yet: judged here without its scope, it would send a right answer back.
+    /// One whose every such key reads through <c>previous</c> is handed. Red where the second key is read as the run stands now.
+    /// </summary>
+    [Fact]
+    public async Task ACheckThatReadsTheNextIterationsAnswerToo_IsLeftToItsOwnStart()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: reason
+                prompt: plan.md
+                outputs: plan.json
+              - name: mixed
+                type: validate-plan
+                items: 'previous.plan.items'
+                scope: 'plan.scope'
+                dependsOn: [plan]
+              - name: whole
+                type: validate-plan
+                items: 'previous.plan.items'
+                scope: 'previous.plan.scope'
+                dependsOn: [mixed]
+            """);
+        var runner = new Runner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"items":[],"scope":[]}""")));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        Assert.Equal(["whole"], runner.Runs.Single(run => run.Spelling == "plan").AnswerChecks.Select(check => check.Run.Spelling));
+    }
+
+    /// <summary>
+    /// The reason step whose answer gives the form a shard-form step beside it keeps is handed that step where it starts:
+    /// the form filled from the answer, the leg and the count read now, and no agent, for the one it works in is not made.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepWhoseFormAShardFormStepBesideItKeeps_IsHandedThatStepWhereItStarts()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: find
+                type: reason
+                prompt: find.md
+                outputs: find.json
+                dependsOn: [orient]
+              - name: made
+                type: create-agent
+                agent: worker.md
+                dependsOn: [find]
+              - name: keep
+                type: shard-form
+                in: made
+                dependsOn: [made]
+                leg: 'orient.leg'
+                shards: 'orient.shards'
+                form: 'find.latest.form'
+            """);
+        var runner = new Runner()
+            .On("orient", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"leg":"native","shards":4}""")))
+            .On("find", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"form":null}""")));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        var check = Assert.Single(runner.Runs.Single(run => run.Spelling == "find").AnswerChecks);
+        var read = check.ReadOf(JsonNode.Parse("""{"form":{"list":["--list"]}}""")!)!;
+
+        Assert.Equal(("keep", (string?)null), (check.Run.Spelling, check.Run.WorksIn));
+        Assert.Equal([ShardFormStepRunner.FormKey], check.Answered.Select(key => key.Key));
+        Assert.Equal(
+            ("native", "4", """{"list":["--list"]}"""),
+            (
+                read[ShardFormStepRunner.LegKey].AsTemplateText(),
+                read[ShardSplit.ShardsKey].AsTemplateText(),
+                read[ShardFormStepRunner.FormKey].ToNode()!.ToJsonString()));
     }
 }

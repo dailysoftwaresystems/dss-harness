@@ -102,7 +102,7 @@ public static class AnchorCellComparison
 
     /// <summary>
     /// Whether <paramref name="words"/> holds <paramref name="run"/>, its words together and in order: found in one pass
-    /// over each (Knuth, Morris and Pratt), so a long cell held inside a longer one is found in time linear in the two.
+    /// over each (<see cref="RunSearch{T}"/>), so a long cell held inside a longer one is found in time linear in the two.
     /// </summary>
     private static bool Holds(string[] words, string[] run)
     {
@@ -111,32 +111,11 @@ public static class AnchorCellComparison
             return true;
         }
 
-        // fallback[i]: how long the longest proper prefix of run[..(i + 1)] is that is also its suffix.
-        var fallback = new int[run.Length];
-
-        for (int index = 1, matched = 0; index < run.Length; index++)
-        {
-            while (matched > 0 && !string.Equals(run[index], run[matched], StringComparison.Ordinal))
-            {
-                matched = fallback[matched - 1];
-            }
-
-            if (string.Equals(run[index], run[matched], StringComparison.Ordinal))
-            {
-                matched++;
-            }
-
-            fallback[index] = matched;
-        }
+        var search = new RunSearch<string>(run);
 
         for (int index = 0, matched = 0; index < words.Length; index++)
         {
-            while (matched > 0 && !string.Equals(words[index], run[matched], StringComparison.Ordinal))
-            {
-                matched = fallback[matched - 1];
-            }
-
-            if (string.Equals(words[index], run[matched], StringComparison.Ordinal) && ++matched == run.Length)
+            if ((matched = search.Next(matched, words[index])) == run.Length)
             {
                 return true;
             }

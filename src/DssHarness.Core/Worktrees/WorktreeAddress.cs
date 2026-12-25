@@ -107,9 +107,36 @@ public sealed record WorktreeAddress
     /// <param name="orchestrator">The orchestrator.</param>
     /// <param name="name">An address, as a listing names a worktree.</param>
     public static string? AgentOf(string orchestrator, string name)
-        => TryParse(name, out var address, out _) && address!.IsNested && string.Equals(address.Segments[0], orchestrator, StringComparison.Ordinal)
-            ? address.Segments[1]
+        => AgentAddress(name) is { } agent && string.Equals(agent.Orchestrator, orchestrator, StringComparison.Ordinal)
+            ? agent.Agent
             : null;
+
+    /// <summary>
+    /// The orchestrator and the agent <paramref name="name"/> addresses, where it is the address of an agent; null for a
+    /// plain worktree's, or text that is no address.
+    /// </summary>
+    /// <param name="name">An address, as a listing names a worktree.</param>
+    public static (string Orchestrator, string Agent)? AgentAddress(string name)
+        => TryParse(name, out var address, out _) && address!.IsNested ? (address.Segments[0], address.Segments[1]) : null;
+
+    /// <summary>
+    /// The agents' worktrees among <paramref name="listed"/>, by the orchestrator whose agent each is - each address read
+    /// once, in the order listed - so a reader of many orchestrators takes each one's own by its name: the cost is the
+    /// orchestrators and the worktrees, never their product.
+    /// </summary>
+    /// <typeparam name="T">What is listed.</typeparam>
+    /// <param name="listed">What is listed, each a worktree.</param>
+    /// <param name="name">The address a listed worktree goes by.</param>
+    public static ILookup<string, (string Agent, T Listed)> AgentsByOrchestrator<T>(IEnumerable<T> listed, Func<T, string> name)
+    {
+        ArgumentNullException.ThrowIfNull(listed);
+        ArgumentNullException.ThrowIfNull(name);
+
+        return listed
+            .Select(item => (Address: AgentAddress(name(item)), Listed: item))
+            .Where(item => item.Address is not null)
+            .ToLookup(item => item.Address!.Value.Orchestrator, item => (item.Address!.Value.Agent, item.Listed), StringComparer.Ordinal);
+    }
 
     /// <summary>The worktree's directory under <paramref name="worktreesDirectory"/>.</summary>
     /// <param name="worktreesDirectory">The worktrees root, as a full path.</param>
@@ -137,9 +164,7 @@ public sealed record WorktreeAddress
             return null;
         }
 
-        var relative = Path.GetRelativePath(Path.GetFullPath(worktreesDirectory), Path.GetFullPath(treeRoot))
-            .Replace(Path.DirectorySeparatorChar, Separator)
-            .Replace(Path.AltDirectorySeparatorChar, Separator)
+        var relative = FileSystem.PathContainment.Forward(Path.GetRelativePath(Path.GetFullPath(worktreesDirectory), Path.GetFullPath(treeRoot)))
             .TrimEnd(Separator);
 
         return TryParse(relative, out var address, out _) ? address : null;

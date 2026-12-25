@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Yaml;
 using YamlDotNet.RepresentationModel;
 
@@ -26,14 +27,6 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </remarks>
 public static class WorkflowFileParser
 {
-    /// <summary>How deep steps may nest: a group's steps inside a group's steps, and so on.</summary>
-    /// <remarks>
-    /// Bounded here, in the reader, the one owner of the rule: a step nested deeper is refused before anything reads
-    /// it. The file's YAML is held to no depth of its own: a value nested however deep is read, and judged by the rules
-    /// of the key it is given to.
-    /// </remarks>
-    public const int MaxDepth = 10;
-
     /// <summary>
     /// What a workflow file's YAML is held to before it is read into nodes, by the one reader: no alias - <c>*name</c>,
     /// a merge key's included - which repeats a part of the file by reference, and so lets a few hundred bytes stand for
@@ -49,15 +42,20 @@ public static class WorkflowFileParser
     private static IReadOnlyList<string> FileKeys => KeyDescription.Names(WorkflowKeys.File);
 
     /// <summary>
-    /// Parses <paramref name="text"/> as the workflow definition at <paramref name="path"/>.
+    /// Parses <paramref name="text"/> as the workflow definition at <paramref name="path"/>: as a file a person edits now,
+    /// each retired setting refused, or - where <paramref name="reading"/> says an earlier release kept it - each dropped
+    /// and kept in what the reading says it dropped (<see cref="DefinitionReading.Dropped"/>).
     /// </summary>
     /// <param name="path">Where the text came from, quoted in every refusal about it.</param>
     /// <param name="text">The file's contents.</param>
+    /// <param name="reading">How the file is read; <see cref="DefinitionReading.Edited"/> where none is given.</param>
     /// <exception cref="HarnessException">The file is not usable. Every problem found is reported together.</exception>
-    public static WorkflowDefinition Parse(string path, string text)
+    public static WorkflowDefinition Parse(string path, string text, DefinitionReading? reading = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(text);
+
+        reading ??= DefinitionReading.Edited;
 
         var problems = new List<string>();
         var root = YamlReading.Root(
@@ -71,6 +69,29 @@ public static class WorkflowFileParser
             throw Refuse(path, problems);
         }
 
+        return Read(path, root, reading, problems);
+    }
+
+    /// <summary>
+    /// Reads the workflow definition at <paramref name="path"/> from its YAML as the YAML reader gave it, by the rules
+    /// <see cref="Parse"/> reads a file's text by once it is read as YAML: every step read once, on a stack of the lists still
+    /// to read, however deep its steps nest.
+    /// </summary>
+    /// <param name="path">Where the YAML came from, quoted in every refusal about it.</param>
+    /// <param name="root">The file's top level, as the YAML reader gave it.</param>
+    /// <param name="reading">How the file is read; <see cref="DefinitionReading.Edited"/> where none is given.</param>
+    /// <exception cref="HarnessException">The definition is not usable. Every problem found is reported together.</exception>
+    internal static WorkflowDefinition Read(string path, YamlMappingNode root, DefinitionReading? reading = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(root);
+
+        return Read(path, root, reading ?? DefinitionReading.Edited, []);
+    }
+
+    /// <summary>The reading of <paramref name="root"/>, each problem added to <paramref name="problems"/> beside those met before it.</summary>
+    private static WorkflowDefinition Read(string path, YamlMappingNode root, DefinitionReading reading, List<string> problems)
+    {
         var keys = CollectKeys(root, "the file's top level", FileKeys, problems);
 
         string? name = null;
@@ -159,7 +180,7 @@ public static class WorkflowFileParser
                     break;
 
                 case "advisor":
-                    advisor = ReadAdvisor(value, problems);
+                    advisor = ReadAdvisor(value, problems, reading);
                     break;
 
                 case "reporter":
@@ -196,15 +217,15 @@ public static class WorkflowFileParser
                     break;
 
                 case "steps":
-                    steps = [.. ReadSteps(value, 1, problems)];
+                    steps = ReadSteps(value, problems, reading);
                     break;
 
                 case "recover":
-                    recover = ReadRecover(value, problems);
+                    recover = ReadRecover(value, problems, reading);
                     break;
 
                 case "codebaseGraph":
-                    codebaseGraph = ReadCodebaseGraph(value, problems);
+                    codebaseGraph = ReadCodebaseGraph(value, problems, reading);
                     break;
 
                 default:
@@ -278,7 +299,7 @@ public static class WorkflowFileParser
     /// Reads the <c>codebaseGraph</c> section: each list as written - one given empty kept empty, for the check to refuse
     /// (V52) - and each value as the file holds it.
     /// </summary>
-    private static FlowCodebaseGraph? ReadCodebaseGraph(YamlNode node, List<string> problems)
+    private static FlowCodebaseGraph? ReadCodebaseGraph(YamlNode node, List<string> problems, DefinitionReading reading)
     {
         if (node is not YamlMappingNode mapping)
         {
@@ -286,7 +307,7 @@ public static class WorkflowFileParser
             return null;
         }
 
-        var keys = CollectKeys(mapping, "codebaseGraph", KeyDescription.Names(WorkflowKeys.CodebaseGraph), problems, RetiredGraphKey);
+        var keys = CollectKeys(mapping, "codebaseGraph", KeyDescription.Names(WorkflowKeys.CodebaseGraph), problems, retired: RetiredGraphKey, reading: reading);
 
         IReadOnlyList<string>? include = null;
         IReadOnlyList<string>? exclude = null;
@@ -339,7 +360,8 @@ public static class WorkflowFileParser
     /// <summary>
     /// The keys <c>codebaseGraph</c> took before what they set went: each is refused naming why, so a reader takes the
     /// line out knowing what became of it rather than looking for where it moved. A frozen definition an earlier release
-    /// wrote still reads its <c>maxFileBytes</c>, and ignores it (<see cref="FrozenDefinition.Retired"/>).
+    /// wrote still reads its <c>maxFileBytes</c>, and ignores it (<see cref="FrozenDefinition.Retired"/>), and a file an
+    /// earlier release kept drops it (<see cref="DefinitionReading.DropsKey"/>) - each saying so.
     /// </summary>
     internal static string? RetiredGraphKey(string key)
         => key == "maxFileBytes"
@@ -373,7 +395,7 @@ public static class WorkflowFileParser
         return claims;
     }
 
-    private static FlowRecover? ReadRecover(YamlNode node, List<string> problems)
+    private static FlowRecover? ReadRecover(YamlNode node, List<string> problems, DefinitionReading reading)
     {
         if (node is not YamlMappingNode mapping)
         {
@@ -407,7 +429,7 @@ public static class WorkflowFileParser
             return null;
         }
 
-        var steps = ReadSteps(stepsNode, 1, problems).ToList();
+        var steps = ReadSteps(stepsNode, problems, reading);
 
         return onSuccess is null || onFailure is null ? null : new FlowRecover(maxVisits, steps, onSuccess, onFailure);
     }
@@ -455,7 +477,7 @@ public static class WorkflowFileParser
         return new FlowBudget(usd, tokens, minutes, reservePercent);
     }
 
-    private static FlowAdvisor? ReadAdvisor(YamlNode node, List<string> problems)
+    private static FlowAdvisor? ReadAdvisor(YamlNode node, List<string> problems, DefinitionReading reading)
     {
         if (node is not YamlMappingNode mapping)
         {
@@ -463,7 +485,7 @@ public static class WorkflowFileParser
             return null;
         }
 
-        var keys = CollectKeys(mapping, "advisor", KeyDescription.Names(WorkflowKeys.Advisor), problems, key => RetiredAdvisorKey(key) ?? RetiredAgentKey(key));
+        var keys = CollectKeys(mapping, "advisor", KeyDescription.Names(WorkflowKeys.Advisor), problems, RetiredAgentKey, RetiredAdvisorKey, reading);
         var read = ReadAgentSelection(keys, "advisor", problems);
         var agent = RequireScalarIn(keys, "advisor.agent", problems);
         var prompt = RequireScalarIn(keys, "advisor.prompt", problems);
@@ -667,6 +689,7 @@ public static class WorkflowFileParser
         int? changedAnswerMinutes = null;
         string? before = null;
         string? then = null;
+        string? judged = null;
         int? maxAddedIterations = null;
 
         foreach (var (key, value) in keys)
@@ -697,6 +720,10 @@ public static class WorkflowFileParser
                     then = YamlReading.RequireScalar(value, "amend.then", problems);
                     break;
 
+                case "judged":
+                    judged = YamlReading.RequireScalar(value, "amend.judged", problems);
+                    break;
+
                 case "maxAddedIterations":
                     maxAddedIterations = RequireInt(value, "amend.maxAddedIterations", problems);
                     break;
@@ -717,7 +744,7 @@ public static class WorkflowFileParser
             return null;
         }
 
-        return new FlowAmend(input, changedAnswerMinutes, before, step, then, scope, whenAddScope, whenChangeScope, whenRemoveScope, maxAddedIterations);
+        return new FlowAmend(input, changedAnswerMinutes, before, step, then, scope, whenAddScope, whenChangeScope, whenRemoveScope, maxAddedIterations) { Judged = judged };
     }
 
     /// <summary>Reads an <c>answers</c> map: a kind to the answer the configuration gives it.</summary>
@@ -835,7 +862,9 @@ public static class WorkflowFileParser
             yield break;
         }
 
-        var names = new List<string>();
+        // Each name is looked up among those read before it by its key, never by going through them: a file of many
+        // declarations is read in work linear in them.
+        var names = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var child in sequence.Children)
         {
@@ -853,13 +882,14 @@ public static class WorkflowFileParser
                 continue;
             }
 
-            if (names.Contains(name, StringComparer.Ordinal))
+            // One step of the reading: each declared name is looked up once, by its key.
+            Work.Step();
+
+            if (!names.Add(name))
             {
                 problems.Add(YamlReading.At(child, $"'{owner}' names '{name}' more than once; a name is one value, and a second would leave what everything reads it as depending on where it sat in the file."));
                 continue;
             }
-
-            names.Add(name);
 
             foreach (var declared in read(mapping, $"{owner}.{name}", name, problems))
             {
@@ -868,28 +898,113 @@ public static class WorkflowFileParser
         }
     }
 
-    private static IEnumerable<WorkflowStep> ReadSteps(YamlNode node, int depth, List<string> problems)
+    /// <summary>
+    /// Reads the steps <paramref name="node"/> lists, and every group's among them however deep they nest: each step's own
+    /// keys first (<see cref="BeginStep"/>), its members next and then the rest of it (<see cref="EndStep"/>), so every
+    /// problem is said in the order the file holds it - on a stack of the lists still to read, each with how far along
+    /// it the reading is, so no nesting is recursed through and each step is read once.
+    /// </summary>
+    private static List<WorkflowStep> ReadSteps(YamlNode node, List<string> problems, DefinitionReading reading)
+    {
+        var read = new List<WorkflowStep>();
+
+        if (StepsOf(node, problems) is not { } children)
+        {
+            return read;
+        }
+
+        var lists = new Stack<StepsReading>();
+        lists.Push(new StepsReading(children, read, null));
+
+        while (lists.TryPeek(out var list))
+        {
+            if (list.Next == list.Children.Count)
+            {
+                lists.Pop();
+
+                // A group's members are read: the rest of it is, and it joins the list that holds it.
+                if (list.Group is { } group && EndStep(group, list.Read, problems, reading) is { } ended)
+                {
+                    lists.Peek().Read.Add(ended);
+                }
+
+                continue;
+            }
+
+            // One step of the reading: each step's node is read once, however deep it stands.
+            Work.Step();
+
+            if (BeginStep(list.Children[list.Next++], problems) is not { } begun)
+            {
+                continue;
+            }
+
+            if (begun.Members is { } members && StepsOf(members, problems) is { } nested)
+            {
+                lists.Push(new StepsReading(nested, [], begun));
+                continue;
+            }
+
+            if (EndStep(begun, [], problems, reading) is { } step)
+            {
+                list.Read.Add(step);
+            }
+        }
+
+        return read;
+    }
+
+    /// <summary>The steps <paramref name="node"/> lists, or null where it is no list of them or an empty one, said why.</summary>
+    private static IList<YamlNode>? StepsOf(YamlNode node, List<string> problems)
     {
         if (node is not YamlSequenceNode sequence)
         {
             problems.Add(YamlReading.At(node, "'steps' is not a sequence."));
-            yield break;
+            return null;
         }
 
         if (sequence.Children.Count == 0)
         {
             problems.Add(YamlReading.At(node, "'steps' is empty; a group that runs nothing would end at once, and its run with it."));
-            yield break;
+            return null;
         }
 
-        foreach (var child in sequence.Children)
-        {
-            foreach (var step in ReadStep(child, depth, problems))
-            {
-                yield return step;
-            }
-        }
+        return sequence.Children;
     }
+
+    /// <summary>
+    /// One list of steps being read: the nodes it lists, the next one to read, the steps read of it so far, and the group
+    /// that holds it - none for a list at the top of a flow or a recovery.
+    /// </summary>
+    private sealed class StepsReading(IList<YamlNode> children, List<WorkflowStep> read, StepBegun? group)
+    {
+        /// <summary>The nodes it lists.</summary>
+        public IList<YamlNode> Children { get; } = children;
+
+        /// <summary>The steps read of it so far.</summary>
+        public List<WorkflowStep> Read { get; } = read;
+
+        /// <summary>The group that holds it; none for a list at the top.</summary>
+        public StepBegun? Group { get; } = group;
+
+        /// <summary>Which of its nodes is read next.</summary>
+        public int Next { get; set; }
+    }
+
+    /// <summary>
+    /// A step whose own keys up to its members are read (<see cref="BeginStep"/>): its node, its keys, how a problem names
+    /// it, its type, what it is so far, and the node of its members where it is a group that holds steps - read before
+    /// the rest of it (<see cref="EndStep"/>).
+    /// </summary>
+    private sealed record StepBegun(
+        YamlNode Node,
+        List<(string Key, YamlNode Value)> Keys,
+        string? Name,
+        YamlNode? NameNode,
+        string Where,
+        WorkflowStepTypes.StepType? Typed,
+        WorkflowStep Step,
+        YamlNode? Members);
 
     /// <summary>
     /// The keys of the amend block that no step and no block a step holds takes: met on a step, each is a plan update's
@@ -937,7 +1052,8 @@ public static class WorkflowFileParser
     /// <summary>
     /// The keys the advisor took before what they set went: each is refused naming why, so a reader takes the line out
     /// knowing what became of it. A frozen definition an earlier release wrote still reads its <c>kinds</c>, and ignores
-    /// it (<see cref="FrozenDefinition.Retired"/>).
+    /// it (<see cref="FrozenDefinition.Retired"/>), and a file an earlier release kept drops it
+    /// (<see cref="DefinitionReading.DropsKey"/>) - each saying so.
     /// </summary>
     internal static string? RetiredAdvisorKey(string key)
         => key == "kinds"
@@ -945,15 +1061,16 @@ public static class WorkflowFileParser
             : null;
 
     /// <summary>
-    /// Reads one step, at <paramref name="depth"/> levels of nesting: a typed step, or a group
-    /// holding steps of its own.
+    /// Reads one step's own keys, up to its members where it is a group that holds steps: a typed step, or a group holding
+    /// steps of its own, whose members are read next and the rest of it after them (<see cref="EndStep"/>); null where the
+    /// node is no step at all, said why.
     /// </summary>
-    private static IEnumerable<WorkflowStep> ReadStep(YamlNode node, int depth, List<string> problems)
+    private static StepBegun? BeginStep(YamlNode node, List<string> problems)
     {
         if (node is not YamlMappingNode mapping)
         {
             problems.Add(YamlReading.At(node, "a step is not a mapping of keys."));
-            yield break;
+            return null;
         }
 
         var keys = CollectKeys(mapping, "a step", [.. KeyDescription.Names(WorkflowStepTypes.Common), .. KeyDescription.Names(WorkflowStepTypes.Group), .. WorkflowStepTypes.AllKeys], problems, key => PlanUpdateKey(key) ?? RetiredAgentKey(key));
@@ -1112,25 +1229,40 @@ public static class WorkflowFileParser
             MaxVisits = IntIn(keys, $"{where}.maxVisits", problems),
         };
 
+        YamlNode? members = null;
+
         if (typed is null)
         {
-            // The group's own keys, checked only where the file holds them.
-            var stepsNode = NodeIn(keys, "steps");
-            var useNode = NodeIn(keys, "use");
+            // The group's own keys, checked only where the file holds them; its members, read next, however deep.
+            members = NodeIn(keys, "steps");
 
             // A type the file names that no table knows, or that is no single value, is refused above;
             // what is left to refuse here is a step that names no type at all.
-            if (stepsNode is null && typeNode is null && useNode is null)
+            if (members is null && typeNode is null && NodeIn(keys, "use") is null)
             {
                 problems.Add(YamlReading.At(node, $"{where} names no type and holds no steps; a step does one thing, and a group holds steps of their own."));
             }
-            else if (depth >= MaxDepth && stepsNode is not null)
+        }
+
+        return new StepBegun(node, keys, name, nameNode, where, typed, step, members);
+    }
+
+    /// <summary>
+    /// Reads the rest of a step <see cref="BeginStep"/> began, after its <paramref name="members"/> - the steps it holds,
+    /// read already, none where it holds none: a group's use and its repeating keys, a typed step's own keys, and the keys
+    /// its type needs. Null where it names no name, said why.
+    /// </summary>
+    private static WorkflowStep? EndStep(StepBegun begun, List<WorkflowStep> members, List<string> problems, DefinitionReading reading)
+    {
+        var (node, keys, name, nameNode, where, typed, step, membersNode) = begun;
+
+        if (typed is null)
+        {
+            var useNode = NodeIn(keys, "use");
+
+            if (membersNode is not null)
             {
-                problems.Add(YamlReading.At(stepsNode, $"{where} holds steps {depth + 1} levels deep; steps nest at most {MaxDepth}."));
-            }
-            else if (stepsNode is not null)
-            {
-                step = step with { Steps = [.. ReadSteps(stepsNode, depth + 1, problems)] };
+                step = step with { Steps = members };
             }
 
             // A step that is a workflow: the path as written, and the values its inputs are filled with - both read
@@ -1155,7 +1287,7 @@ public static class WorkflowFileParser
         }
         else
         {
-            step = ReadTypedKeys(step, typed, keys, where, problems);
+            step = ReadTypedKeys(step, typed, keys, where, problems, reading);
         }
 
         if (name is null)
@@ -1165,7 +1297,7 @@ public static class WorkflowFileParser
                 problems.Add(YamlReading.At(node, "a step names no 'name'; what dependsOn, on, resume and expressions read would have nothing to read."));
             }
 
-            yield break;
+            return null;
         }
 
         foreach (var required in typed?.Required ?? [])
@@ -1176,7 +1308,7 @@ public static class WorkflowFileParser
             }
         }
 
-        yield return step;
+        return step;
     }
 
     /// <summary>
@@ -1189,12 +1321,7 @@ public static class WorkflowFileParser
     {
         IReadOnlyList<string> filled = type?.TemplateKeys ?? [];
         var owner = type is null ? "a group" : $"a {type.Type} step";
-        var fills = filled switch
-        {
-            [] => "none of its keys",
-            [var one] => one,
-            _ => $"{string.Join(", ", filled.Take(filled.Count - 1))} and {filled[^1]}",
-        };
+        var fills = filled.Count == 0 ? "none of its keys" : ReportText.Listed(filled, "and");
 
         // A failure policy or a handler's then read from a step-kind input - only a step of a workflow used as a step
         // reads one, which the definition's check refuses elsewhere - the file a reason step is asked with, read the
@@ -1320,7 +1447,7 @@ public static class WorkflowFileParser
     }
 
     /// <summary>Reads the keys that belong to a step's type alone.</summary>
-    private static WorkflowStep ReadTypedKeys(WorkflowStep step, WorkflowStepTypes.StepType type, List<(string Key, YamlNode Value)> keys, string where, List<string> problems)
+    private static WorkflowStep ReadTypedKeys(WorkflowStep step, WorkflowStepTypes.StepType type, List<(string Key, YamlNode Value)> keys, string where, List<string> problems, DefinitionReading reading)
     {
         var failOn = EnumIn(keys, $"{where}.failOn", problems, type.FailOnValues);
 
@@ -1353,9 +1480,10 @@ public static class WorkflowFileParser
                     Resume = ScalarIn(keys, $"{where}.resume", problems),
                     Independent = BooleanIn(keys, $"{where}.independent", problems),
                     OnPreExisting = ScalarIn(keys, $"{where}.onPreExisting", problems),
-                    Raised = EnumIn(keys, $"{where}.raised", problems, [WorkflowStep.RaisedByPreExisting]),
+                    FilesIssues = BooleanIn(keys, $"{where}.filesIssues", problems),
+                    Raised = EnumIn(keys, $"{where}.raised", problems, [WorkflowStep.RaisedByPreExisting, WorkflowStep.RaisedByPlan]),
                     OnAddress = EnumIn(keys, $"{where}.onAddress", problems, [WorkflowStep.Recover]),
-                    Restrictions = StringListIn(keys, $"{where}.restrictions", problems) ?? [],
+                    Restrictions = reading.Rules(StringListIn(keys, $"{where}.restrictions", problems, reading.RuleProblem), $"step '{where}'"),
                     Search = NodeIn(keys, "search") is { } search ? RequireStringList(search, $"{where}.search", problems) : null,
                     Writes = FlowListIn(keys, $"{where}.writes", problems),
                     Ask = BooleanIn(keys, $"{where}.ask", problems),
@@ -1380,11 +1508,14 @@ public static class WorkflowFileParser
                 {
                     Filter = FlowListIn(keys, $"{where}.filter", problems),
                     FilterWhen = ScalarIn(keys, $"{where}.filterWhen", problems),
+                    FilterFrom = ScalarIn(keys, $"{where}.filterFrom", problems),
                     Affected = ScalarIn(keys, $"{where}.affected", problems),
                     NoTests = ScalarIn(keys, $"{where}.noTests", problems),
                     Exclude = StringListIn(keys, $"{where}.exclude", problems) ?? [],
                     Labels = StringListIn(keys, $"{where}.labels", problems) ?? [],
                     SkipBuild = BooleanIn(keys, $"{where}.skipBuild", problems),
+                    Shards = IntIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    IsolatedShards = BooleanIn(keys, $"{where}.{ShardSplit.IsolatedKey}", problems),
                     KeepGoing = BooleanIn(keys, $"{where}.keepGoing", problems),
                 };
 
@@ -1409,11 +1540,21 @@ public static class WorkflowFileParser
                 };
                 break;
 
+            case WorkflowStepTypes.ShardForm:
+                step = step with
+                {
+                    Leg = ScalarIn(keys, $"{where}.{ShardFormStepRunner.LegKey}", problems),
+                    ShardsYielded = ScalarIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    Form = ScalarIn(keys, $"{where}.{ShardFormStepRunner.FormKey}", problems),
+                };
+                break;
+
             case "create-agent":
                 step = step with
                 {
                     Agent = ScalarIn(keys, $"{where}.agent", problems),
                     Empty = BooleanIn(keys, $"{where}.empty", problems),
+                    TakesIssues = BooleanIn(keys, $"{where}.takesIssues", problems),
                 };
                 break;
 
@@ -1469,6 +1610,7 @@ public static class WorkflowFileParser
                 {
                     Base = ScalarIn(keys, $"{where}.base", problems),
                     Rows = FlowListIn(keys, $"{where}.rows", problems),
+                    LetWaiting = BooleanIn(keys, $"{where}.letWaiting", problems),
                 };
 
                 RefuseGivenEmpty(keys, $"{where}.rows", "name the rows it is held to", "the whole tree judged", problems);
@@ -1499,6 +1641,17 @@ public static class WorkflowFileParser
             case "route-findings":
                 step = step with
                 {
+                    Findings = ScalarIn(keys, $"{where}.findings", problems),
+                    Classes = ScalarIn(keys, $"{where}.classes", problems),
+                    Record = ScalarIn(keys, $"{where}.record", problems),
+                };
+                break;
+
+            case ReviewDeltaStepRunner.StepType:
+                step = step with
+                {
+                    Review = ScalarIn(keys, $"{where}.review", problems),
+                    Within = FlowListIn(keys, $"{where}.within", problems),
                     Findings = ScalarIn(keys, $"{where}.findings", problems),
                     Classes = ScalarIn(keys, $"{where}.classes", problems),
                     Record = ScalarIn(keys, $"{where}.record", problems),
@@ -1556,6 +1709,7 @@ public static class WorkflowFileParser
                 step = step with
                 {
                     Question = ScalarIn(keys, $"{where}.question", problems),
+                    QuestionType = ScalarIn(keys, $"{where}.questionType", problems),
                     Options = StringListIn(keys, $"{where}.options", problems) ?? [],
                     Text = StringListIn(keys, $"{where}.text", problems) ?? [],
                     Person = BooleanIn(keys, $"{where}.person", problems),
@@ -1721,14 +1875,17 @@ public static class WorkflowFileParser
     /// One mapping's keys, read once: a key no list names is refused here, before any reader looks at its value, and so is
     /// a key written twice - YAML refuses one only where both are written alike, and one tagged apart (<c>!!str</c>) would
     /// otherwise be read in place of nothing. A key <paramref name="belongsElsewhere"/> places is refused saying where it
-    /// goes, in place of every key the mapping takes.
+    /// goes, in place of every key the mapping takes; and a key this build retired, which <paramref name="retired"/> says
+    /// why of, is refused saying why - or, in a file an earlier release kept (<paramref name="reading"/>), dropped and said.
     /// </summary>
     internal static List<(string Key, YamlNode Value)> CollectKeys(
         YamlMappingNode mapping,
         string what,
         IReadOnlyList<string> known,
         List<string> problems,
-        Func<string, string?>? belongsElsewhere = null)
+        Func<string, string?>? belongsElsewhere = null,
+        Func<string, string?>? retired = null,
+        DefinitionReading? reading = null)
     {
         var keys = new List<(string Key, YamlNode Value)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1750,7 +1907,15 @@ public static class WorkflowFileParser
 
             if (!known.Contains(key, StringComparer.Ordinal))
             {
-                problems.Add(YamlReading.At(keyNode, belongsElsewhere?.Invoke(key) is { } where
+                var why = retired?.Invoke(key);
+
+                // A key this build retired, in a file an earlier release kept: dropped and said, never refused.
+                if (why is not null && (reading ?? DefinitionReading.Edited).DropsKey($"'{what}'", key, why))
+                {
+                    continue;
+                }
+
+                problems.Add(YamlReading.At(keyNode, (why ?? belongsElsewhere?.Invoke(key)) is { } where
                     ? $"'{key}' is not a key of {what}; {where}."
                     : $"'{key}' is not a key of {what}. Known: '{string.Join("', '", known)}'."));
                 continue;
@@ -1848,7 +2013,11 @@ public static class WorkflowFileParser
         return null;
     }
 
-    private static IReadOnlyList<string> RequireStringList(YamlNode node, string what, List<string> problems)
+    /// <summary>
+    /// A list of strings, each one <paramref name="refused"/> says nothing against where it is given - a step's restriction
+    /// (<see cref="Agents.Policy.AgentRule.Problem(string?)"/>), read where the file is - and each one it refuses said where it stands.
+    /// </summary>
+    private static IReadOnlyList<string> RequireStringList(YamlNode node, string what, List<string> problems, Func<string, string?>? refused = null)
     {
         if (node is not YamlSequenceNode sequence)
         {
@@ -1860,17 +2029,25 @@ public static class WorkflowFileParser
 
         foreach (var child in sequence.Children)
         {
-            if (YamlReading.RequireScalar(child, $"one entry of '{what}'", problems) is { } value)
+            if (YamlReading.RequireScalar(child, $"one entry of '{what}'", problems) is not { } value)
             {
-                values.Add(value);
+                continue;
             }
+
+            if (refused?.Invoke(value) is { } problem)
+            {
+                problems.Add(YamlReading.At(child, $"one entry of '{what}': {problem}"));
+                continue;
+            }
+
+            values.Add(value);
         }
 
         return values;
     }
 
-    private static IReadOnlyList<string> StringListIn(IReadOnlyList<(string Key, YamlNode Value)> keys, string what, List<string> problems)
-        => keys.Where(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal)).SelectMany(entry => RequireStringList(entry.Value, what, problems)).ToList();
+    private static IReadOnlyList<string> StringListIn(IReadOnlyList<(string Key, YamlNode Value)> keys, string what, List<string> problems, Func<string, string?>? refused = null)
+        => keys.Where(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal)).SelectMany(entry => RequireStringList(entry.Value, what, problems, refused)).ToList();
 
     private static IReadOnlyList<int> RequireIntList(YamlNode node, string what, List<string> problems)
     {

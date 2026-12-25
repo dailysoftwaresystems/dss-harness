@@ -22,23 +22,25 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders"),
+                ("orient", "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, UnshardedLegs, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders"),
                 ("graphify-codebase", "GraphifyCodebaseRunner: ICodebaseGraphService.SyncAsync over IGitClient, CodeGraphExtractors and CodeGraphLinker, through OrchestrationStore"),
                 ("reason", "IAgentClient; a read-only one that begins work first makes its agent (IAgentService.CreateAsync, a tree of its own), and each brings that tree to the main checkout's HEAD, or to the commit it names (IAgentService.ReadyAsync)"),
                 ("build", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
-                ("test", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
+                ("test", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs"),
                 ("run", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync"),
                 ("check-mutations", "SweepStepRunner: IMutationLegs through MutationService, over LegRunService, IAgentIsolation.ForExecutionAsync"),
-                ("create-agent", "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync"),
-                ("fold", "FoldStepRunner: IAgentService.FoldAsync held to its dry run, FoldLedger, FoldWithin"),
-                ("delete-agent", "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin"),
-                ("refresh", "RefreshStepRunner: IAgentService.RefreshAsync"),
-                ("rebase", "RebaseStepRunner: IAgentService.RebaseAsync"),
+                ("shard-form", "ShardFormStepRunner: ITestLegs over LegRunService, FlowShards, ShardForms, IConfigStore, IAgentIsolation.ForExecutionAsync"),
+                ("create-agent", "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync, FlowIssues"),
+                ("fold", "FoldStepRunner: IAgentService.FoldAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges"),
+                ("delete-agent", "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges, RerunTree.TakeAwayAsync"),
+                ("refresh", "RefreshStepRunner: IAgentService.RefreshAsync, ItemChanges"),
+                ("rebase", "RebaseStepRunner: IAgentService.RebaseAsync, ItemChanges"),
                 ("validate-plan", "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget"),
-                ("anchor-balance", "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorReports.BalanceFindings"),
+                ("anchor-balance", "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorBalanceReport.LettingWaiting, AnchorReports.BalanceFindings"),
                 ("anchor-citations", "AnchorCitationsStepRunner: IAnchorCitationService.CheckAsync, AnchorCitationReport.HeldTo, AnchorCitationReports.Line"),
-                ("class-closure", "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync"),
+                ("class-closure", "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync, AgentValuePlaces.In"),
                 ("route-findings", "RouteFindingsStepRunner: FlowClosureLedgerFile over OrchestrationStore"),
+                ("review-delta", "ReviewDeltaStepRunner: IGitClient.ListNamesChangedBetweenAsync, ICodebaseGraphService.CompareAsync, OrchestrationStore.ReadAgent"),
                 ("ci-read", "CiReadStepRunner: ICiLegsService.CheckAsync over GhCiJobSource and GhProcess"),
                 ("ci-wait", "CiWaitStepRunner: ICiChecksService over GhCiJobSource and GhProcess, ICiLegsService.ClassifyRunAsync"),
                 ("commit", "CommitStepRunner: FoldLedger.Owed, CommitTemplate, IGitPublisher over IGitClient.RunWithinAsync and RunWithHooksAsync, IAgentIsolation.ForExecutionAsync"),
@@ -59,11 +61,12 @@ public sealed class WorkflowStepTypesTests
             [
                 ("orient", "read main"),
                 ("graphify-codebase", "read main, read the agent's tree where in names one"),
-                ("reason", "read main, write the tree of the agent it works in"),
+                ("reason", "read main where it names no commit, write the tree of the agent it works in"),
                 ("build", "run(tree)"),
                 ("test", "run(tree)"),
                 ("run", "run(tree), write(tree) where its runner says writesTree"),
                 ("check-mutations", "run(tree) where base names no commit"),
+                ("shard-form", "write the agent's tree"),
                 ("create-agent", "write main"),
                 ("fold", "write main, write the agent's tree"),
                 ("delete-agent", "write main, write the agent's tree"),
@@ -74,6 +77,7 @@ public sealed class WorkflowStepTypesTests
                 ("anchor-citations", "read main"),
                 ("class-closure", "read main, read the agent's tree where in names one"),
                 ("route-findings", "read main"),
+                ("review-delta", "read main"),
                 ("ci-read", ""),
                 ("ci-wait", ""),
                 ("commit", "write main"),
@@ -85,9 +89,9 @@ public sealed class WorkflowStepTypesTests
     }
 
     /// <summary>
-    /// The limits: reasoning counts against the reasoning agents, the four leg runners against the parallel
+    /// The limits: reasoning counts against the reasoning agents, the five leg runners against the parallel
     /// processes, an agent's making takes a slot and its deletion gives the slot back, and every other kind counts
-    /// against nothing.
+    /// against nothing. The leg runners are those the one list of them says.
     /// </summary>
     [Fact]
     public void WhatEachKindCountsAgainst()
@@ -103,6 +107,7 @@ public sealed class WorkflowStepTypesTests
                 ("test", "maxParallelProcesses"),
                 ("run", "maxParallelProcesses"),
                 ("check-mutations", "maxParallelProcesses"),
+                ("shard-form", "maxParallelProcesses"),
                 ("create-agent", "an open-agent slot"),
                 ("fold", null),
                 ("delete-agent", "releases the open-agent slot"),
@@ -113,6 +118,7 @@ public sealed class WorkflowStepTypesTests
                 ("anchor-citations", null),
         ("class-closure", null),
         ("route-findings", null),
+                ("review-delta", null),
                 ("ci-read", null),
                 ("ci-wait", null),
                 ("commit", null),
@@ -121,6 +127,9 @@ public sealed class WorkflowStepTypesTests
                 ("pause", null),
             ],
             against);
+        Assert.Equal(
+            against.Where(type => type.CountsAgainst == "maxParallelProcesses").Select(type => type.Type).Order(StringComparer.Ordinal),
+            WorkflowStepTypes.LegSteps.Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -163,23 +172,25 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, ciConfigured, hasMutations, tests, dirtyPaths, openAgents, inFlight"),
-                ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, languages, skipped, seconds"),
+                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, issueTools, ciConfigured, hasMutations, tests, unsharded, dirtyPaths, openAgents, inFlight"),
+                ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, edgeKinds, languages, skipped, notes, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
-                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation"),
+                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation, proof"),
                 ("run", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("check-mutations", "passed, exitCode, verdicts, red, runDirectory, isolation, swept, copy"),
+                ("shard-form", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("create-agent", null),
                 ("fold", "written, deleted, registries, rows"),
                 ("delete-agent", "written, deleted, registries, rows"),
                 ("refresh", null),
                 ("rebase", null),
-                ("validate-plan", "ok, problems, items"),
+                ("validate-plan", "ok, problems, items, existingTests"),
                 ("anchor-balance", "passed, findings"),
                 ("anchor-citations", "passed, findings"),
-                ("class-closure", "passed, problems, hotspots, touches, record"),
+                ("class-closure", "passed, problems, hotspots, touches, untold, record"),
                 ("route-findings", "rework, homeAudit, reopened"),
+                ("review-delta", "first, commit, aspects, asks, left, untold, read"),
                 ("ci-read", "passed, branch, matrixRan, legs, red"),
                 ("ci-wait", "passed, commit, checks, red, pending, unsettled"),
                 ("commit", "committed, sha, paths, ignored, isolation"),
@@ -209,16 +220,17 @@ public sealed class WorkflowStepTypesTests
 
     /// <summary>
     /// The keys of a step that hold an expression, and those that take a list or an expression yielding one, are each
-    /// one list - read by the grammar, never filled as a template - and every one is a key a step takes.
+    /// one list - read by the grammar, never filled as a template - drawn from what each key's declaration says, in the
+    /// order help lists them, and every one is a key a step takes.
     /// </summary>
     [Fact]
     public void TheKeysHoldingAnExpression_AreOneListEach_AndEachIsAStepsKey()
     {
         Assert.Equal(
-            ["when", "filterWhen", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "items", "scope", "questions", "preAnswer.when", "preAnswer.quote.text"],
+            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "questions", "preAnswer.when", "preAnswer.quote.text"],
             WorkflowStepTypes.ExpressionKeys);
         Assert.Equal(
-            ["writes", "filter", "within", "paths", "except", "stale", "merge", "rows", "allow.new", "allow.merge"],
+            ["writes", "filter", "arms", "allow.new", "allow.merge", "within", "paths", "except", "stale", "merge", "rows"],
             WorkflowStepTypes.ListOrExpressionKeys);
 
         var keys = new HashSet<string>(
@@ -234,6 +246,54 @@ public sealed class WorkflowStepTypesTests
             StringComparer.Ordinal);
 
         Assert.All(WorkflowStepTypes.ExpressionKeys.Concat(WorkflowStepTypes.ListOrExpressionKeys), key => Assert.Contains(key, keys));
+    }
+
+    /// <summary>
+    /// Every expression a step's runner reads where it starts stands under a key its type declares read so - a value
+    /// under one read as an expression, names under one read as a list or an expression - so the file's reader reads the
+    /// key as the engine does, never as text it refuses a placeholder in; and a key is read one way wherever a type
+    /// declares it, as the file's reader, which reads a key by its path alone, takes it.
+    /// </summary>
+    [Fact]
+    public void EveryKeyAStepReadsAsItStarts_IsDeclaredReadSoByItsType_AndAKeyIsReadOneWayEverywhere()
+    {
+        var everywhere = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+
+        foreach (var type in WorkflowStepTypes.All)
+        {
+            var declared = Readings(type.Keys);
+
+            foreach (var (key, _, _, yields) in FlowCoordinator.StartReadsOf(new WorkflowStep { Name = "step", Type = type.Type }))
+            {
+                var expected = yields is FlowCoordinator.StartRead.Names or FlowCoordinator.StartRead.Paths ? KeyReading.ListOrExpression : KeyReading.Expression;
+
+                Assert.Equal((type.Type, key, expected), (type.Type, key, declared.GetValueOrDefault(key)));
+            }
+
+            foreach (var (path, reading) in declared)
+            {
+                Assert.Equal((path, reading), (path, everywhere.TryAdd(path, reading) ? reading : everywhere[path]));
+            }
+        }
+
+        // Every key under a type's, by its path in the step, with how it is read.
+        static Dictionary<string, KeyReading> Readings(IReadOnlyList<KeyDescription> keys)
+        {
+            var readings = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+            var waiting = new Stack<(string Path, KeyDescription Key)>(keys.Select(key => (key.Name, key)));
+
+            while (waiting.TryPop(out var next))
+            {
+                readings[next.Path] = next.Key.Reading;
+
+                foreach (var nested in next.Key.Keys)
+                {
+                    waiting.Push(($"{next.Path}.{nested.Name}", nested));
+                }
+            }
+
+            return readings;
+        }
     }
 
     /// <summary>
@@ -279,6 +339,27 @@ public sealed class WorkflowStepTypesTests
         Assert.Equal(7, WorkflowStepTypes.TimeLimitOf(new WorkflowStep { Name = "compile", Type = "build", TimeoutMinutes = 7 }));
         Assert.Null(WorkflowStepTypes.TimeLimitOf(new WorkflowStep { Name = "group" }));
         Assert.Equal(["graphify-codebase"], WorkflowStepTypes.All.Where(type => type.DefaultTimeoutMinutes is not null).Select(type => type.Type));
+    }
+
+    /// <summary>
+    /// The isolation a step answers is what the record of it holds: every member of the record is a key of what it gives as an
+    /// output, and every type whose output has one takes each of them, its shape being closed - a member the record gains is
+    /// held here without being named. Red where the shape left out what the mechanism leaves reached, what its anchors cost
+    /// and what could be read all the same, which the steps answered.
+    /// </summary>
+    [Fact]
+    public void TheIsolationAStepAnswers_IsEveryMemberOfItsRecord_InEachTypesShape()
+    {
+        var members = typeof(DssHarness.Core.Agents.Isolation.AgentIsolationRecord).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        var record = new JsonObject(members.Select(member => KeyValuePair.Create(
+            System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(member.Name),
+            member.PropertyType == typeof(string) ? (JsonNode?)"said" : new JsonArray("said"))));
+        var output = System.Text.Json.JsonSerializer.Deserialize<DssHarness.Core.Agents.Isolation.AgentIsolationRecord>(record, DssHarness.Core.FileSystem.JsonStateFile.Options)!.ToOutput();
+        var answering = WorkflowStepTypes.All.Where(type => type.Output is { } shape && JsonNode.Parse(shape)?["properties"]?["isolation"] is not null).ToList();
+
+        Assert.Equal(record.Select(member => member.Key).Order(StringComparer.Ordinal), output.Select(member => member.Key).Order(StringComparer.Ordinal));
+        Assert.Contains("commit", answering.Select(type => type.Type));
+        Assert.All(answering, type => Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(type.Output!)!["properties"]!["isolation"]!, output)));
     }
 
     /// <summary>

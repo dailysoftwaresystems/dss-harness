@@ -13,7 +13,7 @@ public enum VerifyGitStatus
     /// <summary>Git is installed and the directory is inside a repository.</summary>
     Success = 0,
 
-    /// <summary>Git is not installed or not on PATH.</summary>
+    /// <summary>Git is not installed or not on PATH - a git a look could not place whose start found none included.</summary>
     GitNotInstalled = 1,
 
     /// <summary>Git works, but the directory is not inside a repository.</summary>

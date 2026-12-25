@@ -19,10 +19,15 @@ public static class SideTaskReports
     /// <param name="root">The repository's <c>.side-tasks/</c> directory, named on every exit.</param>
     /// <param name="tasks">The side-tasks, newest began first.</param>
     /// <param name="json">Whether the answer is a document.</param>
-    public static CommandOutcome List(string root, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks, bool json)
+    /// <param name="unread">Those that could not be read, each named with why and the way on, the listing ending in their code (<see cref="ListedUnread"/>); null for none.</param>
+    public static CommandOutcome List(string root, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks, bool json, IReadOnlyList<ListedUnread>? unread = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(tasks);
+
+        var untold = unread ?? [];
+        var code = ListedUnread.CodeOf(untold);
+        var summary = ListedUnread.Said($"{ReportText.Counted(tasks.Count, "side-task")} listed", untold, "side-task");
 
         if (json)
         {
@@ -43,16 +48,14 @@ public static class SideTaskReports
                 });
             }
 
-            var summary = $"{ReportText.Counted(tasks.Count, "side-task")} listed";
-
-            return new CommandOutcome(HarnessExit.Success, summary, [$"Records: {root}"])
+            return new CommandOutcome(code, summary, [$"Records: {root}"])
             {
-                Data = [new JsonObject { ["sideTasks"] = listed, ["exitCode"] = HarnessExit.Success, ["summary"] = summary }.ToJsonString(ReportJson.Options)],
+                Data = [ListedUnread.Into(new JsonObject { ["sideTasks"] = listed, ["exitCode"] = code, ["summary"] = summary }, untold).ToJsonString(ReportJson.Options)],
                 Quiet = true,
             };
         }
 
-        if (tasks.Count == 0)
+        if (tasks.Count == 0 && untold.Count == 0)
         {
             return CommandOutcome.Ok("no side-task of this repository", [$"Records: {root}"]);
         }
@@ -66,28 +69,45 @@ public static class SideTaskReports
             lines.Add($"{record.Name}  {record.Began.LocalDateTime:yyyy-MM-dd HH:mm} - {(record.LastSpoke?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "never spoke")}  {model}  {ReportText.Counted(record.Turns.Count, "turn")}, {cost}{(open ? ", open now" : string.Empty)}");
         }
 
-        return new CommandOutcome(HarnessExit.Success, $"{ReportText.Counted(tasks.Count, "side-task")} listed", [.. lines, $"Records: {root}"]) { Quiet = true };
+        return new CommandOutcome(code, summary, [.. lines, .. untold.Select(one => one.Line), $"Records: {root}"]) { Quiet = true };
     }
 
     /// <summary>
     /// The one document of a one-shot side-task: the exit code and the line the command ends on, then the task and its
-    /// records, how the turn stood, what served it, what it used and cost, its turns and calls, its denials and its final
-    /// text - the members of <see cref="Empty"/>, filled.
+    /// records, how the turn stood, what served it, what it used and cost, its turns and calls, its denials, what its
+    /// launches left and its final text - the members of <see cref="Empty"/>, filled.
     /// </summary>
     /// <param name="exitCode">The exit code the command answers.</param>
     /// <param name="summary">The line the command ends on.</param>
     /// <param name="task">The side-task's name.</param>
     /// <param name="records">The side-task's records.</param>
-    /// <param name="result">How the turn ended.</param>
-    /// <param name="denials">The turn's denials, as they were said; empty where none were.</param>
-    /// <param name="turn">The turn's own record, which names its client and provider.</param>
-    public static string One(int exitCode, string summary, string task, string records, AgentRunResult result, IReadOnlyList<string> denials, SideTaskTurn turn)
+    /// <param name="result">How the turn ended, with what every try of it did and used.</param>
+    /// <param name="seen">What the tries were seen to do: their denials, as they were said, and everything their launches left, what a line of a wait told among it.</param>
+    /// <param name="turn">The last try's own record, which names its client and provider.</param>
+    internal static string One(int exitCode, string summary, string task, string records, AgentRunResult result, Working.SeenTurn seen, SideTaskTurn turn)
     {
         ArgumentNullException.ThrowIfNull(result);
-        ArgumentNullException.ThrowIfNull(denials);
+        ArgumentNullException.ThrowIfNull(seen);
         ArgumentNullException.ThrowIfNull(turn);
 
-        return ReportJson.Stopped(exitCode, summary, Members(task, records, result, denials, turn));
+        return ReportJson.Stopped(exitCode, summary, Members(task, records, result.Status, result, seen, turn, result.FinalText));
+    }
+
+    /// <summary>
+    /// The document of a one shot a refusal of its turn's ended: the refusal's code and line, no status and no final text, for
+    /// no ending of the turn's was read - and what its tries did, summed as every turn's are.
+    /// </summary>
+    /// <param name="exitCode">The refusal's exit code.</param>
+    /// <param name="summary">The line the command ends on.</param>
+    /// <param name="task">The side-task's name.</param>
+    /// <param name="records">The side-task's records.</param>
+    /// <param name="did">What the turn's tries did and used, the refused one's launches among them; null where none began.</param>
+    /// <param name="seen">What the tries were seen to do, the refused one among them.</param>
+    internal static string Refused(int exitCode, string summary, string task, string records, AgentRunResult? did, Working.SeenTurn seen)
+    {
+        ArgumentNullException.ThrowIfNull(seen);
+
+        return ReportJson.Stopped(exitCode, summary, Members(task, records, status: null, did, seen, turn: null, finalText: null));
     }
 
     /// <summary>
@@ -109,27 +129,28 @@ public static class SideTaskReports
     /// <param name="task">The side-task's name; null where none was claimed.</param>
     /// <param name="records">The side-task's records; null where none were written.</param>
     public static JsonObject Empty(string? task = null, string? records = null)
-        => Members(task, records, result: null, denials: [], turn: null);
+        => Members(task, records, status: null, result: null, seen: null, turn: null, finalText: null);
 
     /// <summary>The members of <c>run-side-task</c>'s document, in their order, from what the side-task holds.</summary>
-    private static JsonObject Members(string? task, string? records, AgentRunResult? result, IReadOnlyList<string> denials, SideTaskTurn? turn)
+    private static JsonObject Members(string? task, string? records, AgentRunStatus? status, AgentRunResult? result, Working.SeenTurn? seen, SideTaskTurn? turn, string? finalText)
         => new()
         {
             ["task"] = task,
             ["records"] = records,
-            ["status"] = result?.Status.ToString(),
+            ["status"] = status?.ToString(),
             ["client"] = turn?.Client,
             ["provider"] = turn?.Provider,
-            ["model"] = result is null ? null : result.Served is [_, ..] served ? served[0].Model : result.Model,
+            ["model"] = result?.EndedOn,
             ["served"] = new JsonArray([.. (result?.Served ?? []).Select(one => (JsonNode?)one.Model)]),
             ["usage"] = result?.Usage is { } usage ? Usage(usage.Total) : null,
             ["cost"] = result?.Usage?.Cost?.Usd is { } cost ? Math.Round(cost, 4) : null,
             ["turns"] = result?.Turns ?? 0,
             ["toolCalls"] = result?.ToolCalls ?? 0,
-            ["filesWritten"] = new JsonArray([.. (result?.Files ?? []).Select(file => (JsonNode?)file)]),
+            ["filesWritten"] = new JsonArray([.. (result?.Written ?? []).Select(file => (JsonNode?)file)]),
             ["webRequests"] = result?.WebRequests ?? 0,
-            ["denials"] = new JsonArray([.. denials.Select(denial => (JsonNode?)denial)]),
-            ["finalText"] = result?.FinalText,
+            ["denials"] = new JsonArray([.. (seen?.Denials ?? []).Select(denial => (JsonNode?)denial)]),
+            ["left"] = seen?.Left,
+            ["finalText"] = finalText,
         };
 
     /// <summary>

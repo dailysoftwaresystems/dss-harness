@@ -2,6 +2,7 @@ using System.Text;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -66,7 +67,7 @@ public static class MutationFixture
 
             try
             {
-                if (!fileSystem.DirectoryExists(build))
+                if (!fileSystem.IsDirectoryOrUnlooked(build))
                 {
                     continue;
                 }
@@ -78,7 +79,7 @@ public static class MutationFixture
                     longest = longest is { } deepest && deepest >= below ? deepest : below;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 // Measures nothing: the other workers' builds still do.
             }
@@ -157,8 +158,8 @@ public static class MutationFixture
 
             stream.CopyTo(bytes);
 
-            // Embedded under the path the build that embedded it spelt, with that machine's separator.
-            files[name[ResourcePrefix.Length..].Replace('\\', '/')] = bytes.ToArray();
+            // Embedded under the path the build that embedded it spelt, with that machine's separator: Windows' on Windows.
+            files[SpeltPath.WindowsForward(name[ResourcePrefix.Length..])] = bytes.ToArray();
         }
 
         return files;
@@ -190,7 +191,8 @@ public static class MutationFixture
     /// <param name="fileSystem">Reads and writes the directory.</param>
     /// <param name="directory">Where the fixture is kept.</param>
     /// <exception cref="HarnessException">
-    /// It could not be written, or another process kept writing it too long (<see cref="HarnessExit.Refused"/>): until it
+    /// It could not be written, a file failure the harness met (<see cref="HarnessExit.FileFailed"/>) - another process's
+    /// writing of it is waited for as long as that process holds it (<see cref="Execution.MachineWideFile.Window"/>): until it
     /// can be, no self-test runs on this machine.
     /// </exception>
     public static void Extract(IFileSystem fileSystem, string directory)
@@ -202,7 +204,7 @@ public static class MutationFixture
 
         // Under the one lock of the directory every process on the machine takes, as a file every run decides by is
         // written: two legs of one sweep, or two sweeps, each writing a file the other is reading would each fail.
-        MachineWideFile.Update(directory, MachineWideFile.Window, () =>
+        MachineWideFile.Update(fileSystem, directory, MachineWideFile.Window, () =>
         {
             MachineWideFile.Written(
                 $"The self-test's fixture '{directory}'",
@@ -213,18 +215,18 @@ public static class MutationFixture
                     {
                         var file = InFixture(directory, path);
 
-                        if (fileSystem.FileExists(file) && fileSystem.ReadAllBytes(file).AsSpan().SequenceEqual(bytes))
+                        if (fileSystem.IsFileOrUnlooked(file) && fileSystem.ReadAllBytes(file).AsSpan().SequenceEqual(bytes))
                         {
                             continue;
                         }
 
                         // Its text, which is UTF-8 without a byte order mark, as the atomic write writes it back.
-                        fileSystem.WriteAllTextAtomic(file, Encoding.UTF8.GetString(bytes));
+                        fileSystem.WriteAllTextAtomic(file, Encoding.UTF8.GetString(bytes), CancellationToken.None);
                     }
 
                     foreach (var file in fileSystem.EnumerateFiles(directory, recursive: true).ToList())
                     {
-                        if (!files.ContainsKey(Path.GetRelativePath(directory, file).Replace('\\', '/')))
+                        if (!files.ContainsKey(PathContainment.Forward(Path.GetRelativePath(directory, file))))
                         {
                             fileSystem.DeleteFile(file);
                         }
@@ -336,8 +338,10 @@ public sealed class MutationFixtureStore(IFileSystem fileSystem, Func<string> di
 
     /// <summary>Makes <see cref="Directory"/> hold the fixture and nothing else, as <see cref="MutationFixture.Extract"/> writes it.</summary>
     /// <exception cref="HarnessException">
-    /// No directory of this user's own could be named, it could not be written, or another process kept writing it too
-    /// long (<see cref="HarnessExit.Refused"/>): until it can be, no self-test runs on this machine.
+    /// No directory of this user's own could be named (<see cref="HarnessExit.Refused"/>); or it could not be written, a file
+    /// failure the harness met (<see cref="HarnessExit.FileFailed"/>) - another process's writing of it is waited for as long
+    /// as that process holds it (<see cref="Execution.MachineWideFile.Window"/>): until it can be, no self-test runs on this
+    /// machine.
     /// </exception>
     public void Write() => MutationFixture.Extract(_fileSystem, Directory);
 
@@ -356,7 +360,7 @@ public sealed class MutationFixtureStore(IFileSystem fileSystem, Func<string> di
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"The self-test's fixture has nowhere to be kept: {ex.Message.TrimEnd('.')}. Nothing was swept.",
+                $"The self-test's fixture has nowhere to be kept: {ReportText.Sentence(ex.Message)} Nothing was swept.",
                 ex);
         }
     }

@@ -16,13 +16,29 @@ public sealed class LineSplitterTests
     [InlineData("a\nb\n", new[] { "a", "b" })]
     [InlineData("a\r\nb\r\n", new[] { "a", "b" })]
     [InlineData("a\nb", new[] { "a", "b" })]
-    [InlineData("a\r\nb\r", new[] { "a", "b" })]
     [InlineData("50%\r100%\n", new[] { "50%\r100%" })]
     [InlineData("x\r\r\n\n", new[] { "x\r", "" })]
     [InlineData("", new string[0])]
     public void ALine_EndsAtItsLineFeed_WithoutTheCarriageReturnThatEndedIt(string text, string[] lines)
     {
         Assert.Equal(lines, Split(text, longest: null, whole: true));
+        Assert.Equal(lines, Split(text, longest: null, whole: false));
+    }
+
+    /// <summary>
+    /// All a program wrote, read at once, is cut by the very rule its pipes are cut by as they arrive: at each line feed, the
+    /// carriage return before it its ending; empty lines kept; a last line with no line feed after it still a line, and a
+    /// carriage return it ends with its own.
+    /// </summary>
+    [Theory]
+    [InlineData("a\r\nb\n", new[] { "a", "b" })]
+    [InlineData("a\n\n\nb", new[] { "a", "", "", "b" })]
+    [InlineData("50%\r100%\r\nlast\r", new[] { "50%\r100%", "last\r" })]
+    [InlineData("x\r\r\n", new[] { "x\r" })]
+    [InlineData("", new string[0])]
+    public void AProgramsWholeOutput_IsCutByTheRuleItsPipesAreCutBy(string text, string[] lines)
+    {
+        Assert.Equal(lines, LineSplitter.LinesOf(text));
         Assert.Equal(lines, Split(text, longest: null, whole: false));
     }
 
@@ -37,12 +53,30 @@ public sealed class LineSplitterTests
     [InlineData("abcd\r\nefgh\r\n", new[] { "abcd", "efgh" })]
     [InlineData("abcd\rxy\n", new[] { "abcd", "\rxy" })]
     [InlineData("abcd\r\r\n", new[] { "abcd", "\r" })]
-    [InlineData("abcd\r", new[] { "abcd" })]
     [InlineData("abcdefghij", new[] { "abcd", "efgh", "ij" })]
     public void ALineLongerThanTheLongest_IsHandedOnInPieces(string text, string[] lines)
     {
         Assert.Equal(lines, Split(text, longest: 4, whole: true));
         Assert.Equal(lines, Split(text, longest: 4, whole: false));
+    }
+
+    /// <summary>
+    /// A carriage return a last line ends with, with no line feed after it, ends nothing - no line feed follows it - so it is
+    /// the line's own and stays, as one anywhere else in a line does: with a longest line set too, where one that arrives
+    /// as the line is full is held for the next character to say whether it ends it, and the line is cut before it as a
+    /// line feed arriving after it would have.
+    /// </summary>
+    [Theory]
+    [InlineData("a\r\nb\r", null, new[] { "a", "b\r" })]
+    [InlineData("x\r\r", null, new[] { "x\r\r" })]
+    [InlineData("\r", null, new[] { "\r" })]
+    [InlineData("ab\r", 4, new[] { "ab\r" })]
+    [InlineData("abcd\r", 4, new[] { "abcd", "\r" })]
+    [InlineData("abcdefgh\r", 4, new[] { "abcd", "efgh", "\r" })]
+    public void ACarriageReturnALastLineEndsWith_IsTheLinesOwn(string text, int? longest, string[] lines)
+    {
+        Assert.Equal(lines, Split(text, longest, whole: true));
+        Assert.Equal(lines, Split(text, longest, whole: false));
     }
 
     /// <summary>A piece never ends between the two halves of a surrogate pair, which written apart would each read as a replacement character.</summary>

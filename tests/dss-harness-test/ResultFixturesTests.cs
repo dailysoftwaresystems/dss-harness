@@ -24,8 +24,15 @@ public sealed class ResultFixturesTests
 {
     private static string Root => Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "results");
 
-    /// <summary>The bytes every fixture's digest said for a model costs, in all: pinned, so a change that grows or shrinks them is seen.</summary>
-    private const int HeldBytes = 39_563;
+    /// <summary>
+    /// The bytes every fixture's digest said for a model costs, in all: pinned, so a change that grows or shrinks them is
+    /// seen. 29,694 since a root says each fact once; 31,663 since a fixture whose root costs more than its whole log is
+    /// handed the whole log alone; 33,418 since a
+    /// model is handed the root - the first problem whole and a short row for every other item - where the four, the counts
+    /// by code and file and the last unparsed lines were 39,561; that was 39,563 until the msbuild fixture's first error,
+    /// said once to a model, read "(printed twice)" for "(printed 2 times)" (ReportText.Times).
+    /// </summary>
+    private const int HeldBytes = 29_694;
 
     /// <summary>Every fixture's directory: one tool's output, its <c>expect.json</c> and its <c>digest.json</c> inside.</summary>
     private static IReadOnlyList<string> Fixtures =>
@@ -128,9 +135,10 @@ public sealed class ResultFixturesTests
     /// The bytes a model is handed, held: for every fixture, a short log's among them, the whole of what a red entry hands
     /// a model of it - the digest a phase's log digests to (PhaseDigest.Of) said for a model and the raw lines beside it,
     /// the fifty last lines as the entry's tail (ResultDigest.Handed), written as every JSON a model reads is
-    /// (AgentEnvelope.Written) - costs no more than the last fifty lines of its log and the whole log beside them, so a line
-    /// handed twice grows it. The total over every fixture is pinned exactly, so a change that grows or shrinks what a
-    /// model reads is a change someone made on purpose.
+    /// (AgentEnvelope.Written), the whole log one read away - costs no more than the last fifty lines of its log and the
+    /// whole log beside them, so a line handed twice grows it: where the root, alone or beside the tail, would cost more
+    /// than the whole log, the whole log goes alone. The total over every fixture is pinned exactly, so a change that grows
+    /// or shrinks what a model reads is a change someone made on purpose.
     /// </summary>
     [Fact]
     public void TheBytesAModelIsHanded_AreHeld_AndTheirTotalIsPinned()
@@ -142,7 +150,8 @@ public sealed class ResultFixturesTests
             var expect = Expectation(fixture);
             var lines = PhaseOutput.Of(File.ReadAllText(Output(fixture))).Lines();
             Func<string, string> asRead = expect["read"]!.AsObject().ContainsKey("ci") ? DssHarness.Core.Ci.CiLog.TextOf : PhaseParsers.AsRead;
-            var handed = ResultDigest.Handed(Placed(fixture, expect), [.. lines.TakeLast(50)], asRead, logHere: true);
+            var whole = Encoding.UTF8.GetByteCount(string.Join("\n", lines));
+            var handed = ResultDigest.Handed(Placed(fixture, expect), [.. lines.TakeLast(50)], asRead, new WholeLog(whole, () => [.. lines], static () => { }));
             var entry = new JsonObject
             {
                 ["tail"] = new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]),
@@ -150,7 +159,7 @@ public sealed class ResultFixturesTests
             };
             var held = Encoding.UTF8.GetByteCount(entry.ToJsonString(DssHarness.Core.Agents.AgentEnvelope.Written));
 
-            var before = Encoding.UTF8.GetByteCount(string.Join("\n", lines.TakeLast(50))) + Encoding.UTF8.GetByteCount(string.Join("\n", lines));
+            var before = Encoding.UTF8.GetByteCount(string.Join("\n", lines.TakeLast(50))) + whole;
 
             Assert.True(held <= before, $"'{fixture}': the digest for a model costs {held} bytes against the {before} of its log's last fifty lines and the whole log");
 
@@ -172,7 +181,7 @@ public sealed class ResultFixturesTests
     /// One fixture's output digested as the phase that printed it digests it (<c>read</c>), against <paramref name="tree"/>:
     /// a build's log by its project type and the compiler its toolchain declares, a test run's by its runner and a runner
     /// step's - each by the one rule that turns a log into a digest (<see cref="PhaseDigest.Of"/>), the lines read as a
-    /// phase's log hands them on (<see cref="PhaseOutput.Of"/>), never as <c>File.ReadLines</c> splits a file, for a lone
+    /// phase's log hands them on (<see cref="PhaseOutput.Of(string)"/>), never as <c>File.ReadLines</c> splits a file, for a lone
     /// carriage return ends a line for the one and not the other; a results file by the same rule, read by its own shape
     /// as the phase's files are and read whole, what a case's own test printed read by the parsers of the runner that wrote
     /// it where the expectation names one (<c>tests</c>); and a CI job's log as a red check's is digested, for the
@@ -305,8 +314,15 @@ public sealed class ResultFixturesTests
     {
         var causes = new List<string>();
 
-        for (var cause = digest.Failures.FirstOrDefault(failure => failure.Exception is not null)?.Exception!.CausedBy.FirstOrDefault(); cause is not null; cause = cause.CausedBy.FirstOrDefault())
+        // The rows stand in the chain's order, so each first cause is the row right after the one it caused, a level below
+        // it: the first row at no deeper level ends the run.
+        foreach (var cause in digest.Failures.FirstOrDefault(failure => failure.Exception is not null)?.Exception!.Causes ?? [])
         {
+            if (cause.Level != causes.Count + 1)
+            {
+                break;
+            }
+
             causes.Add(cause.Type);
         }
 

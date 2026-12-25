@@ -180,6 +180,30 @@ public static class AnchorStatus
             : "anchors.triggerCarriesVerdict is not set, so no verdict is read from a Trigger";
     }
 
+    /// <summary>
+    /// <paramref name="trigger"/> without the marks a closed row's opens with, what follows them kept word for word; as it
+    /// is where it opens with none. The word the harness writes after its own mark (<see cref="Render"/>) goes with it.
+    /// </summary>
+    /// <param name="trigger">The Trigger cell.</param>
+    internal static string WithoutClosedMark(string trigger)
+    {
+        if (!IsClosed(trigger))
+        {
+            return trigger;
+        }
+
+        var rest = AfterClosedMark(trigger).TrimStart();
+        var before = trigger[..^Lead(trigger).Length];
+
+        if (rest.StartsWith(BookkeepingMark, StringComparison.Ordinal))
+        {
+            rest = rest[BookkeepingMark.Length..].TrimStart(EmojiPresentation).TrimStart();
+        }
+
+        const string Word = "CLOSED. ";
+        return before + (string.IsNullOrWhiteSpace(before) && rest.StartsWith(Word, StringComparison.Ordinal) ? rest[Word.Length..] : rest);
+    }
+
     /// <summary>Whether a Status cell is exactly one of the registry's spellings.</summary>
     public static bool IsCanonical(string cell) => Cells.Contains(cell.Trim(), StringComparer.Ordinal);
 

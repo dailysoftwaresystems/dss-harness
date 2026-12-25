@@ -57,11 +57,13 @@ public static class UserState
         => Given(environment) ?? Path.Combine(ApplicationData(), ToolPackage.Command);
 
     /// <summary>
-    /// The isolation's own directory on this machine, which holds the caches of what runs inside it, each launch's
-    /// temporary directory and the directories a leg's work starts what runs outside it from: under the directory
+    /// The isolation's own directory of this process on this machine, which holds the caches of what runs inside it, each
+    /// launch's temporary directory and the directories a leg's work starts what runs outside it from: under the directory
     /// <see cref="Variable"/> names, where it names one, on every system; else under the user's cache directory - on
     /// Windows <c>LOCALAPPDATA</c> where it names one whole, else <c>AppData\Local</c> in the home; elsewhere
-    /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's.
+    /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's. What every
+    /// process of the account must share - the lock of every mirror's place and the record of what each launch's work
+    /// writes - is kept in the account's instead (<see cref="AccountIsolationDirectory"/>), which no variable moves.
     /// </summary>
     /// <param name="home">The user's home.</param>
     /// <param name="platform">This machine's system.</param>
@@ -77,17 +79,38 @@ public static class UserState
             return Path.Combine(given, IsolationDirectoryName);
         }
 
-        string? Named(string variable) => environment(variable) is { Length: > 0 } named && Path.IsPathFullyQualified(named) ? named : null;
+        var named = environment(platform == PlatformId.Windows ? "LOCALAPPDATA" : "XDG_CACHE_HOME");
 
-        var cache = platform switch
-        {
-            PlatformId.Windows => Named("LOCALAPPDATA") ?? Path.Combine(home, "AppData", "Local"),
-            PlatformId.MacOs => Named("XDG_CACHE_HOME") ?? Path.Combine(home, "Library", "Caches"),
-            _ => Named("XDG_CACHE_HOME") ?? Path.Combine(home, ".cache"),
-        };
-
-        return Path.Combine(cache, IsolationDirectoryName);
+        return Path.Combine(named is { Length: > 0 } && Path.IsPathFullyQualified(named) ? named : CacheBelow(home, platform), IsolationDirectoryName);
     }
+
+    /// <summary>
+    /// The isolation's own directory as the account this process runs as places it, which no variable moves: in the cache
+    /// directory each system keeps below a home by default - <c>AppData\Local</c> on Windows, <c>Library/Caches</c> on
+    /// macOS, <c>.cache</c> elsewhere - of the account's home as the system keeps it (<see cref="IHostPlatform.AccountHome"/>),
+    /// never <see cref="Variable"/>, <c>XDG_CACHE_HOME</c>, <c>LOCALAPPDATA</c> or <c>HOME</c>, which each process is given
+    /// its own of. Every process of the account finds the same one, whatever environment it was started with, so what they
+    /// must share is kept in it: the lock of every mirror's place and the record of what each launch's work writes
+    /// (<see cref="Git.GitWorkRecords"/>). It is <see cref="IsolationDirectory"/> where no variable moves that one.
+    /// <see langword="null"/> where the system keeps no home for the account.
+    /// </summary>
+    /// <param name="host">This machine: the account's home and its system.</param>
+    public static string? AccountIsolationDirectory(IHostPlatform host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        return host.AccountHome is { } home && Path.IsPathFullyQualified(home)
+            ? Path.Combine(CacheBelow(home, host.Current), IsolationDirectoryName)
+            : null;
+    }
+
+    /// <summary>The cache directory <paramref name="platform"/> keeps below the home <paramref name="home"/> by default.</summary>
+    private static string CacheBelow(string home, PlatformId platform) => platform switch
+    {
+        PlatformId.Windows => Path.Combine(home, "AppData", "Local"),
+        PlatformId.MacOs => Path.Combine(home, "Library", "Caches"),
+        _ => Path.Combine(home, ".cache"),
+    };
 
     /// <summary>The file <paramref name="name"/> in this user's own directory for this tool.</summary>
     /// <param name="name">The file's name.</param>
@@ -163,18 +186,76 @@ public static class UserState
             return Path.Combine(home, "Library", "Application Support");
         }
 
-        if (OperatingSystem.IsWindows()
-            && Environment.GetEnvironmentVariable("LOCALAPPDATA") is { Length: > 0 } given
-            && Path.IsPathFullyQualified(given))
-        {
-            return given;
-        }
+        var own = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
 
-        return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } own
-            ? own
+        return (OperatingSystem.IsWindows() ? WindowsApplicationData(Environment.GetEnvironmentVariable("LOCALAPPDATA"), own) : own) is { Length: > 0 } data
+            ? data
             : throw new DirectoryNotFoundException(
                 "no directory of this user's own application data could be named: the process was given no home, and the "
                 + "system has none for its account");
+    }
+
+    /// <summary>
+    /// This user's own application data directory on Windows, as that machine names it: <c>LOCALAPPDATA</c> where it names
+    /// one whole, else the folder Windows keeps for it - its known folder, which no variable moves. The one rule of it, read
+    /// on Windows itself and for a place of that machine read from elsewhere (<see cref="OnWindows"/>).
+    /// </summary>
+    /// <param name="given">What <c>LOCALAPPDATA</c> holds, or <see langword="null"/> where it is not set.</param>
+    /// <param name="folder">The folder Windows keeps for it, or <see langword="null"/> or empty where it names none.</param>
+    private static string? WindowsApplicationData(string? given, string? folder)
+        => given is { Length: > 0 } && PlatformPaths.IsWindowsAbsolute(given) ? given : folder is { Length: > 0 } ? folder : null;
+
+    /// <summary>
+    /// This user's own directory for this tool on a Windows machine, as that machine names it, from what a program of this
+    /// user there is given: the rule <see cref="DirectoryOf"/> keeps there, read for a place of that machine from elsewhere -
+    /// a WSL distribution of it (<see cref="Hosts.WindowsHost"/>). The directory <see cref="Variable"/> names, where it names
+    /// one; else this tool's directory below the application data <see cref="WindowsApplicationData"/> names. None, with
+    /// why, where the variable names no fully qualified path - which Windows refuses as well - or nothing is named.
+    /// </summary>
+    /// <param name="given">What <see cref="Variable"/> holds there, or <see langword="null"/> where it is not set.</param>
+    /// <param name="localApplicationData">What <c>LOCALAPPDATA</c> holds there, or <see langword="null"/> where it is not set.</param>
+    /// <param name="folder">The folder Windows keeps for it there, or <see langword="null"/> or empty where it names none.</param>
+    public static (string? Directory, string? Why) OnWindows(string? given, string? localApplicationData, string? folder)
+    {
+        if (given is { Length: > 0 })
+        {
+            return PlatformPaths.IsWindowsAbsolute(given)
+                ? (given, null)
+                : (null, $"{Variable} names '{given}' there, which is no fully qualified path");
+        }
+
+        return WindowsApplicationData(localApplicationData, folder) is { } data
+            ? (PlatformPaths.WindowsPlaceBelow(data, [ToolPackage.Command]), null)
+            : (null, "no directory of that user's own application data is named there");
+    }
+
+    /// <summary>
+    /// This user's own directory for this tool on a Linux system, as that system names it, from what a program of this user
+    /// there is given: the rule <see cref="DirectoryOf"/> keeps there, read for a place of that system from elsewhere - a WSL
+    /// distribution of this Windows machine (<see cref="Hosts.WslHost"/>). The directory <see cref="Variable"/> names, where it
+    /// names one; else this tool's directory below the user's data, as .NET names it there - <c>XDG_DATA_HOME</c> where it
+    /// names a whole path, else <c>.local/share</c> in the home. None, with why, where the variable names no whole path, or
+    /// no home is named.
+    /// </summary>
+    /// <param name="given">What <see cref="Variable"/> holds there, or <see langword="null"/> where it is not set.</param>
+    /// <param name="dataHome">What <c>XDG_DATA_HOME</c> holds there, or <see langword="null"/> where it is not set.</param>
+    /// <param name="home">What <c>HOME</c> holds there, or <see langword="null"/> where it is not set.</param>
+    public static (string? Directory, string? Why) OnLinux(string? given, string? dataHome, string? home)
+    {
+        if (given is { Length: > 0 })
+        {
+            return given.StartsWith('/')
+                ? (given, null)
+                : (null, $"{Variable} names '{given}' there, which is no fully qualified path");
+        }
+
+        var data = dataHome is { Length: > 0 } && dataHome.StartsWith('/') ? dataHome
+            : home is { Length: > 0 } && home.StartsWith('/') ? $"{home.TrimEnd('/')}/.local/share"
+            : null;
+
+        return data is null
+            ? (null, "no home of that user is named there")
+            : ($"{data.TrimEnd('/')}/{ToolPackage.Command}", null);
     }
 }
 

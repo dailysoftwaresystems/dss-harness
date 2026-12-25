@@ -111,8 +111,8 @@ public sealed class HoldAwakeTests
 
     /// <summary>
     /// Asked for a hold, a host makes it the hold that stands - for the seconds asked, with the command, the
-    /// environment and the directories it was sent - starts the process that holds it, detached, and answers at
-    /// once that it has.
+    /// environment and the directories it was sent - starts the process that holds it, detached, lets go of it at once,
+    /// reading nothing of it, and answers at once that it has.
     /// </summary>
     [Fact]
     public async Task AHoldRequest_IsMadeTheHoldThatStands_AndItsProcessStarted()
@@ -139,6 +139,7 @@ public sealed class HoldAwakeTests
         Assert.Equal(["/opt/homebrew/bin"], state.ProgramDirectories);
         Assert.InRange(state.Until, before.AddSeconds(600), DateTimeOffset.UtcNow.AddSeconds(600));
         Assert.Equal([HoldAwakeService.CommandName, state.Generation], Assert.Single(launcher.Started));
+        Assert.Equal(1, launcher.LetGo);
     }
 
     /// <summary>
@@ -211,7 +212,7 @@ public sealed class HoldAwakeTests
 
         store.Write(State("abc", TimeSpan.FromMinutes(10)));
         // A process started for a hold that no longer stands - a newer one replaced it before it began - ends at once.
-        await service.RunAsync("other", TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await service.RunAsync("other", TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         Assert.Empty(processes.Started);
 
         var holding = service.RunAsync("abc", TestContext.Current.CancellationToken);
@@ -230,7 +231,7 @@ public sealed class HoldAwakeTests
             store.Write(State("newer", TimeSpan.FromMinutes(10)));
         }
 
-        await holding.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await holding.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         Assert.True(stopping.IsCancellationRequested);
     }
 
@@ -246,7 +247,7 @@ public sealed class HoldAwakeTests
 
         store.Write(State("abc", TimeSpan.FromMilliseconds(200)));
 
-        await service.RunAsync("abc", TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await service.RunAsync("abc", TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.True(Assert.Single(processes.Started).Stopping.IsCancellationRequested);
     }
@@ -414,7 +415,9 @@ public sealed class HoldAwakeTests
 
     /// <summary>
     /// A defect of this tool met holding several hosts is thrown for each of them, every one, for the command's end to
-    /// say: an await of them all would have thrown the first alone and lost the rest.
+    /// say: an await of them all would have thrown the first alone and lost the rest. They are raised together by the one
+    /// maker of several raised together, so every reader of what was raised together reads each part back; red where they
+    /// are raised as a bare AggregateException, which reads back as one.
     /// </summary>
     [Fact]
     public async Task ADefectMetHoldingSeveralHosts_IsThrownForEachOfThem()
@@ -428,6 +431,7 @@ public sealed class HoldAwakeTests
         var thrown = await Assert.ThrowsAsync<AggregateException>(() => registry.LeaveHoldsAsync("test", TestContext.Current.CancellationToken));
 
         Assert.Equal(["mac broke", "mini broke"], thrown.InnerExceptions.Select(inner => Assert.IsType<InvalidOperationException>(inner).Message).Order(StringComparer.Ordinal));
+        Assert.Equal<Exception>(thrown.InnerExceptions, KnownCauses.EachKept(thrown));
     }
 
     private const string Nonce = "0123456789abcdef0123456789abcdef";
@@ -458,7 +462,7 @@ public sealed class HoldAwakeTests
         Processor = "arm64",
         HoldAwakeSeconds = hold,
         KeepAwake = [.. Caffeinate],
-        KeepAwakeEnvironment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["RH_HOST"] = "mac" },
+        KeepAwakeEnvironment = new EnvironmentVariables { ["RH_HOST"] = "mac" },
         ProgramDirectories = ProgramDirectories.After(["/opt/homebrew/bin"]),
         Session = new HostSession(new HostConnection { Host = host, Address = "192.0.2.10" }, ".dotnet/tools/dssharness"),
     };

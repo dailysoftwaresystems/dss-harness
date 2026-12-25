@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<tests>
+ <testCaseClass name="App\Tests\CartTest">
+  <testCaseMethod id="App\Tests\CartTest::testAdds#one" name="testAdds" groups="default" dataSet="&quot;one&quot;"/>
+  <testCaseMethod id="App\Tests\CartTest::testAdds#a|b (c)" name="testAdds" groups="default" dataSet="&quot;a|b (c)&quot;"/>
+  <testCaseMethod id="App\Tests\CartTest::testWaits" name="testWaits" groups="default"/>
+ </testCaseClass>
+ <testCaseClass name="OrderTest">
+  <testCaseMethod id="OrderTest::testKeeps" name="testKeeps" groups="default"/>
+ </testCaseClass>
+ <testCaseClass name="StoreTest">
+  <testCaseMethod id="StoreTest::testKeeps" name="testKeeps" groups="default"/>
+ </testCaseClass>
+ <testCaseClass name="StoreTestMoreTest">
+  <testCaseMethod id="StoreTestMoreTest::testKeeps" name="testKeeps" groups="default"/>
+ </testCaseClass>
+</tests>

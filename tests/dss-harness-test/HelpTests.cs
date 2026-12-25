@@ -174,6 +174,23 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// No command reads a file of words: a word that begins with '@' is that word, so a file holding a real topic, named
+    /// after '@', is an unknown topic - and the overview and the README say so.
+    /// </summary>
+    [Fact]
+    public async Task AWordThatBeginsWithAt_IsThatWord_NeverAFileOfWords()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("words.rsp", "exit-codes\n");
+
+        var result = await CliRunner.RunAsync(["help", "@words.rsp"], TestContext.Current.CancellationToken, workingDirectory: temp.Path);
+
+        Assert.Equal((HarnessExit.UsageError, HelpTopics.Render("@words.rsp"), string.Empty), (result.ExitCode, result.StandardError, result.StandardOutput));
+        Assert.Contains(HelpTopics.NoFileOfWords, HelpTopics.Render(null), StringComparison.Ordinal);
+        Assert.Contains("No command reads a file of words: a word that begins with `@` is that word.", Prose.Document("README.md"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A known topic is recognised and rendered: what the command writes to standard output with exit 0, where an unknown
     /// one is written to standard error as a usage error.
     /// </summary>
@@ -196,7 +213,7 @@ public sealed partial class HelpTests
     {
         var named = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["csharp"] = "C# through the compiler's own parser",
+            ["csharp"] = "C# bound by its compiler",
             ["msbuild"] = "MSBuild's projects and solutions",
             ["c"] = "C and C++ through a structural scanner",
             ["cpp"] = "C and C++ through a structural scanner",
@@ -209,7 +226,7 @@ public sealed partial class HelpTests
             ["php"] = "PHP through it too",
             ["composer"] = "`composer.json`",
             ["python"] = "Python through it too",
-            ["pyproject"] = "each `pyproject.toml` and `setup.cfg`",
+            ["pyproject"] = "each `pyproject.toml`, `setup.cfg` and pytest's own configuration",
             ["css"] = "style sheets through it too",
             ["html"] = "an HTML page's sections",
             ["vue"] = "a Vue component's template, script and styles",
@@ -226,6 +243,30 @@ public sealed partial class HelpTests
 
         Assert.Equal(CodeGraphExtractors.OfThisBuild.All.Select(extractor => extractor.Language).Order(StringComparer.Ordinal), named.Keys.Order(StringComparer.Ordinal));
         Assert.All(named, pair => Assert.Contains(pair.Value, sentence, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The help's topics are named by the one list of their names below the help, in its order - what offers a topic there
+    /// reads it - or the help refuses to start: a topic the list leaves out, one more than it names, or the two in another
+    /// order, each refused naming both. Red where the help starts on topics the list does not name as they are
+    /// (HelpTopics.AsNamed).
+    /// </summary>
+    [Fact]
+    public void TheHelpsTopics_AreTheOneListOfTheirNames_OrTheHelpRefusesToStart()
+    {
+        var topics = HelpTopicNames.All.Select(name => new HelpTopics.HelpTopic(name, [], name, () => name)).ToList();
+
+        Assert.Same(topics, HelpTopics.AsNamed(topics));
+        Assert.Equal(HelpTopicNames.All, HelpTopics.Described.Select(topic => topic.Name));
+
+        foreach (var wrong in new[] { topics.Skip(1).ToList(), [.. topics, new HelpTopics.HelpTopic("more", [], "more", () => "more")], [.. topics.Skip(1), topics[0]] })
+        {
+            var refused = Assert.Throws<InvalidOperationException>(() => HelpTopics.AsNamed(wrong));
+
+            Assert.Equal(
+                $"The help's topics are {string.Join(", ", wrong.Select(topic => topic.Name))}, and HelpTopicNames names {string.Join(", ", HelpTopicNames.All)}.",
+                refused.Message);
+        }
     }
 
     [GeneratedRegex(@"^\s{2}(?<name>\S+)(\s+\[?<\S+)*\s{2,}(?<description>.+)$")]

@@ -6,8 +6,8 @@ using DssHarness.Core.Platform;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The environment every child of an agent is given - a command of the tool runtime, and the claude child - with the
-/// configuration's keys that shape it and bound how long a command runs.
+/// The environment every child of an agent is given - the verb harness_read runs, and the claude child - with the
+/// configuration's key that shapes it.
 /// </summary>
 public sealed class AgentChildEnvironmentTests
 {
@@ -57,50 +57,39 @@ public sealed class AgentChildEnvironmentTests
         Assert.Equal(3, AgentChildEnvironment.Read(twice, StringComparer.Ordinal).Count);
     }
 
-    /// <summary>The command keys are refused where they say nothing, name what is no name, name an appointed key, or bound past their bound.</summary>
+    /// <summary>keepEnvironment is refused where it says nothing, names what is no name, names an appointed key, or gives back nothing.</summary>
     [Fact]
-    public void TheCommandKeys_AreRefused_EachByItsKey()
+    public void TheKeepEnvironmentKey_IsRefused_EachByItsName()
     {
         Assert.Empty(AgentChildEnvironment.Problems(null, []));
-        Assert.Empty(AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = ["GITHUB_TOKEN"], CommandTimeoutSeconds = 60 }, []));
+        Assert.Empty(AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = ["GITHUB_TOKEN"] }, []));
 
-        // A time past the hour once the most a call could name is a time a command runs for, as any a timer holds.
         Assert.Equal(
             [
                 "agentPolicy.keepEnvironment[0] 'NOT A NAME' is no variable's name ([A-Za-z_][A-Za-z0-9_]*)",
                 "agentPolicy.keepEnvironment[1] 'ZAI_API_KEY' is a name the configuration appoints a value of the slot for, which no child of an agent is ever given",
                 "agentPolicy.keepEnvironment[2] 'PATH' gives back nothing: a child loses only the names the configuration appoints and those ending _API_KEY, _SECRET, _SECRET_KEY, _ACCESS_KEY, _PRIVATE_KEY, _PASSWORD, _TOKEN",
             ],
-            AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = ["NOT A NAME", "ZAI_API_KEY", "PATH"], CommandTimeoutSeconds = 4000 }, ["ZAI_API_KEY"]));
+            AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = ["NOT A NAME", "ZAI_API_KEY", "PATH"] }, ["ZAI_API_KEY"]));
 
         Assert.Equal(
-            [
-                "agentPolicy.keepEnvironment is given empty: leave the key out to give no name back",
-                "agentPolicy.commandTimeoutSeconds is 0, and a command runs for one second at least",
-            ],
-            AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = [], CommandTimeoutSeconds = 0 }, []));
-
-        Assert.Equal(
-            [
-                $"agentPolicy.commandTimeoutSeconds is {AgentCommandSettings.MostTimeoutSeconds + 1}, past the 2147483 a command's timer holds",
-            ],
-            AgentChildEnvironment.Problems(new AgentPolicyConfig { CommandTimeoutSeconds = AgentCommandSettings.MostTimeoutSeconds + 1 }, []));
-        Assert.Empty(AgentChildEnvironment.Problems(new AgentPolicyConfig { CommandTimeoutSeconds = AgentCommandSettings.MostTimeoutSeconds }, []));
+            ["agentPolicy.keepEnvironment is given empty: leave the key out to give no name back"],
+            AgentChildEnvironment.Problems(new AgentPolicyConfig { KeepEnvironment = [] }, []));
     }
 
     /// <summary>
-    /// The configuration's reader refuses the command keys' problems where the file is read: a name of no secret's shape,
+    /// The configuration's reader refuses keepEnvironment's problems where the file is read: a name of no secret's shape,
     /// and a name the configuration appoints for a provider's key, each by its whole sentence.
     /// </summary>
     [Fact]
-    public void TheConfigurationsReader_RefusesTheCommandKeysProblems()
+    public void TheConfigurationsReader_RefusesTheKeepEnvironmentKeysProblems()
     {
         using var temp = new TempDirectory();
         var path = Path.Combine(temp.Path, ".harness-config", "config.json");
         var store = new JsonConfigStore(new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())));
         store.Save(path, new HarnessConfig
         {
-            AgentPolicy = new AgentPolicyConfig { KeepEnvironment = ["PATH", "ZAI_API_KEY"], CommandTimeoutSeconds = 0 },
+            AgentPolicy = new AgentPolicyConfig { KeepEnvironment = ["PATH", "ZAI_API_KEY"] },
             Defaults = new HarnessDefaults { AgentTier = "balanced" },
             Providers =
             [
@@ -125,47 +114,16 @@ public sealed class AgentChildEnvironmentTests
             "agentPolicy.keepEnvironment[1] 'ZAI_API_KEY' is a name the configuration appoints a value of the slot for, which no child of an agent is ever given",
             failure.Message,
             StringComparison.Ordinal);
-        Assert.Contains("agentPolicy.commandTimeoutSeconds is 0, and a command runs for one second at least", failure.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// What the configuration says of an agent's commands: no time of a command's where it names none - no default stands
-    /// in - and the time it names where it does.
-    /// </summary>
+    /// <summary>What the configuration says of an agent's children: no name given back where it gives none, and the names it gives where it does.</summary>
     [Fact]
-    public void TheCommandSettings_HoldNoTimeOfTheirOwn()
+    public void TheChildSettings_GiveBackOnlyTheNamesGiven()
     {
-        Assert.Equal(AgentCommandSettings.Default, AgentCommandSettings.Of(null) with { KeepEnvironment = AgentCommandSettings.Default.KeepEnvironment });
-        Assert.Empty(AgentCommandSettings.Of(null).KeepEnvironment);
-        Assert.Null(AgentCommandSettings.Of(new AgentPolicyConfig()).CommandTimeoutSeconds);
-
-        var given = AgentCommandSettings.Of(new AgentPolicyConfig { KeepEnvironment = ["A_TOKEN"], CommandTimeoutSeconds = 5 });
-        Assert.Equal(["A_TOKEN"], given.KeepEnvironment);
-        Assert.Equal(5, given.CommandTimeoutSeconds);
-    }
-
-    /// <summary>
-    /// agentPolicy.maxCommandTimeoutSeconds is retired: a configuration that names it is refused, the refusal naming what
-    /// bounds a command now - a call's timeout_seconds up to what a timer holds, commandTimeoutSeconds, the step's
-    /// stallSeconds and its own bounds - and nothing of it is read.
-    /// </summary>
-    [Fact]
-    public void MaxCommandTimeoutSeconds_IsRefusedNamingWhatBoundsACommand()
-    {
-        using var temp = new TempDirectory();
-        var path = Path.Combine(temp.Path, ".harness-config", "config.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, """{ "agentPolicy": { "commandTimeoutSeconds": 60, "maxCommandTimeoutSeconds": 3600 } }""");
-        var store = new JsonConfigStore(new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())));
-
-        var failure = Assert.Throws<ConfigException>(() => store.Load(path));
-
-        Assert.Contains(
-            "agentPolicy.maxCommandTimeoutSeconds is no longer read: a call's timeout_seconds names any time a command's timer holds (2147483 s at most), "
-                + "and a command whose call names none runs for agentPolicy.commandTimeoutSeconds where it is given, else until it ends - stopped where it "
-                + "prints nothing for the step's stallSeconds, and by the step's own bounds, its timeoutMinutes and its budget",
-            failure.Message,
-            StringComparison.Ordinal);
+        Assert.Empty(AgentChildSettings.Default.KeepEnvironment);
+        Assert.Empty(AgentChildSettings.Of(null).KeepEnvironment);
+        Assert.Empty(AgentChildSettings.Of(new AgentPolicyConfig()).KeepEnvironment);
+        Assert.Equal(["A_TOKEN"], AgentChildSettings.Of(new AgentPolicyConfig { KeepEnvironment = ["A_TOKEN"] }).KeepEnvironment);
     }
 
     /// <summary>

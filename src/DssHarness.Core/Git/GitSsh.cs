@@ -1,3 +1,6 @@
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+
 namespace DssHarness.Core.Git;
 
 /// <summary>
@@ -8,28 +11,14 @@ namespace DssHarness.Core.Git;
 public static class GitSsh
 {
     /// <summary>
-    /// Whether git reaches <paramref name="url"/> over ssh, as git's own transport reads an address: <c>ssh://</c>,
-    /// <c>git+ssh://</c> and <c>ssh+git://</c>, and the scp-like <c>[user@]host:path</c> - an address with no
-    /// <c>://</c> whose first <c>:</c> comes before any <c>/</c>, and which is no Windows drive.
+    /// Whether git reaches <paramref name="url"/> over ssh, by the one reading of a git address
+    /// (<see cref="HostedOperands.GitAddressOf"/>): <c>ssh://</c>, <c>git+ssh://</c> and <c>ssh+git://</c>, and the
+    /// scp-like <c>[user@]host:path</c> - a <c>:</c> before any <c>/</c>, a host in brackets read to its <c>]</c>, which on
+    /// Windows is no drive.
     /// </summary>
-    /// <param name="url">The address.</param>
-    public static bool IsSshAddress(string url)
-    {
-        ArgumentNullException.ThrowIfNull(url);
-
-        var address = url.Trim();
-
-        if (address.IndexOf("://", StringComparison.Ordinal) is var scheme and >= 0)
-        {
-            return address[..scheme] is "ssh" or "git+ssh" or "ssh+git";
-        }
-
-        var colon = address.IndexOf(':');
-        var slash = address.IndexOfAny(['/', '\\']);
-        var drive = colon == 1 && char.IsAsciiLetter(address[0]) && address.Length > 2 && address[2] is '/' or '\\';
-
-        return colon > 0 && (slash < 0 || colon < slash) && !drive;
-    }
+    /// <param name="url">The address, as git is handed it.</param>
+    /// <param name="windows">Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="HostedOperands.GitAddressOf"/>).</param>
+    public static bool IsSshAddress(string url, bool windows) => HostedOperands.GitAddressOf(url, windows).Transport == "ssh";
 
     /// <summary>
     /// Whether a push from <paramref name="tree"/> to <paramref name="remote"/> goes over ssh: any address git pushes it to
@@ -38,15 +27,19 @@ public static class GitSsh
     /// <param name="git">Asks git.</param>
     /// <param name="tree">The tree the push is from.</param>
     /// <param name="remote">The remote, by its name or its address.</param>
+    /// <param name="platform">The system git runs on, which says how it reads an address: on Windows one that starts with a drive's name is a path (<see cref="HostedOperands.GitAddressOf"/>).</param>
     /// <param name="cancellationToken">Stops git.</param>
-    public static async Task<bool> PushesOverSshAsync(IGitClient git, string tree, string remote, CancellationToken cancellationToken)
+    public static async Task<bool> PushesOverSshAsync(IGitClient git, string tree, string remote, IHostPlatform platform, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(git);
         ArgumentException.ThrowIfNullOrWhiteSpace(remote);
+        ArgumentNullException.ThrowIfNull(platform);
+
+        var windows = platform.Current == PlatformId.Windows;
 
         var addresses = await git.RunAsync(tree, ["remote", "get-url", "--push", "--all", remote], cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        return addresses.Succeeded ? addresses.OutputLines.Any(IsSshAddress) : IsSshAddress(remote);
+        return addresses.Succeeded ? addresses.OutputLines.Any(address => IsSshAddress(address, windows)) : IsSshAddress(remote, windows);
     }
 
     /// <summary>

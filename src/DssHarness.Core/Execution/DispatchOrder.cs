@@ -53,8 +53,8 @@ public sealed record DispatchRecord(IReadOnlyList<QueuedUnit> Units, IReadOnlyLi
 }
 
 /// <summary>
-/// The dispatch queue's one order, and the slots it grants: deficit round-robin over the tenants of the units waiting, as
-/// plan 2.0 part 06 sets it. Each round, every tenant with a unit waiting is credited its share - its unit's weight times
+/// The dispatch queue's one order, and the slots it grants: deficit round-robin over the tenants of the units waiting.
+/// Each round, every tenant with a unit waiting is credited its share - its unit's weight times
 /// its run's priority, doubled for each whole period of the unit's aging bound it has waited - and a unit starts once its
 /// tenant owes nothing, charged its estimated cost as it starts: so a tenant with a burst of short units and a tenant
 /// with one long unit each get the machine in proportion, and a long unit - a WSL sweep, sent whole - leaves its tenant
@@ -85,10 +85,10 @@ public sealed record DispatchRecord(IReadOnlyList<QueuedUnit> Units, IReadOnlyLi
 /// </remarks>
 internal static class DispatchOrder
 {
-    /// <summary>The weight of every tenant of a local command, as plan 2.0 part 06 sets it ("a command outside any environment weighs 1").</summary>
+    /// <summary>The weight of every tenant of a local command: 1, for none stands before another.</summary>
     public const double LocalWeight = 1;
 
-    /// <summary>The priority of a run whose workflow declares none, the least a run may have (part 06: "the run's priority, 1 by default").</summary>
+    /// <summary>The priority of a run whose workflow declares none, the least a run may have.</summary>
     public const int LeastPriority = 1;
 
     /// <summary>
@@ -405,9 +405,10 @@ internal static class DispatchOrder
 
         /// <summary>
         /// Where <paramref name="entry"/> stands: whether it holds, the holders, the units ahead of it in the one order - the
-        /// holders, then those served before it - and how many may run at once while it waits.
+        /// holders, then those served before it - and how many may run at once while it waits, in the line of
+        /// <paramref name="class"/>.
         /// </summary>
-        public SlotStanding StandingOf(SlotEntry entry, int? machine)
+        public SlotStanding StandingOf(SlotEntry entry, int? machine, DispatchClassName @class)
         {
             var holding = Holders.Contains(entry);
             IReadOnlyList<SlotEntry> ahead = holding
@@ -419,7 +420,7 @@ internal static class DispatchOrder
                 Holders,
                 ahead,
                 machine ?? ahead.Select(unit => unit.Slots).Append(entry.Slots).Min(),
-                holding ? null : new QueueAhead(DispatchClassName.Heavy, [.. ahead.Select(TenantAhead).Distinct(Comparer)]));
+                holding ? null : new QueueAhead(@class, [.. ahead.Select(TenantAhead).Distinct(Comparer)]));
         }
 
         // The tenant of one unit ahead: its row's, where this build asked it; an older build's entry has no row, and is the

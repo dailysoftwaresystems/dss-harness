@@ -64,8 +64,8 @@ public sealed class ActionArtifactsTests
             Name = "pack",
             Commands =
             [
-                new ActionCommand("git --version", 1, ["git", "--version"]),
-                new ActionCommand("git status", 2, ["git", "status"]),
+                new ActionCommand(1, ["git", "--version"]),
+                new ActionCommand(2, ["git", "status"]),
             ],
         };
 
@@ -90,8 +90,8 @@ public sealed class ActionArtifactsTests
             Outputs = ["payload.txt"],
             Commands =
             [
-                new ActionCommand("git --version", 1, ["git", "--version"]),
-                new ActionCommand("git status", 2, ["git", "status"]),
+                new ActionCommand(1, ["git", "--version"]),
+                new ActionCommand(2, ["git", "status"]),
             ],
         };
 
@@ -162,8 +162,8 @@ public sealed class ActionArtifactsTests
               - name: pack
                 outputs:
                   - {output}
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
@@ -185,11 +185,11 @@ public sealed class ActionArtifactsTests
                   - payload.txt
                   - report/summary.json
                 persist: true
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
               - name: measure
-                run: |
-                  git --version
+                run:
+                  - [git, --version]
             """);
 
         Assert.Equal(["payload.txt", "report/summary.json"], file.Steps[0].Outputs);

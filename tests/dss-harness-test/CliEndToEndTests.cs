@@ -6,6 +6,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Help;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Platform;
@@ -36,7 +37,7 @@ public sealed partial class CliEndToEndTests
             "create-orchestrator", "delete-orchestrator", "list-orchestrator",
             "create-agent", "seed-agent", "refresh-agent", "rebase-agent", "fold-agent", "delete-agent",
             "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs",
-            "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help",
+            "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help", "prove-affected-tests",
         ];
 
         foreach (var command in commands)
@@ -97,6 +98,24 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal(HarnessExit.UsageError, result.ExitCode);
         Assert.Contains(refusal, result.StandardOutput + result.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// sync's --pull-by-host is read from the command line: given without --pull it is a usage error (10), said before any
+    /// configuration is read. Red where the option was not wired to the sync: the sync went on, its configuration missing.
+    /// </summary>
+    [Fact]
+    public async Task PullByHost_WithoutAPull_IsAUsageError_ThroughTheCommandLine()
+    {
+        using var temp = new TempDirectory();
+
+        var result = await CliRunner.RunAsync(["sync", "--pull-by-host"], TestContext.Current.CancellationToken, workingDirectory: temp.Path);
+
+        Assert.Equal(HarnessExit.UsageError, result.ExitCode);
+        Assert.Contains(
+            "--pull-by-host says where a pull's files land, and nothing is pulled: name the paths with --pull, or leave it out.",
+            result.StandardError + result.StandardOutput,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -493,7 +512,7 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal(HarnessExit.Success, deleted.ExitCode);
         Assert.False(Directory.Exists(HarnessFactory.WorktreePath(temp.Path, "wt")));
-        var listed = await new HarnessFactory().GitClient.ListWorktreesAsync(temp.Path, cancellationToken);
+        var listed = (await new HarnessFactory().GitClient.ListWorktreesAsync(temp.Path, cancellationToken)).Placed;
         Assert.Single(listed);
     }
 
@@ -671,20 +690,20 @@ public sealed partial class CliEndToEndTests
             name: probe
             steps:
               - name: version
-                run: dotnet --version
+                run: [[dotnet, --version]]
               - name: bench
                 manual: true
                 inputs:
                   runs:
                     default: '1'
                 successPattern: '^\d+\.\d+'
-                run: dotnet --version
+                run: [[dotnet, --version]]
               - name: elsewhere
                 manual: true
                 runOn: [{{elsewhere}}]
                 needs: [version]
                 successPattern: '^\d+\.\d+'
-                run: dotnet --version
+                run: [[dotnet, --version]]
             """);
 
         static JsonElement Leg(ProcessResult result)
@@ -1242,7 +1261,7 @@ public sealed partial class CliEndToEndTests
             name: probe
             steps:
               - name: version
-                run: dotnet --version
+                run: [[dotnet, --version]]
             """);
 
         var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--json", "-C", temp.Path], token);
@@ -1514,7 +1533,7 @@ public sealed partial class CliEndToEndTests
         string? started = null;
 
         await EventuallyAsync(
-            () => (started = Written(watched)) is { } text && text.StartsWith("started ", StringComparison.Ordinal) && text.EndsWith('\n'),
+            () => (started = TestFiles.Written(watched)) is { } text && text.StartsWith("started ", StringComparison.Ordinal) && text.EndsWith('\n'),
             token);
 
         var holder = int.Parse(started!["started ".Length..].Trim(), CultureInfo.InvariantCulture);
@@ -1540,22 +1559,6 @@ public sealed partial class CliEndToEndTests
                 return false;
             }
         }
-
-        // What another process has written to the file so far, read as its writer allows; nothing where it is not there
-        // yet, or is held as it is written.
-        static string? Written(string path)
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd();
-            }
-            catch (IOException)
-            {
-                return null;
-            }
-        }
     }
 
     /// <summary>
@@ -1578,16 +1581,18 @@ public sealed partial class CliEndToEndTests
             PathContainment.IsStrictlyInside(home, work, StringComparison.OrdinalIgnoreCase),
             $"this machine keeps temporary files outside its account's home, '{home}', which the CLI reads whatever its environment says");
 
-        const string Nonce = "0123456789abcdef0123456789abcdef";
+        // A nonce of its own, as every machine that asks makes one: the agent records the run it serves under it, in the state
+        // this test process's every agent shares, where an agent another row ended outright keeps its record.
+        var nonce = HostAgentProtocol.NewNonce();
         var shown = "~" + work[home.Length..];
         var request = JsonSerializer.Serialize(
-            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = work, Arguments = ["test", "--json"], Nonce = Nonce },
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = work, Arguments = ["test", "--json"], Nonce = nonce },
             HostAgentProtocol.JsonOptions);
 
         var served = await CliRunner.RunAsync(["host-agent"], token, standardInput: request + "\n", environment: environment);
         var typed = await CliRunner.RunAsync(["test", "--json"], token, workingDirectory: work, environment: environment);
 
-        using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, Nonce));
+        using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, nonce));
         var said = $"'{shown}' is not inside a git repository.";
 
         Assert.Equal(HarnessExit.Refused, served.ExitCode);
@@ -1628,15 +1633,17 @@ public sealed partial class CliEndToEndTests
             PredefinedRunners = { ["probe"] = new RunnerConfig { Phases = [new RunnerPhase { Name = "look", Command = ["dotnet", "--version"] }] } },
         });
 
-        const string Nonce = "0123456789abcdef0123456789abcdef";
+        // A nonce of its own, as every machine that asks makes one: the agent records the run it serves under it, in the state
+        // this test process's every agent shares, where an agent another row ended outright keeps its record.
+        var nonce = HostAgentProtocol.NewNonce();
         var request = JsonSerializer.Serialize(
-            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = work, Arguments = ["run", "probe", "--legs", "native", "--json"], Nonce = Nonce },
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = work, Arguments = ["run", "probe", "--legs", "native", "--json"], Nonce = nonce },
             HostAgentProtocol.JsonOptions);
 
         var served = await CliRunner.RunAsync(["host-agent"], token, standardInput: request + "\n", environment: environment);
         var typed = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--json"], token, workingDirectory: work, environment: environment);
 
-        using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, Nonce));
+        using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, nonce));
         using var typedAnswer = JsonDocument.Parse(typed.StandardOutput);
         var runs = Path.Combine(".harness-config", "runs") + Path.DirectorySeparatorChar;
         var leg = Assert.Single(answer.RootElement.GetProperty("legs").EnumerateArray());
@@ -1647,6 +1654,31 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal(HarnessExit.Success, typed.ExitCode);
         Assert.StartsWith(Path.Combine(work, runs), typedAnswer.RootElement.GetProperty("runDirectory").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A word that begins with '@' in a command line a host's agent runs for the machine that asks is that word, never a
+    /// file of words to read: a word handed on there - a filter a person wrote that begins with '@', say - would otherwise
+    /// hand the command there whatever options a file of that name held. The file here names a real topic, which a command
+    /// line read with its files of words would have rendered.
+    /// </summary>
+    [Fact]
+    public async Task AWordThatBeginsWithAt_InACommandAHostsAgentRuns_IsThatWord_NeverAFileOfWords()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        temp.WriteFile("words.rsp", "exit-codes\n");
+
+        var nonce = HostAgentProtocol.NewNonce();
+        var request = JsonSerializer.Serialize(
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = temp.Path, Arguments = ["help", "@words.rsp"], Nonce = nonce },
+            HostAgentProtocol.JsonOptions);
+
+        var served = await CliRunner.RunAsync([HostAgentProtocol.CommandName], token, standardInput: request + "\n");
+
+        Assert.Equal(HarnessExit.UsageError, served.ExitCode);
+        Assert.Contains(HelpTopics.Render("@words.rsp"), served.StandardError, StringComparison.Ordinal);
+        Assert.Contains(HostAgentProtocol.CompletionLine(nonce, HarnessExit.UsageError), served.StandardError, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1778,7 +1810,7 @@ public sealed partial class CliEndToEndTests
 
         // In line behind the slot, and given a few of its looks there - each past the second it may wait - before the slot
         // is given back.
-        await EventuallyAsync(() => Read(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
+        await EventuallyAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
         await Task.Delay(TimeSpan.FromSeconds(3), token);
         held.Dispose();
 
@@ -1796,21 +1828,6 @@ public sealed partial class CliEndToEndTests
 
         using var answer = JsonDocument.Parse(HostAgentProtocol.SinceServing(served.StandardOutput, Nonce));
         Assert.Equal("passed", Assert.Single(answer.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("verdict").GetString());
-
-        // What the record holds as the CLI writes it; nothing where it is not there yet, or is held as it is written.
-        static string? Read(string path)
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd();
-            }
-            catch (IOException)
-            {
-                return null;
-            }
-        }
     }
 
     /// <summary>
@@ -1953,7 +1970,7 @@ public sealed partial class CliEndToEndTests
                 "heavy: 1 unit(s) at once",
                 $"  holding (tenant 'local/src/a', cost 1, weight 1, priority 1): {holding.Entry.Describe()}",
                 waitingLine,
-                "process: 6 unit(s) at once, asked by no unit yet",
+                "process: 6 unit(s) at once",
                 "agent: 2 unit(s) at once, asked by no unit yet",
             ],
             lines.Where(line => !line.Contains("unit(s) holding and", StringComparison.Ordinal)));
@@ -1965,7 +1982,7 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal((0, "1 unit(s) holding and 1 unit(s) waiting, in 3 class(es)"), (root.GetProperty("exitCode").GetInt32(), root.GetProperty("summary").GetString()));
         Assert.Equal(
-            [("heavy", 1, true, 1, 1), ("process", 6, false, 0, 0), ("agent", 2, false, 0, 0)],
+            [("heavy", 1, true, 1, 1), ("process", 6, true, 0, 0), ("agent", 2, false, 0, 0)],
             root.GetProperty("queue").EnumerateArray().Select(@class => (
                 @class.GetProperty("class").GetString(),
                 @class.GetProperty("capacity").GetInt32(),
@@ -1980,6 +1997,50 @@ public sealed partial class CliEndToEndTests
             (unit.GetProperty("tenant").GetString(), unit.GetProperty("priority").GetInt32(), unit.GetProperty("cost").GetDouble(),
                 unit.GetProperty("share").GetDouble(), unit.GetProperty("deficit").GetDouble(), unit.GetProperty("leg").GetString(),
                 unit.GetProperty("tree").GetString(), unit.GetProperty("runId").GetString(), unit.GetProperty("unit").GetString()));
+    }
+
+    /// <summary>
+    /// Each class a unit asks is held to what this machine's own settings file declares of it, whatever the config.json its
+    /// holders were admitted by says: the real binary reads both counts there.
+    /// </summary>
+    [Fact]
+    public async Task TheQueueCommand_SaysEachCountTheMachinesOwnSettingsFileDeclares()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var (environment, holds) = OwnUserState(temp);
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Defaults = new HarnessDefaults { Admission = new AdmissionSettings { HeavyLegs = 1, Processes = 6 } },
+        });
+        temp.WriteFile(
+            Path.Combine(Path.GetDirectoryName(holds)!, MachineSettingsFile.FileNameFor(harness.Platform.MachineId.Id)),
+            """{ "admission": { "heavyLegs": 3, "processes": 2 } }""");
+
+        // A unit of each class holding a slot, admitted where the count was its config.json's: the count the machine
+        // declares now is the one that stands.
+        var slots = AdmissionKit.Slots(harness, Path.Combine(Path.GetDirectoryName(holds)!, MachineDispatchQueue.FileNameFor(harness.Platform.MachineId.Id)));
+        using var leg = slots.Ask("run-a", "test", "linux", "local", "/src/a", "debug", 1);
+        using var shard = slots.Ask("run-a", "test", "linux/s1of2", "local", "/src/a", "debug", 6, @class: DispatchClassName.Process);
+
+        Assert.True(slots.Look(leg).Holding);
+        Assert.True(slots.Look(shard).Holding);
+
+        var shown = await CliRunner.RunAsync(["queue", "--json", "-C", temp.Path], token, environment: environment);
+
+        Assert.True(shown.ExitCode == HarnessExit.Success, shown.StandardError + shown.StandardOutput);
+
+        using var document = JsonDocument.Parse(shown.StandardOutput);
+
+        Assert.Equal(
+            [("heavy", 3, 1), ("process", 2, 1)],
+            document.RootElement.GetProperty("queue").EnumerateArray().Take(2).Select(@class => (
+                @class.GetProperty("class").GetString(),
+                @class.GetProperty("capacity").GetInt32(),
+                @class.GetProperty("holding").GetArrayLength())));
     }
 
     /// <summary>
@@ -2186,7 +2247,7 @@ public sealed partial class CliEndToEndTests
         // refused before anything starts.
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: version\n    run: git --version\n");
+            "name: probe\nsteps:\n  - name: version\n    run: [[git, --version]]\n");
 
         var result = await CliRunner.RunAsync(
             ["run", "probe", "--legs", "native", "--json", "-C", temp.Path],
@@ -2221,8 +2282,8 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            $"name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n"
-            + $"  - name: fetch\n    runOn: [{ElsewhereOs}]\n    run: curl --output {{product}} https://example.invalid\n");
+            $"name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n"
+            + $"  - name: fetch\n    runOn: [{ElsewhereOs}]\n    run: [[curl, --output, '{{product}}', 'https://example.invalid']]\n");
 
         var result = await CliRunner.RunAsync(
             ["run", "probe", "--legs", "native", "--json", "-C", temp.Path],
@@ -2309,7 +2370,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\ninputs:\n  program:\n    default: curl\nsteps:\n  - name: version\n    run: \"{program} --version\"\n");
+            "name: probe\ninputs:\n  program:\n    default: curl\nsteps:\n  - name: version\n    run: [['{program}', --version]]\n");
 
         var given = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--input", "program=dotnet", "-C", temp.Path], token);
         var undeclared = await CliRunner.RunAsync(
@@ -2328,6 +2389,104 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
+    /// The hidden option a dispatching machine hands an agent's values over with holds them, on the machine that reads it,
+    /// to what an agent's call may give, by that machine's own values: one for an input its .env supplies is refused naming
+    /// the input and who gave it, nothing run. The same value with no such option is a person's, and wins over the .env's.
+    /// </summary>
+    [Fact]
+    public async Task InputsHandedOverAsAnAgents_AreHeldToWhatAnAgentsCallMayGive()
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        var token = TestContext.Current.CancellationToken;
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
+            "name: probe\ninputs:\n  program:\n    default: curl\nsteps:\n  - name: version\n    run: [['{program}', --version]]\n");
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "program=curl\n");
+
+        var agents = await CliRunner.RunAsync(
+            ["run", "probe", "--legs", "native", "--input", "program=dotnet", CommandLineInputs.AgentOption, "-C", temp.Path],
+            token);
+        var persons = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--input", "program=dotnet", "-C", temp.Path], token);
+
+        Assert.Equal(HarnessExit.UsageError, agents.ExitCode);
+        Assert.Contains(
+            "input 'program', given by an agent's call, is one the runner's .env supplies, which an agent's call never overrides: "
+                + "leave it out of the call. Nothing was run.",
+            agents.StandardError,
+            StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Success, persons.ExitCode);
+    }
+
+    /// <summary>
+    /// The hidden options a dispatching machine hands a run step's values over with say, on the machine that reads them,
+    /// which value the step read from what an agent produced: that one is held to what an agent may give, by that machine's
+    /// own values - one for an input its .env supplies refused in the step's words, nothing run - and the step's others are
+    /// a person's, winning over the .env's. The two givers at once are no line the harness writes, and refused.
+    /// </summary>
+    [Fact]
+    public async Task InputsHandedOverAsARunSteps_AreHeldAsAnAgentsWhereTheStepReadThemFromWhatAnAgentProduced()
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        var token = TestContext.Current.CancellationToken;
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
+            "name: probe\ninputs:\n  program:\n    default: curl\nsteps:\n  - name: version\n    run: [['{program}', --version]]\n");
+        temp.WriteFile(Path.Combine(".harness-config", "runner", ".env", "ci.env"), "program=curl\n");
+
+        string[] Run(params string[] givers) => ["run", "probe", "--legs", "native", "--input", "program=dotnet", .. givers, "-C", temp.Path];
+
+        var made = await CliRunner.RunAsync(Run(CommandLineInputs.StepOption, $"{CommandLineInputs.AgentMadeOption}=program"), token);
+        var configured = await CliRunner.RunAsync(Run(CommandLineInputs.StepOption), token);
+        var both = await CliRunner.RunAsync(Run(CommandLineInputs.StepOption, CommandLineInputs.AgentOption), token);
+
+        Assert.Equal(HarnessExit.UsageError, made.ExitCode);
+        Assert.Contains(
+            "input 'program', read by the run step's inputs from what an agent produced, is one the runner's .env supplies, which a "
+                + "value an agent produced never overrides: give it none in the step's inputs. Nothing was run.",
+            made.StandardError,
+            StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Success, configured.ExitCode);
+        Assert.Equal(HarnessExit.UsageError, both.ExitCode);
+        Assert.Contains(
+            "--inputs-of-an-agent and --inputs-of-a-step say two givers of one run's values, and a run's values have one.",
+            both.StandardError,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// On the machine a leg runs on, an empty value a dispatching machine handed over for a run step - a template filled with
+    /// nothing, as an agent's empty list is - is read as given and the run goes on, as it would have where it was written;
+    /// the same pair a person types is refused as giving nothing, before anything is read.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyValueHandedOverAsARunSteps_IsReadAsGiven_APersonsIsRefused()
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        var token = TestContext.Current.CancellationToken;
+
+        temp.WriteFile(
+            Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
+            "name: probe\ninputs:\n  note:\n    default: kept\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
+
+        string[] Run(params string[] givers) => ["run", "probe", "--legs", "native", "--input", "note=", .. givers, "-C", temp.Path];
+
+        var handed = await CliRunner.RunAsync(Run(CommandLineInputs.StepOption), token);
+        var typed = await CliRunner.RunAsync(Run(), token);
+
+        Assert.Equal(HarnessExit.Success, handed.ExitCode);
+        Assert.Equal(HarnessExit.UsageError, typed.ExitCode);
+        Assert.Contains(
+            "--input 'note=' gives 'note' no value; leave it out to use the value the input has without it.",
+            typed.StandardError,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A leg on whose operating system no step runs would pass having run nothing, so the run is
     /// refused before a host is measured or a run begins, naming the leg. Left to each leg, one
     /// that no host can take made the run merely incomplete, and one a host could take passed.
@@ -2340,7 +2499,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            $"name: probe\nsteps:\n  - name: version\n    runOn: [{new HarnessFactory().Platform.PlatformKey}]\n    run: dotnet --version\n");
+            $"name: probe\nsteps:\n  - name: version\n    runOn: [{new HarnessFactory().Platform.PlatformKey}]\n    run: [[dotnet, --version]]\n");
 
         var result = await CliRunner.RunAsync(
             ["run", "probe", "--legs", "native,elsewhere", "--json", "-C", temp.Path],
@@ -2448,7 +2607,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n");
+            "name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
 
         var legs = await CliRunner.RunAsync(["legs", "-C", temp.Path], token);
 
@@ -2504,7 +2663,7 @@ public sealed partial class CliEndToEndTests
                         {
                             Runner = TestHost.DotnetExecutable,
                             Args = ["exec", TestHost.AssemblyPath],
-                            Env = new Dictionary<string, string>(StringComparer.Ordinal) { [TestHost.ChildModeVariable] = "echo-command-line" },
+                            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "echo-command-line" },
                             LabelArg = labelArg,
                             SuccessPattern = @"\[-L\]\s+\[unit\]",
                         },
@@ -2556,7 +2715,7 @@ public sealed partial class CliEndToEndTests
                         {
                             Runner = TestHost.DotnetExecutable,
                             Args = ["exec", TestHost.AssemblyPath],
-                            Env = new Dictionary<string, string>(StringComparer.Ordinal) { [TestHost.ChildModeVariable] = "echo-command-line" },
+                            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "echo-command-line" },
                             ExcludeArg = "-LE",
                             RemoteExcludes = ["git-state"],
                             SuccessPattern = @"\[-LE\]\s+\[git-state\]",
@@ -2635,9 +2794,9 @@ public sealed partial class CliEndToEndTests
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
             "name: probe\nsteps:\n"
-            + "  - name: self-test\n    manual: true\n    successPattern: '^git version'\n    run: git --version\n"
+            + "  - name: self-test\n    manual: true\n    successPattern: '^git version'\n    run: [[git, --version]]\n"
             + $"  - name: measure\n    manual: true\n{runOn}    successPattern: '^git version'\n"
-            + "    run: git -c harness.product=\"{product}\" --version\n");
+            + "    run: [[git, -c, 'harness.product={product}', --version]]\n");
 
         string[] here = dispatchedAs is null ? [] : ["--here", dispatchedAs];
 
@@ -2676,7 +2835,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: measure\n    run: dotnet --version --product=\"{product}\"\n");
+            "name: probe\nsteps:\n  - name: measure\n    run: [[dotnet, --version, '--product={product}']]\n");
 
         var result = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--json", "-C", temp.Path], token);
 
@@ -2706,7 +2865,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: deps\n    workingDirectory: '{buildDir}'\n    run: dotnet --version\n");
+            "name: probe\nsteps:\n  - name: deps\n    workingDirectory: '{buildDir}'\n    run: [[dotnet, --version]]\n");
 
         var result = await CliRunner.RunAsync(
             ["run", "probe", "--legs", "native,elsewhere", "--json", "-C", temp.Path],
@@ -2778,12 +2937,12 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n");
+            "name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "confirm", "confirm.yml"),
             requireBuild
-                ? "name: confirm\nsteps:\n  - name: again\n    run: dotnet --version\n"
-                : "name: confirm\nsteps:\n  - name: again\n    run: dotnet --version --product=\"{product}\"\n");
+                ? "name: confirm\nsteps:\n  - name: again\n    run: [[dotnet, --version]]\n"
+                : "name: confirm\nsteps:\n  - name: again\n    run: [[dotnet, --version, '--product={product}']]\n");
 
         var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--json", "-C", temp.Path], token);
 
@@ -2840,8 +2999,9 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A leg testing a build it does not make names the compilers that build was configured with,
-    /// read from what CMake answered then: its verdict is about binaries they produced.
+    /// A leg testing a build it does not make names the compilers that build was configured with, read from what CMake
+    /// answered then: its verdict is about binaries they produced. A directory no recorded build made proves nothing of
+    /// the tree, so its tests pass unwitnessed, saying that, and the compilers are named on that line as on any other.
     /// </summary>
     [Fact]
     public async Task ATestOfABuildItDoesNotMake_NamesTheCompilersItsDirectoryWasConfiguredWith()
@@ -2853,10 +3013,16 @@ public sealed partial class CliEndToEndTests
 
         var result = await CliRunner.RunAsync(["test", "--no-build", "--legs", "native", "--json", "-C", temp.Path], token);
 
-        Assert.Equal(HarnessExit.Success, result.ExitCode);
+        Assert.Equal(LegExit.Unwitnessed, result.ExitCode);
 
         using var document = JsonDocument.Parse(result.StandardOutput);
-        var compiler = Assert.Single(Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("compilers").EnumerateArray());
+        var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+        Assert.Equal(
+            "its tests passed, and prove nothing of this leg: nothing says what the last build of project 'app' where they run came "
+                + "to or was given, as no build of it this version made is recorded there, so what they run can be of any tree; build the leg",
+            leg.GetProperty("detail").GetString());
+        var compiler = Assert.Single(leg.GetProperty("compilers").EnumerateArray());
 
         Assert.Equal("GNU", compiler.GetProperty("id").GetString());
         Assert.Equal("13.2.0", compiler.GetProperty("version").GetString());
@@ -2897,7 +3063,7 @@ public sealed partial class CliEndToEndTests
     {
         var record = Path.Combine(buildDirectory, ".harness-build");
 
-        File.WriteAllText(record, EarlierRecord.Written(File.ReadAllText(record), unordered: true));
+        File.WriteAllText(record, EarlierRecord.Unordered(File.ReadAllText(record)));
     }
 
     /// <summary>
@@ -2951,7 +3117,7 @@ public sealed partial class CliEndToEndTests
             PredefinedRunners = { ["probe"] = new RunnerConfig { Action = "probe/probe.yml", RequireBuild = true } },
         });
 
-        temp.WriteFile(Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"), "name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n");
+        temp.WriteFile(Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"), "name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
     }
 
     /// <summary>
@@ -3034,7 +3200,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(probe C)\nadd_executable(probe main.c)\n");
         temp.WriteFile("main.c", "int main(void) { return 0; }\n");
-        temp.WriteFile(Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"), "name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n");
+        temp.WriteFile(Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"), "name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
 
         try
         {
@@ -3068,6 +3234,62 @@ public sealed partial class CliEndToEndTests
                 Assert.Equal("C", configured.GetProperty("language").GetString());
                 Assert.False(string.IsNullOrEmpty(configured.GetProperty("id").GetString()), result.StandardError);
                 Assert.Contains("compiler: ", result.StandardError, StringComparison.Ordinal);
+            }
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A real build, by the CMake and Ninja on this machine, of a project that declares no <c>buildOutputs</c>, as init writes
+    /// one: witnessed by the program and the library CMake names, said on the leg's line, and not by a target left out of the
+    /// build. Skipped where this machine lacks one of the tools - and failed there instead, where it says it is meant to hold
+    /// every build tool (<see cref="BuildTools"/>).
+    /// </summary>
+    [Fact]
+    public async Task ARealCMakeBuildThatDeclaresNoOutputs_IsWitnessedByWhatCMakeNames()
+    {
+        var harness = new HarnessFactory();
+        var platform = harness.Platform;
+        var compiler = OperatingSystem.IsWindows() ? "gcc" : "cc";
+
+        BuildTools.Need(harness.ProcessRunner, "a real build that declares no outputs", "cmake", "ninja", compiler);
+
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var clock = new ClockWatch();
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = "Ninja", Env = { ["CC"] = compiler } } },
+            BuildConfigs = { ["debug"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
+            Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = "." } },
+            Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Toolchain = "cc" } },
+        });
+
+        temp.WriteFile(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(probe C)\nadd_library(part STATIC part.c)\nadd_executable(probe main.c)\n"
+            + "target_link_libraries(probe PRIVATE part)\nadd_executable(unasked EXCLUDE_FROM_ALL main.c)\n");
+        temp.WriteFile("part.c", "int part(void) { return 0; }\n");
+        temp.WriteFile("main.c", "int part(void);\nint main(void) { return part(); }\n");
+
+        try
+        {
+            foreach (var again in new[] { false, true })
+            {
+                var build = await CliRunner.RunAsync(["build", "--legs", "native", "--json", "-C", temp.Path], token);
+
+                Assert.True(build.ExitCode == HarnessExit.Success, $"again {again}: {build.StandardError}");
+
+                using var document = JsonDocument.Parse(build.StandardOutput);
+
+                Assert.StartsWith(
+                    "witnessed by 2 file(s) CMake names for what it builds",
+                    Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("detail").GetString(),
+                    StringComparison.Ordinal);
             }
         }
         catch (Exception ex) when (clock.Explains(ex))
@@ -3120,7 +3342,7 @@ public sealed partial class CliEndToEndTests
         {
             // Configured once outside any leg, for what CMake answers about C and the ids it identifies here: what the
             // leg's toolchain then declares.
-            var reader = new CMakeToolchainReader(harness.FileSystem);
+            var reader = new CMakeToolchainReader(harness.FileSystem, harness.Platform);
             var probe = temp.Combine("probe");
             var asked = reader.Ask(probe);
             var configured = await harness.ProcessRunner.RunAsync(
@@ -3199,15 +3421,15 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A real incremental build, by the cmake, ninja and C compiler on this machine, of a tree one of whose targets
-    /// was renamed away since its last build: that target's object is still in the build directory, deeper than the
-    /// path budget's reserve, and ninja says no target produces it any more. It is left out of the check and noted,
-    /// naming what removes it, and the warning a consumer's builds gave every time is not given. Skipped where this
-    /// machine has no CMake, no Ninja, or no C compiler - and failed there instead, where it says it is meant to hold
-    /// every build tool (<see cref="BuildTools"/>).
+    /// A real build, by the cmake, ninja and C compiler on this machine, of a tree one of whose targets was renamed away
+    /// since its last build: that target's program is still in the build directory, deeper than the path budget's reserve,
+    /// and no rule makes it any more. It is not built on: the build starts from clean and says why on its line, so nothing
+    /// no rule makes is left to outgrow the reserve, and the warning a consumer's builds gave every time is not given.
+    /// Skipped where this machine has no CMake, no Ninja, or no C compiler - and failed there instead, where it says it
+    /// is meant to hold every build tool (<see cref="BuildTools"/>).
     /// </summary>
     [Fact]
-    public async Task ARealIncrementalBuild_LeavesATargetRenamedAwayOutOfThePathBudget()
+    public async Task ARealBuild_AfterATargetWasRenamedAway_StartsFromCleanSayingWhy()
     {
         const string Renamed = "a_target_with_a_long_name_that_a_later_commit_renames_away_from_the_project";
 
@@ -3263,9 +3485,24 @@ public sealed partial class CliEndToEndTests
             var second = await CliRunner.RunAsync(["build", "--legs", "native", "--json", "-C", temp.Path], token);
 
             Assert.True(second.ExitCode == HarnessExit.Success, second.StandardError + second.StandardOutput);
-            Assert.Contains("output(s) below this build directory are ones no target of this build produces any more", second.StandardError, StringComparison.Ordinal);
-            Assert.Contains(Renamed, second.StandardError, StringComparison.Ordinal);
+
+            // What no rule makes any more is not built on: the build starts from clean and says why, so nothing no rule
+            // makes is left below the directory, and nothing is left to outgrow the reserve.
+            var suffix = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+            var directory = temp.Combine("build", $"{platform.Processor}-cc-debug");
+            var because = $"what no rule makes any more: '{Renamed}{suffix}' is there as an earlier build made it, for whatever reads, runs or looks for it";
+
+            Assert.Contains($"native: rebuilding from clean, because {because}", second.StandardError, StringComparison.Ordinal);
+            Assert.DoesNotContain("output(s) below this build directory are ones no target of this build produces any more", second.StandardError, StringComparison.Ordinal);
             Assert.DoesNotContain("WARN - native: the deepest path below this build directory", second.StandardError, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(directory, Renamed + suffix)));
+            Assert.True(File.Exists(Path.Combine(directory, "probe" + suffix)));
+
+            using var document = JsonDocument.Parse(second.StandardOutput);
+
+            Assert.Equal(
+                [$"rebuilt from clean: {because}"],
+                Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("timingNotes").EnumerateArray().Select(note => note.GetString()));
         }
         catch (Exception ex) when (clock.Explains(ex))
         {
@@ -3295,7 +3532,7 @@ public sealed partial class CliEndToEndTests
         var (c, cxx) = OperatingSystem.IsWindows() ? ("gcc", "g++") : ("cc", "c++");
         BuildTools.Need(harness.ProcessRunner, "a real configure", "cmake", "ninja", c, cxx);
 
-        var programs = new[] { "cmake", "ninja", c, cxx }.ToDictionary(program => program, harness.ProcessRunner.FindExecutable);
+        var programs = new[] { "cmake", "ninja", c, cxx }.ToDictionary(program => program, program => harness.ProcessRunner.Locate(program).Path);
 
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
@@ -3429,6 +3666,34 @@ public sealed partial class CliEndToEndTests
             Assert.Contains(
                 tested.GetProperty("compilers").EnumerateArray(),
                 compiler => compiler.GetProperty("language").GetString() == "C" && compiler.GetProperty("id").GetString() == ids["C"]);
+
+            // A pass proves nothing where its build made a target outside the directory, and says so beside whatever else
+            // it proves nothing for. What the build made is what the record of it says, kept as the build ended
+            // (BuildProof): CMake's own answer, changed since, says nothing of that build, and is held to what the build's
+            // rules make. So the record is made to say so, as a build that made one outside has it, and is put back; the
+            // sentence's own words are CMakeToolchainReaderTests' to hold.
+            var directory = temp.Combine("build", $"{platform.Processor}-cc-debug");
+            var outside = temp.Combine("main.cpp").Replace('\\', '/');
+            var record = Path.Combine(directory, ".harness-build");
+            var proof = BuildProof.Of(harness.FileSystem, temp.Path, directory, "app")!;
+
+            (proof with { NotKept = $"its build makes {outside} outside the leg's build directory" })
+                .Write(harness.FileSystem, temp.Path, directory);
+
+            foreach (var (before, reason) in new[] { (record, "nothing of this leg: "), (record + ".kept", "; build the leg; and ") })
+            {
+                var (notKept, notKeptSaid, _) = await RunAsync("test", "--no-build");
+
+                Assert.True(notKept.GetProperty("verdict").GetString() == "unwitnessed", notKeptSaid);
+                Assert.Contains(
+                    $"{reason}its build makes {outside} outside the leg's build directory",
+                    notKept.GetProperty("detail").GetString(),
+                    StringComparison.Ordinal);
+
+                File.Move(before, before == record ? record + ".kept" : record);
+            }
+
+            proof.Write(harness.FileSystem, temp.Path, directory);
 
             // The same compiler identified again by a configure that failed: from CMake 4 its error index says one
             // failed since the answer, and before it nothing does, so the record is read as it names that compiler.
@@ -3660,7 +3925,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "absent", "absent.yml"),
-            $"name: absent\nsteps:\n  - name: use\n    run: {tool} --version\n");
+            $"name: absent\nsteps:\n  - name: use\n    run: [['{tool}', --version]]\n");
 
         var legs = await CliRunner.RunAsync(["legs", "--legs", "compiled", "-C", temp.Path], token);
 
@@ -3683,12 +3948,13 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A runs directory nobody can write - an earlier run under sudo left it to root - refuses the
-    /// run, exit 13, naming the file it could not write, and still answers --json with the ledger.
-    /// Escaping as an error, it read as exit 70, a defect in this tool.
+    /// A runs directory nobody can write - an earlier run under sudo left it to root - ends the run in
+    /// the code of a file failure the harness met, exit 16, naming the file it could not write, and
+    /// still answers --json with the ledger in that code. Escaping as an error, it read as exit 70, a
+    /// defect in this tool; refused, as 13, a refusal of what was asked.
     /// </summary>
     [Fact]
-    public async Task ARunsDirectoryNobodyCanWrite_RefusesTheRun_NamingIt()
+    public async Task ARunsDirectoryNobodyCanWrite_EndsTheRunInTheCodeOfAFileFailure_NamingIt()
     {
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
@@ -3706,12 +3972,12 @@ public sealed partial class CliEndToEndTests
 
         var result = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--json", "-C", temp.Path], token);
 
-        Assert.Equal(HarnessExit.Refused, result.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, result.ExitCode);
         Assert.Contains("could not be written", result.StandardError, StringComparison.Ordinal);
 
         using var document = JsonDocument.Parse(result.StandardOutput);
 
-        Assert.Equal(HarnessExit.Refused, document.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal(HarnessExit.FileFailed, document.RootElement.GetProperty("exitCode").GetInt32());
     }
 
     /// <summary>
@@ -3733,7 +3999,7 @@ public sealed partial class CliEndToEndTests
         // variable here is, so what it prints is what the leg's environment held.
         static TestInvocation Printing(string variable, string expected, params (string Name, string Value)[] env)
         {
-            var environment = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "print-env" };
+            var environment = new EnvironmentVariables { [TestHost.ChildModeVariable] = "print-env" };
 
             foreach (var (name, value) in env)
             {
@@ -3857,7 +4123,7 @@ public sealed partial class CliEndToEndTests
                         {
                             Runner = TestHost.DotnetExecutable,
                             Args = ["exec", TestHost.AssemblyPath, awake],
-                            Env = new Dictionary<string, string> { [TestHost.ChildModeVariable] = "stream" },
+                            Env = new EnvironmentVariables { [TestHost.ChildModeVariable] = "stream" },
                             SuccessPattern = "second",
                         },
                     },
@@ -3917,7 +4183,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
-            "name: probe\nsteps:\n  - name: version\n    run: dotnet --version\n");
+            "name: probe\nsteps:\n  - name: version\n    run: [[dotnet, --version]]\n");
     }
 
     /// <summary>
@@ -3943,7 +4209,7 @@ public sealed partial class CliEndToEndTests
             Path.Combine(".harness-config", "runner", "actions", "probe", "probe.yml"),
             "name: probe\n"
             + (declared ? "inputs:\n  area:\n    description: where the rows are staged\n" : string.Empty)
-            + "steps:\n  - name: stage\n    run: |\n      dotnet {area}\n");
+            + "steps:\n  - name: stage\n    run:\n      - [dotnet, '{area}']\n");
     }
 
     /// <summary>An initialised repository whose path budget any temporary directory fits.</summary>

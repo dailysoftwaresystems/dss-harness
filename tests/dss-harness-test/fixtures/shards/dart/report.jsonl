@@ -1,0 +1,33 @@
+{"protocolVersion":"0.1.1","runnerVersion":"1.31.1","pid":66628,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"test\\a_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading test\\a_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":1}
+{"suite":{"id":2,"platform":"vm","path":"test\\c_test.dart"},"type":"suite","time":4}
+{"test":{"id":3,"name":"loading test\\c_test.dart","suiteID":2,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":4}
+{"suite":{"id":4,"platform":"vm","path":"test\\quiet_test.dart"},"type":"suite","time":4}
+{"test":{"id":5,"name":"loading test\\quiet_test.dart","suiteID":4,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":4}
+{"suite":{"id":6,"platform":"vm","path":"test\\sub\\b_test.dart"},"type":"suite","time":5}
+{"test":{"id":7,"name":"loading test\\sub\\b_test.dart","suiteID":6,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":5}
+{"count":4,"time":5,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":839}
+{"group":{"id":8,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":null,"column":null,"url":null},"type":"group","time":841}
+{"test":{"id":9,"name":"adds","suiteID":0,"groupIDs":[8],"metadata":{"skip":false,"skipReason":null},"line":4,"column":3,"url":"file:///D:/a/app/app/test/a_test.dart"},"type":"testStart","time":841}
+{"testID":3,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":843}
+{"group":{"id":10,"suiteID":2,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":843}
+{"test":{"id":11,"name":"multiplies","suiteID":2,"groupIDs":[10],"metadata":{"skip":false,"skipReason":null},"line":4,"column":3,"url":"file:///D:/a/app/app/test/c_test.dart"},"type":"testStart","time":843}
+{"testID":9,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":866}
+{"testID":11,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":867}
+{"group":{"id":12,"suiteID":0,"parentID":8,"name":"rows","metadata":{"skip":false,"skipReason":null},"testCount":2,"line":5,"column":3,"url":"file:///D:/a/app/app/test/a_test.dart"},"type":"group","time":869}
+{"test":{"id":13,"name":"rows holds a|b","suiteID":0,"groupIDs":[8,12],"metadata":{"skip":false,"skipReason":null},"line":7,"column":7,"url":"file:///D:/a/app/app/test/a_test.dart"},"type":"testStart","time":870}
+{"testID":13,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":875}
+{"test":{"id":14,"name":"rows holds c & d","suiteID":0,"groupIDs":[8,12],"metadata":{"skip":false,"skipReason":null},"line":7,"column":7,"url":"file:///D:/a/app/app/test/a_test.dart"},"type":"testStart","time":881}
+{"testID":14,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":882}
+{"testID":5,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":886}
+{"group":{"id":15,"suiteID":4,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":886}
+{"test":{"id":16,"name":"waits","suiteID":4,"groupIDs":[15],"metadata":{"skip":true,"skipReason":"not today"},"line":4,"column":3,"url":"file:///D:/a/app/app/test/quiet_test.dart"},"type":"testStart","time":887}
+{"testID":16,"messageType":"skip","message":"Skip: not today","type":"print","time":887}
+{"testID":16,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":887}
+{"testID":7,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":915}
+{"group":{"id":17,"suiteID":6,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":916}
+{"test":{"id":18,"name":"adds","suiteID":6,"groupIDs":[17],"metadata":{"skip":false,"skipReason":null},"line":4,"column":3,"url":"file:///D:/a/app/app/test/sub/b_test.dart"},"type":"testStart","time":916}
+{"testID":18,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":924}
+{"success":true,"type":"done","time":928}

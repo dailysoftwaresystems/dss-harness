@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Mutations;
 
@@ -78,7 +79,7 @@ public sealed record PristineOutcome
         => Stops is null || Leg is null
             ? this
             : new(
-                Leg with { Detail = note is null ? Leg.Detail : $"{Leg.Detail}; {note}" },
+                Leg with { Detail = note is null ? Leg.Detail : $"{ReportText.Clause(Leg.Detail)}; {note}" },
                 log is null ? Stops : $"{Stops}; its run's log: '{log}'",
                 null,
                 Reds);

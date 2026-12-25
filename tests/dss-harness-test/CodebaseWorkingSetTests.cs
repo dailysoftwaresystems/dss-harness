@@ -95,6 +95,11 @@ public sealed class CodebaseWorkingSetTests
         Assert.Equal("LoyaltyDiscount, LoyaltyDiscount.Apply | 0", Edited(AgentTools.InsertInFile, Insert("one\ntwo", 7)));
         Assert.Equal(" | 1", Edited(AgentTools.InsertInFile, Insert("one", null)));
 
+        // A line written as the schema's integer takes one - 7.0, 7e0 - is the line 7 is, as the runtime that inserted it read
+        // it (JsonSchemaSubset.Integer): lines 7-8, never unplaced.
+        Assert.Equal("LoyaltyDiscount, LoyaltyDiscount.Apply | 0", Edited(AgentTools.InsertInFile, new() { ["path"] = Loyalty, ["line"] = JsonNode.Parse("7.0"), ["text"] = "one\ntwo" }));
+        Assert.Equal("LoyaltyDiscount, LoyaltyDiscount.Apply | 0", Edited(AgentTools.InsertInFile, new() { ["path"] = Loyalty, ["line"] = JsonNode.Parse("7e0"), ["text"] = "one\ntwo" }));
+
         // A call that failed wrote nothing.
         Assert.Equal(" | 0", Edited(ClaudeCodeTools.Edit, Claude("total * 0.90m"), ok: false));
     }
@@ -258,7 +263,7 @@ public sealed class CodebaseWorkingSetTests
         using var tree = await CodebaseContextPackTests.ShopAsync();
         var view = await ViewAsync(tree);
         var apply = Id(view, "Shop.Pricing.LoyaltyDiscount.Apply");
-        const string Renamed = "csharp:Shop.Pricing.LoyaltyDiscount.Applied(Order,decimal)";
+        const string Renamed = "csharp:/Repository/Shop.Pricing.LoyaltyDiscount.Applied(Order,decimal)";
         GraphStepLine[] graph =
         [
             new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], [apply], new GraphWrittenLines(Loyalty, 8, 4)),
@@ -281,20 +286,45 @@ public sealed class CodebaseWorkingSetTests
         using var tree = await CodebaseContextPackTests.ShopAsync();
         var view = await ViewAsync(tree);
         var lines = CodeFileText.Lines(await File.ReadAllTextAsync(Path.Combine(tree.Tree, Loyalty), _token));
-        var hash = CodeGraphIds.Digest(lines, 8, 11)[..8];
+        CodebaseWorkingSet Made(GraphWrittenLines wrote)
+            => CodebaseWorkingSet.Make(view, [], [new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], ["gone:old"], wrote)], tree.Harness.FileSystem, tree.Harness.Platform.PathComparison);
 
-        // Apply's lines, written at 1 to 4 and moved to 8 to 11 since; written at 7 and 8, by a hash that stands nowhere now.
-        var moved = CodebaseWorkingSet.Make(view, [], [new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], ["gone:old"], new GraphWrittenLines(Loyalty, 1, 4, hash))], tree.Harness.FileSystem, tree.Harness.Platform.PathComparison);
-        var stale = CodebaseWorkingSet.Make(view, [], [new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], ["gone:old"], new GraphWrittenLines(Loyalty, 7, 2, "00000000"))], tree.Harness.FileSystem, tree.Harness.Platform.PathComparison);
+        // Apply's lines, written at 1 to 4 and moved to 8 to 11 since; written at 7 and 8, by hashes that stand nowhere now.
+        var moved = Made(GraphWrittenLines.Of(Loyalty, 8, 4, lines) with { Start = 1 });
+        var stale = Made(new GraphWrittenLines(Loyalty, 7, 2, "00000000", "0000000000000000"));
 
         // A blank line's hash stands at lines 2 and 4: more than once, so where it was written - line 7, the type's.
-        var twice = CodebaseWorkingSet.Make(view, [], [new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], ["gone:old"], new GraphWrittenLines(Loyalty, 7, 1, CodeGraphIds.Digest([""], 1, 1)[..8]))], tree.Harness.FileSystem, tree.Harness.Platform.PathComparison);
+        var twice = Made(GraphWrittenLines.Of(Loyalty, 2, 1, lines) with { Start = 7 });
+
+        // A line an earlier build wrote names its lines by their hash alone, not each line's: they are taken where it wrote them.
+        var earlier = Made(GraphWrittenLines.Of(Loyalty, 8, 4, lines) with { Start = 1, LineHashes = null });
 
         Assert.Equal([Id(view, "Shop.Pricing.LoyaltyDiscount.Apply"), "gone:old"], moved.Nodes.Select(node => node.Id));
         Assert.Equal([Id(view, Type), Id(view, "Shop.Pricing.LoyaltyDiscount.Apply"), "gone:old"], stale.Nodes.Select(node => node.Id));
         Assert.Equal([Id(view, Type), "gone:old"], twice.Nodes.Select(node => node.Id));
         Assert.Equal(["", ""], new[] { lines[1], lines[3] });
+        Assert.Equal(Made(new GraphWrittenLines(Loyalty, 1, 4)).Nodes.Select(node => node.Id), earlier.Nodes.Select(node => node.Id));
     }
+
+    /// <summary>
+    /// The lines an edit wrote are found in the file by each line's hash, in work linear in the file and in them: a file of n
+    /// lines alike and k = n/2 written lines that were all alike but the last, which the file changed since - each start of
+    /// them met again at every line, which matching each start of the file anew would compare k times. Red where they are
+    /// found by matching each place of the file anew, or by the digest of each window of the file.
+    /// </summary>
+    [Fact]
+    public void AnEditsWrittenLines_AreFoundInWorkLinearInTheFileAndInThem()
+        => LinearWork.Holds(
+            size =>
+            {
+                List<string> written = [.. Enumerable.Repeat("same", size / 2 - 1), "other"];
+                var wrote = GraphWrittenLines.Of("src/a.cs", 1, written.Count, written);
+                List<string> lines = [.. Enumerable.Repeat("same", size)];
+
+                return () => Assert.Null(CodebaseWorkingSet.WrittenAt(lines, CodebaseWorkingSet.LineHashesOf(lines), wrote));
+            },
+            1000,
+            "finding an edit's written lines in a file");
 
     [Fact]
     public async Task ABody_ServesANode_WhereItsAnswerGivesALineOfIt_WithinItsBoundAndItsCap()
@@ -396,10 +426,24 @@ public sealed class CodebaseWorkingSetTests
         Assert.Equal("an edit's lines start at line 1 at the earliest, and are never fewer than none", (line with { Wrote = new GraphWrittenLines("src/a.cs", 0, 1) }).Problem());
         Assert.Equal("an edit's lines start at line 1 at the earliest, and are never fewer than none", (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, -1) }).Problem());
         Assert.Null((line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcd") }).Problem());
-        const string Hashed = "an edit's lines are named by a hash of eight lowercase hexadecimal digits, and no lines by none";
+        Assert.Null((line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcd", "0123abcd4567cdef") }).Problem());
+
+        // Each line's hash, as many as it wrote, spelt as a node's, and only beside the hash of them all.
+        const string Lined = "an edit's lines are each named by a hash, one after another, as many as it wrote, beside the hash of them all";
+
+        Assert.Equal(Lined, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcd", "0123abcd") }).Problem());
+        Assert.Equal(Lined, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcd", "0123abcd4567CDEF") }).Problem());
+        Assert.Equal(Lined, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, null, "0123abcd4567cdef") }).Problem());
+        // The hash's length is the graph's one constant and its spelling a digest's first digits as their owner tells them,
+        // so a hash the tool writes for an edit is never refused by the line that keeps it.
+        const string Hashed = "an edit's lines are named by a hash, the first 8 characters of their digest, and no lines by none";
+        Assert.Equal(8, CodeGraphIds.HashLength);
         Assert.Equal(Hashed, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 0, "0123abcd") }).Problem());
         Assert.Equal(Hashed, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123ABCD") }).Problem());
         Assert.Equal(Hashed, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abc") }).Problem());
+        Assert.Equal(Hashed, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcde") }).Problem());
+        Assert.Equal(Hashed, (line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, "0123abcg") }).Problem());
+        Assert.Null((line with { Wrote = new GraphWrittenLines("src/a.cs", 1, 2, CodeGraphIds.HashOf(CodeGraphIds.Digest(["a", "b"], 1, 2))) }).Problem());
     }
 
     /// <summary>
@@ -557,7 +601,10 @@ public sealed class CodebaseWorkingSetTests
 
         var written = CodeFileText.Lines(await File.ReadAllTextAsync(Path.Combine(tree.Tree, "src", "Geometry.cs"), _token));
         Assert.Equal("    public static double Twice(IShape shape) => 0;", written[15]);
-        Assert.Equal(new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], [fold.Id], new GraphWrittenLines("src/Geometry.cs", 16, 1, CodeGraphIds.Digest(written, 16, 16)[..8])), GraphCallLine.Of("edit", edit), new LineComparer());
+
+        // The one line it wrote: its hash is the hash of them all.
+        var hash = CodeGraphIds.Digest(written, 16, 16)[..8];
+        Assert.Equal(new GraphCallLine("edit", GraphToolOutcome.Wrote, [], [], [fold.Id], new GraphWrittenLines("src/Geometry.cs", 16, 1, hash, hash)), GraphCallLine.Of("edit", edit), new LineComparer());
         Assert.Empty(GraphCallLine.Of("edit", refused).Edited);
         Assert.Null(GraphCallLine.Of("edit", refused).Problem());
     }
@@ -599,6 +646,54 @@ public sealed class CodebaseWorkingSetTests
         Assert.EndsWith(" | used before", Line(pack, view, "Shop.Pricing.PriceCalculator.Price"), StringComparison.Ordinal);
         Assert.EndsWith(" | edited before", Line(pack, view, "Shop.Pricing.LoyaltyDiscount.Apply"), StringComparison.Ordinal);
         Assert.Equal([view.Card(seeds[1].Id).Id, view.Card(seeds[0].Id).Id], pack.Seeds.Take(2).Select(seed => seed.Id).Reverse());
+    }
+
+    /// <summary>
+    /// A read of a line of a file is told of the declarations whose own lines it meets at the cost of the file's
+    /// declarations once, however many it declares: what is inside what is read once for the file, by the one rule a change
+    /// is told by (<see cref="CodeHeldLines"/>), so a declaration is never asked of the file's each - a
+    /// declaration a counted step (<see cref="LinearWork.HoldsMadeAsync"/>), never a clock.
+    /// Each size is counted in a tree of its own, from the file of no declaration, so what is counted is the change to that
+    /// size alone: a graph's lookups keep each change as a file over those before it, folded together as they come to be as
+    /// large (<see cref="GraphLookupsWriter"/>), so what one change reads and folds is of every change made before it too.
+    /// </summary>
+    [Fact]
+    public async Task AReadOfAFileOfManyDeclarations_MeetsItsOwnInWorkLinearInThem()
+    {
+        const int Line = 4;
+
+        static void Declaring(CodebaseGraphTree tree, int count)
+            => tree.Write(Loyalty, "namespace Shop.Pricing;\npublic class LoyaltyDiscount\n{\n" + string.Concat(Enumerable.Range(0, count).Select(at => $"    public int M{at}() {{ return {at}; }}\n")) + "}\n");
+
+        async Task<int> Read(CodebaseGraphTree tree, int count)
+        {
+            Declaring(tree, count);
+            var view = await ViewAsync(tree, Loyalty);
+            var set = Make(tree, view, Call("1", AgentTools.ViewFile, new() { ["path"] = Loyalty, ["start_line"] = Line, ["end_line"] = Line }, $"{Line}\t    public int M0() {{ return 0; }}", AgentToolRunner.Harness));
+            return set.Nodes.Count(node => node.Uses.Contains(WorkingSetUses.Read));
+        }
+
+        List<CodebaseGraphTree> trees = [];
+
+        async Task<Func<Task>> FromNone(int count)
+        {
+            var tree = await CodebaseContextPackTests.ShopAsync();
+            trees.Add(tree);
+            Declaring(tree, 0);
+            await ViewAsync(tree, Loyalty);
+            return () => Read(tree, count);
+        }
+
+        try
+        {
+            await LinearWork.HoldsMadeAsync(FromNone, 100);
+
+            Assert.Equal(1, await Read(trees[^1], 400));
+        }
+        finally
+        {
+            trees.ForEach(tree => tree.Dispose());
+        }
     }
 
     private CodebaseWorkingSet Make(CodebaseGraphTree tree, CodebaseGraphQueries view, IReadOnlyList<AgentEvent> stream)

@@ -1,0 +1,9 @@
+{
+  "units": [
+    { "unit": "P\\Shop\\tests\\Unit\\ArchTest", "file": "shop/tests/Unit/ArchTest.php" },
+    { "unit": "Tests\\Unit\\CartClassTest", "file": "shop/tests/Unit/CartClassTest.php" },
+    { "unit": "P\\Shop\\tests\\Unit\\DatasetsTest", "file": "shop/tests/Unit/DatasetsTest.php" },
+    { "unit": "P\\Shop\\tests\\Unit\\ExampleTest", "file": "shop/tests/Unit/ExampleTest.php" },
+    { "unit": "P\\Shop\\tests\\Feature\\CartTest", "file": "shop/tests/Feature/CartTest.php" }
+  ]
+}

@@ -76,7 +76,7 @@ public sealed class WatchKindsTests
     public void ALimitMet_IsNeverAReasonToFallBack()
     {
         using var temp = new TempDirectory();
-        using var calls = new ScriptedInotifyCalls { InitError = InotifyErrors.InstancesTaken };
+        using var calls = new ScriptedInotifyCalls { InitError = UnixErrors.TooManyOpen };
         var factory = new HarnessFactory();
         var hub = new InotifyHub(calls, () => InotifyUses.Of());
         var kind = WatchKinds.For(PlatformId.Linux, factory.Output, () => (hub, null), new SaidOnce());

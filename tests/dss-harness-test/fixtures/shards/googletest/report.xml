@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="21" failures="1" disabled="3" errors="0" time="0." timestamp="2026-12-02T11:07:55.394" name="AllTests">
+  <testsuite name="Math" tests="6" failures="1" disabled="2" skipped="1" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Adds" file="units.cpp" line="9" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Math" />
+    <testcase name="DISABLED_Divides" file="units.cpp" line="11" status="notrun" result="suppressed" time="0." timestamp="1969-12-31T21:00:00.000" classname="Math" />
+    <testcase name="Skips" file="units.cpp" line="13" status="run" result="skipped" time="0." timestamp="2026-12-02T11:07:55.394" classname="Math">
+      <skipped message="units.cpp:13&#x0A;not today&#x0A;"><![CDATA[units.cpp:13
+not today
+]]></skipped>
+    </testcase>
+    <testcase name="Fails" file="units.cpp" line="15" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Math">
+      <failure message="units.cpp:15&#x0A;Expected equality of these values:&#x0A;  1&#x0A;  2&#x0A;" type=""><![CDATA[units.cpp:15
+Expected equality of these values:
+  1
+  2
+]]></failure>
+    </testcase>
+    <testcase name="Holds" file="units.cpp" line="17" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Math" />
+    <testcase name="DISABLED_SkipsToo" file="units.cpp" line="19" status="notrun" result="suppressed" time="0." timestamp="1969-12-31T21:00:00.000" classname="Math" />
+  </testsuite>
+  <testsuite name="CartTest" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsEmpty" file="units.cpp" line="27" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="CartTest" />
+  </testsuite>
+  <testsuite name="Typed/0" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Holds" type_param="int" file="units.cpp" line="64" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Typed/0" />
+  </testsuite>
+  <testsuite name="Typed/1" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Holds" type_param="char" file="units.cpp" line="64" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Typed/1" />
+  </testsuite>
+  <testsuite name="Mine/TypedP/0" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Shrinks" type_param="int" file="units.cpp" line="71" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Mine/TypedP/0" />
+  </testsuite>
+  <testsuite name="Mine/TypedP/1" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Shrinks" type_param="char" file="units.cpp" line="71" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Mine/TypedP/1" />
+  </testsuite>
+  <testsuite name="WithUnderscore" tests="1" failures="0" disabled="1" skipped="0" errors="0" time="0." timestamp="1969-12-31T21:00:00.000">
+    <testcase name="DISABLED_HasUnderscore" file="units.cpp" line="79" status="notrun" result="suppressed" time="0." timestamp="1969-12-31T21:00:00.000" classname="WithUnderscore" />
+  </testsuite>
+  <testsuite name="Some/ByValue" tests="2" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsPositive/0" value_param="1" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Some/ByValue" />
+    <testcase name="IsPositive/1" value_param="2" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Some/ByValue" />
+  </testsuite>
+  <testsuite name="Named/ByValue" tests="2" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsPositive/3" value_param="3" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Named/ByValue" />
+    <testcase name="IsPositive/4" value_param="4" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Named/ByValue" />
+  </testsuite>
+  <testsuite name="Custom/ByValue" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsPositive/case0" value_param="7" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Custom/ByValue" />
+  </testsuite>
+  <testsuite name="ByValue" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsPositive/0" value_param="5" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="ByValue" />
+  </testsuite>
+  <testsuite name="Both_/ByValue" tests="1" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="IsPositive/0" value_param="9" file="units.cpp" line="32" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Both_/ByValue" />
+  </testsuite>
+  <testsuite name="Combine/Combined" tests="2" failures="0" disabled="0" skipped="0" errors="0" time="0." timestamp="2026-12-02T11:07:55.394">
+    <testcase name="Holds/0" value_param="(1, &apos;a&apos; (97, 0x61))" file="units.cpp" line="53" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Combine/Combined" />
+    <testcase name="Holds/1" value_param="(1, &apos;b&apos; (98, 0x62))" file="units.cpp" line="53" status="run" result="completed" time="0." timestamp="2026-12-02T11:07:55.394" classname="Combine/Combined" />
+  </testsuite>
+</testsuites>

@@ -20,14 +20,48 @@ public sealed class ActionToolPolicyTests
         ],
     };
 
-    [Fact]
-    public void Classify_AllowsADeclaredTool_WhateverItsCaseOrExtension()
+    /// <summary>
+    /// A declared tool is told by the exact reading of the program a step starts by its name on the system it runs on, the
+    /// tool's name read alike (ProgramTable.Starts): on Windows in any case, an end a step's start reaches a program by
+    /// folded away (.exe, .com, .cmd, .bat - never .ps1 or .dll, which start nothing), its trailing dots and spaces gone; on
+    /// Linux and macOS the file's name as written, compared as that system compares names;
+    /// an '@' before it, which nothing that starts a step takes off, another name everywhere - and any other ending a name of
+    /// its own, so a script named after the tool is no tool. Red where the policy reads a name by the heavy reading's
+    /// cautious folds (an '@' taken off, a Windows spelling folded on every system), or by a reading of its own.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformId.Windows, "cmake", "cmake", true)]
+    [InlineData(PlatformId.Windows, "CMake", "cmake", true)]
+    [InlineData(PlatformId.Windows, "cmake.exe", "cmake", true)]
+    [InlineData(PlatformId.Windows, "CMAKE.CMD", "cmake", true)]
+    [InlineData(PlatformId.Windows, "cmake.exe. ", "cmake", true)]
+    [InlineData(PlatformId.Windows, "cmake.exe.", "cmake", true)]
+    [InlineData(PlatformId.Windows, "cmake.ps1", "cmake", false)]
+    [InlineData(PlatformId.Windows, "cmake.dll", "cmake", false)]
+    [InlineData(PlatformId.Windows, "ninja", "ninja.exe", true)]
+    [InlineData(PlatformId.Windows, "Ninja.Exe", "ninja.exe", true)]
+    [InlineData(PlatformId.Windows, "@cmake", "cmake", false)]
+    [InlineData(PlatformId.Windows, "cmake.sh", "cmake", false)]
+    [InlineData(PlatformId.Windows, "dotnet.py", "dotnet", false)]
+    [InlineData(PlatformId.Linux, "cmake", "cmake", true)]
+    [InlineData(PlatformId.Linux, "@cmake", "cmake", false)]
+    [InlineData(PlatformId.Linux, "cmake.", "cmake", false)]
+    [InlineData(PlatformId.Linux, "cmake:x", "cmake", false)]
+    [InlineData(PlatformId.Linux, "cmake.exe", "cmake", false)]
+    [InlineData(PlatformId.Linux, "CMake", "cmake", false)]
+    [InlineData(PlatformId.Linux, "ninja", "ninja.exe", false)]
+    [InlineData(PlatformId.Linux, "ninja.exe", "ninja.exe", true)]
+    [InlineData(PlatformId.MacOs, "CMake", "cmake", true)]
+    [InlineData(PlatformId.MacOs, "@cmake", "cmake", false)]
+    [InlineData(PlatformId.MacOs, "cmake. ", "cmake", false)]
+    [InlineData(PlatformId.MacOs, "cmake.sh", "cmake", false)]
+    public void Classify_AllowsADeclaredTool_ByTheNameItsStepStartsOnItsSystem(PlatformId system, string program, string tool, bool declared)
     {
-        var policy = new ActionToolPolicy(new HostPlatform());
+        var policy = new ActionToolPolicy(HostDoubles.Platform(system));
 
-        Assert.Equal(ProgramAllowance.DeclaredTool, policy.Classify("cmake", Config.Tools, Root));
-        Assert.Equal(ProgramAllowance.DeclaredTool, policy.Classify("CMake", Config.Tools, Root));
-        Assert.Equal(ProgramAllowance.DeclaredTool, policy.Classify("cmake.exe", Config.Tools, Root));
+        Assert.Equal(
+            declared ? ProgramAllowance.DeclaredTool : ProgramAllowance.Undeclared,
+            policy.Classify(program, [new ToolConfig { Name = tool }], Root));
     }
 
     [Fact]
@@ -66,11 +100,11 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: build
-                run: |
-                  cmake --build build
-                  ninja -C build
+                run:
+                  - [cmake, --build, build]
+                  - [ninja, -C, build]
               - name: publish
-                run: curl https://example.invalid
+                run: [[curl, 'https://example.invalid']]
             """);
 
         var exception = Assert.Throws<HarnessException>(
@@ -91,9 +125,9 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: build
-                run: |
-                  cmake --build build
-                  build/bin/corpus --self-check
+                run:
+                  - [cmake, --build, build]
+                  - [build/bin/corpus, --self-check]
             """);
 
         new ActionToolPolicy(new HostPlatform()).Enforce(action, Config, Root, AsWritten(action));
@@ -107,9 +141,9 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: build
-                run: |
-                  cmake --build build
-                  ninja -C build
+                run:
+                  - [cmake, --build, build]
+                  - [ninja, -C, build]
             """);
 
         var problem = Assert.Single(new ActionToolPolicy(new HostPlatform()).Problems(action, Config, Root, AsWritten(action)));
@@ -130,15 +164,15 @@ public sealed class ActionToolPolicyTests
             steps:
               - name: probe
                 workingDirectory: engine
-                run: |
-                  ../bin/tool
+                run:
+                  - [../bin/tool]
             """);
 
         var fromRoot = Parse("""
             steps:
               - name: probe
-                run: |
-                  ../bin/tool
+                run:
+                  - [../bin/tool]
             """);
 
         Assert.Empty(policy.Problems(fromEngine, Config, Root, AsWritten(fromEngine)));
@@ -171,8 +205,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse($"""
             steps:
               - name: fetch
-                run: |
-                  "{outside}" --version
+                run:
+                  - ['{outside}', --version]
             """);
 
         var problem = Assert.Single(new ActionToolPolicy(new HostPlatform()).Problems(action, Config, Root, AsWritten(action)));
@@ -192,8 +226,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: fetch
-                run: |
-                  ./tool
+                run:
+                  - [./tool]
             """);
 
         var problem = Assert.Single(new ActionToolPolicy(new HostPlatform()).Problems(
@@ -215,8 +249,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: fetch
-                run: |
-                  {dir}/tool
+                run:
+                  - ['{dir}/tool']
             """);
 
         var problem = Assert.Single(new ActionToolPolicy(new HostPlatform()).Problems(
@@ -240,8 +274,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse("""
             steps:
               - name: fetch
-                run: |
-                  {dir}/tool
+                run:
+                  - ['{dir}/tool']
             """);
 
         var problem = Assert.Single(new ActionToolPolicy(new HostPlatform()).Problems(
@@ -271,8 +305,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse($$"""
             steps:
               - name: census
-                run: |
-                  {{name}} -dumpversion
+                run:
+                  - ['{{name}}', -dumpversion]
             """);
 
         var command = Assert.Single(Assert.Single(action.Steps).Commands);
@@ -300,8 +334,8 @@ public sealed class ActionToolPolicyTests
         var action = Parse($$"""
             steps:
               - name: census
-                run: |
-                  {{program}} -dumpversion
+                run:
+                  - ['{{program}}', -dumpversion]
             """);
 
         var command = Assert.Single(Assert.Single(action.Steps).Commands);

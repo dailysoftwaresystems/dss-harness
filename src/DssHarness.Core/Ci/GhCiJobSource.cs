@@ -411,7 +411,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
             throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"{GhProcess.Executable} answered something that is not JSON for {subject}, so CI was NOT read "
-                + $"(this is not a pass): {ex.Message}");
+                + $"(this is not a pass): {ReportText.Sentence(ex.Message)}");
         }
     }
 

@@ -41,13 +41,13 @@ public sealed class MachineWideMutexTests
             Task.Run(() => MachineWideMutex.Open(
                 name,
                 "a test's subject",
-                () => ++tries switch
+                new MutexOpener(_ => ++tries switch
                 {
                     1 => throw new IOException("One or more system calls failed: stat(\"/tmp/.dotnet/shm\", ...) == -1; errno == ENOENT;"),
                     2 => throw new IOException("One or more system calls failed: mkdir(\"/tmp/.dotnet/shm\", ...) == -1; errno == EEXIST;"),
                     _ => new Mutex(initiallyOwned: false, name),
                 },
-                clock)),
+                clock))),
             MachineWideMutex.FirstWait,
             mostSteps: 10,
             TestContext.Current.CancellationToken);
@@ -60,7 +60,7 @@ public sealed class MachineWideMutexTests
 
     /// <summary>
     /// An open the system fails in a new way each time is tried again for as long as it does - past any count of tries:
-    /// nine failures, each saying something new, and then the mutex.
+    /// nine failures, each saying something new, the system's abort of the open among them, and then the mutex.
     /// </summary>
     [Fact]
     public async Task TheMutexOpen_IsRetriedWhileTransient()
@@ -74,10 +74,13 @@ public sealed class MachineWideMutexTests
             Task.Run(() => MachineWideMutex.Open(
                 name,
                 "a test's subject",
-                () => ++tries <= 9
-                    ? throw new IOException($"One or more system calls failed: mkdir(\"/tmp/.dotnet/shm/global\", ...) == -1; errno == EEXIST; try {tries}")
-                    : new Mutex(initiallyOwned: false, name),
-                clock)),
+                new MutexOpener(_ => ++tries switch
+                {
+                    5 => throw new OperationCanceledException("the system ended the open."),
+                    <= 9 => throw new IOException($"One or more system calls failed: mkdir(\"/tmp/.dotnet/shm/global\", ...) == -1; errno == EEXIST; try {tries}"),
+                    _ => new Mutex(initiallyOwned: false, name),
+                },
+                clock))),
             Waits.SaidEvery,
             mostSteps: 20,
             TestContext.Current.CancellationToken);
@@ -88,12 +91,13 @@ public sealed class MachineWideMutexTests
     }
 
     /// <summary>
-    /// One that fails the same way twice is said as this machine being unavailable, naming the lock, what the system said
-    /// and the fix - never an internal error, never a refusal that would end a run of which this machine is one host, and
-    /// never a run that goes on without the lock: the same answer twice is one no further try changes.
+    /// One that fails the same way twice is said as the file failure the harness met that it is (16), naming the lock, what
+    /// the system said and the fix, the failure kept as its cause - never an internal error, never a refusal that would end a
+    /// run of which this machine is one host, and never a run that goes on without the lock: the same answer twice is one
+    /// no further try changes. The anchors topic says it among its 16s.
     /// </summary>
     [Fact]
-    public async Task AnOpenThatKeepsFailing_IsUnavailable_NamingTheLockAndWhatTheSystemSaid()
+    public async Task AnOpenThatKeepsFailing_IsAFileFailure_NamingTheLockAndWhatTheSystemSaid()
     {
         var clock = new TimerClock();
         var tries = 0;
@@ -103,18 +107,33 @@ public sealed class MachineWideMutexTests
             Task.Run(() => MachineWideMutex.Open(
                 @"Global\dss-harness-test-lock",
                 "a test's subject",
-                () =>
+                new MutexOpener(_ =>
                 {
                     tries++;
                     throw new IOException("One or more system calls failed: mkdir(\"/tmp/.dotnet/shm/global\", ...) == -1; errno == ENOSPC.");
                 },
-                clock)),
+                clock))),
             Waits.SaidEvery,
             mostSteps: 10,
             TestContext.Current.CancellationToken));
 
         Assert.Equal(2, tries);
-        Assert.Equal(HarnessExit.HostUnavailable, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
+        Assert.IsType<IOException>(refusal.InnerException);
+        Assert.False(refusal.EndsEveryRun);
+        Assert.Contains(
+            $"  {HarnessExit.FileFailed}  a registry, or a file git lists, cannot be read, the directories at the",
+            DssHarness.Core.Help.HelpTopics.Render("anchors"),
+            StringComparison.Ordinal);
+        Assert.Contains("or the machine-wide lock on the registries", DssHarness.Core.Help.HelpTopics.Render("anchors"), StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words($"A lock that belongs to another user writes nothing and exits {HarnessExit.Refused}, and one the system will not open exits {HarnessExit.FileFailed}, a file failure of the harness's own."),
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("anchors")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            Prose.Words("A lock that belongs to another user writes nothing and exits 13, and one the system will not open stops the command (exit 16, a file failure the harness met)"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
         Assert.Equal(
             "The lock 'Global\\dss-harness-test-lock' on a test's subject could not be opened, the system refusing it the same way twice, saying: "
             + "One or more system calls failed: mkdir(\"/tmp/.dotnet/shm/global\", ...) == -1; errno == ENOSPC. Nothing it guards was read or changed, "
@@ -208,9 +227,14 @@ public sealed class MachineWideMutexTests
     public void AMutexItsHolderEndedHolding_IsTakenOnce()
     {
         using var mutex = new Mutex();
-        var holder = new Thread(() => mutex.WaitOne());
         var takenNext = false;
-        var next = new Thread(() =>
+
+        TestThread.Start(() => mutex.WaitOne()).Join();
+
+        Assert.True(MachineWideMutex.Wait(mutex, TimeSpan.FromSeconds(5)));
+        mutex.ReleaseMutex();
+
+        TestThread.Start(() =>
         {
             takenNext = mutex.WaitOne(0);
 
@@ -218,16 +242,7 @@ public sealed class MachineWideMutexTests
             {
                 mutex.ReleaseMutex();
             }
-        });
-
-        holder.Start();
-        holder.Join();
-
-        Assert.True(MachineWideMutex.Wait(mutex, TimeSpan.FromSeconds(5)));
-        mutex.ReleaseMutex();
-
-        next.Start();
-        next.Join();
+        }).Join();
 
         Assert.True(takenNext, "the mutex was still held once it was let go: it had been taken twice");
     }
@@ -242,27 +257,12 @@ public sealed class MachineWideMutexTests
     {
         var name = MachineWideMutex.NameFor("test", [Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))], ignoreCase: true);
         var hold = MachineWideMutex.TryHold(name, "a test's subject");
-        Exception? letGo = null;
 
         Assert.NotNull(hold);
         Assert.Null(MachineWideMutex.TryHold(name, "a test's subject"));
 
-        var other = new Thread(() =>
-        {
-            try
-            {
-                hold.Dispose();
-            }
-            catch (Exception ex)
-            {
-                letGo = ex;
-            }
-        });
+        TestThread.Start(hold.Dispose).Join();
 
-        other.Start();
-        other.Join();
-
-        Assert.Null(letGo);
         Assert.True(hold.Released);
 
         hold.Dispose();
@@ -271,6 +271,37 @@ public sealed class MachineWideMutexTests
 
         Assert.NotNull(next);
         Assert.False(next.Released);
+    }
+
+    /// <summary>
+    /// The mutex of a file every run reads and writes to decide - the run lock's among them - that the system will not open
+    /// the same way twice ends every run alike (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>), in the code of a file
+    /// failure the harness met: the run ends on it once (<see cref="KnownCauses.RefusalOfTheRun"/>), never each leg failed
+    /// by it in turn. The architecture says so.
+    /// </summary>
+    [Fact]
+    public async Task AnOpenThatKeepsFailing_UnderAFileEveryRunDecidesBy_EndsEveryRunAlike()
+    {
+        var clock = new TimerClock();
+
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => ClockDrive.UntilEndedAsync(
+            clock,
+            Task.Run(() => MachineWideMutex.Open(
+                @"Global\dss-harness-test-lock",
+                "'lock.json'",
+                new MutexOpener(_ => throw new IOException("No space left on device."),
+                clock),
+                everyRunDecidesBy: true)),
+            Waits.SaidEvery,
+            mostSteps: 10,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, true), (refusal.ExitCode, refusal.EndsEveryRun));
+        Assert.Same(refusal, KnownCauses.RefusalOfTheRun(refusal));
+        Assert.Contains(
+            Prose.Words("the mutex its change is made under that the system will not open among them (`MachineWideMutex.HoldAsync`'s `everyRunDecidesBy`)"),
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
     }
 
     /// <summary>A mutex another user holds is refused at once: no retry makes it this user's.</summary>
@@ -282,16 +313,44 @@ public sealed class MachineWideMutexTests
         var refusal = Assert.Throws<HarnessException>(() => MachineWideMutex.Open(
             @"Global\dss-harness-test-lock",
             "a test's subject",
-            () =>
+            new MutexOpener(_ =>
             {
                 tries++;
                 throw new UnauthorizedAccessException();
             },
-            TimeProvider.System));
+            TimeProvider.System)));
 
         Assert.Equal(1, tries);
         Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
         Assert.Contains("belongs to another user", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A take that holds only where nobody holds opens the mutex through the one open of a named mutex, its opener the seam a
+    /// test faults it through (<see cref="MutexOpener"/>): an open another user's mutex refuses is that refusal, the open tried
+    /// once and nothing held - never an open of the system's spelt out beside it.
+    /// </summary>
+    [Fact]
+    public void ATakeThatHoldsOnlyWhereFree_OpensThroughTheOneOpener()
+    {
+        var name = MachineWideMutex.NameFor("test", [Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))], ignoreCase: true);
+        var asked = new List<string>();
+
+        var refusal = Assert.Throws<HarnessException>(() => MachineWideMutex.TryHold(
+            name,
+            "a test's subject",
+            new MutexOpener(
+                opened =>
+                {
+                    asked.Add(opened);
+                    throw new UnauthorizedAccessException();
+                },
+                TimeProvider.System)));
+
+        Assert.Equal(
+            (HarnessExit.Refused, $"The lock '{name}' on a test's subject belongs to another user on this machine, so nothing it guards was read or changed."),
+            (refusal.ExitCode, refusal.Message));
+        Assert.Equal([name], asked);
     }
 
     /// <summary>

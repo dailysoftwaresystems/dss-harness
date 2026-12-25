@@ -1,9 +1,10 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Pages;
@@ -54,16 +55,29 @@ public readonly record struct TextPageHead(long Offset, int Length, long Line);
 /// the file and kept for the conversation's life - so a page of a 2 GB log at 32K a page is read by seeking to one of some
 /// 65,000 marks - under the digest of the bytes they were laid on, which a page asked of a file that changed since is not
 /// read from (<see cref="TextPagesFreshness"/>). A form of an earlier schema - its marks naming no block's head - reads as
-/// none, and the pages are laid again.
+/// none, and the pages are laid again. The pages of the harness's own append-only record are kept by its one writer in a log
+/// beside it, a line for each write - the marks of the pages that write laid alone (<see cref="TextPagesLaidOn"/>) - and read
+/// back as the pages the record stands at after its last write (<see cref="Appended"/>, <see cref="TextPages.LayAppendedAsync"/>,
+/// <see cref="TextPagesFreshness.KeptBesideAsync"/>).
 /// </summary>
 /// <param name="Schema">The record's schema it was written under.</param>
 /// <param name="Key">The ask it is kept for, as <see cref="PageKey"/> spells it.</param>
 /// <param name="Path">The file the pages were laid on, absolute.</param>
-/// <param name="Digest">The digest of the file's bytes as they were laid (<see cref="FileContentHash.Of(ReadOnlySpan{byte})"/>).</param>
+/// <param name="Digest">
+/// The digest of the file's bytes as they were laid (<see cref="FileContentHash.Of(ReadOnlySpan{byte})"/>); where
+/// <paramref name="Appended"/> says the pages are an append-only record's, of its last page's bytes alone - from that page's
+/// mark to the record's end.
+/// </param>
 /// <param name="Lines">How many lines the text holds, cut as a file's lines are: at CR LF, LF and CR, an empty text one empty line.</param>
 /// <param name="Marks">Where each page begins, in order: one a page.</param>
 /// <param name="Asked">How the pages name what was asked, for a page past the last to say.</param>
-public sealed record TextPagesKept(int Schema, string Key, string Path, string Digest, long Lines, IReadOnlyList<TextPageMark> Marks, string Asked)
+/// <param name="Appended">
+/// Where the pages are the harness's own append-only record's, laid by its one writer and kept in the log beside it
+/// (<see cref="TextPagesFreshness.FileOf"/>): how many bytes the record held as they were laid, so a reader finds them
+/// standing by its length and its last page's bytes alone (<see cref="TextPagesFreshness.KeptBesideAsync"/>); null where
+/// they were laid on a file whole, their state the digest of every byte of it.
+/// </param>
+public sealed record TextPagesKept(int Schema, string Key, string Path, string Digest, long Lines, IReadOnlyList<TextPageMark> Marks, string Asked, long? Appended = null)
 {
     /// <summary>The schema this build reads: 2 since a page that begins inside a block names its head.</summary>
     public const int CurrentSchema = 2;
@@ -73,8 +87,8 @@ public sealed record TextPagesKept(int Schema, string Key, string Path, string D
 
     /// <summary>What is wrong with the kept form; <see langword="null"/> where nothing is. Every member is asked of, a missing one among them.</summary>
     public string? Problem()
-        => Schema != CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
-            : string.IsNullOrWhiteSpace(Key) ? "it names no ask"
+        => new SchemaAlone(Schema).Problem(CurrentSchema)
+            ?? (string.IsNullOrWhiteSpace(Key) ? "it names no ask"
             : string.IsNullOrWhiteSpace(Path) ? "it names no file"
             : string.IsNullOrWhiteSpace(Digest) ? "it names no digest"
             : string.IsNullOrWhiteSpace(Asked) ? "it names no ask to say"
@@ -83,17 +97,51 @@ public sealed record TextPagesKept(int Schema, string Key, string Path, string D
             : Marks[0].FirstLine != 1 || Marks[0].FirstColumn != 0 || Marks[0].Offset < 0 || Marks[0].Head is not null ? "its first page begins at the text's first line"
             : !InOrder(Marks, Lines) ? "its pages begin in the text's order, each in a line of it"
             : !Headed(Marks) ? "the head a page gives again is a whole line of the text before the page"
-            : null;
+            : Appended is { } bytes && bytes < Marks[^1].Offset ? "its last page begins past the bytes it was laid on"
+            : null);
+
+    /// <summary>
+    /// Whether <paramref name="added"/> - the marks of the pages laid on from page <paramref name="from"/> + 1 of a text whose
+    /// pages so far are <paramref name="marks"/>, in place of those from there on - go on as a text's pages do: each beginning
+    /// after the one before it and in a line of the text's <paramref name="lines"/>, the first after the last mark kept, and
+    /// each head it gives again a line before it (<see cref="Problem"/>'s rules, for the marks laid on alone).
+    /// </summary>
+    /// <param name="marks">The marks so far, the first page's among them where <paramref name="from"/> is past 0.</param>
+    /// <param name="from">How many of <paramref name="marks"/> stand before <paramref name="added"/>.</param>
+    /// <param name="added">The marks laid on.</param>
+    /// <param name="lines">The lines the text holds with them.</param>
+    internal static bool GoesOn(IReadOnlyList<TextPageMark> marks, int from, IReadOnlyList<TextPageMark> added, long lines)
+    {
+        ArgumentNullException.ThrowIfNull(marks);
+        ArgumentNullException.ThrowIfNull(added);
+
+        if (from < 0 || from > marks.Count || added.Count == 0)
+        {
+            return false;
+        }
+
+        var first = from > 0 ? marks[0] : added[0];
+        TextPageMark? before = from > 0 ? marks[from - 1] : null;
+
+        foreach (var mark in added)
+        {
+            if ((before is { } previous && !Follows(previous, mark, lines)) || !HeadHolds(first, mark))
+            {
+                return false;
+            }
+
+            before = mark;
+        }
+
+        return true;
+    }
 
     /// <summary>Whether each mark begins after the one before it, in the file and in the text, and in a line of the text.</summary>
     private static bool InOrder(IReadOnlyList<TextPageMark> marks, long lines)
     {
         for (var at = 1; at < marks.Count; at++)
         {
-            var (before, mark) = (marks[at - 1], marks[at]);
-
-            if (mark.Offset <= before.Offset || mark.FirstColumn < 0 || mark.FirstLine > lines
-                || mark.FirstLine < before.FirstLine || (mark.FirstLine == before.FirstLine && mark.FirstColumn <= before.FirstColumn))
+            if (!Follows(marks[at - 1], marks[at], lines))
             {
                 return false;
             }
@@ -102,22 +150,245 @@ public sealed record TextPagesKept(int Schema, string Key, string Path, string D
         return true;
     }
 
+    /// <summary>Whether <paramref name="mark"/> begins after <paramref name="before"/>, in the file and in the text, and in a line of the text's <paramref name="lines"/>.</summary>
+    private static bool Follows(TextPageMark before, TextPageMark mark, long lines)
+        => mark.Offset > before.Offset && mark.FirstColumn >= 0 && mark.FirstLine <= lines
+            && mark.FirstLine >= before.FirstLine && (mark.FirstLine != before.FirstLine || mark.FirstColumn > before.FirstColumn);
+
     /// <summary>
     /// Whether each head a page gives again is a line of the text before the page: past the text's first byte, its
     /// characters and the ending after them before the page's first byte, and its line before the page's first.
     /// </summary>
     private static bool Headed(IReadOnlyList<TextPageMark> marks)
-        => marks.All(mark => mark.Head is not { } head
-            || (head.Offset >= marks[0].Offset && head.Length >= 0 && head.Offset + head.Length < mark.Offset && head.Line >= 1 && head.Line < mark.FirstLine));
+        => marks.All(mark => HeadHolds(marks[0], mark));
+
+    /// <summary>Whether the head <paramref name="mark"/>'s page gives again, where it gives one, is a line of the text before it, past <paramref name="first"/>'s first byte.</summary>
+    private static bool HeadHolds(TextPageMark first, TextPageMark mark)
+        => mark.Head is not { } head
+            || (head.Offset >= first.Offset && head.Length >= 0 && head.Offset + head.Length < mark.Offset && head.Line >= 1 && head.Line < mark.FirstLine);
 }
+
+/// <summary>
+/// One line of the log of an append-only record's pages its one writer keeps beside it (<see cref="TextPagesFreshness.FileOf"/>),
+/// written after each write of the record: the pages as the write left them - the bytes they were laid on and the digest of
+/// the last page's, the lines - and the marks of the pages the write laid alone, from page <see cref="From"/> + 1 on, in place
+/// of those the lines before marked from there; a line that lays the record from its start marks every page. So each write
+/// adds the marks of its own pages, never every page again, and the pages after the last line are the lines' marks in turn.
+/// </summary>
+/// <param name="Schema">The schema it was written under (<see cref="TextPagesKept.CurrentSchema"/>).</param>
+/// <param name="Key">The ask the pages are kept for, as <see cref="PageKey"/> spells it.</param>
+/// <param name="Path">The record, absolute.</param>
+/// <param name="Digest">The digest of the last page's bytes, from its mark to <paramref name="Appended"/>.</param>
+/// <param name="Lines">How many lines the record holds.</param>
+/// <param name="Appended">How many bytes the record held as its pages were laid.</param>
+/// <param name="Asked">How the pages name what was asked, for a page past the last to say.</param>
+/// <param name="From">How many marks of the lines before stand before <paramref name="Marks"/>: 0 where the line marks every page.</param>
+/// <param name="Marks">The marks of the pages the write laid, from page <paramref name="From"/> + 1 on.</param>
+public sealed record TextPagesLaidOn(int Schema, string Key, string Path, string Digest, long Lines, long Appended, string Asked, int From, IReadOnlyList<TextPageMark> Marks);
+
+/// <summary>
+/// The pages of an append-only record its writer kept in the log beside it (<see cref="TextPagesFreshness.KeptBesideAsync"/>),
+/// as the last line of the log that holds - a line torn by an end of the process, one that does not read, and one laid on
+/// more bytes than the record holds now dropped with every line after it - stands for the record as it is up to the bytes
+/// they were laid on; the record may have grown past them since (<see cref="TextPagesKept.Appended"/>), and its pages are
+/// laid on from their last page over what came after alone.
+/// </summary>
+/// <param name="Pages">The pages, as the last line that holds left them.</param>
+/// <param name="Last">Whether that line is the log's last whole line - so a write after it appends to the log - and not one before a line dropped.</param>
+public sealed record TextPagesBeside(TextPagesKept Pages, bool Last);
 
 /// <summary>
 /// What tells whether a text's pages kept still answer (<see cref="IKeptFreshness{TKept}"/>): the ask they are kept for, a
 /// shape this build does not read, and the digest of the bytes they were laid on - a page asked of the file as it is now
-/// is read from them only where its digest is theirs.
+/// is read from them only where its digest is theirs. The pages of the harness's own append-only record, kept in a log beside
+/// it by its one writer (<see cref="TextPagesKept.Appended"/>, <see cref="TextPagesLaidOn"/>), stand where the record holds
+/// the bytes they were laid on and their last page's bytes read to their digest: one page read, never the record whole
+/// (<see cref="KeptBesideAsync"/>) - asked of that record alone (<c>KeptResults.KeptBeside</c>, which the one layer of a
+/// result's pages asks, <c>KeptResults.ResultLaidAsync</c>, for the call's own answer and each <c>read_result</c> alike), never
+/// of a text beside which an agent may write a log of its own, a file <c>view_file</c> views among them.
 /// </summary>
 public sealed class TextPagesFreshness : IKeptFreshness<TextPagesKept>
 {
+    /// <summary>What the log beside an append-only record its pages are kept in is named by: the record's name, then this.</summary>
+    public const string Extension = ".pages.jsonl";
+
+    /// <summary>The log beside the append-only record <paramref name="text"/> its writer keeps its pages in (<see cref="TextPagesLaidOn"/>).</summary>
+    /// <param name="text">The record, absolute.</param>
+    public static string FileOf(string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+
+        return text + Extension;
+    }
+
+    /// <summary>
+    /// The pages the one writer of the harness's own append-only record <paramref name="file"/> kept in the log beside it
+    /// (<see cref="FileOf"/>), read a line at a time, each line's marks laid on those of the lines before: the last line that
+    /// holds - kept for <paramref name="key"/>, laid on the record, on no more bytes than it holds now
+    /// (<paramref name="length"/>), its marks going on from those before as a text's pages do - where its last page's bytes
+    /// read to their digest, which reads that page alone. A line torn at the log's end is set aside, and one that does not
+    /// read or hold is dropped with every line after it: the pages stand as the line before it left them, and the record's
+    /// pages are laid on from there (<see cref="TextPagesBeside.Last"/> false, so its writer writes the log anew). Null where
+    /// no line holds, or the last page read does not read to its digest: the record is laid anew by whoever asks, its writer
+    /// keeping what it lays at its next write.
+    /// </summary>
+    /// <param name="fileSystem">The file system the record and its pages are read through.</param>
+    /// <param name="file">The record, absolute.</param>
+    /// <param name="key">The ask its pages are kept for (<see cref="PageKey"/>).</param>
+    /// <param name="length">How many bytes the record holds now.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public static async Task<TextPagesBeside?> KeptBesideAsync(IFileSystem fileSystem, string file, string key, long length, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+
+        var log = FileOf(file);
+        var marks = new List<TextPageMark>();
+        TextPagesLaidOn? last = null;
+        var whole = true;
+
+        try
+        {
+            if (fileSystem.StandingOf(log) is null)
+            {
+                return null;
+            }
+
+            // A line at a time, its marks laid on in place of those it marks again: the log is read once, linear in its lines.
+            foreach (var line in JsonStateFile.EachOfLog<TextPagesLaidOn>(fileSystem, log, (at, why) => new TextUnread(log, at, $"does not read: {why}").Refusal()))
+            {
+                if (line.Record is not { } laidOn)
+                {
+                    // Torn at the log's end: set aside, and cut by the writer's next append.
+                    break;
+                }
+
+                if (!Holds(laidOn, last, marks, key, file, length))
+                {
+                    whole = false;
+                    break;
+                }
+
+                marks.RemoveRange(laidOn.From, marks.Count - laidOn.From);
+                marks.AddRange(laidOn.Marks);
+                last = laidOn;
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Text.Json.JsonException or NotSupportedException or InvalidDataException)
+        {
+            // A line that does not read: the pages stand as the lines before it left them.
+            whole = false;
+        }
+
+        if (last is null)
+        {
+            return null;
+        }
+
+        var kept = new TextPagesKept(last.Schema, key, file, last.Digest, last.Lines, marks, last.Asked, last.Appended);
+
+        try
+        {
+            return kept.Problem() is null
+                && string.Equals(await LastPageDigestAsync(fileSystem.OpenRead, file, marks[^1].Offset, last.Appended, cancellationToken).ConfigureAwait(false), last.Digest, StringComparison.Ordinal)
+                ? new TextPagesBeside(kept, whole)
+                : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is InvalidDataException)
+        {
+            // Pages kept are a cache of one laying: a record the disk refuses, or one shorter than its last page, is laid again.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="laidOn"/>, a line of the log of <paramref name="file"/>'s pages, holds after
+    /// <paramref name="last"/>, the line before it, whose pages are <paramref name="marks"/>: kept for <paramref name="key"/>
+    /// on the record under this build's schema, laid on no more bytes than the record holds (<paramref name="length"/>) nor
+    /// fewer than the line before, on as many lines at the least, and its marks going on from those it keeps
+    /// (<see cref="TextPagesKept.GoesOn"/>) - the first page's at the text's start where it marks every page.
+    /// </summary>
+    private static bool Holds(TextPagesLaidOn laidOn, TextPagesLaidOn? last, List<TextPageMark> marks, string key, string file, long length)
+        => laidOn.Schema == TextPagesKept.CurrentSchema
+            && string.Equals(laidOn.Key, key, StringComparison.Ordinal)
+            && string.Equals(laidOn.Path, file, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(laidOn.Digest)
+            && !string.IsNullOrWhiteSpace(laidOn.Asked)
+            && laidOn.Marks is { Count: > 0 } added
+            && laidOn.Appended <= length
+            && laidOn.Appended >= (last?.Appended ?? 0)
+            && laidOn.Appended >= added[^1].Offset
+            && laidOn.Lines >= (last?.Lines ?? 1)
+            && (laidOn.From > 0 || (added[0].FirstLine == 1 && added[0].FirstColumn == 0 && added[0].Offset >= 0 && added[0].Head is null))
+            && TextPagesKept.GoesOn(marks, laidOn.From, added, laidOn.Lines);
+
+    /// <summary>
+    /// Keeps <paramref name="kept"/> - the pages of the harness's own append-only record as its one writer laid them after a
+    /// write (<see cref="TextPages.LayAppendedAsync"/>) - in the log beside the record: where they were laid on from
+    /// <paramref name="after"/>, the pages the log's last line left, a line of the marks of the pages laid on alone appended
+    /// to it, a line torn at its end cut first; else the log made anew of one line marking every page.
+    /// </summary>
+    /// <param name="fileSystem">The file system it is written through.</param>
+    /// <param name="kept">The record's pages, as they were laid.</param>
+    /// <param name="after">The pages they were laid on from, the log's last line's; null where the log is made anew.</param>
+    /// <param name="open">Opens the log to append to, waiting for another open's hold, a torn line at its end cut.</param>
+    /// <param name="cancellationToken">The stop of the work the record is written for.</param>
+    /// <exception cref="ArgumentException">They are no pages an append-only record's writer laid, or none laid on from <paramref name="after"/>.</exception>
+    internal static void KeepBeside(IFileSystem fileSystem, TextPagesKept kept, TextPagesKept? after, Func<string, Agents.AppendLog> open, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(kept);
+        ArgumentNullException.ThrowIfNull(open);
+
+        if ((kept.Appended is null ? "they were laid on no append-only record" : kept.Problem()) is { } problem)
+        {
+            throw new ArgumentException(problem, nameof(kept));
+        }
+
+        if (after is not null && (after.Marks.Count > kept.Marks.Count || !string.Equals(after.Path, kept.Path, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("they were not laid on from the pages they are kept after", nameof(after));
+        }
+
+        var log = FileOf(kept.Path);
+        var from = after is null ? 0 : after.Marks.Count - 1;
+        var line = JsonSerializer.Serialize(
+            new TextPagesLaidOn(kept.Schema, kept.Key, kept.Path, kept.Digest, kept.Lines, kept.Appended!.Value, kept.Asked, from, [.. kept.Marks.Skip(from)]),
+            JsonStateFile.LineOptions);
+
+        if (after is null)
+        {
+            Agents.AppendLog.Make(fileSystem, log, [line], cancellationToken);
+            return;
+        }
+
+        using var appended = open(log);
+        appended.Append(line);
+    }
+
+    /// <summary>
+    /// The digest of the bytes of <paramref name="path"/> from <paramref name="from"/> to <paramref name="to"/> - an
+    /// append-only record's last page - read from there alone: the state its kept pages stand by.
+    /// </summary>
+    /// <param name="open">Opens the file to read, from its start.</param>
+    /// <param name="path">The file, absolute.</param>
+    /// <param name="from">The last page's first byte.</param>
+    /// <param name="to">The record's end: the bytes it held as its pages were laid.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <exception cref="InvalidDataException">The file ends before <paramref name="to"/>.</exception>
+    internal static async Task<string> LastPageDigestAsync(Func<string, Stream> open, string path, long from, long to, CancellationToken cancellationToken)
+    {
+        var stream = open(path);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            var bytes = await TextPages.TextSource.SpanAsync(stream, ReadOnlyMemory<byte>.Empty, from, to, path, cancellationToken).ConfigureAwait(false);
+
+            return FileContentHash.Of(bytes);
+        }
+    }
+
     /// <inheritdoc/>
     public string KeyOf(TextPagesKept kept)
     {
@@ -139,7 +410,8 @@ public sealed class TextPagesFreshness : IKeptFreshness<TextPagesKept>
     {
         ArgumentNullException.ThrowIfNull(kept);
 
-        return kept.Digest;
+        // An append-only record's pages stand by its length and its last page alone, which no file's whole digest is.
+        return kept.Appended is { } length ? string.Create(CultureInfo.InvariantCulture, $"appended {length} {kept.Digest}") : kept.Digest;
     }
 }
 
@@ -173,6 +445,19 @@ public static class TextPages
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
 
         return $"its pages could not be kept ({why}): a resumed conversation lays them again from the file";
+    }
+
+    /// <summary>
+    /// <paramref name="text"/>, the line <paramref name="line"/> of a file, as a numbered page leads it whole: its number and a
+    /// tab - what <see cref="Unnumbered"/> takes off.
+    /// </summary>
+    /// <param name="line">The line's number, from 1.</param>
+    /// <param name="text">The line's text.</param>
+    public static string Numbered(long line, string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return Lead(line, numbered: true) + text;
     }
 
     /// <summary>
@@ -264,124 +549,194 @@ public static class TextPages
 
         await using (stream.ConfigureAwait(false))
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var hash = FileContentHash.Running();
             var text = await TextSource.OpenAsync(stream, path, hash, cancellationToken).ConfigureAwait(false);
             var marks = new List<TextPageMark>();
+            var line = await PagesAsync(text, marks, 1, 0, room, numbered, blocks, cancellationToken).ConfigureAwait(false);
 
-            // The line the next entry is of, and how many of its characters the pages so far gave: a line is done once its
-            // last piece is given, so every line before `line` is.
-            long line = 1;
-            long column = 0;
-
-            // The head of the block the lines given last are of, where a page gave it whole: the block, where its line is,
-            // and its text - a page's room at the most - for a page that begins inside the block to give again.
-            (TextBlock Block, TextPageHead Head, string Text)? held = null;
-
-            // Whether every line is given: none is left to begin where the text has ended after a line - an empty text is
-            // one empty line, given first.
-            async Task<bool> DoneAsync() => column == 0 && line > 1 && await text.AtEndAsync(cancellationToken).ConfigureAwait(false);
-
-            // Gives the rest of the line - its next count characters - and its ending: a line given whole that heads a block
-            // is the head a page beginning inside the block gives again, where its line ends where the block's own begin.
-            async Task GivenAsync(int count, bool whole)
-            {
-                var begins = text.Offset;
-                var heads = whole && blocks?.At(begins) is { } block && block.Head == begins ? block : (TextBlock?)null;
-                var said = heads is null ? null : text.Peek(count);
-
-                text.Consume(count);
-                var ends = text.Offset;
-                await text.ConsumeLineAsync(0, cancellationToken).ConfigureAwait(false);
-
-                if (heads is not { } headed)
-                {
-                    return;
-                }
-
-                if (text.Offset != headed.Body)
-                {
-                    blocks!.Refuse("a block's head is no one line of the text");
-                    return;
-                }
-
-                held = (headed, new TextPageHead(begins, (int)(ends - begins), line), said!);
-            }
-
-            while (!await DoneAsync().ConfigureAwait(false))
-            {
-                var left = room;
-                var given = 0;
-                TextPageHead? again = null;
-
-                // A page that begins inside a block gives its head again first, said as going on and counting nothing - a
-                // head given whole, where the page's room holds it beside the least of the line it goes on with.
-                if (blocks?.At(text.Offset) is { } inside && inside.Body <= text.Offset && held is { } head && head.Block == inside)
-                {
-                    var cost = Paging.Again(Lead(head.Head.Line, numbered) + head.Text).Length + 1;
-
-                    if (Paging.HoldsAgain(cost + (column == 0 ? Lead(line, numbered).Length : 0), left))
-                    {
-                        left -= cost;
-                        again = head.Head;
-                    }
-                }
-
-                marks.Add(new TextPageMark(text.Offset, line, column, again));
-
-                while (!await DoneAsync().ConfigureAwait(false))
-                {
-                    var prefix = column == 0 ? Lead(line, numbered) : string.Empty;
-                    var continued = column > 0;
-                    var lead = continued ? 1 : 0;
-
-                    // The most of the line's characters left a rest given whole may hold: the rest, its mark or its number
-                    // first, costs its characters and its line's end.
-                    var fits = left - 1 - lead - prefix.Length;
-                    var (remaining, ends) = await text.LineAheadAsync(Math.Max(fits, 0) + 1, cancellationToken).ConfigureAwait(false);
-
-                    if (ends && remaining <= fits)
-                    {
-                        await GivenAsync(remaining, whole: !continued).ConfigureAwait(false);
-                        left -= lead + prefix.Length + remaining + 1;
-                        given++;
-                        line++;
-                        column = 0;
-                        continue;
-                    }
-
-                    if (given > 0)
-                    {
-                        break;
-                    }
-
-                    // The page holds nothing yet and the rest of the line passes its room: a piece, by the one rule a piece is
-                    // cut by, handed as much of the rest as the rule looks at.
-                    var (seen, _) = await text.LineAheadAsync(Pieces.Window(continued, left) - lead - prefix.Length, cancellationToken).ConfigureAwait(false);
-                    var rest = (continued ? TextCut.Ellipsis.ToString() : prefix) + text.Peek(seen);
-                    var piece = Pieces.Head(rest, continued, left);
-
-                    if (piece.Length == rest.Length)
-                    {
-                        await GivenAsync(seen, whole: !continued).ConfigureAwait(false);
-                        line++;
-                        column = 0;
-                        break;
-                    }
-
-                    var taken = Pieces.Taken(piece, continued) - prefix.Length;
-                    text.Consume(taken);
-                    column += taken;
-                    break;
-                }
-            }
-
-            // The digest FileContentHash gives the same bytes, taken as they were read.
-            var digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+            // The digest of the same bytes, taken as they were read.
+            var digest = hash.Content();
 
             return blocks is not null && !string.Equals(blocks.End(text.Offset), digest, StringComparison.Ordinal)
                 ? null
                 : new TextPagesKept(TextPagesKept.CurrentSchema, key, path, digest, line - 1, marks, asked);
         }
+    }
+
+    /// <summary>
+    /// Lays the pages of the harness's own append-only record at <paramref name="path"/> - a text its one writer only ever
+    /// appends to, or writes whole again - for that writer to keep beside it (<see cref="TextPagesFreshness.KeepBeside"/>):
+    /// on from where the last page of <paramref name="laid"/> begins, over the bytes from there alone, where those are its
+    /// pages as it stood before the append - every page before that one begins where it began, for where a page begins
+    /// follows from the text before it alone - or from its start where <paramref name="laid"/> is null; not numbered, as a
+    /// result's pages are, and with no blocks, which its writer keeps none of. The pages say how many bytes they were laid
+    /// on and hold the digest of their last page's (<see cref="TextPagesKept.Appended"/>), by which a reader finds them
+    /// standing with that page read alone.
+    /// </summary>
+    /// <param name="open">Opens the record to read, from its start.</param>
+    /// <param name="path">The record, absolute.</param>
+    /// <param name="laid">Its pages as they stood before the append, kept by its writer; null to lay it from its start.</param>
+    /// <param name="key">The ask the pages are kept for (<see cref="PageKey"/>).</param>
+    /// <param name="asked">How the pages name what was asked, for a page past the last to say.</param>
+    /// <param name="room">The characters a page gives its lines (<see cref="PageRoom.For"/>), <see cref="PageRoom.Least"/> at the least.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <exception cref="InvalidDataException">The record does not read as text, with why, in <see cref="EncodedText"/>'s words.</exception>
+    public static async Task<TextPagesKept> LayAppendedAsync(Func<string, Stream> open, string path, TextPagesKept? laid, string key, string asked, int room, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(asked);
+        ArgumentOutOfRangeException.ThrowIfLessThan(room, PageRoom.Least);
+
+        if (laid is not null && (laid.Appended is null ? "they were laid on no append-only record" : laid.Problem()) is { } problem)
+        {
+            throw new ArgumentException(problem, nameof(laid));
+        }
+
+        var stream = open(path);
+        List<TextPageMark> marks;
+        long line;
+        long end;
+
+        await using (stream.ConfigureAwait(false))
+        {
+            var from = laid?.Marks[^1];
+            var text = from is { } mark
+                ? await TextSource.OpenAtAsync(stream, path, mark.Offset, cancellationToken).ConfigureAwait(false)
+                : await TextSource.OpenAsync(stream, path, hash: null, cancellationToken).ConfigureAwait(false);
+
+            marks = laid is null ? [] : [.. laid.Marks.Take(laid.Marks.Count - 1)];
+            line = await PagesAsync(text, marks, from?.FirstLine ?? 1, from?.FirstColumn ?? 0, room, numbered: false, blocks: null, cancellationToken).ConfigureAwait(false);
+            end = text.Offset;
+        }
+
+        // A page begins only where the text holds an entry for it: a record that holds none past its last page's mark is no
+        // longer the one its pages were laid on.
+        if (laid is not null && marks.Count < laid.Marks.Count)
+        {
+            throw Shorter(path);
+        }
+
+        var digest = await TextPagesFreshness.LastPageDigestAsync(open, path, marks[^1].Offset, end, cancellationToken).ConfigureAwait(false);
+
+        return new TextPagesKept(TextPagesKept.CurrentSchema, key, path, digest, line - 1, marks, asked, end);
+    }
+
+    /// <summary>
+    /// Lays the pages of <paramref name="text"/> from where it stands - the line <paramref name="line"/>, from 1, and
+    /// <paramref name="column"/> of its characters the pages before gave - to its end, each page's mark added to
+    /// <paramref name="marks"/>: the one rule pages are laid by, a text's from its start and an append-only record's on from
+    /// its last page alike. The line after the text's last, which every line before is done by.
+    /// </summary>
+    private static async Task<long> PagesAsync(TextSource text, List<TextPageMark> marks, long line, long column, int room, bool numbered, TextBlocks? blocks, CancellationToken cancellationToken)
+    {
+        // `line` is the line the next entry is of, and `column` how many of its characters the pages so far gave: a line is
+        // done once its last piece is given, so every line before `line` is.
+
+        // The head of the block the lines given last are of, where a page gave it whole: the block, where its line is,
+        // and its text - a page's room at the most - for a page that begins inside the block to give again.
+        (TextBlock Block, TextPageHead Head, string Text)? held = null;
+
+        // Whether every line is given: none is left to begin where the text has ended after a line - an empty text is
+        // one empty line, given first.
+        async Task<bool> DoneAsync() => column == 0 && line > 1 && await text.AtEndAsync(cancellationToken).ConfigureAwait(false);
+
+        // Gives the rest of the line - its next count characters - and its ending: a line given whole that heads a block
+        // is the head a page beginning inside the block gives again, where its line ends where the block's own begin.
+        async Task GivenAsync(int count, bool whole)
+        {
+            var begins = text.Offset;
+            var heads = whole && blocks?.At(begins) is { } block && block.Head == begins ? block : (TextBlock?)null;
+            var said = heads is null ? null : text.Peek(count);
+
+            text.Consume(count);
+            var ends = text.Offset;
+            await text.ConsumeLineAsync(0, cancellationToken).ConfigureAwait(false);
+
+            if (heads is not { } headed)
+            {
+                return;
+            }
+
+            if (text.Offset != headed.Body)
+            {
+                blocks!.Refuse("a block's head is no one line of the text");
+                return;
+            }
+
+            held = (headed, new TextPageHead(begins, (int)(ends - begins), line), said!);
+        }
+
+        while (!await DoneAsync().ConfigureAwait(false))
+        {
+            var left = room;
+            var given = 0;
+            TextPageHead? again = null;
+
+            // A page that begins inside a block gives its head again first, said as going on and counting nothing - a
+            // head given whole, where the page's room holds it beside the least of the line it goes on with.
+            if (blocks?.At(text.Offset) is { } inside && inside.Body <= text.Offset && held is { } head && head.Block == inside)
+            {
+                var cost = Paging.Again(Lead(head.Head.Line, numbered) + head.Text).Length + 1;
+
+                if (Paging.HoldsAgain(cost + (column == 0 ? Lead(line, numbered).Length : 0), left))
+                {
+                    left -= cost;
+                    again = head.Head;
+                }
+            }
+
+            marks.Add(new TextPageMark(text.Offset, line, column, again));
+
+            while (!await DoneAsync().ConfigureAwait(false))
+            {
+                var prefix = column == 0 ? Lead(line, numbered) : string.Empty;
+                var continued = column > 0;
+                var lead = continued ? 1 : 0;
+
+                // The most of the line's characters left a rest given whole may hold: the rest, its mark or its number
+                // first, costs its characters and its line's end.
+                var fits = left - 1 - lead - prefix.Length;
+                var (remaining, ends) = await text.LineAheadAsync(Math.Max(fits, 0) + 1, cancellationToken).ConfigureAwait(false);
+
+                if (ends && remaining <= fits)
+                {
+                    await GivenAsync(remaining, whole: !continued).ConfigureAwait(false);
+                    left -= lead + prefix.Length + remaining + 1;
+                    given++;
+                    line++;
+                    column = 0;
+                    continue;
+                }
+
+                if (given > 0)
+                {
+                    break;
+                }
+
+                // The page holds nothing yet and the rest of the line passes its room: a piece, by the one rule a piece is
+                // cut by, handed as much of the rest as the rule looks at.
+                var (seen, _) = await text.LineAheadAsync(Pieces.Window(continued, left) - lead - prefix.Length, cancellationToken).ConfigureAwait(false);
+                var rest = (continued ? TextCut.Ellipsis.ToString() : prefix) + text.Peek(seen);
+                var piece = Pieces.Head(rest, continued, left);
+
+                if (piece.Length == rest.Length)
+                {
+                    await GivenAsync(seen, whole: !continued).ConfigureAwait(false);
+                    line++;
+                    column = 0;
+                    break;
+                }
+
+                var taken = Pieces.Taken(piece, continued) - prefix.Length;
+                text.Consume(taken);
+                column += taken;
+                break;
+            }
+        }
+
+        return line;
     }
 
     /// <summary>What leads the text of <paramref name="line"/> as a page gives it whole: its number and a tab where the page is numbered, nothing where not.</summary>
@@ -462,7 +817,7 @@ public static class TextPages
 
             if (LineEnds.IndexOf(again) >= 0)
             {
-                throw new InvalidDataException($"'{kept.Path}' does not read as it did when its pages were laid: the head its page {Paging.Number(given)} gives again is no one line");
+                throw new TextUnread(kept.Path, Line: null, $"does not read as it did when its pages were laid: the head its page {Paging.Number(given)} gives again is no one line").Refusal();
             }
 
             entries.Add(new TextEntry(Paging.Again(Lead(head.Line, numbered) + again), Counts: 0));
@@ -528,7 +883,7 @@ public static class TextPages
             }
             catch (DecoderFallbackException)
             {
-                throw new InvalidDataException($"'{path}' does not read as it did when its pages were laid: {what}");
+                throw new TextUnread(path, Line: null, $"does not read as it did when its pages were laid: {what}").Refusal();
             }
         }
     }
@@ -573,13 +928,26 @@ public static class TextPages
     private const string WhyKey = "why";
 
     /// <summary>
-    /// The refusal of a file's bytes that read as no text: binary, or no text <see cref="EncodedText"/>'s rule reads - the
-    /// file named in its message as a page's reader says it, and whether it is binary and why, in the rule's words, in its
-    /// data, for a whole text's reading to answer as <see cref="EncodedText.Read"/> does.
+    /// Why a file that ends before the pages laid of it - its bytes, or the entries its record holds - is read no more: the
+    /// one sentence of it, a refusal of the file (<see cref="TextUnread"/>), so whoever says it to an agent names the file
+    /// as the agent is told where a file is.
     /// </summary>
-    internal static InvalidDataException NotText(string message, bool binary, string why)
+    /// <param name="path">The file, absolute.</param>
+    private static InvalidDataException Shorter(string path)
+        => new TextUnread(path, Line: null, "does not read as it did when its pages were laid: it ends before them").Refusal();
+
+    /// <summary>
+    /// The refusal of a file's bytes that read as no text: binary, or no text <see cref="EncodedText"/>'s rule reads - the
+    /// file, absolute, and <paramref name="said"/> after it (<see cref="TextUnread"/>), and whether it is binary and
+    /// why, in the rule's words, in its data, for a whole text's reading to answer as <see cref="EncodedText.Read"/> does.
+    /// </summary>
+    /// <param name="path">The file, absolute.</param>
+    /// <param name="said">What is said after the file.</param>
+    /// <param name="binary">Whether it is binary.</param>
+    /// <param name="why">Why it reads as no text, in the rule's words.</param>
+    internal static InvalidDataException NotText(string path, string said, bool binary, string why)
     {
-        var refusal = new InvalidDataException(message);
+        var refusal = new TextUnread(path, Line: null, said).Refusal();
         refusal.Data[BinaryKey] = binary;
         refusal.Data[WhyKey] = why;
         return refusal;
@@ -620,15 +988,15 @@ public static class TextPages
     /// </summary>
     internal sealed class TextSource
     {
-        /// <summary>How many bytes are read at a time.</summary>
-        private const int Block = 64 * 1024;
+        /// <summary>How many bytes are read at a time: the most of a file a text's pages are laid from at once.</summary>
+        internal const int Block = 64 * 1024;
 
         private static readonly UTF8Encoding Utf8Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
         private static readonly UnicodeEncoding Utf16LittleStrict = new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
         private static readonly UnicodeEncoding Utf16BigStrict = new(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true);
 
         private readonly Stream _stream;
-        private readonly IncrementalHash? _hash;
+        private readonly RunningHash? _hash;
         private readonly string _path;
         private readonly Decoder _decoder;
         private readonly bool _utf16;
@@ -644,7 +1012,7 @@ public static class TextPages
         /// <summary>How many of the bytes after the mark were handed to the decoder before the block being decoded: where a byte that does not decode stands.</summary>
         private long _decoded;
 
-        private TextSource(Stream stream, IncrementalHash? hash, string path, Encoding encoding, int preamble)
+        private TextSource(Stream stream, RunningHash? hash, string path, Encoding encoding, int preamble)
         {
             _stream = stream;
             _hash = hash;
@@ -671,21 +1039,62 @@ public static class TextPages
         /// UTF-8 with or without its mark. Each byte read is hashed by <paramref name="hash"/>, where one is given.
         /// </summary>
         /// <exception cref="InvalidDataException">It is binary.</exception>
-        public static async Task<TextSource> OpenAsync(Stream stream, string path, IncrementalHash? hash, CancellationToken cancellationToken)
+        public static async Task<TextSource> OpenAsync(Stream stream, string path, RunningHash? hash, CancellationToken cancellationToken)
         {
             var head = new byte[BinaryContent.Window];
             var read = await FillAsync(stream, head, cancellationToken).ConfigureAwait(false);
             var (encoding, preamble) = EncodingOf(head.AsSpan(0, read));
 
-            hash?.AppendData(head, 0, read);
+            hash?.Append(head.AsSpan(0, read));
 
             if (encoding is not UnicodeEncoding && BinaryContent.Holds(head.AsSpan(0, read)))
             {
-                throw NotText($"'{path}' is binary: {EncodedText.BinaryWhy}", binary: true, EncodedText.BinaryWhy);
+                throw NotText(path, $"is binary: {EncodedText.BinaryWhy}", binary: true, EncodedText.BinaryWhy);
             }
 
             var text = new TextSource(stream, hash, path, encoding, preamble);
             text.Decode(head.AsSpan(preamble, read - preamble), flush: read < head.Length);
+            return text;
+        }
+
+        /// <summary>
+        /// The text of <paramref name="stream"/> from its byte <paramref name="offset"/> - where a page of it begins, so a
+        /// character does - decoded by the strict encoding its first bytes say, as <see cref="OpenAsync"/> reads it from its
+        /// start: what an append-only record's pages are laid on from, none of its bytes between its first and the offset read.
+        /// </summary>
+        /// <exception cref="InvalidDataException">The file ends before the offset: it is no longer the file its pages were laid on.</exception>
+        public static async Task<TextSource> OpenAtAsync(Stream stream, string path, long offset, CancellationToken cancellationToken)
+        {
+            var start = new byte[4];
+            var read = await FillAsync(stream, start, cancellationToken).ConfigureAwait(false);
+            var (encoding, preamble) = EncodingOf(start.AsSpan(0, read));
+            var text = new TextSource(stream, hash: null, path, encoding, preamble) { Offset = offset, _decoded = offset - preamble };
+
+            if (stream.CanSeek)
+            {
+                stream.Seek(offset, SeekOrigin.Begin);
+            }
+            else if (offset < read)
+            {
+                text.Decode(start.AsSpan((int)offset, read - (int)offset), flush: false);
+            }
+            else
+            {
+                var skip = new byte[Block];
+
+                for (var left = offset - read; left > 0;)
+                {
+                    var skipped = await stream.ReadAsync(skip.AsMemory(0, (int)Math.Min(left, skip.Length)), cancellationToken).ConfigureAwait(false);
+
+                    if (skipped == 0)
+                    {
+                        throw Shorter(path);
+                    }
+
+                    left -= skipped;
+                }
+            }
+
             return text;
         }
 
@@ -824,9 +1233,6 @@ public static class TextPages
         /// <summary>The bytes a character of a UTF-8 text took: each half of a surrogate pair two, so the pair takes its four.</summary>
         private static int Utf8Width(char character) => character < 0x80 ? 1 : character < 0x800 || char.IsSurrogate(character) ? 2 : 3;
 
-        /// <summary>Why a file whose bytes ended before a page of it did is read no more.</summary>
-        private static InvalidDataException Shorter(string path) => new($"'{path}' does not read as it did when its pages were laid: it ends before them");
-
         /// <summary>How many characters are held unconsumed, reading on until <paramref name="count"/> are or the file ends: at most <paramref name="count"/>.</summary>
         private async Task<int> AvailableAsync(int count, CancellationToken cancellationToken)
         {
@@ -834,7 +1240,7 @@ public static class TextPages
             {
                 var read = await _stream.ReadAsync(_block, cancellationToken).ConfigureAwait(false);
 
-                _hash?.AppendData(_block, 0, read);
+                _hash?.Append(_block.AsSpan(0, read));
                 Decode(_block.AsSpan(0, read), flush: read == 0);
             }
 
@@ -890,7 +1296,7 @@ public static class TextPages
                 // sequence the block before began stands before this block's first byte.
                 var why = _utf16 ? EncodedText.NotUtf16Why : EncodedText.NotUtf8Why(Utf8Text.NotUtf8(_decoded + used + ex.Index, ex.BytesUnknown?.FirstOrDefault() ?? 0));
 
-                throw NotText($"'{_path}' is no text this tool reads: {why}", binary: false, why);
+                throw NotText(_path, $"is no text this tool reads: {why}", binary: false, why);
             }
 
             _decoded += bytes.Length;

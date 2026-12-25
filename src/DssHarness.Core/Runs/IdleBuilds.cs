@@ -34,6 +34,13 @@ public sealed record ReclaimedRoom(IReadOnlyList<ReclaimedBuild> Removed, DiskSp
     /// </summary>
     public RoomMaking? Behind { get; init; }
 
+    /// <summary>
+    /// The place the walk could not see past that ended the making of room part way - removing a build, leaving its note, or
+    /// reading the room after - or <see langword="null"/> where none did. Whoever made the room says what went
+    /// (<see cref="Describe"/>) and then raises it, so neither hides the other.
+    /// </summary>
+    public UntoldPathException? Untold { get; init; }
+
     /// <summary>Why nothing at all was removed, where something says more than the builds <see cref="Left"/> names.</summary>
     public string? Unmade { get; init; }
 
@@ -60,7 +67,7 @@ public sealed record ReclaimedRoom(IReadOnlyList<ReclaimedBuild> Removed, DiskSp
                 + $"; {DiskSpace.Size(Before.FreeBytes)} free before, "
                 + (After is { } after ? $"{DiskSpace.Size(after.FreeBytes)} after" : "and the room after could not be read");
 
-        return Left.Count == 0 ? said : $"{said}; {string.Join("; ", Left)}";
+        return Left.Count == 0 ? said : $"{said}; {ReportText.Apart(Left)}";
     }
 }
 
@@ -166,6 +173,10 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
     /// <param name="read">The room on the filesystem that is short of it, as the leg read it; its filesystem is a path there.</param>
     /// <param name="least">The least the leg must have made, without which nothing is removed.</param>
     /// <param name="most">The most it is to have made, at least <paramref name="least"/>.</param>
+    /// <exception cref="UntoldPathException">
+    /// A place could not be told before anything was removed. One met from then on is answered beside what went
+    /// (<see cref="ReclaimedRoom.Untold"/>).
+    /// </exception>
     public ReclaimedRoom? MakeRoom(IdleBuildsScope scope, DiskSpace read, long least, long most)
     {
         ArgumentNullException.ThrowIfNull(scope);
@@ -183,7 +194,7 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
         {
             making = _slots.MakeRoomOn(scope.RunId, scope.For, read.Filesystem);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new ReclaimedRoom([], read, null, []) { Unmade = ex.Message.TrimEnd('.') };
         }
@@ -218,7 +229,8 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
     /// <summary>
     /// Removes what <see cref="MakeRoom"/> decided to, holding the making of room on <paramref name="before"/>'s filesystem:
-    /// the builds no run or sweep holds, weighed first, and removed only where they come to <paramref name="least"/>.
+    /// the builds no run or sweep holds, weighed first, and removed only where they come to <paramref name="least"/>. A
+    /// place that could not be told, met from the first removal on, ends the making there, answered beside what had gone.
     /// </summary>
     private ReclaimedRoom? Remove(IdleBuildsScope scope, DiskSpace before, long least, long most)
     {
@@ -259,15 +271,17 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
         var removed = new List<ReclaimedBuild>();
         var freed = 0L;
+        UntoldPathException? untold = null;
 
         foreach (var candidate in free)
         {
-            if (freed >= most)
+            if (untold is not null || freed >= most)
             {
                 break;
             }
 
             var (tree, directory, lastBuilt, _) = candidate;
+            BuildDirectoryRemoved? removal = null;
 
             try
             {
@@ -277,48 +291,80 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
                     continue;
                 }
 
-                var removal = _removal.Remove(LayoutOf(scope, tree), tree.Root, directory, PlacedLeg.BuildLock(HostId.Local, tree.Root, Path.GetFileName(directory), RunId.New(), CommandName));
+                removal = _removal.Remove(LayoutOf(scope, tree), tree.Root, directory, PlacedLeg.BuildLock(HostId.Local, tree.Root, Path.GetFileName(directory), RunId.New(), CommandName));
 
-                // What earlier removals of it had left aside is room made, whether or not a run took the build meanwhile.
+                // What earlier removals of it had left aside is room made, whether or not a run took the build meanwhile, and
+                // whatever ended this one.
                 freed += removal.Bytes;
+                removal.Met?.Throw();
 
                 if (removal.HeldBy is { } holder)
                 {
-                    left.Add($"{tree.Name}'s build at '{directory}' was left, as a run holds it: {holder}");
+                    // Taken since it was asked about: what an earlier removal of it had left aside went before that, which
+                    // is room made that no other line says.
+                    left.Add($"{tree.Name}'s build at '{directory}' was left, as a run holds it: {holder.TrimEnd('.')}{PartWay(removal, directory)}");
                     continue;
                 }
 
-                if (!removal.Removed)
+                if (removal.Removed)
                 {
-                    continue;
+                    removed.Add(new ReclaimedBuild(tree.Name, directory, removal.Bytes, lastBuilt));
                 }
-
-                removed.Add(new ReclaimedBuild(tree.Name, directory, removal.Bytes, lastBuilt));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (UntoldPathException met)
             {
-                left.Add($"{tree.Name}'s build at '{directory}' could not be removed: {ex.Message.TrimEnd('.')}");
+                untold = met;
+                left.Add($"{tree.Name}'s build at '{directory}' could not be removed whole, as a place there could not be told{PartWay(removal, directory)}");
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                left.Add($"{tree.Name}'s build at '{directory}' could not be removed: {ex.Message.TrimEnd('.')}{PartWay(removal, directory)}");
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+            {
+                // The lock's alone: nothing is moved until it has answered, and what a move is followed by raises no such end.
+                left.Add($"{tree.Name}'s build at '{directory}' was left, as its tree's lock could not be read: {ex.Message.TrimEnd('.')}{PartWay(removal, directory)}");
+            }
+
+            if (removal is not { Moved: true })
+            {
                 continue;
             }
-            catch (HarnessException ex)
-            {
-                left.Add($"{tree.Name}'s build at '{directory}' was left, as its tree's lock could not be read: {ex.Message.TrimEnd('.')}");
-                continue;
-            }
 
-            // Said by its tree's next build, which starts from nothing. The build is gone whether or not the note is left.
+            // Said by its tree's next build, which starts from nothing - wherever the directory was moved aside, whatever then
+            // ended its removal. The build is gone whether or not the note is left.
             try
             {
                 ReclaimedBuildNote.Write(_fileSystem, directory, $"its build directory was removed {Said(_clock.GetUtcNow().UtcDateTime)}, to make room for {scope.For}");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (UntoldPathException met)
+            {
+                untold ??= met;
+                left.Add($"no note was left where {tree.Name}'s build at '{directory}' was, so its next build will not say why it starts from nothing, as a place there could not be told");
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 left.Add($"no note was left where {tree.Name}'s build at '{directory}' was, so its next build will not say why it starts from nothing: {ex.Message.TrimEnd('.')}");
             }
         }
 
-        return new ReclaimedRoom(removed, before, DiskSpace.Measure(_fileSystem, before.Filesystem).Space, left);
+        DiskSpace? after = null;
+
+        try
+        {
+            after = DiskSpace.Measure(_fileSystem, before.Filesystem).Space;
+        }
+        catch (UntoldPathException met)
+        {
+            untold ??= met;
+        }
+
+        return new ReclaimedRoom(removed, before, after, left) { Untold = untold };
     }
+
+    /// <summary>What <paramref name="removal"/>, which did not end whole, did of the build at <paramref name="directory"/>, after the words of why.</summary>
+    private static string PartWay(BuildDirectoryRemoved? removal, string directory)
+        => string.Concat((removal?.PartWay(directory, "the next removal of that build") ?? []).Select(part => $"; {part}"));
 
     /// <summary>
     /// Whether <paramref name="candidate"/> is not to be removed now - a sweep of its variant in its tree holds it, or a run
@@ -348,7 +394,7 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
             return false;
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             left.Add($"{tree.Name}'s build at '{directory}' was left, as its tree's lock could not be read: {ex.Message.TrimEnd('.')}");
             return true;
@@ -361,7 +407,8 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
     /// <summary>
     /// Every build directory <paramref name="scope"/>'s trees keep on <paramref name="filesystem"/>, the least recently
     /// built first, with what each holds. A tree whose build root cannot be looked in has nothing of it removed, and is said
-    /// in <paramref name="left"/>.
+    /// in <paramref name="left"/>; a build directory that cannot be looked at is left alone, and named there
+    /// (<see cref="CandidateAt"/>).
     /// </summary>
     private List<Candidate> Candidates(IdleBuildsScope scope, string filesystem, List<string> left)
     {
@@ -373,35 +420,65 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
             try
             {
-                if (!_fileSystem.DirectoryExists(root) || _fileSystem.IsLink(root))
+                if (!_fileSystem.IsDirectoryOrUnlooked(root) || _fileSystem.IsLink(root))
                 {
                     continue;
                 }
 
                 foreach (var directory in _fileSystem.EnumerateDirectories(root))
                 {
-                    var record = Path.Combine(directory, BuildRecord.FileName);
-
-                    // An aside a removal left, a link, and a directory no build of this tool recorded are none of its.
-                    if (RemovalAside.Was(Path.GetFileName(directory)) is not null
-                        || _fileSystem.IsLink(directory)
-                        || !_fileSystem.FileExists(record)
-                        || DiskSpace.Measure(_fileSystem, directory).Space?.Filesystem is not { } on
-                        || !string.Equals(on, filesystem, StringComparison.Ordinal))
+                    if (CandidateAt(tree, directory, filesystem, left) is { } candidate)
                     {
-                        continue;
+                        found.Add(candidate);
                     }
-
-                    found.Add(new Candidate(tree, directory, _fileSystem.LastWriteTimeUtc(record), BuildRecord.BytesIn(_fileSystem, directory) ?? _fileSystem.DirectorySize(directory)));
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
+                // The tree's builds could not be listed: that is said among what was left. An untold place never
+                // comes here: FileFailure lets it through, raised naming the place.
                 left.Add($"{tree.Name}'s builds at '{root}' could not be looked at: {ex.Message.TrimEnd('.')}");
             }
         }
 
         return [.. found.OrderBy(candidate => candidate.LastBuilt)];
+    }
+
+    /// <summary>
+    /// The build directory <paramref name="directory"/> of <paramref name="tree"/>, where it is one a build of this tool
+    /// recorded on <paramref name="filesystem"/>, with what it holds; null for any other. One that cannot be looked at or
+    /// measured is named in <paramref name="left"/> with why, for itself alone: the tree's others are still weighed, and
+    /// make the room.
+    /// </summary>
+    private Candidate? CandidateAt(RepositoryTree tree, string directory, string filesystem, List<string> left)
+    {
+        try
+        {
+            var record = Path.Combine(directory, BuildRecord.FileName);
+
+            // An aside a removal left, a link, and a directory no build of this tool recorded are none of its.
+            if (RemovalAside.Was(Path.GetFileName(directory)) is not null
+                || _fileSystem.IsLink(directory)
+                || !_fileSystem.IsFileOrUnlooked(record))
+            {
+                return null;
+            }
+
+            if (!DiskSpace.Measure(_fileSystem, directory).IsMeasured(out var room, out var unread))
+            {
+                left.Add($"{tree.Name}'s build at '{directory}' was left, as the room at it could not be measured: {unread}");
+                return null;
+            }
+
+            return !string.Equals(room.Filesystem, filesystem, StringComparison.Ordinal)
+                ? null
+                : new Candidate(tree, directory, _fileSystem.LastWriteTimeUtc(record), BuildRecord.BytesIn(_fileSystem, directory) ?? _fileSystem.DirectorySize(directory));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            left.Add($"{tree.Name}'s build at '{directory}' could not be looked at: {ex.Message.TrimEnd('.')}");
+            return null;
+        }
     }
 
     /// <summary>A build directory of another tree that may be removed, when a build last recorded it, and what it holds.</summary>

@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Sync;
 
 namespace DssHarness.Core.Git;
 
@@ -20,6 +22,12 @@ public sealed partial class GitClient
 
     /// <summary>What a pack's file ends in, and its index's.</summary>
     private const string PackSuffix = ".pack";
+
+    /// <summary>What the file a pack is written into as git writes it ends in, until it is named by what it holds.</summary>
+    private const string WritingSuffix = ".writing";
+
+    /// <summary>How many bytes git's pack begins with: its signature, its version and how many objects it holds.</summary>
+    private const int PackHeaderLength = 12;
 
     private const string IndexSuffix = ".idx";
 
@@ -62,29 +70,193 @@ public sealed partial class GitClient
             revisions.Append('^').Append(GitObjectId.Require(leftOut, "left out of a pack")).Append(wanted.Whole ? "\n" : "^{tree}\n");
         }
 
-        Directory.CreateDirectory(into);
+        // Written by the harness as git writes it to its output, never by git into a file of its own: a file that cannot be
+        // written - a full disk - is the harness's own failure, said in its own code, and git's failure is git's alone.
+        var writing = Path.Combine(into, PackBase + PackSuffix + WritingSuffix);
 
-        var packed = await RunCoreAsync(
-                directory,
-                // One pack, whatever size the repository's own configuration holds a pack to: split, it is several
-                // names, and a piece of each is no pack the copy can take.
-                ["-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--quiet", Path.Combine(into, PackBase)],
-                echoOutput: false,
-                indexFile: null,
-                revisions.ToString(),
-                cancellationToken)
-            .ConfigureAwait(false);
+        HarnessException Unwritten(Exception ex)
+            => KnownCauses.UnplacedInOtherWords(ex, why => $"{commit} could not be packed for a copy of '{directory}': '{writing}' could not be written: {why}");
+
+        _fileSystem.CreateDirectory(into);
+
+        Stream file;
+
+        try
+        {
+            file = _fileSystem.OpenToWrite(writing);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw Unwritten(ex);
+        }
+
+        // The checksum git ends the pack with is of the hash the commit is named by: as long as a whole object name's bytes.
+        var pack = new PackWriting(file, commit.Length / 2);
+        GitCommandResult packed;
+
+        try
+        {
+            using (pack)
+            {
+                packed = await RunCoreAsync(
+                        directory,
+                        // One pack, whatever size the repository's own configuration holds a pack to: split, it is several
+                        // packs, and a piece of each is no pack the copy can take.
+                        ["-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--quiet", "--stdout"],
+                        echoOutput: false,
+                        indexFile: null,
+                        revisions.ToString(),
+                        cancellationToken,
+                        outputTo: pack)
+                    .ConfigureAwait(false);
+                pack.Finish();
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) && ex == pack.Refused)
+        {
+            // What the file refused, raised by the run once git had gone, by the last of it written out or as it closed:
+            // never git's failure.
+            throw Unwritten(ex);
+        }
 
         Ensure(packed, $"pack {commit} for a copy of '{directory}'");
 
-        var name = packed.StandardOutput.Trim();
-        var file = Path.Combine(into, $"{PackBase}-{name}.pack");
+        // What git calls a pack: the checksum it ends with, the hash of what it holds.
+        var name = pack.Name
+            ?? throw GitFailure.Of(
+                $"git packed {commit} for a copy of '{directory}' and wrote no whole pack: {ReportText.Counted(pack.Written, "byte")}.");
+        var packFile = Path.Combine(into, $"{PackBase}-{name}{PackSuffix}");
 
-        return GitObjectId.IsWhole(name) && File.Exists(file)
-            ? new GitHistoryPack(file, name, new FileInfo(file).Length)
-            : throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"git packed {commit} for a copy of '{directory}' and did not say where: it answered '{name}'.");
+        try
+        {
+            await _fileSystem.ReplaceFileAsync(writing, packFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw Unwritten(ex);
+        }
+
+        return new GitHistoryPack(packFile, name, pack.Written);
+    }
+
+    /// <summary>
+    /// The pack git writes to its output, written on to its file as it comes: how many bytes it is, counted, and its last
+    /// ones kept - the checksum git ends every pack with, the hash of what it holds, which git names a pack by - so nothing
+    /// of it is held whole or read back.
+    /// </summary>
+    /// <param name="file">Where it is written, closed with this.</param>
+    /// <param name="checksumLength">How many bytes the checksum it ends with is.</param>
+    private sealed class PackWriting(Stream file, int checksumLength) : Stream
+    {
+        private readonly byte[] _end = new byte[checksumLength];
+        private bool _finished;
+
+        /// <summary>How many bytes were written.</summary>
+        public long Written { get; private set; }
+
+        /// <summary>What the file raised as it was written, flushed or closed, where it raised anything: told from what else a run raises.</summary>
+        public Exception? Refused { get; private set; }
+
+        /// <summary>
+        /// The pack's name: the checksum it ends with, in hexadecimal digits - or <see langword="null"/> where what was
+        /// written is too short to be a pack, its header and its checksum.
+        /// </summary>
+        public string? Name => Written < PackHeaderLength + _end.Length ? null : Convert.ToHexStringLower(_end);
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            try
+            {
+                file.Write(buffer);
+            }
+            catch (Exception ex)
+            {
+                Refused = ex;
+                throw;
+            }
+
+            Written += buffer.Length;
+
+            // The last bytes kept, whatever the reads were cut into: those of this write, after those kept before it.
+            if (buffer.Length >= _end.Length)
+            {
+                buffer[^_end.Length..].CopyTo(_end);
+            }
+            else
+            {
+                _end.AsSpan(buffer.Length).CopyTo(_end);
+                buffer.CopyTo(_end.AsSpan(_end.Length - buffer.Length));
+            }
+        }
+
+        public override void Flush()
+        {
+            try
+            {
+                file.Flush();
+            }
+            catch (Exception ex)
+            {
+                Refused = ex;
+                throw;
+            }
+        }
+
+        /// <summary>Writes out what the file still holds back, once git has written all of the pack.</summary>
+        public void Finish()
+        {
+            Flush();
+            _finished = true;
+        }
+
+        /// <summary>
+        /// Closes the file. What it still holds back is tried again as it closes: where the pack was finished, a failure is
+        /// the file's as any other is; where it was not, the pack is abandoned, what ended it is being raised - the file's
+        /// own refusal, a stop - and the bytes that go with it are no failure to say over that.
+        /// </summary>
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try
+                {
+                    file.Dispose();
+                }
+                catch (Exception ex) when (!_finished && KnownCauses.FileFailure(ex))
+                {
+                    // Abandoned with what ended it, which is raised.
+                }
+                catch (Exception ex)
+                {
+                    Refused = ex;
+                    throw;
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException("a pack being written is read for no length");
+
+        public override long Position
+        {
+            get => throw new NotSupportedException("a pack being written has no position");
+            set => throw new NotSupportedException("a pack being written has no position");
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException("a pack being written is only written");
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException("a pack being written has no position");
+
+        public override void SetLength(long value) => throw new NotSupportedException("a pack being written has no length to set");
     }
 
     public async Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default)
@@ -127,46 +299,44 @@ public sealed partial class GitClient
         ArgumentNullException.ThrowIfNull(piece);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
-        var file = await IncomingAsync(directory, pack, cancellationToken).ConfigureAwait(false);
-        var kept = Path.GetDirectoryName(file)!;
+        var incoming = await IncomingAsync(directory, cancellationToken).ConfigureAwait(false);
+        var kept = PiecesOf(incoming, pack);
+
+        // Cleared, and each piece kept, held from the copy's root, as every write into a copy is (UnfollowedFiles): a link at
+        // '.git', or on the way below it, is never followed, and a file on the way is told as what it is. Where git keeps it
+        // outside the copy, its '.git' is no directory of the copy's own: told so, nothing written.
+        if (Outside(directory, kept))
+        {
+            throw SyncRefusals.Unwritten(
+                $"A piece of the history sent to '{directory}' could not be kept at '{kept}'",
+                new NoDirectoryOnTheWayException(Path.Combine(directory, ".git"), kept));
+        }
+
+        if (offset == 0)
+        {
+            try
+            {
+                // Passing over one not there; every pack an earlier sync left aside goes with it.
+                UnfollowedFiles.DeleteDirectory(_fileSystem, directory, incoming);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // Said as what it is - left, the piece would be refused as one that does not follow what arrived - and as a
+                // removal from a copy as any other (SyncRefusals.Unremoved): a held file is the machine's failure.
+                throw SyncRefusals.Unremoved($"'{incoming}', where an earlier pack sent to '{directory}' was kept, could not be cleared for this one", ex);
+            }
+        }
 
         try
         {
-            if (offset == 0)
-            {
-                // Said as what it is: left, the piece would be refused as one that does not follow what arrived.
-                if (DiscardDirectory(kept) is { } uncleared)
-                {
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
-                        $"'{kept}', where an earlier pack sent to '{directory}' was kept, could not be cleared for this one: {uncleared}.");
-                }
-
-                Directory.CreateDirectory(kept);
-            }
-
-            var before = File.Exists(file) ? new FileInfo(file).Length : 0;
-
-            // Refused rather than written where it landed: a pack with a piece lost, or twice over, is no pack, and
-            // git would say so only of the whole of it, naming none of this.
-            if (before != offset)
-            {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"A piece of the history sent to '{directory}' did not follow what arrived before it: it starts at byte "
-                    + $"{offset.ToString(CultureInfo.InvariantCulture)}, and {ReportText.Counted(before, "byte")} "
-                    + "had arrived. Nothing of it was taken.");
-            }
-
-            using var writing = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.None);
-
-            writing.Write(piece);
+            // As every piece arriving in a copy is kept (ArrivingPieces): each a file of its own in the pack's directory of
+            // pieces, made where it is not there, every piece looking again at what stands on its way.
+            PiecesSent(directory).Keep(offset, piece, hold: () => _fileSystem.Hold(directory, kept, make: true));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"A piece of the history sent to '{directory}' could not be kept at '{file}': {ex.Message.TrimEnd('.')}.");
+            // A write into a copy as any other (SyncRefusals.Unwritten): a full disk or a held file is the machine's failure.
+            throw SyncRefusals.Unwritten($"A piece of the history sent to '{directory}' could not be kept at '{kept}'", ex);
         }
     }
 
@@ -174,58 +344,115 @@ public sealed partial class GitClient
     {
         ArgumentNullException.ThrowIfNull(taken);
 
-        var kept = await GitPathAsync(directory, IncomingDirectory, "find where a pack on its way is kept", cancellationToken).ConfigureAwait(false);
+        var kept = await IncomingAsync(directory, cancellationToken).ConfigureAwait(false);
         GitHeadMoved moved;
 
         try
         {
-            moved = await TakeAsync(
-                    directory,
-                    taken,
-                    taken.Pack is null ? null : Path.Combine(kept, GitObjectId.Require(taken.Pack, "the name of a pack") + PackSuffix),
-                    cancellationToken)
+            moved = await TakeAsync(directory, taken, taken.Pack is null ? null : Joined(directory, kept, taken.Pack), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
         {
             // What could not be taken is sent again whole, and its first piece clears this, or says why it cannot: the
             // failure of the take is what is said here.
-            DiscardDirectory(kept);
+            DiscardDirectory(directory, kept);
             throw;
         }
 
         // Taken, what was kept aside has served. Left where it could not be removed, it is said: it is the size of
         // what was sent.
-        return DiscardDirectory(kept) is { } why
-            ? moved with { LeftAside = $"'{kept}', where the pack sent was kept until it was taken, could not be removed: {why}. The next pack sent there clears it." }
+        return DiscardDirectory(directory, kept) is { } why
+            ? moved with { LeftAside = $"'{kept}', where the pack sent was kept until it was taken, could not be removed: {why}. {GitHeadMoved.ClearedNext}" }
             : moved;
     }
 
-    /// <summary>Where the pieces of the pack named <paramref name="pack"/> are kept in the repository at <paramref name="directory"/>.</summary>
-    private async Task<string> IncomingAsync(string directory, string pack, CancellationToken cancellationToken)
-        => Path.Combine(
-            await GitPathAsync(directory, IncomingDirectory, "find where a pack on its way is kept", cancellationToken).ConfigureAwait(false),
-            GitObjectId.Require(pack, "the name of a pack") + PackSuffix);
+    /// <summary>Where, in the repository at <paramref name="directory"/>, packs on their way are kept (<see cref="IncomingDirectory"/>).</summary>
+    private Task<string> IncomingAsync(string directory, CancellationToken cancellationToken)
+        => GitPathAsync(directory, IncomingDirectory, names: true, "find where a pack on its way is kept", cancellationToken);
+
+    /// <summary>The directory the pieces of the pack named <paramref name="pack"/> are kept in, in <paramref name="incoming"/>.</summary>
+    private static string PiecesOf(string incoming, string pack) => Path.Combine(incoming, GitObjectId.Require(pack, "the name of a pack"));
+
+    /// <summary>The pieces of the history sent to the repository at <paramref name="directory"/>, as a refusal names them.</summary>
+    private static ArrivingPieces PiecesSent(string directory) => new("the history", directory, "pack");
 
     /// <summary>
-    /// Removes <paramref name="path"/>, a directory of this tool's own, and all in it, where it is there.
+    /// The pack named <paramref name="pack"/>, its pieces kept in <paramref name="incoming"/> joined in order into one file
+    /// beside them, written as every file of a copy is, held from the copy's root and whole and at once
+    /// (<see cref="UnfollowedFiles"/>): where git reads it to take it.
     /// </summary>
-    /// <returns>Why it could not be removed, or <see langword="null"/> where it was, or was not there.</returns>
-    private static string? DiscardDirectory(string path)
+    /// <returns>The pack's file; where none of it arrived, where it would be, which taking it then finds not there.</returns>
+    /// <exception cref="HarnessException">
+    /// Its pieces are no pack sent; or it could not be written, the refusal of a copy that could not be written
+    /// (<see cref="SyncRefusals.Unwritten"/>).
+    /// </exception>
+    private string Joined(string directory, string incoming, string pack)
     {
+        var kept = PiecesOf(incoming, pack);
+        var file = kept + PackSuffix;
+
         try
         {
-            if (Directory.Exists(path))
+            HeldDirectory pieces;
+
+            try
             {
-                // By the rule every directory is removed by: git marks the index it writes beside a pack read-only,
-                // and one left here - by a pack the repository held already, or a take that then failed - is refused
-                // by a plain removal on Windows, for every pack sent after it.
-                FileSystem.PhysicalFileSystem.DeleteMarked(path);
+                pieces = _fileSystem.Hold(directory, kept, make: false);
             }
+            catch (DirectoryNotFoundException ex) when (ex is not NoDirectoryOnTheWayException)
+            {
+                // None arrived: said where the pack is looked for (PlaceAsync).
+                return file;
+            }
+
+            using (pieces)
+            {
+                var arrived = PiecesSent(directory).Arrived(pieces);
+
+                UnfollowedFiles.Write(_fileSystem, directory, file, stream => ArrivingPieces.Join(pieces, arrived.Names, stream));
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // A write into a copy as any other, as each of its pieces was (ReceiveHistoryAsync).
+            throw SyncRefusals.Unwritten($"The history sent to '{directory}' could not be joined at '{file}' from its pieces", ex);
+        }
+
+        return file;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, where git keeps something of the copy at <paramref name="directory"/>, is outside the
+    /// copy, as every hold from the copy's root reads it (<see cref="HeldDirectory.IsAtOrBelow"/>).
+    /// </summary>
+    private static bool Outside(string directory, string path) => !HeldDirectory.IsAtOrBelow(directory, path);
+
+    /// <summary>
+    /// Removes <paramref name="path"/>, a directory of this tool's own in the copy at <paramref name="directory"/>, and all in
+    /// it, where it is there: held from the copy's root, as its clearing for a pack's first piece is
+    /// (<see cref="ReceiveHistoryAsync"/>), so a link at '.git' is never removed through. Where git keeps it outside the copy,
+    /// nothing of this tool's was kept there (<see cref="ReceiveHistoryAsync"/> refuses it), and nothing is removed.
+    /// </summary>
+    /// <returns>Why it could not be removed, or <see langword="null"/> where it was, or was not there.</returns>
+    private string? DiscardDirectory(string directory, string path)
+    {
+        if (Outside(directory, path))
+        {
+            return null;
+        }
+
+        try
+        {
+            // By the rule every removal from a copy is made by (UnfollowedFiles.DeleteDirectory, which passes over one not
+            // there, and removes what is marked read-only too): git marks the index it writes beside a pack read-only, and one
+            // left here - by a pack the repository held already, or a take that then failed - is refused by a plain removal on
+            // Windows, for every pack sent after it.
+            UnfollowedFiles.DeleteDirectory(_fileSystem, directory, path);
 
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return ex.Message.TrimEnd('.');
         }
@@ -248,8 +475,7 @@ public sealed partial class GitClient
 
         if ((await HeldAsync(directory, [commit], cancellationToken).ConfigureAwait(false)).Count == 0)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' does not hold {commit}, the commit its HEAD was to name, "
                 + $"{(pack is null ? "and was sent nothing" : "after taking what it was sent")}. Its HEAD was left where it was.");
         }
@@ -257,14 +483,14 @@ public sealed partial class GitClient
         // Where history stops is recorded where it does, and nowhere else: at each commit this repository holds a parent
         // of which it does not - of those it stopped at before, the commit taken, and those the asker's own stops at.
         // git reads a commit recorded so as one with no parent, and one not recorded with a parent missing as damage.
-        var shallow = await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false);
-        var before = ReadShallow(shallow);
+        var shallow = await GitPathAsync(directory, "shallow", names: false, "find where git records where history stops", cancellationToken).ConfigureAwait(false);
+        var before = ReadShallow(directory, shallow);
         var after = await BoundaryAsync(directory, [.. before, commit, .. boundary], cancellationToken).ConfigureAwait(false);
         var stops = after;
 
         if (!before.ToHashSet(StringComparer.Ordinal).SetEquals(after))
         {
-            WriteShallow(shallow, after);
+            WriteShallow(directory, shallow, after);
         }
 
         // The commit alone was asked for, and what is behind it is whatever the repository happens to hold - a commit
@@ -275,7 +501,7 @@ public sealed partial class GitClient
             && !(await RunAsync(directory, ["rev-list", "--quiet", commit], cancellationToken: cancellationToken).ConfigureAwait(false)).Succeeded)
         {
             stops = [.. after, commit];
-            WriteShallow(shallow, stops);
+            WriteShallow(directory, shallow, stops);
         }
 
         // Said whether or not the take then succeeds: a repository that held commits, each with all behind it, and now
@@ -302,10 +528,9 @@ public sealed partial class GitClient
         // all the commit names.
         if (!connected.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' does not hold all that {commit} names after taking what it was sent, so its HEAD was left "
-                + $"where it was: {connected.FailureMessage}{(cut is null ? string.Empty : " " + cut)}");
+                + $"where it was: {connected.FailureSentence}{(cut is null ? string.Empty : " " + cut)}");
         }
 
         // Where it names the commit already it is left as it is, on whatever branch it is on.
@@ -340,10 +565,9 @@ public sealed partial class GitClient
     private async Task PlaceAsync(string directory, string pack, CancellationToken cancellationToken)
     {
         // Looked for before git is started: one that is not there is said as that, never as a pack git could not open.
-        if (!File.Exists(pack))
+        if (!_fileSystem.IsFileOrRaise(pack))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"The pack sent to '{directory}' is not where it was kept, at '{pack}'. Its HEAD was left where it was.");
         }
 
@@ -356,66 +580,75 @@ public sealed partial class GitClient
 
         if (!GitObjectId.IsWhole(name))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git read the pack sent to '{directory}' and did not say what it holds: it answered '{name}'. Its HEAD was left where it was.");
         }
 
-        var among = await GitPathAsync(directory, "objects/pack", "find where the repository keeps its packs", cancellationToken).ConfigureAwait(false);
+        var among = await GitPathAsync(directory, "objects/pack", names: true, "find where the repository keeps its packs", cancellationToken).ConfigureAwait(false);
         var kept = pack[..^PackSuffix.Length];
         var own = Path.Combine(among, "pack-" + name);
 
         try
         {
             // Held already - the same pack, taken before - it is the repository's own as it stands.
-            if (File.Exists(own + IndexSuffix) && File.Exists(own + PackSuffix))
+            if (_fileSystem.FileExists(own + IndexSuffix) && _fileSystem.FileExists(own + PackSuffix))
             {
                 return;
             }
 
-            Directory.CreateDirectory(among);
+            _fileSystem.CreateDirectory(among);
 
             // The index first and the pack last: git finds a pack by its index, and passes over an index whose pack is
             // not there.
             foreach (var part in new[] { IndexSuffix, ".rev", PackSuffix })
             {
-                if (File.Exists(kept + part))
+                if (_fileSystem.IsFileOrUnlooked(kept + part))
                 {
-                    Replace(kept + part, own + part);
+                    await PutAmongAsync(kept + part, own + part, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The pack sent to '{directory}' was read whole and could not be put among its own, in '{among}': "
-                + $"{ex.Message.TrimEnd('.')}. Its HEAD was left where it was.");
+            throw KnownCauses.UnplacedInOtherWords(
+                ex,
+                why => $"The pack sent to '{directory}' was read whole and could not be put among its own, in '{among}': {why} Its HEAD was left where it was.");
         }
     }
 
-    /// <summary>Moves <paramref name="from"/> to <paramref name="to"/>, in place of what an earlier take stopped part way left there.</summary>
-    private static void Replace(string from, string to)
+    /// <summary>
+    /// Moves <paramref name="from"/> to <paramref name="to"/>, in place of what an earlier take stopped part way left there,
+    /// by the file system's one rename (<see cref="IFileSystem.ReplaceFileAsync"/>).
+    /// </summary>
+    private async Task PutAmongAsync(string from, string to, CancellationToken cancellationToken)
     {
-        if (File.Exists(to))
-        {
-            // git marks what it keeps among its packs read-only, which no system's move replaces everywhere.
-            File.SetAttributes(to, FileAttributes.Normal);
-            File.Delete(to);
-        }
-
-        File.Move(from, to);
+        // git marks what it keeps among its packs read-only, which no system's rename replaces everywhere: what is there is
+        // removed first, the mark and all (IFileSystem.DeleteFile).
+        _fileSystem.DeleteFile(to);
+        await _fileSystem.ReplaceFileAsync(from, to, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Where git keeps <paramref name="name"/> for the work tree at <paramref name="directory"/>, as an absolute path.</summary>
-    private async Task<string> GitPathAsync(string directory, string name, string what, CancellationToken cancellationToken)
+    /// <summary>
+    /// Where git keeps <paramref name="name"/> for the work tree at <paramref name="directory"/>, as an absolute path: git's
+    /// answer as it spells it, never trimmed, made whole by the one reading of a place (<see cref="Placed"/>) - from
+    /// <paramref name="directory"/>, where git answers relative to it - and refused where that reading makes none of it, or
+    /// where git answered nothing (<see cref="PlaceAnswered"/>), which joined to that directory would be the directory itself.
+    /// </summary>
+    /// <param name="directory">The work tree git is asked in.</param>
+    /// <param name="name">The name below the git directory asked for.</param>
+    /// <param name="names">Whether it is a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    /// <param name="what">What asking does, as a failure says it.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    private async Task<string> GitPathAsync(string directory, string name, bool names, string what, CancellationToken cancellationToken)
     {
         var result = await RunAsync(directory, ["rev-parse", "--git-path", name], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         Ensure(result, what);
 
         // git answers relative to the directory it ran in, where it can.
-        return Path.GetFullPath(Path.Combine(directory, result.StandardOutput.Trim()));
+        var asked = $"for where it keeps {name} in '{directory}'";
+
+        return Placed(PlaceAnswered(result, asked), asked, GitPlaceRemedy.Moving("that git directory"), names, from: directory);
     }
 
     /// <summary>How the repository at <paramref name="directory"/> names its objects.</summary>
@@ -449,100 +682,52 @@ public sealed partial class GitClient
 
     /// <summary>The commits the history of the repository at <paramref name="directory"/> stops at; none where it holds every one.</summary>
     private async Task<IReadOnlyList<string>> ListShallowAsync(string directory, CancellationToken cancellationToken)
-        => ReadShallow(await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false));
+        => ReadShallow(directory, await GitPathAsync(directory, "shallow", names: false, "find where git records where history stops", cancellationToken).ConfigureAwait(false));
 
-    private static List<string> ReadShallow(string path)
+    /// <summary>The commits <paramref name="path"/>, of the repository at <paramref name="directory"/>, records, read through its directory held (<see cref="GitDirectoryFiles"/>).</summary>
+    private List<string> ReadShallow(string directory, string path)
     {
         try
         {
-            return File.Exists(path)
-                ? [.. File.ReadAllLines(path).Select(line => line.Trim()).Where(line => line.Length > 0)]
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
+                ? [.. Encoding.ASCII.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return [];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not read '{path}', where git records where history stops: {ex.Message.TrimEnd('.')}.");
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"Could not read '{path}', where git records where history stops: {why}");
         }
     }
 
     /// <summary>
-    /// Makes <paramref name="path"/> record <paramref name="commits"/> as where history stops, as git writes it: whole,
-    /// under the lock git itself takes, and not at all where there are none.
+    /// Makes <paramref name="path"/>, of the repository at <paramref name="directory"/>, record <paramref name="commits"/> as
+    /// where history stops, as git writes it: whole, by git's own lock protocol through its directory held, as every file git
+    /// guards with a lock whose bytes the tool made is written (<see cref="GitLockFile"/>) - written first as its staging
+    /// beside it, and put in place under the lock - and removed under the lock where there are none, git reading a record
+    /// that is there as a shallow repository's, however little it holds.
     /// </summary>
-    private static void WriteShallow(string path, IReadOnlyCollection<string> commits)
+    /// <exception cref="HarnessException">
+    /// A lock is there - a git's that may still run there - or the record could not be written, put in place or removed
+    /// (<see cref="HarnessExit.FileFailed"/>, a file failure of the harness's own: <see cref="GitLockFile.Put"/>).
+    /// </exception>
+    private void WriteShallow(string directory, string path, IReadOnlyCollection<string> commits)
     {
-        var held = path + ".lock";
-        FileStream writing;
+        var what = $"Could not write '{path}', where git records where history stops";
+        var name = Path.GetFileName(path);
 
         try
         {
-            writing = new FileStream(held, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        }
-        catch (IOException) when (File.Exists(held))
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not write '{path}', where git records where history stops: '{held}' is there, which a git at work in "
-                + "that repository holds while it writes it, and one that was stopped leaves behind. Once no git runs there, "
-                + "remove it and sync again.");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not write '{path}', where git records where history stops: {ex.Message.TrimEnd('.')}.");
-        }
+            using var held = GitDirectoryFiles.Held(_fileSystem, directory, path, WorkWrites);
 
-        try
-        {
-            using (writing)
-            {
-                writing.Write(Encoding.ASCII.GetBytes(string.Concat(commits.Order(StringComparer.Ordinal).Select(commit => commit + "\n"))));
-            }
-
-            if (commits.Count == 0)
-            {
-                File.Delete(path);
-                File.Delete(held);
-            }
-            else
-            {
-                File.Move(held, path, overwrite: true);
-            }
+            GitLockFile.LetGoOwnLeft(held, name);
+            held.Write(
+                name + GitLockFile.StagingSuffix,
+                stream => stream.Write(Encoding.ASCII.GetBytes(string.Concat(commits.Order(StringComparer.Ordinal).Select(commit => commit + "\n")))));
+            GitLockFile.Put(held, path, remove: commits.Count == 0, directory, what, "the record's");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // The lock was this write's own, and is not left to be taken for another git's - or is named, where it is.
-            writing.Dispose();
-
-            var left = DiscardFile(held) is { } why
-                ? $" '{held}', which this write made, could not be removed either ({why}): remove it once no git runs there."
-                : string.Empty;
-
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not write '{path}', where git records where history stops: {ex.Message.TrimEnd('.')}.{left}");
-        }
-    }
-
-    /// <summary>Removes the file at <paramref name="path"/>, where it is there.</summary>
-    /// <returns>Why it could not be removed, or <see langword="null"/> where it was, or was not there.</returns>
-    private static string? DiscardFile(string path)
-    {
-        try
-        {
-            File.Delete(path);
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return ex.Message.TrimEnd('.');
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"{what}: {why}");
         }
     }
 
@@ -661,21 +846,13 @@ public sealed partial class GitClient
 
         // Each commit as its object names its parents: asked of git any other way, one recorded as where history stops
         // is answered as having none.
-        var read = await RunForBytesAsync(
-                directory,
-                ["cat-file", "--batch"],
-                cancellationToken,
-                string.Concat(asked.Select(id => id + "^{commit}\n")))
+        var answers = await ReadBatchAsync(directory, [.. asked.Select(id => id + "^{commit}")], $"read where the history of '{directory}' stops", store: null, cancellationToken)
             .ConfigureAwait(false);
-
-        Ensure(read, $"read where the history of '{directory}' stops");
-
-        var answers = new BatchAnswers(read.StandardOutput);
         var parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
-        foreach (var id in asked)
+        foreach (var (id, answer) in asked.Zip(answers))
         {
-            if (answers.Next() is { Type: "commit" } commit)
+            if (answer is { Type: "commit" } commit)
             {
                 parents[id] = ParentsNamedBy(commit.Content);
             }
@@ -687,26 +864,18 @@ public sealed partial class GitClient
         return [.. asked.Where(id => parents.TryGetValue(id, out var named) && named.Any(parent => !held.Contains(parent)))];
     }
 
-    /// <summary>The parents a commit's object names, in its header: each line of it before the first empty one that names one.</summary>
-    private static List<string> ParentsNamedBy(string commit)
+    /// <summary>
+    /// The parents a commit's object names, in its header: each line of it (<see cref="GitLines"/>) before the first empty
+    /// one - the message after it may hold anything - that names one. Read from the object itself, where a shallow clone
+    /// cut the history behind it every other view of the history answers that it has none.
+    /// </summary>
+    private static IReadOnlyList<string> ParentsNamedBy(string commit)
     {
         const string Parent = "parent ";
 
-        var parents = new List<string>();
-
-        foreach (var line in commit.Split('\n'))
-        {
-            if (line.Length == 0)
-            {
-                break;
-            }
-
-            if (line.StartsWith(Parent, StringComparison.Ordinal))
-            {
-                parents.Add(line[Parent.Length..].Trim());
-            }
-        }
-
-        return parents;
+        return [.. GitLines.Of(commit)
+            .TakeWhile(line => line.Length > 0)
+            .Where(line => line.StartsWith(Parent, StringComparison.Ordinal))
+            .Select(line => line[Parent.Length..].Trim())];
     }
 }

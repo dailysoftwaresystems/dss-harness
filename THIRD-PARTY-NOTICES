@@ -4,32 +4,40 @@ The DssHarness package carries the software below, each under the MIT License, w
 text follows once, applying to each copyright notice named, and data of the Unicode
 Character Database under the Unicode License v3, whose text follows the MIT License's.
 
-  - Microsoft.Mxc.Sdk 1.0.1 - Microsoft's MXC SDK and its native library and helpers
-    (mxc_ffi, plm, wslcsdk, wxc-wslc-daemon), https://github.com/microsoft/mxc
+  - Microsoft.Mxc.Sdk 1.3.0 - Microsoft's MXC SDK and its native library and helpers
+    (mxc_ffi, wslcsdk, wxc-wslc-daemon, mxc-wslc-gateway), https://github.com/microsoft/mxc
+    Copyright (c) Microsoft Corporation.
+    On Windows it writes Required diagnostic events, for Microsoft's telemetry, of each container
+    it starts: README.md says which, and what they hold.
+
+  - System.CommandLine 3.0.1, https://github.com/dotnet/command-line-api
     Copyright (c) Microsoft Corporation.
 
-  - System.CommandLine 2.0.13, https://github.com/dotnet/command-line-api
-    Copyright (c) Microsoft Corporation.
-
-  - Microsoft.Extensions.DependencyInjection 10.0.13 and
-    Microsoft.Extensions.DependencyInjection.Abstractions 10.0.13,
+  - Microsoft.Extensions.DependencyInjection 11.0.1 and
+    Microsoft.Extensions.DependencyInjection.Abstractions 11.0.1,
     https://github.com/dotnet/runtime
     Copyright (c) Microsoft Corporation.
 
-  - Microsoft.CodeAnalysis.CSharp 5.9.0 and Microsoft.CodeAnalysis.Common 5.9.0,
+  - Microsoft.CodeAnalysis.CSharp 5.13.0 and Microsoft.CodeAnalysis.Common 5.13.0,
     https://github.com/dotnet/roslyn
     Copyright (c) Microsoft Corporation.
 
-  - YamlDotNet 18.1.0, https://github.com/aaubry/YamlDotNet
+  - YamlDotNet 18.1.2, https://github.com/aaubry/YamlDotNet
     Copyright (c) Antoine Aubry and contributors
 
-  - AngleSharp 1.8.5, https://github.com/AngleSharp/AngleSharp
-    Copyright 2013-2026, AngleSharp.
+  - AngleSharp 1.11.3, https://github.com/AngleSharp/AngleSharp
+    Copyright 2013-2027, AngleSharp.
 
   - Unicode Character Database 17.0.0 (UnicodeData.txt, NameAliases.txt), read into
     the character names DssHarness.Core embeds,
     https://www.unicode.org/Public/17.0.0/ucd/
     Copyright © 1991-2026 Unicode, Inc.
+
+  - Unicode Character Database 16.0.0 (UnicodeData.txt, CaseFolding.txt,
+    DerivedCoreProperties.txt), read into the table of how characters fold that
+    DssHarness.Core embeds,
+    https://www.unicode.org/Public/16.0.0/ucd/
+    Copyright © 1991-2024 Unicode, Inc.
 
 MIT License
 

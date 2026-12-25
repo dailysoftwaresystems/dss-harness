@@ -110,6 +110,8 @@ public sealed partial class HelpTests
             + "inputs-moved, contended; and whatever a failure that ends its driving comes to, as a leg's does - skipped-tool-missing "
             + "for a tool that is not there, failed for a program that will not start.",
             "one that does not pass - a build that does not pass, a red case, no report, a failing exit, a hang - decides the leg's own verdict",
+            "failed for a link the worker's own builds put on the way to a site or a text it reads, its worker driving the next arm "
+            + "either way, but poisoned for one met writing a site, which putting the site back meets again, its worker retired;",
             "unattributed the run failed and nothing ties that to a case: no report, one that is no JUnit report - its line says why - a "
             + "failing exit whose report names no failing case, or a run past its bound, or silent for defaults.stallSeconds, stopped as hung",
             $"an unknown one is refused ({HarnessExit.UsageError}) - once the registry itself can be swept: its own problems are listed "
@@ -127,7 +129,7 @@ public sealed partial class HelpTests
             + "init, with nothing made - asked on the machine that makes the workers, so a host answers for its own copy.",
             "A worker is claimed while a sweep uses it, in <worker>.claim.json beside it in .m,",
             "a worker a sweep still running holds keeps its worktree, or its host's copy, until the sweep has ended, and one that "
-            + "cannot be removed keeps it as a failure until that is put right - or --force deletes the worktree with that worker in it. "
+            + "cannot be removed keeps it, in the code of what left it so, until that is put right - or --force deletes the worktree with that worker in it. "
             + "A directory there under a worker's name that no sync made goes with the worktree, or the host's copy, as everything "
             + "else in it does, and is said. No copy of a tree carries its workers, and a sync into a host's copy never deletes that "
             + "copy's own. Workers an earlier version of this tool kept beside a tree, as <tree>.mutation-<key><mark>-<n>, or in "
@@ -333,8 +335,8 @@ public sealed partial class HelpTests
             + "reads those.",
             "A leg that cannot be swept is said once, above the rows, and never refused",
             $"A listing exits {HarnessExit.Success} whatever is pending - it is no gate - and otherwise as a sweep would: "
-            + $"{HarnessExit.CommandFailed} where git could not say what a tree ignores, and {LegExit.InputsMoved} where a tree "
-            + "changed while it was read.",
+            + $"{HarnessExit.FileFailed} where git could not say what a tree ignores, and {LegExit.InputsMoved} where a tree "
+            + "changed while it was read, or a file of it could not be read.",
         })
         {
             Assert.Contains(text, said, StringComparison.Ordinal);
@@ -400,4 +402,58 @@ public sealed partial class HelpTests
             tools,
             StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The mutations topic says how prove-affected-tests judges an arm - caught where every test it reddened ran in what its
+    /// change selected, held by its runner's names, missed otherwise, a miss fixed at its cause, unjudged where its selection
+    /// ran whole or the whole run's reds are not all seen - what its proof says of the notes that widened its selection, what
+    /// ends a leg, and that the arms it alone reads are
+    /// never run in an ordinary test run, this repository's among them, until check-mutations knows every language the
+    /// graph reads.
+    /// </summary>
+    [Fact]
+    public void TheMutationsTopic_SaysHowTheProofOfAffectedTestsJudgesAnArm_AndWhoseArmsItAloneRuns()
+    {
+        var said = Prose.Words(HelpText.Of("mutations").StandardOutput);
+
+        foreach (var text in new[]
+        {
+            $"The arm is {ProofVerdicts.Caught} where every test it reddened in the whole run ran in the selected one, and "
+            + $"{ProofVerdicts.Missed} otherwise,",
+            "A miss is fixed in the graph, the walk or the unit match, with a fixture, and never added to a list of exceptions.",
+            "A test is held to what ran by the names its runner lists it by - its file, its project and its name, as the strategy "
+            + "that chose reads them - never by its name alone, which two files or two projects may share.",
+            $"An arm is {ProofVerdicts.Unjudged} where its texts do not apply in the copy, its mutant does not build, its selection "
+            + "ran the leg whole - which proves nothing of what the changes choose - a run writes no report the proof reads, the "
+            + "whole run's reds are not all seen - a report did not read whole, the run came to no pass or failure, a process of "
+            + "it crashed, it failed with no red test read, or a red names no unit its runner lists it by, as a hook's failure does",
+            $"a BUILD-RED arm reddens no test and is {ProofVerdicts.LeftOut}.",
+            "each note on the walk's paths to what its change reached that widened its selection (where a delegate went that "
+            + "the graph cannot follow, so it runs wherever what makes it runs; said on the arm's line as widened),",
+            $"its verdict is the worst: failed ({HarnessExit.CommandFailed}) where an arm was missed, unwitnessed "
+            + $"({LegExit.Unwitnessed}) where one could not be judged.",
+            "The arms run by this command alone are never run in an ordinary test run.",
+            "runs them by this command alone until check-mutations knows every language the codebase graph reads. This tool's "
+            + "own repository keeps its arms so, in tests/affected-arms, and its suite holds each arm's C and G rows to the units "
+            + "its change selects, with no test run.",
+        })
+        {
+            Assert.Contains(text, said, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The architecture says what an arm's run stopped at its bound says of what was met beside the stop: said after it, a
+    /// place among it refusing the run once the arm's line is kept, a defect raised as it came.
+    /// </summary>
+    [Fact]
+    public void TheArchitecture_SaysWhatARunStoppedAtItsBoundSaysOfWhatWasMetBesideTheStop()
+        => Assert.Contains(
+            "A run stopped at its bound says what was met beside the stop as it ended - a line of it that could not be told, its process "
+            + "slot not given back - after the stop's words (`ArmRun.MetBesideTheStop`, in `KnownCauses.ApartFromTheStop`'s words), never "
+            + "dropped with it; a place the walk could not see past among it refuses the run once the arm's line is kept "
+            + "(`ArmRunResult.EndsTheRun`, `13`), and a defect of this tool's among it is raised as it came, `70`, never hidden behind the "
+            + "arm's verdict.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
 }

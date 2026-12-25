@@ -57,7 +57,14 @@ public interface IResultReading
 }
 
 /// <summary>A built-in parser: found by the core's one scan, made with no argument, and chosen by its name.</summary>
-public interface IBuiltInParser : IResultParser;
+public interface IBuiltInParser : IResultParser
+{
+    /// <summary>
+    /// What the console this parser reads tells of its tests as they run, where it reads a test runner's
+    /// (<see cref="ResultSink.Tally"/>); <see langword="null"/> where it reads no runner's, or one's failures alone.
+    /// </summary>
+    internal TestTells? Tells => null;
+}
 
 /// <summary>
 /// Where one reading says what it read, in the order it finished each - and what every reading of one log shares: the
@@ -81,6 +88,27 @@ public sealed class ResultSink
 
     /// <summary>The tests whose own output the reading said its runner printed, in the order it said them (<see cref="Printed"/>).</summary>
     internal List<PrintedTest> Tests { get; } = [];
+
+    /// <summary>
+    /// The tests the reading's runner said began and ended, counted: told by the line that says each, once, whatever the
+    /// line is to a failure - so what is running now is known while the log is still written.
+    /// </summary>
+    internal TestTally Tally { get; } = new();
+
+    /// <summary>
+    /// Says that a line of a run came while a test was open - at <paramref name="line"/>, of the runner
+    /// <paramref name="tool"/> names: nothing tells which of the lines are the runner's own, so no count is told
+    /// (<see cref="TestTally.Mixes"/>), and what is read of them is said with the same reason, once.
+    /// </summary>
+    /// <param name="tool">The runner, as its failures name it.</param>
+    /// <param name="line">The line.</param>
+    internal void Mixes(string tool, NumberedLine line)
+    {
+        if (Tally.Mixes())
+        {
+            Add(new Diagnostic(tool, "note", null, TestTally.OwnRun, Log: (line.Number, line.Last)));
+        }
+    }
 
     /// <summary>
     /// The build edge the log is in - the outputs a build tool said it was making where it printed what made them fail

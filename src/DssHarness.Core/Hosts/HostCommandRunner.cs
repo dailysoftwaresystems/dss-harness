@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -26,6 +27,13 @@ public sealed record HostConnection
     /// given this, so that every Host block written for it applies. ssh only.
     /// </summary>
     public string? Address { get; init; }
+
+    /// <summary>
+    /// The name ssh's own configuration has it dial for <see cref="Address"/>, as <c>ssh -G</c> says it, the address itself
+    /// where it maps none: what ssh names the host by in its own words. <see langword="null"/> where ssh could not say.
+    /// ssh only.
+    /// </summary>
+    public string? HostName { get; init; }
 
     /// <summary>
     /// The address ssh dials in place of looking the name up, for every call the connection makes, while it
@@ -61,9 +69,17 @@ public sealed record HostConnection
     public int KeepAliveSeconds { get; init; } = 30;
 
     /// <summary>
+    /// Seconds a host that sleeps is given to wake (<c>wakeWaitSeconds</c>), each time it is reached anew: at the first
+    /// connection, and in each try after the host was lost (<see cref="HostOutages"/>); none for any other host. ssh only.
+    /// </summary>
+    public int WakeWaitSeconds { get; init; }
+
+    /// <summary>
     /// The directory on this machine ssh starts in. Every path ssh is given is absolute, so this
-    /// decides nothing ssh resolves; it keeps ssh out of a directory this process may be about to
-    /// delete. ssh only.
+    /// decides nothing ssh resolves - but it decides which ssh starts where the PATH holds an entry
+    /// that is no whole path, read from there (the client named by HostConnector's SshClientAsync,
+    /// looked for from this directory, for that reason); and it keeps ssh out of a directory this
+    /// process may be about to delete. ssh only.
     /// </summary>
     public string? LocalDirectory { get; init; }
 
@@ -95,7 +111,8 @@ public sealed record HostConnection
 
     /// <summary>
     /// How <paramref name="program"/> has to be spelt to start it here: its absolute path when the
-    /// PATH of a command run without a login shell does not name it, and the name itself otherwise.
+    /// PATH of a command run without a login shell does not name it - refused as it is started where a command line here
+    /// cannot carry it as its program - and the name itself otherwise, which that PATH resolves to the copy found.
     /// </summary>
     public string Spell(string program)
     {
@@ -106,17 +123,24 @@ public sealed record HostConnection
 
     /// <summary>
     /// How the copy a survey of this host found as <paramref name="location"/> is spelt to start that copy here: by its
-    /// path - one the host wrote from its home as <c>~</c> spelt from the home directory a command here starts in - where
-    /// a command line to this host can carry it, and by the program's name otherwise, which starts the copy this PATH
-    /// names.
+    /// path - one the host wrote from its home as <c>~</c> spelt from the home directory a command here starts in - and
+    /// by the program's name only where a command line to this host cannot carry that path as its program and the survey
+    /// shows the PATH of a command run here resolves the name to that same path (<see cref="NamesThisCopy"/>). Never by
+    /// the name in place of the copy found: a path no command line here carries as its program, the PATH naming another
+    /// copy or none by the name, is spelt as it is, and refused as it is started (<see cref="RemoteCommandLine.WhyNoProgram"/>),
+    /// naming the path, why and the path to move it to. A program the survey found nowhere is spelt by its name.
     /// </summary>
     /// <param name="location">Where the host's survey found the program.</param>
+    /// <param name="around">
+    /// What the survey that found it put around the PATH of a command run here - its host's program directories, a
+    /// directory raised ahead of that PATH among them; <see langword="null"/> where it looked on another PATH, a developer
+    /// environment's, which shows nothing of that one.
+    /// </param>
     /// <remarks>
-    /// By the path wherever it can be, and never by the name where it was found on the PATH: the survey looks in the
-    /// searched directories, and ahead of the PATH in a directory a declared tool's minimum version raised, neither of
-    /// which the PATH of a command run here names.
+    /// By the path wherever it can be: the survey looks in the searched directories, and ahead of the PATH in a directory
+    /// a declared tool's minimum version raised, neither of which the PATH of a command run here names.
     /// </remarks>
-    public string Spell(ProgramLocation location)
+    public string Spell(ProgramLocation location, ProgramDirectories? around)
     {
         ArgumentNullException.ThrowIfNull(location);
 
@@ -127,7 +151,36 @@ public sealed record HostConnection
 
         var spelled = path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith(@"~\", StringComparison.Ordinal) ? path[2..] : path;
 
-        return Host.Kind != HostKind.Ssh || RemoteCommandLine.IsLiteral(spelled, Shell) ? spelled : location.Program;
+        return Host.Kind == HostKind.Ssh && !RemoteCommandLine.IsProgram(spelled, Shell) && NamesThisCopy(location, around)
+            ? location.Program
+            : spelled;
+    }
+
+    /// <summary>
+    /// Whether the survey that found <paramref name="location"/> shows the PATH of a command run here resolves its name
+    /// to that same copy: found on that PATH (<see cref="ProgramFound.OnPath"/>) with nothing put ahead of it - no copy a
+    /// minimum version raised ahead of the PATH's first (<see cref="ProgramLocation.PassedOver"/>), and not in a directory
+    /// raised ahead of the PATH, which a command run here is not given. Never where <paramref name="around"/> is
+    /// <see langword="null"/>, the survey having looked on another PATH, nor where the copy's directory cannot be read.
+    /// </summary>
+    private static bool NamesThisCopy(ProgramLocation location, ProgramDirectories? around)
+    {
+        if (around is null || location.Found != ProgramFound.OnPath || location.PassedOver is not null || location.Path is not { } path)
+        {
+            return false;
+        }
+
+        // Read as either system writes a path, and compared in any case: a raised directory missed would start another copy.
+        var end = path.AsSpan().LastIndexOfAny('/', '\\');
+
+        if (end < 0)
+        {
+            return false;
+        }
+
+        var directory = path[..end].TrimEnd('/', '\\');
+
+        return !around.Raised.Any(raised => string.Equals(raised.TrimEnd('/', '\\'), directory, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -180,6 +233,12 @@ public sealed record HostCommand
     /// </summary>
     public InputBeat? StandardInputBeat { get; init; }
 
+    /// <summary>
+    /// Further lines for the program's standard input, written as they come while it is held open; see
+    /// <see cref="ProcessRequest.StandardInputLines"/>.
+    /// </summary>
+    public ChildLines? StandardInputLines { get; init; }
+
     /// <summary>Wall clock budget, or <see langword="null"/> for none.</summary>
     public TimeSpan? Timeout { get; init; }
 
@@ -221,6 +280,13 @@ public sealed record HostCommand
     public StreamKept ErrorKept { get; init; }
 
     /// <summary>
+    /// Whether each stream's last line, where it ended with no line feed after it, is dropped rather than handed on: a held
+    /// run's relay, whose every line is ended, so one with none was cut short by a lost connection and is relayed whole
+    /// again, and a sync's request, whose cut answer is no answer (<see cref="ProcessRequest.DropsUnendedLastLine"/>).
+    /// </summary>
+    public bool DropsUnendedLastLine { get; init; }
+
+    /// <summary>
     /// Where standard output is written whole as it arrives, so the result's tail is quoted by reference to it; see
     /// <see cref="ProcessRequest.OutputLog"/>. Over ssh and WSL it is what the local process that reaches the host relays,
     /// a host's startup output before the mark among it; <see langword="null"/> where the caller keeps or shows each line
@@ -240,7 +306,12 @@ public interface IHostCommandRunner
 {
     /// <summary>Runs <paramref name="command"/> on the host <paramref name="connection"/> reaches.</summary>
     /// <exception cref="HarnessException">wsl.exe or ssh would not start, so the host could not be reached.</exception>
-    /// <exception cref="ProgramStartException">A program run on this machine is not installed or would not start.</exception>
+    /// <exception cref="ProgramStartException">
+    /// A program run on this machine is not installed or would not start; or an ssh host's program is one no command line
+    /// sent there carries as the program it runs (<see cref="RemoteCommandLine.WhyNoProgram"/>) - a path holding a space, a
+    /// quote, an <c>=</c> - refused before anything is sent, naming it, why and the path to move it to, never started by
+    /// another word. Either way nothing ran there.
+    /// </exception>
     Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default);
 
     /// <summary>Runs <see cref="RemoteCommandLine.ShellProbe"/> on an ssh host, to learn which kind of shell it has.</summary>
@@ -277,6 +348,21 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
 
     /// <summary>The program that reaches ssh hosts.</summary>
     public const string SshProgram = "ssh";
+
+    /// <summary>
+    /// That the transport <paramref name="program"/> - <see cref="WslProgram"/> or <see cref="SshProgram"/> - is
+    /// missing from this machine, as every reader says it: where a look found it nowhere, or found it as the start
+    /// failed, alone; where only its start found none and no look could establish its place, given what that start said
+    /// (<paramref name="why"/>), with whether it was there could not be established before it started said beside
+    /// (<see cref="UnplacedStarts.Said"/>).
+    /// </summary>
+    /// <param name="program">The transport, as its request names it.</param>
+    /// <param name="why">
+    /// What its start said, where only that start found it missing and no look could establish its place; null where a
+    /// look found it nowhere, or found it as the start failed.
+    /// </param>
+    public static string TransportMissing(string program, string? why)
+        => UnplacedStarts.Said(program == WslProgram ? "wsl.exe was not found, so WSL is not installed on this machine" : $"{program} was not found on this machine", why);
 
     /// <summary>
     /// The environment every wsl.exe call runs with. wsl.exe writes its own messages in UTF-16 unless told
@@ -339,13 +425,14 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
     /// Nothing ran on the host before a session began, so running the call again runs nothing twice. The
     /// address resolved at the start of a command can stop answering part way through it - a machine that
     /// slept and woke with another lease, one that answers at another of its addresses - and ssh itself tries
-    /// every address a name has. What the pinned call printed is kept ahead of what the second one printed.
+    /// every address a name has. What the pinned call printed is kept apart from what the second one printed
+    /// (<see cref="ProcessResult.EarlierError"/>): shown ahead of it, and no part of how the second one ended.
     /// </remarks>
     private async Task<ProcessResult> OverSshAsync(HostConnection connection, Func<SshPin?, SshCall> build, CancellationToken cancellationToken)
     {
         var (pin, result) = await AttemptAsync(connection, build, cancellationToken).ConfigureAwait(false);
 
-        if (pin is null || !HostProbes.FailedBeforeAnySession(result))
+        if (pin is null || !HostProbes.FailedBeforeAnySession(result, connection))
         {
             return result;
         }
@@ -356,7 +443,7 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
 
         return again with
         {
-            StandardError = result.StandardError + again.StandardError,
+            EarlierError = result.StandardError,
             Uncontained = result.Uncontained is not { } first ? again.Uncontained : again.Uncontained is not { } second ? first : $"{first}, and {second}",
         };
     }
@@ -372,7 +459,9 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
     /// Whether the call is pinned is read once, and the call built from that reading: a copy of the connection running
     /// beside this one can drop the pin they share at any moment, and a call that learnt nothing because the pin held,
     /// then built once it was dropped, would let ssh dial an address nobody had learnt. Each stream keeps only what follows
-    /// the mark the call's shell wrote first, where it wrote one.
+    /// the mark the call's shell wrote first, where it wrote one. What ends it before ssh is started - a stop in the lookup,
+    /// a command line no shell takes as it is - gave the host nothing, whatever call was made before it, which ran nothing
+    /// there either: marked so (<see cref="HostOutages.MarkNeverServed"/>).
     /// </remarks>
     private async Task<(SshPin? Pin, ProcessResult Result)> AttemptAsync(
         HostConnection connection,
@@ -381,12 +470,23 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
     {
         var pin = connection.Pin is { Holds: true } holding ? holding : null;
 
-        if (pin is null && connection.Resolved is { } resolved)
+        SshCall call;
+
+        try
         {
-            await resolved.LearnAsync(cancellationToken).ConfigureAwait(false);
+            if (pin is null && connection.Resolved is { } resolved)
+            {
+                await resolved.LearnAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            call = build(pin);
+        }
+        catch (Exception unsent)
+        {
+            HostOutages.MarkNeverServed(unsent);
+            throw;
         }
 
-        var call = build(pin);
         var result = await ThroughTransportAsync(connection.Host.ToString(), call.Request, cancellationToken).ConfigureAwait(false);
 
         call.Output?.Ended();
@@ -412,17 +512,50 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
     /// the host was never reached, whatever was asked of it: it is unavailable, which is no verdict
     /// about anything that runs there. Said here, where the program is known to be the transport,
     /// and not by a caller that cannot tell it from a program of its own; the cause travels with it,
-    /// for a caller that names the host itself.
+    /// for a caller that names the host itself. A transport a look could not place was left to its start, and one that
+    /// start finds none of is missing as one the look found nowhere is (<see cref="TransportMissing"/>), with whether it was
+    /// there could not be established said beside only where a look asked as the start failed answers so
+    /// (<see cref="UnplacedStarts.OrMissingAsync"/>), whether or not a caller looked before the start. Whatever ends the call
+    /// before its transport has started - it would not start, or a stop came first - gave the host nothing, and is marked so
+    /// (<see cref="HostOutages.MarkNeverServed"/>): the runner says when a child has started (<see cref="ProcessRequest.OnStarted"/>).
     /// </remarks>
     private async Task<ProcessResult> ThroughTransportAsync(string reached, ProcessRequest request, CancellationToken cancellationToken)
     {
+        var started = false;
+        var watched = request with
+        {
+            OnStarted = () =>
+            {
+                Volatile.Write(ref started, true);
+                request.OnStarted?.Invoke();
+            },
+        };
+
         try
         {
-            return await _processRunner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            return await UnplacedStarts.OrMissingAsync(
+                    _processRunner,
+                    request.FileName,
+                    () => _processRunner.RunAsync(watched, cancellationToken),
+                    why => throw new ProgramStartException(request.FileName, TransportMissing(request.FileName, why)))
+                .ConfigureAwait(false);
         }
         catch (ProgramStartException ex)
         {
-            throw new HarnessException(HarnessExit.HostUnavailable, $"{reached} could not be reached: {ex.Message}", ex);
+            var unreached = new HarnessException(HarnessExit.HostUnavailable, $"{reached} could not be reached: {ReportText.Sentence(ex.Message)}", ex);
+
+            HostOutages.MarkNeverServed(unreached);
+            throw unreached;
+        }
+        catch (Exception raised)
+        {
+            // A stop the runner says came once the child had started says so, whether or not the start was told yet.
+            if (!Volatile.Read(ref started) && KnownCauses.FirstEnd(raised) is not ProcessStoppedException)
+            {
+                HostOutages.MarkNeverServed(raised);
+            }
+
+            throw;
         }
     }
 
@@ -472,13 +605,19 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
         return new()
         {
             FileName = SshProgram,
-            Arguments = ["-G", .. SshOptions(connection, Holding(connection)), Destination(connection)],
+            Arguments = ["-G", .. SshOptions(connection, Holding(connection)), "--", Destination(connection)],
             WorkingDirectory = connection.LocalDirectory,
         };
     }
 
     public Task<ProcessResult> ProbeDefaultWslDistributionAsync(CancellationToken cancellationToken = default)
         => ThroughTransportAsync("WSL", DefaultWslDistributionRequest(), cancellationToken);
+
+    /// <summary>
+    /// The variable WSL sets, in every process it starts in a distribution, to that distribution's name: what the default
+    /// distribution answers with its own name.
+    /// </summary>
+    public const string WslDistributionVariable = "WSL_DISTRO_NAME";
 
     /// <summary>
     /// The process that asks WSL for its default distribution. The name is read from inside that
@@ -488,7 +627,7 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
     public static ProcessRequest DefaultWslDistributionRequest() => new()
     {
         FileName = WslProgram,
-        Arguments = ["--exec", "printenv", "WSL_DISTRO_NAME"],
+        Arguments = ["--exec", "printenv", WslDistributionVariable],
         Environment = WslEnvironment,
         StandardInput = string.Empty,
     };
@@ -556,7 +695,7 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
                 ],
                 Environment = WslEnvironment,
             },
-            _ => SshRequest(connection, pin, Marked(RemoteCommandLine.Join([command.Program, .. command.Arguments], connection.Shell))),
+            _ => SshRequest(connection, pin, Marked(RemoteCommandLine.Join([Startable(connection, command.Program), .. command.Arguments], connection.Shell))),
         };
 
         return request with
@@ -564,12 +703,14 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
             StandardInput = command.StandardInput,
             HoldStandardInputOpen = command.HoldStandardInputOpen,
             StandardInputBeat = command.StandardInputBeat,
+            StandardInputLines = command.StandardInputLines,
             Timeout = command.Timeout,
             Bound = command.Bound,
             OnOutputLine = command.OnOutputLine,
             OnErrorLine = command.OnErrorLine,
             OutputKept = command.OutputKept,
             ErrorKept = command.ErrorKept,
+            DropsUnendedLastLine = command.DropsUnendedLastLine,
             OutputLog = command.OutputLog,
             ErrorLog = command.ErrorLog,
         };
@@ -595,11 +736,30 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
 
             // No terminal: standard input then carries its bytes unchanged, and nothing waits for a key.
             "-T",
+
+            // What follows is the destination and the command, never an option of ssh's own, whatever either starts with:
+            // ssh reads options after its destination too, and after this none.
+            "--",
             Destination(connection),
             commandLine,
         ],
         WorkingDirectory = connection.LocalDirectory,
     };
+
+    /// <summary>
+    /// <paramref name="program"/>, the first word of a command line sent over ssh, refused as a program that could not start
+    /// where the line cannot carry it exactly as the program it runs (<see cref="RemoteCommandLine.WhyNoProgram"/>) - a space
+    /// or a quote in it, an <c>=</c> - naming it, why and the path to move it to: never swapped for another word, which would
+    /// start whatever the host finds by it.
+    /// </summary>
+    /// <exception cref="ProgramStartException">The line cannot carry it exactly as the program to run.</exception>
+    private static string Startable(HostConnection connection, string program)
+        => RemoteCommandLine.WhyNoProgram(program, connection.Shell) is { } why
+            ? throw new ProgramStartException(
+                program,
+                $"'{program}' could not be started on {connection.Host}: {why}, so no command line sent there starts it as its program; "
+                    + $"move it to a path of {RemoteCommandLine.Characters(connection.Shell, program: true)} alone.")
+            : program;
 
     /// <summary>Where every ssh call goes: the user and the address the host's item declares.</summary>
     private static string Destination(HostConnection connection)
@@ -628,6 +788,11 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
             "-o", $"ConnectTimeout={connection.ConnectTimeoutSeconds}",
             "-o", $"ServerAliveInterval={connection.KeepAliveSeconds}",
             "-o", "ServerAliveCountMax=1",
+
+            // ssh's own log level, whatever a configuration asks: a quieter one (ERROR, QUIET) hides the words ssh ends a
+            // session with - a keep-alive that went unanswered among them - so a startup file's line before them would be
+            // read as how the call ended (SshEnd).
+            "-o", "LogLevel=INFO",
 
             // Measured with OpenSSH for Windows 10.0p2 against a server whose key known_hosts held under a
             // name alone: reached by its address, ssh found no key; with the alias, it found it.

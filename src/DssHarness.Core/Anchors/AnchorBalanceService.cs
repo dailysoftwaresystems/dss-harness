@@ -66,39 +66,9 @@ public sealed class AnchorBalanceService(
 
         var root = context.Layout.RepositoryRoot;
 
-        await _gitClient
-            .RequireHeadAsync(root, "there is no point this change began from to compare against", cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        var baseCommit = await _gitClient.ResolveCommitAsync(root, reference, cancellationToken).ConfigureAwait(false);
-
-        if (baseCommit is null)
-        {
-            // A shallow clone holds no commit before where its history was cut, so HEAD~1 there names none.
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                await _gitClient.IsShallowAsync(root, cancellationToken).ConfigureAwait(false) == true
-                    ? $"'{reference}' names no commit this clone holds, so there is nothing to compare against: its history is "
-                      + "shallow, and the commit may lie beyond it. Fetch the rest of it (git fetch --unshallow), or fetch "
-                      + "the base, and run again."
-                    : $"'{reference}' does not name a commit, so there is nothing to compare against.");
-        }
-
-        // What the change did is measured from where its history left the base's, as --current-pr of
-        // check-anchor-citations measures a branch. Compared with directly, a base that has moved on since counted its
-        // own later changes, reversed, as the change's: an anchor it closed as one the change created, and one it
-        // gained as one the change lost. Where the base is an ancestor of HEAD, that is the base itself. During an
-        // unfinished merge the working tree already holds what the merge brings in, so the change is measured as the
-        // commit finishing it would be: from where the base parts from HEAD merged with each commit coming in. Asked
-        // by the names given rather than the commits they resolved to, so a refusal names them as they were written.
-        var merging = await _gitClient.ListMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false);
-
-        var commit = await _gitClient.MergeBaseAsync(root, reference, ["HEAD", .. merging], cancellationToken).ConfigureAwait(false)
-            ?? throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"'{reference}' shares no history with HEAD{(merging.Count > 0 ? " or the commits its unfinished merge brings in" : string.Empty)}, "
-                + "so there is no point this change began from to compare against. Where it should share some, git fsck "
-                + "reports a commit between them that git cannot read.");
+        // Measured from where the change's history left the base's, as --current-pr of check-anchor-citations measures a
+        // branch: an anchor the base closed or gained since is none of the change's.
+        var (baseCommit, commit, merging) = await _gitClient.ChangeBeganAtAsync(root, reference, cancellationToken).ConfigureAwait(false);
 
         var missingAtBase = new List<string>();
         var malformedAtBase = new List<string>();
@@ -244,7 +214,10 @@ public sealed class AnchorBalanceService(
             .Select(pair => new AnchorOpening(
                 pair.Key,
                 AnchorCells.Collapse(pair.Value.Row.Trigger),
-                AnchorStatus.IsDisclosed(pair.Value.Row.Status)))
+                AnchorStatus.IsDisclosed(pair.Value.Row.Status))
+            {
+                SaysWhatIsInTheWay = IssueRows.SaysWhatIsInTheWay(pair.Value.Row.Trigger),
+            })
             .ToList();
 
         return new AnchorBalanceReport(

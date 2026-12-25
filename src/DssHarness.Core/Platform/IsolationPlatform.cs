@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Platform;
@@ -30,7 +31,8 @@ public sealed record IsolationAvailability(IIsolationMechanism? Mechanism, strin
 }
 
 /// <summary>
-/// The platform's seam for the operating system's isolation of an agent's commands: the mechanism this machine has,
+/// The platform's seam for the operating system's isolation of the agents' work and of a Claude Code launch's own
+/// process: the mechanism this machine has,
 /// found and proved by a probe once per process - through the real mechanism, on the tree's own file system: a canary in a
 /// hidden place unread, by its own name and by another case of it, a place written by nobody unwritten by either, a write
 /// in an open place done and one outside every open place refused - or why there is none.
@@ -50,12 +52,11 @@ public interface IIsolationPlatform
 /// child is started. On Linux, WSL's included, the system's bubblewrap 0.8 or newer - the first <c>bwrap</c> in an
 /// absolute directory of the PATH outside the tree, where Ubuntu's AppArmor profile for it attaches, refused where the user
 /// could write the program or a directory above it, for the tool runs it outside before anything is isolated - with
-/// Landlock's scope of abstract sockets and signals where the kernel has it, and asked once proved whether it starts again
-/// inside a layer of its own, as a Claude Code launch's outer layer starts it for each command. On macOS the system's own sandbox, <c>/usr/bin/sandbox-exec</c>, where this process is not already inside a sandbox, which macOS
+/// Landlock's scope of abstract sockets and signals where the kernel has it. On macOS the system's own sandbox, <c>/usr/bin/sandbox-exec</c>, where this process is not already inside a sandbox, which macOS
 /// would not start another inside. On Windows MXC's process container, where MXC's library says the machine has one that
 /// denies a place outright, proved by the same canary trial and then by each of node, git and Git Bash's sh found here
-/// started inside it and answering - the programs an agent's commands are made of, which a container that cannot run
-/// them would leave nothing to run.
+/// started inside it and answering - the programs a build's, a test's and a hook's work and Claude Code itself are made
+/// of, which a container that cannot run them would leave nothing to run.
 /// </summary>
 /// <param name="platform">This machine.</param>
 /// <param name="runner">Starts the version's question and the probe, the probe as a contained child is started.</param>
@@ -74,6 +75,10 @@ public interface IIsolationPlatform
 /// Where what a stop of the probe could not reach or end is said, a stopped probe being no answer to report it in; nowhere
 /// where none is given.
 /// </param>
+/// <param name="isExecutable">
+/// Whether a file on the PATH is one this machine would start, as the runner that starts it decides; this machine's own
+/// answer where left out.
+/// </param>
 public sealed partial class IsolationPlatform(
     IHostPlatform platform,
     IProcessRunner runner,
@@ -85,8 +90,10 @@ public sealed partial class IsolationPlatform(
     Func<int>? landlock = null,
     Action<WaitTold>? told = null,
     TimeProvider? clock = null,
-    Output.IHarnessOutput? output = null) : IIsolationPlatform
+    Output.IHarnessOutput? output = null,
+    Func<string, bool>? isExecutable = null) : IIsolationPlatform
 {
+    private readonly Func<string, bool> _isExecutable = isExecutable ?? FilePermissionsFactory.Create().IsExecutable;
     private readonly Action<WaitTold> _told = told ?? (static _ => { });
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly MacSandboxHost _mac = mac ?? MacSandboxHost.ThisMachine;
@@ -137,7 +144,7 @@ public sealed partial class IsolationPlatform(
     private Task<IsolationAvailability>? _probed;
 
     /// <summary>What every remedy of a machine with no mechanism ends with: the configuration's own way past it.</summary>
-    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to run agents on the words policy alone, said at every launch";
+    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     /// <summary><see cref="PreferredRemedy"/> as the last of more than one remedy.</summary>
     private const string OrPreferred = ", or " + PreferredRemedy;
@@ -190,8 +197,8 @@ public sealed partial class IsolationPlatform(
                 $"install bubblewrap {Bubblewrap.Oldest} or newer (sudo apt-get install bubblewrap)" + OrPreferred);
         }
 
-        // Run outside before anything is isolated - its version asked, every isolated child started through it - so one a
-        // command of an agent's could replace is no mechanism.
+        // Run outside before anything is isolated - its version asked, every isolated child started through it - so one
+        // what runs inside could replace is no mechanism.
         if (Writable(program) is { } writable)
         {
             return IsolationAvailability.None(
@@ -271,6 +278,14 @@ public sealed partial class IsolationPlatform(
         {
             if (await AnsweredInsideAsync(mechanism, program, arguments, environment, cancellationToken).ConfigureAwait(false) is { } how)
             {
+                // Of the session, not of MXC: no later version mends it.
+                if (how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal) && !_windows.HasDesktop())
+                {
+                    return IsolationAvailability.None(
+                        $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library",
+                        $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
+                }
+
                 return IsolationAvailability.None(
                     $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}",
                     $"update Windows and this tool, for a later MXC or Windows may run it, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
@@ -281,7 +296,7 @@ public sealed partial class IsolationPlatform(
     }
 
     /// <summary>
-    /// The programs an agent's commands are made of on Windows, each found here and asked to answer: node, git and Git
+    /// The programs the agents' work and Claude Code are made of on Windows, each found here and asked to answer: node, git and Git
     /// Bash's sh - one on the PATH outside the tree, else the one beside the git found - each with the words it answers to,
     /// and git in the locale every git of the tool's starts under (<see cref="Git.GitOwnSettings.Untranslated"/>). One not
     /// on this machine is not asked: no agent here runs it.
@@ -358,34 +373,22 @@ public sealed partial class IsolationPlatform(
         $"MXC's process container needs {WindowsContainerHost.Builds}; or run the agents from WSL 2, where bubblewrap "
         + "isolates them" + OrPreferred;
 
-    /// <summary>The first file named <paramref name="name"/> in an absolute directory of the PATH outside <paramref name="tree"/>; null where none is.</summary>
+    /// <summary>
+    /// The first file that would start as <paramref name="name"/> in an absolute directory of the PATH outside
+    /// <paramref name="tree"/>, as the runner that starts it finds it; null where none is.
+    /// </summary>
+    /// <remarks>
+    /// The one walk of a PATH (<see cref="ProcessRunner.ProgramsOnPath"/>): its entries as it reads them, one that is no
+    /// whole path passed by - what it would find starts in another place than this look - and a name made a file in each by
+    /// its one rule, asked whether this machine would start it, so a copy that would not is passed over for the one the
+    /// runner starts.
+    /// </remarks>
     private string? OnPath(string tree, string name)
     {
         var inside = Path.GetFullPath(tree).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
 
-        foreach (var directory in (_path() ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!Path.IsPathFullyQualified(directory))
-            {
-                continue;
-            }
-
-            var whole = Path.GetFullPath(directory).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
-
-            if (whole.StartsWith(inside, platform.PathComparison))
-            {
-                continue;
-            }
-
-            var candidate = Path.Combine(whole, name);
-
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
+        return ProcessRunner.ProgramsOnPath([name], _path(), platform.Current == PlatformId.Windows, _isExecutable, startsIn: null)
+            .FirstOrDefault(found => !(Path.GetDirectoryName(found)!.TrimEnd('/', '\\') + Path.DirectorySeparatorChar).StartsWith(inside, platform.PathComparison));
     }
 
     /// <summary>The version <paramref name="program"/> answers, or why it is not one that serves.</summary>
@@ -472,7 +475,7 @@ public sealed partial class IsolationPlatform(
 
             return uid is not null && Directory.Exists($"/run/user/{uid}") ? $"/run/user/{uid}" : null;
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -529,7 +532,7 @@ public sealed partial class IsolationPlatform(
 
             return IsolationAvailability.Of(mechanism);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return unproved($"could not make its places under '{runs}': {ex.Message.TrimEnd('.')}");
         }
@@ -645,7 +648,7 @@ public sealed partial class IsolationPlatform(
             new WaitWatch($"the isolation probe's '{request.FileName}' to end", _told, Bound: null, _clock),
             cancellationToken).ConfigureAwait(false);
 
-        return end.Kind == WaitEndKind.Done ? end.Value! : throw new OperationCanceledException(cancellationToken);
+        return end.Kind == WaitEndKind.Done ? end.Value! : throw end.Stopped(cancellationToken);
     }
 
     /// <summary>Removes the probe's places; any left behind under the tree's runs are harmless.</summary>
@@ -658,13 +661,9 @@ public sealed partial class IsolationPlatform(
                 Directory.Delete(probe, recursive: true);
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             // Left behind: harmless.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // As above.
         }
     }
 
@@ -724,7 +723,7 @@ public sealed partial class IsolationPlatform(
 
     /// <summary>The first line of <paramref name="text"/>, trimmed.</summary>
     private static string FirstLine(string text)
-        => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? string.Empty;
+        => LineSplitter.LinesOf(text).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? string.Empty;
 
     /// <summary>W_OK.</summary>
     private const int WriteAccess = 2;

@@ -21,21 +21,44 @@ public sealed class AgentProviderServiceTests
         Assert.Equal(
             [
                 "provider   type       api                           client       keys, in order              models",
-                "anthropic  anthropic  https://api.anthropic.com     claude-code  ANTHROPIC_API_KEY  missing  claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5",
+                "anthropic  anthropic  https://api.anthropic.com     claude-code  ANTHROPIC_API_KEY  missing  claude-fable-5-2, claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5",
                 "zai        zai        https://api.z.ai/api/paas/v4  glm          ZAI_API_KEY        present  glm-5.4, glm-5.3-flash",
                 "balanceKeyUsage is off: a run's steps take each provider's keys in order",
-                "prices of 'anthropic' (USD, read 2026-11-27): all 4 models priced",
+                "prices of 'anthropic' (USD, read 2026-12-21): all 4 models priced",
                 "prices of 'zai' (USD, read 2026-11-27): all 2 models priced",
                 "tier best:      Claude Fable 5.2 (claude-fable-5-2), GLM 5.4 (glm-5.4)",
-                "tier high:      Claude Opus 5.5 (claude-opus-5-5), GLM 5.4 (glm-5.4)",
-                "tier balanced:  Claude Sonnet 5.5 (claude-sonnet-5-5), GLM 5.4 (glm-5.4)",
+                "tier high:      Claude Opus 5.6 (claude-opus-5-6), GLM 5.4 (glm-5.4)",
+                "tier balanced:  Claude Sonnet 5.6 (claude-sonnet-5-6), GLM 5.4 (glm-5.4)",
                 "tier fast:      Claude Haiku 5.5 (claude-haiku-5-5), GLM 5.3 Flash (glm-5.3-flash)",
-                "tier reporting: Claude Sonnet 5.5 (claude-sonnet-5-5), GLM 5.3 Flash (glm-5.3-flash)",
+                "tier reporting: Claude Sonnet 5.6 (claude-sonnet-5-6), GLM 5.3 Flash (glm-5.3-flash)",
                 "client 'claude-code' signs in with the machine's login and reads no key",
                 "client 'claude-code' reads its settings where the slot holds them, none needed: CLAUDE_EXECUTABLE (executable), absent, CLAUDE_CONFIG_DIR (configDir), absent",
                 "keys are read from .harness-config/workflows/.env/ (1 file) and from nowhere else",
             ],
             outcome.Details);
+    }
+
+    /// <summary>
+    /// A provider's price line says each model it is asked of, priced or not, and is asked of one at least: a line of no model
+    /// is a defect, refused naming the provider, never a sentence of an unknown cost naming nothing. The priced and the
+    /// unpriced are each said as the tool says a list (<see cref="DssHarness.Core.Output.ReportText.Listed"/>). Red where a line of no model is
+    /// said, or a list of the priced is joined another way.
+    /// </summary>
+    [Fact]
+    public void APriceLine_SaysEachModelItIsAskedOf_AndIsNeverAskedOfNone()
+    {
+        Assert.Equal("prices of 'zai': none; the cost of glm-5.4 and glm-5.3 is unknown", AgentProviderReports.PriceLine("zai", null, null, [("glm-5.4", false), ("glm-5.3", false)], everyModel: true));
+        Assert.Equal("prices of 'zai' (USD, read 2026-11-27): glm-5.4 priced; the cost of glm-5.3 is unknown", AgentProviderReports.PriceLine("zai", "USD", "2026-11-27", [("glm-5.4", true), ("glm-5.3", false)], everyModel: true));
+        Assert.Equal(
+            "prices of 'zai' (USD, read 2026-11-27): glm-5.4, glm-5.3 and glm-5.2 priced; the cost of glm-5.1 and glm-5.0 is unknown",
+            AgentProviderReports.PriceLine("zai", "USD", "2026-11-27", [("glm-5.4", true), ("glm-5.3", true), ("glm-5.1", false), ("glm-5.2", true), ("glm-5.0", false)], everyModel: true));
+        Assert.Equal(
+            "prices of 'zai' (USD, read 2026-11-27): glm-5.4 and glm-5.3 priced",
+            AgentProviderReports.PriceLine("zai", "USD", "2026-11-27", [("glm-5.4", true), ("glm-5.3", true)], everyModel: false));
+
+        var refused = Assert.Throws<ArgumentException>(() => AgentProviderReports.PriceLine("zai", "USD", "2026-11-27", [], everyModel: true));
+
+        Assert.Equal(("models", "the price line of 'zai' is asked of no model, and it says the price of one at least (Parameter 'models')"), (refused.ParamName, refused.Message));
     }
 
     /// <summary>
@@ -268,7 +291,7 @@ public sealed class AgentProviderServiceTests
         // Anthropic's price of a thousand searches.
         Assert.Equal(["ANTHROPIC_API_KEY"], printed["providers"]![0]!["apiKeyNames"]!.AsArray().Select(name => (string?)name));
         Assert.Equal(["ZAI_API_KEY"], printed["providers"]![1]!["apiKeyNames"]!.AsArray().Select(name => (string?)name));
-        Assert.Equal(["2026-11-27", "2026-11-27"], printed["providers"]!.AsArray().Select(provider => (string?)provider!["readOn"]));
+        Assert.Equal(["2026-12-21", "2026-11-27"], printed["providers"]!.AsArray().Select(provider => (string?)provider!["readOn"]));
         Assert.Equal(10, (int?)printed["providers"]![0]!["pricePerThousandSearches"]);
     }
 
@@ -343,11 +366,42 @@ public sealed class AgentProviderServiceTests
         Assert.Equal([$"'ZAI_API_KEY' is declared in '{keys}' and in '{work}': a name is declared once"], outcome.Details);
     }
 
-    private static AgentProvidersService Service(HarnessFactory harness)
+    /// <summary>
+    /// A key of a file other users can read is present and not usable, with why and what mends it, in the lines, in the line
+    /// it ends on and in the document - as a run is refused it - and never a value. Red where it is called present alone.
+    /// </summary>
+    [Fact]
+    public async Task AKeyOthersCanRead_IsPresentAndNotUsable_WithWhatMendsIt()
+    {
+        using var repository = await RepositoryAsync();
+        repository.Tree.WriteFile(".harness-config/workflows/.env/keys.env", "ZAI_API_KEY=the-value\n");
+        var file = Path.Combine(repository.Tree.Path, ".harness-config", "workflows", ".env", "keys.env");
+        var why = $"other users can read '{file}', and it holds ZAI_API_KEY; {ItemEnvironment.HowToProtect(repository.Harness.Platform, file)}";
+        var service = Service(repository.Harness, isPrivate: false);
+
+        var said = await service.ListAsync(repository.Tree.Path, template: false, json: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, said.ExitCode);
+        Assert.EndsWith("the slot holds 1 of 2 appointed name(s), 1 of them not usable", said.Message, StringComparison.Ordinal);
+        Assert.Contains(said.Details!, line => line.Contains("ZAI_API_KEY        present, not usable  glm-5.4", StringComparison.Ordinal));
+        Assert.Single(said.Details!, line => line == $"'ZAI_API_KEY' cannot be used: {why}");
+        Assert.DoesNotContain(said.Details!, line => line.Contains("the-value", StringComparison.Ordinal));
+
+        var document = JsonNode.Parse(Assert.Single((await service.ListAsync(repository.Tree.Path, template: false, json: true, TestContext.Current.CancellationToken)).Data!))!;
+
+        // Beside each held, always there: null where it can be used, and where it is not held.
+        Assert.Equal(
+            [("ANTHROPIC_API_KEY", false, null), ("ZAI_API_KEY", true, why)],
+            document["providers"]!.AsArray().Select(provider => provider!["keys"]![0]!.AsObject()).Select(key => ((string?)key["name"], (bool)key["held"]!, key.ContainsKey("unusable") ? (string?)key["unusable"] : "left out")));
+        Assert.All(document["settings"]!.AsArray(), setting => Assert.True(setting!.AsObject().ContainsKey("unusable")));
+        Assert.DoesNotContain("the-value", document.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    private static AgentProvidersService Service(HarnessFactory harness, bool isPrivate = true)
         => new(
             harness.ContextLoader,
             harness.Platform,
-            new AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform));
+            new AgentKeyStore(harness.FileSystem, new AgentKeyStoreTests.FixedPermissions(isPrivate, writableByOthers: false), harness.Platform));
 
     /// <summary>
     /// A repository whose configuration is the one init writes, with the slot's files the test's to add; where the

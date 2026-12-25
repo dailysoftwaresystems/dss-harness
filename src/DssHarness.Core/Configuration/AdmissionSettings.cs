@@ -9,7 +9,8 @@ namespace DssHarness.Core.Configuration;
 /// <see cref="MaxMemoryPercent"/> and, where its build's need is known, only where that need fits beside the room the
 /// other admitted legs claim. Declared in the machine's own settings file (<see cref="MachineSettingsFile"/>), under
 /// <c>defaults</c>, or under a host that is a machine of its own - this one, or an ssh host - each field taken from the
-/// first of them that declares it (<see cref="InForce"/>). A machine where none declares one admits every leg at once.
+/// first of them that declares it (<see cref="InForce"/>). A machine where none declares one admits every leg at once -
+/// and each shard of a leg's tests by its built-in rule all the same (<see cref="BuiltInRule"/>).
 /// </summary>
 /// <remarks>
 /// For a machine that several separate commands build on at once - worktrees each running a gate of their own -
@@ -55,7 +56,7 @@ public sealed class AdmissionSettings
     public const double DefaultMinFreeGiB = 2;
 
     /// <summary>
-    /// The machine steps a machine runs at once when a section says nothing, as a line says it: its own logical processors,
+    /// The process units a machine runs at once when a section says nothing, as a line says it: its own logical processors,
     /// which only it knows - the rule of an ssh host is read on the machine that surveys it, whose processors are not the
     /// host's.
     /// </summary>
@@ -88,17 +89,17 @@ public sealed class AdmissionSettings
     public int? HeavyLegs { get; init; }
 
     /// <summary>
-    /// The memory in use, in percent of what the machine can give, a leg holding a slot starts below - above 0, and at
-    /// most 100: on Windows its commit charge against its commit limit, on Linux what the kernel counts as not
-    /// available, and on macOS what it counts as not free.
+    /// The memory in use, in percent of what the machine can give, a leg holding a slot starts below, and each shard of a
+    /// leg's tests that would run beside another of them - above 0, and at most 100: on Windows its commit charge against
+    /// its commit limit, on Linux what the kernel counts as not available, and on macOS what it counts as not free.
     /// </summary>
     public double? MaxMemoryPercent { get; init; }
 
     /// <summary>
-    /// The least and the most seconds, as <c>[least, most]</c>, a leg waits once the memory is below the limit - a
-    /// time picked at random between them - before it looks again and starts only if it still is; so two legs taking
-    /// their slots together do not both start on one reading. Skipped where no other leg holds a slot there, and by
-    /// <c>[0, 0]</c>.
+    /// How long, in seconds, after a heavy leg was let start a reading of the memory is not taken to show what that leg
+    /// takes, as <c>[least, most]</c>, the most used: a leg starts once each one let start before it has run that long or
+    /// ended, so two legs taking their slots together do not both start on one reading. <c>[0, 0]</c> waits for none. Up to
+    /// 0.7.2 it was a time picked at random between the two, waited before each start wherever another leg held a slot.
     /// </summary>
     public List<int>? SettleSeconds { get; init; }
 
@@ -128,9 +129,10 @@ public sealed class AdmissionSettings
     public bool? ReclaimIdleBuilds { get; init; }
 
     /// <summary>
-    /// Machine steps the machine runs at once, of the process class - every process a step starts, heavy or not - when a
-    /// section says nothing: the machine's logical processors. Each run's own <c>maxParallelProcesses</c> keeps capping its
-    /// counted types within it. The dispatch queue shows it as that class's capacity; no unit asks the class yet.
+    /// Units of the dispatch queue's process class the machine runs at once, of every command on it, at least one; when no
+    /// section says, or none declares admission at all, the machine's logical processors. Its units are the shards of a
+    /// leg's tests and the heavy programs legs run whole (<see cref="Execution.DispatchClassName.Process"/>).
+    /// Each run's own <c>maxParallelProcesses</c> keeps capping its counted types within it.
     /// </summary>
     public int? Processes { get; init; }
 
@@ -246,7 +248,6 @@ public sealed class AdmissionSettings
             new AdmissionRule(
                 merged.HeavyLegs.Value,
                 merged.MaxMemoryPercent.Value,
-                TimeSpan.FromSeconds(merged.SettleSeconds[0]),
                 TimeSpan.FromSeconds(merged.SettleSeconds[1]),
                 TimeSpan.FromSeconds(merged.PollSeconds.Value),
                 TimeSpan.FromMinutes(merged.MaxWaitMinutes.Value),
@@ -259,6 +260,12 @@ public sealed class AdmissionSettings
             },
             fields);
     }
+
+    /// <summary>
+    /// The rule whose every field is built in: what a machine where no section declares admission takes the units by that
+    /// it admits all the same - each shard of a leg's tests (<see cref="Execution.DispatchClassName.Process"/>).
+    /// </summary>
+    public static AdmissionRule BuiltInRule => RuleFor(new AdmissionSettings(), defaults: null)!;
 
     /// <summary>Where a field no section declares comes from, as a line says it.</summary>
     public const string BuiltIn = "built in";
@@ -415,15 +422,13 @@ public sealed record AdmissionInForce(AdmissionRule Rule, IReadOnlyList<Admissio
 /// <summary>The rule one machine admits heavy legs by, every field decided and within its bounds.</summary>
 /// <param name="HeavyLegs">Heavy legs the machine runs at once, across every command.</param>
 /// <param name="MaxMemoryPercent">The memory in use a leg holding a slot starts below.</param>
-/// <param name="SettleLeast">The least a settle lasts.</param>
-/// <param name="SettleMost">The most a settle lasts.</param>
+/// <param name="SettleMost">How long after a leg was let start a reading is not taken to show its memory: the settle's most seconds.</param>
 /// <param name="Poll">The time between looks while a leg waits.</param>
 /// <param name="MaxWait">How long a leg waits before it is not admitted.</param>
 /// <param name="MinFreeBytes">The room a heavy leg's build leaves free on each filesystem it fills; 0 stops no build.</param>
 public sealed record AdmissionRule(
     int HeavyLegs,
     double MaxMemoryPercent,
-    TimeSpan SettleLeast,
     TimeSpan SettleMost,
     TimeSpan Poll,
     TimeSpan MaxWait,
@@ -436,11 +441,17 @@ public sealed record AdmissionRule(
     public bool ReclaimIdleBuilds { get; init; }
 
     /// <summary>
-    /// Machine steps of the process class the machine runs at once (<see cref="AdmissionSettings.Processes"/>), or
+    /// Units of the process class the machine runs at once (<see cref="AdmissionSettings.Processes"/>), or
     /// <see langword="null"/> where no section declares a count: the admitting machine's own logical processors, which that
     /// machine decides as it admits (<see cref="AdmissionSettings.MachinesProcessors"/>).
     /// </summary>
     public int? Processes { get; init; }
+
+    /// <summary>
+    /// <see cref="Processes"/> as the admitting machine decides it, its own logical processors where no section declares a
+    /// count: asked by a process on that machine alone.
+    /// </summary>
+    public int ProcessesAtOnce => Processes ?? Environment.ProcessorCount;
 
     /// <summary>Reasoning agents of every run the machine runs at once (<see cref="AdmissionSettings.Agents"/>).</summary>
     public int? Agents { get; init; }

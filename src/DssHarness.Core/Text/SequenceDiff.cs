@@ -17,7 +17,7 @@ namespace DssHarness.Core.Text;
 /// Anchors first. A work stack of regions - explicit, never a recursion - begins with the whole of both sides. A region's
 /// common prefix and suffix are taken as equal first. In what remains, the items that occur exactly once in its before and
 /// exactly once in its after are its anchors: the lines a reader would align two texts by. The longest run of anchors in
-/// one order on both sides, their longest increasing subsequence found by patience sorting, splits the region: each
+/// one order on both sides, their longest increasing subsequence (<see cref="LongestIncreasing"/>), splits the region: each
 /// anchor is extended to the longest equal run around it, and each region between two of them, with items on both of its
 /// sides, is pushed on the stack to be anchored in its turn, where an item repeated in the whole may be once in the part.
 /// </para>
@@ -325,42 +325,10 @@ public static class SequenceDiff
         /// </summary>
         private void Split(int anchors, int before, int beforeEnd, int after, int afterEnd, Stack<Work> work)
         {
-            // Patience: each anchor is put on the first pile whose top stands later on the after side, and remembers the
-            // top of the pile before it; the last pile's top, followed back, is a longest increasing subsequence.
-            var piles = 0;
-
-            for (var anchor = 0; anchor < anchors; anchor++)
-            {
-                var low = 0;
-                var high = piles;
-
-                while (low < high)
-                {
-                    var middle = (low + high) >>> 1;
-
-                    if (_anchorAfter[_tops[middle]] < _anchorAfter[anchor])
-                    {
-                        low = middle + 1;
-                    }
-                    else
-                    {
-                        high = middle;
-                    }
-                }
-
-                _previous[anchor] = low > 0 ? _tops[low - 1] : -1;
-                _tops[low] = anchor;
-
-                if (low == piles)
-                {
-                    piles++;
-                }
-            }
-
             var nextBefore = beforeEnd;
             var nextAfter = afterEnd;
 
-            for (var anchor = _tops[piles - 1]; anchor >= 0; anchor = _previous[anchor])
+            for (var anchor = LongestIncreasing.Last(_anchorAfter.AsSpan(0, anchors), _tops, _previous); anchor >= 0; anchor = _previous[anchor])
             {
                 var start = _anchorBefore[anchor];
                 var startAfter = _anchorAfter[anchor];

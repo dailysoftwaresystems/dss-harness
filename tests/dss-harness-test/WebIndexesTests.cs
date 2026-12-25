@@ -769,6 +769,35 @@ public sealed class WebIndexesTests
     }
 
     /// <summary>
+    /// A page whose path no pattern reads - the site's root - is left out where the source names patterns to include, which
+    /// cannot be asked of it, and said with why: never counted as one its robots.txt or the patterns left unread.
+    /// </summary>
+    [Fact]
+    public async Task APageWhosePathNoPatternReads_IsLeftOut_SayingWhy()
+    {
+        using var directory = new TempDirectory();
+        var site = new SiteDouble
+        {
+            Guides = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.example.test/</loc></url></urlset>""",
+            Other = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>""",
+        };
+        using var harness = new Harness(site);
+        var settings = Settings(include: ["/**"]);
+
+        harness.Indexes.Search(directory.Path, settings, "x", FirstFive, Open);
+        await harness.Indexes.FilledAsync(directory.Path);
+
+        var answer = harness.Indexes.Search(directory.Path, settings, "x", FirstFive, Open);
+
+        Assert.Equal(0, answer.Held);
+        Assert.Equal("its sitemaps list 1 page(s), none the source may read: 1 whose paths no pattern reads (it is the root alone)", answer.Problem);
+        Assert.Empty(PagesAsked(site));
+
+        // The search began the fill again, as a fill that stopped short is.
+        await harness.Indexes.FilledAsync(directory.Path);
+    }
+
+    /// <summary>
     /// A fill none of whose pages could be read stops short, saying the first - gone, failed, or refused where a redirect
     /// led - however whole its reading of them.
     /// </summary>
@@ -933,6 +962,31 @@ public sealed class WebIndexesTests
         Assert.Equal(2, File.ReadAllLines(pages).Length);
         Assert.Equal(["/guides/beta"], PagesAsked(site));
         Assert.Equal(2, harness.Indexes.Search(directory.Path, Settings(include: ["/guides/**"]), "tokenizer", FirstFive, Open).Hits.Count);
+    }
+
+    /// <summary>
+    /// A fill writes its index's file anew, raising its generation, before it reads a page where a line of the file is
+    /// damaged - something other than its writer put a NUL in it: the pages after that line are none of the index's, so it
+    /// asks them again, and the file holds no NUL after. Red where a damaged line is passed over and the pages after it held.
+    /// </summary>
+    [Fact]
+    public async Task AFill_WritesItsFileAnew_WhereALineOfItIsDamaged()
+    {
+        using var directory = new TempDirectory();
+        var site = new SiteDouble();
+        using var harness = new Harness(site);
+        var pages = Path.Combine(directory.Path, WebIndex.PagesFileName);
+        var alpha = WebIndex.PageLine($"{Site}/guides/alpha", "2026-01-01", harness.Clock.GetUtcNow(), new WebPageParts("Alpha guide", [], "the tokenizer"));
+        var beta = WebIndex.PageLine($"{Site}/guides/beta", "2026-02-01", harness.Clock.GetUtcNow(), new WebPageParts("Beta guide", [], "the parser"));
+
+        File.WriteAllText(pages, $"{alpha}\n{alpha[..20]}\0\0{alpha[22..]}\n{beta}\n");
+
+        harness.Indexes.Search(directory.Path, Settings(include: ["/guides/**"]), "x", FirstFive, Open);
+        await harness.Indexes.FilledAsync(directory.Path);
+
+        Assert.Equal(1, WebIndexState.Read(Files, directory.Path, Site).Generation);
+        Assert.Equal(["/guides/beta"], PagesAsked(site));
+        Assert.Equal((2, false), (File.ReadAllLines(pages).Length, File.ReadAllText(pages).Contains('\0', StringComparison.Ordinal)));
     }
 
     /// <summary>

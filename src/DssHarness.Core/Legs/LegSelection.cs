@@ -13,6 +13,30 @@ public sealed record SelectedLeg(string Name, LegConfig Leg);
 /// <param name="Named">Whether they were named with <c>--legs</c>, rather than being every declared leg.</param>
 public sealed record LegSelection(IReadOnlyList<SelectedLeg> Legs, bool Named)
 {
+    /// <summary>The option a command is given its legs by.</summary>
+    public const string Option = "--legs";
+
+    /// <summary>
+    /// What every command that acts on legs says where the configuration declares none: said once, so a build, a test and
+    /// the survey of the legs name one cause and one way out of it.
+    /// </summary>
+    public const string NoneDeclared = "no legs are declared; add them under \"legs\"";
+
+    /// <summary>
+    /// Why <paramref name="name"/> is no one name <c>--legs</c> selects by: it is empty, or holds a comma, which parts the
+    /// names of a value, or a space, which parts the words of a command line; null where it is one. A leg's, a leg set's
+    /// and a set-up's declared name is held to it, and so is each name an agent gives.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    public static string? NameProblem(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return name.Length == 0 ? "a name is never empty"
+            : name.Any(character => character == ',' || char.IsWhiteSpace(character)) ? "a name holds no comma and no space, which part names"
+            : null;
+    }
+
     /// <summary>
     /// Resolves what <c>--legs</c> was given. A value may hold several names separated by commas, so
     /// <c>--legs a,b</c>, <c>--legs a, b</c> and <c>--legs a b</c> select the same two legs, and a leg
@@ -29,7 +53,7 @@ public sealed record LegSelection(IReadOnlyList<SelectedLeg> Legs, bool Named)
     /// A name is neither a leg nor a leg set, or <c>--legs</c> was given no name at all. Raised before any
     /// host is measured, so a typo never costs a connection attempt, let alone a run.
     /// </exception>
-    public static LegSelection Resolve(HarnessConfig config, IReadOnlyList<string>? values, string given = "--legs")
+    public static LegSelection Resolve(HarnessConfig config, IReadOnlyList<string>? values, string given = Option)
     {
         ArgumentNullException.ThrowIfNull(config);
 

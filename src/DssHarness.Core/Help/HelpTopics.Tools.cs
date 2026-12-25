@@ -31,6 +31,23 @@ namespace DssHarness.Core.Help;
 
 public static partial class HelpTopics
 {
+    /// <summary>
+    /// How <c>tools</c> is written in config.json, an entry of each kind: one a package manager installs, one a command
+    /// installs, one only looked for, and one only some legs need. Read by a row as the configuration's own reader reads it.
+    /// </summary>
+    internal const string ToolsSample = """
+        "tools": [
+          { "name": "ninja", "minVersion": "1.11.0",
+            "probe": { "args": ["--version"], "regex": "(\\d+\\.\\d+\\.\\d+)" },
+            "install": { "windows": { "manager": "winget", "id": "Ninja-build.Ninja" },
+                         "linux": { "manager": "apt", "id": "ninja-build" },
+                         "macos": { "manager": "brew", "id": "ninja" } } },
+          { "name": "uv", "install": { "all": { "command": ["python3", "-m", "pip", "install", "uv"] } } },
+          { "name": "node", "why": "the browser tests start it" },
+          { "name": "cl", "platforms": ["windows"], "toolchains": ["msvc"] }
+        ]
+        """;
+
     private static string RenderTools()
     {
         var builder = new StringBuilder();
@@ -58,7 +75,22 @@ public static partial class HelpTopics
         builder.AppendLine("the harness runs there spells the resolved absolute path rather than a bare name.");
         builder.AppendLine("The package manager an install runs is started the same way, where the search found");
         builder.AppendLine("it - brew in /opt/homebrew/bin, which no login-free PATH on macOS names - save one run");
-        builder.AppendLine("through sudo, which sudo looks up on a PATH of its own.");
+        builder.AppendLine("through sudo, which sudo looks up on a PATH of its own. A copy is started by its bare");
+        builder.AppendLine("name only where the PATH of a command run there names that same copy, never in place");
+        builder.AppendLine("of the one the survey found: one whose path a command line to an ssh host cannot carry");
+        builder.AppendLine("as its program - a space, a quote, an '=' - is refused as it starts, naming the path");
+        builder.AppendLine("and why; move it to a path of letters, digits and any of '._-/:+' alone.");
+        builder.AppendLine();
+        builder.AppendLine("tools is a list of objects, one for each program, its name the one key it must have.");
+        builder.AppendLine("Here one a package manager installs, one a command installs, one only looked for, and one");
+        builder.AppendLine("only the legs of one toolchain need, on one platform:");
+        builder.AppendLine();
+
+        foreach (var line in ToolsSample.ReplaceLineEndings("\n").Split('\n'))
+        {
+            builder.AppendLine("  " + line);
+        }
+
         builder.AppendLine();
         builder.AppendLine("Each entry under tools that carries an install is probed with probe.args and");
         builder.AppendLine("probe.regex, compared against minVersion, and installed or updated through it. An");

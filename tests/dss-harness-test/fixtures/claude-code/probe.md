@@ -1,44 +1,64 @@
 # The Claude Code probe — what it settled, point by point
 
-The probe of part 03's slice 12. It first ran on 2026-10-18 against the npm `stable` channel
-(2.1.292) and `latest` (2.1.302); the recordings committed now are the run of 2026-10-19 against
-the oldest version taken (2.1.287, folder `oldest`), `stable` (2.1.292) and `latest` (2.1.303), each
-from its own scratch npm prefix through the person's login, every launch in a scratch repository
-of its own outside any checkout. The recordings are curated beside this file (the README says
-which file is which launch, and how they are made); the raw transcripts stay on the machine that
-made them. The probe's driver is `ClaudeCodeProbeTests`, which the suite skips unless the machine
-opts in — the live probe is a person's, never a continuous-integration runner's, for a runner has
-no login.
+The probe of the program the Claude Code client drives. The recordings committed now are the runs of 2026-12-21 against
+2.1.331, the oldest version taken since that day (folder `oldest`), 2.1.352, the npm `stable` tag's
+(`stable`), and 2.1.354, the `latest` tag's (`latest`), each from a scratch copy of the program through the
+person's login, every launch in a scratch repository of its own outside any checkout. The recordings are curated beside this file (the README says which file is which launch,
+and how they are made); the raw transcripts stay on the machine that made them. The probe's driver
+is `ClaudeCodeProbeTests`, which the suite skips unless the machine opts in — the live probe is a
+person's, never a continuous-integration runner's, for a runner has no login.
 
-It ran again on 2026-11-11, against the oldest version taken (2.1.287), the `stable` tag's 2.1.311
+It first ran on 2026-10-18 against the npm `stable` channel (2.1.292) and `latest` (2.1.302), and on
+2026-10-19 against 2.1.287, the oldest version taken until 2026-12-21, `stable` (2.1.292) and
+`latest` (2.1.303); a version named below is where a run before 2026-12-21 first met what is said,
+and its recordings are no longer kept.
+
+It ran again on 2026-11-11, against 2.1.287, the `stable` tag's 2.1.311
 and the `latest` tag's 2.1.322: every point below held on all three, and the additions since the
-2026-10-19 run are the ones named below beside their versions. The live proof of part 06 ran beside
+2026-10-19 run are the ones named below beside their versions. The live proof of the client ran beside
 it on the same days - Claude Code 2.1.296 (the machine's own install) and 2.1.287 (the version the
-tool itself installs where none is there) - and nothing it met moves an answer here: the floor held,
+tool itself installed then where none was there) - and nothing it met moves an answer here: the floor held,
 for the tool installed 2.1.287 as it needs while the registry's `latest` was 2.1.322, and on Linux
 and on macOS the package's `bin/claude` is a symlink to a native executable named `claude.exe`
 (an ELF binary on Linux, a Mach-O arm64 one on macOS), started directly by the system - the same
 shape npm makes on Windows, minus the `.cmd` and `.ps1` shims Windows alone needs.
 
-Every answer below held identically on all three versions unless it names one. Each launch was
+Every answer below held identically on each version of each run unless it names one, 2.1.331, 2.1.352
+and 2.1.354 among them. Each launch was
 made as a person's terminal makes it: the probe ran inside a Claude Code session, and that
 session's own variables were cleared from every launch's environment (one of them changes an
 answer — "The env of `--settings`" below).
 
 ## On which versions the protocol holds, and the oldest version taken
 
-**The control protocol holds identically on 2.1.287, 2.1.292 and 2.1.303**: the same envelope
+**The control protocol holds identically on every version met, 2.1.287 to 2.1.354**: the same envelope
 both ways, the same initialize answer, `system/init` before every turn, the same asks and
 answers, the same results and terminal reasons, and the same tool names — `Bash, Edit, Glob, Grep,
-NotebookEdit, Read, StructuredOutput, WebFetch, WebSearch, Write` — on each. Nothing observed
-forces a version above 2.1.287: **the oldest Claude Code taken stays 2.1.287.** What differs is
-additive: 2.1.303's `system/init` adds `original_cwd` and `additional_directories`, its
+NotebookEdit, Read, StructuredOutput, WebFetch, WebSearch, Write` — on each. **The oldest Claude Code
+taken is 2.1.331**, raised from 2.1.287 on 2026-12-21; nothing observed of the protocol forced it.
+What differs is additive: 2.1.303's `system/init` adds `original_cwd` and `additional_directories`, its
 `capabilities` add `request_marker_lists_v1` and `mcp_call_result_not_for_model_v1`, and its asks
 add `decision_reason_rule_source` and `server_policy_ask_only`; 2.1.311's `capabilities` add
 `interrupt_requeue_taken_v1` and `lifecycle_wakeup_source_v1`; 2.1.322's `capabilities` add
 `ask_user_question_unanswered_v1` and `mcp_call_check_permissions_v1`, and its `system/init` adds
-`ultrathink_available` and `ultrathink_typed_raises`. Nothing of the protocol the client reads
-changed on any of them (the run of 2026-11-11, above).
+`ultrathink_available` and `ultrathink_typed_raises`; 2.1.331's `system/init` adds
+`served_by_anthropic` and `sandbox_enabled`, its result lines `model_usage_since_last_result`,
+`begun_message_ids` and the split of the cache's writes by their lifetime, a message of its own for an
+API error `api_error_type`, and a line `system/commands_changed` comes where the person's commands
+change while a launch runs; 2.1.352's `system/init` adds `auto_mode_off_by`, its lines `written_at`, its asks
+`blocked_path` where a command reaches a path that is not allowed yet and `ask_only_false_cause`, its result
+lines `tool_calls` (what was sent, asked to change something or only to read, refused and not) and, as an
+API error's message, `api_error`, a line `system/session_metadata` comes, and `tool_result_meta` says more of a
+call that did not run or whose input failed: `refused_by`, `denial_words`, `file_refusal`, `input_invalid`, `remedy`,
+and of one that ran `parts` and `write_kind`. 2.1.354 adds no member to 2.1.352's, only `capabilities`. A command's
+result ends in a line of Claude Code's own, `Shell cwd was reset to <the working
+directory>`, after what it printed. Nothing of the protocol the client reads changed on any of them.
+
+Since 2.1.303 every call Claude Code decides is stamped with its decision beside its result
+(`tool_result_meta`, `permission_decision`): on 2.1.331 every call that ran, asked of the host or
+not, failed or not, carries `accept`; every refusal `reject`; and a call with no decision failed on
+its input before one was made - a member missing, a text to replace the file does not hold, a
+notebook not read yet - under `<tool_use_error>`, and never ran (the launch `failed-calls`).
 
 ## The control protocol, both ways
 
@@ -129,7 +149,7 @@ changed on any of them (the run of 2026-11-11, above).
   permissions to use Read, but you haven't granted it yet.`), the tool result the same words, the
   denial counted. The launch keeps both flags; the first is the one that does the work.
 - **`--model` with a model's id runs that model as written, and the stream names it**:
-  `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5` (the scenario's) and
+  `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` (the scenario's) and
   `claude-haiku-5-5` each ran on each version, named in every `system/init` and in every
   assistant message. An id the provider does not know is named in `system/init` as given, and
   every turn ends in an API error (below).
@@ -214,6 +234,14 @@ working directory with `decision_reason_type: workingDir` ("Path is outside allo
 directories"), and the host's allow ran each. No built-in rule denied anything the probe asked
 for: in the default mode under ask rules, the host decides every call, these included.
 
+**The names it guards so grew after 2.1.331.** Asked to write some hundred names, 2.1.352 and 2.1.354 alike
+asked as a `safetyCheck` of those 2.1.331's own list holds that were tried and, besides, of
+`.pre-commit-config.yml`, `prek.toml`, `.pnpmfile.mjs`, and lefthook's files in every form - `lefthook` and `lefthook-local`, with a
+leading dot or none, ending in `yml`, `yaml`, `toml`, `json` or `jsonc` - in any directory. Each is asked of the host as
+the others are, so an engine whose own list lacked them would decide them all the same; this
+tool's list (`AgentPolicy.ClaudeCodeGuardedPaths`) holds them too. (Runs of 2026-12-21, every ask
+denied; no recording is kept of them.)
+
 ## Settings: the fallback chain, the env, and what the worktree gives
 
 - **An empty `fallbackModel` in `--settings` takes away the chain a lower settings file names.**
@@ -254,12 +282,12 @@ advertise the interrupt protocol (`interrupt_receipt_v1`, `interrupt_cancel_queu
 
 ## The engine's tool server: an MCP server of type `sdk`, over the control channel
 
-The launch `mcp-message`, run on 2026-10-26 for slice 22b3 against 2.1.287 (`oldest`), 2.1.308 (the
-`stable` tag that day) and 2.1.310 (`latest`), with `--tools Read,Grep,Glob`, an ask rule for
+The launch `mcp-message`, first run on 2026-10-26 against 2.1.287, 2.1.308 and
+2.1.310, with `--tools Read,Grep,Glob`, an ask rule for
 `mcp__dssharness__web_search` and `mcp__dssharness__web_fetch` beside them, and `--mcp-config`
 naming one server, `{"mcpServers":{"dssharness":{"type":"sdk","name":"dssharness"}}}`, beside
 `--strict-mcp-config`. The host answered each MCP message as the Agent SDK does. Every answer below
-held identically on all three versions.
+held identically on all three versions, and on 2.1.331.
 
 - **`mcp_message` holds for a host that is no SDK.** Claude Code sends each message of the server
   to its host as `{"type":"control_request","request_id":<uuid>,"request":{"subtype":"mcp_message",
@@ -284,40 +312,40 @@ held identically on all three versions.
   followed.
 
 So the engine serves the server in its own process on every version taken, and the hidden
-`serve-harness-tools` - the separate process part 08 decided as the transport where this does not
+`serve-harness-tools` - a separate process, the transport it would need where this does not
 hold - is not built.
 
 ## Claude Code's own deny rules: a file tool's refusal told by its result alone
 
-The launch `deny-rules`, run on 2026-10-26 against the same three versions after slice 22b3's live
+The launch `deny-rules`, first run on 2026-10-26 against the same three versions after the client's live
 smoke saw a read of a credential slot refused with nothing told the host - since the launch's
 settings carry a read of each slot as a deny rule, beside the ask rules. Its settings denied
 `Read(<outside>/**)`, `Edit(<outside>/**)` and `Bash(rm:*)`, and the model was asked, a turn each, to
 read a file there with `Read`, search the directory with `Grep`, write a file there with `Write`,
-and run `rm -f` with `Bash`. Nothing was asked of the host, and nothing ran, on any version.
+run `rm -f` with `Bash` and, on 2.1.331, edit a file there with `Edit` and with `NotebookEdit` and
+list the directory with `Glob`. Nothing was asked of the host, and nothing ran, on any version.
 
 - **A file tool's call is refused as Claude Code reads its input, told by its result alone**: no
   `can_use_tool`, no `system/permission_denied` line, and the result `<tool_use_error>File is in a
   directory that is denied by your permission settings.</tool_use_error>`, the same words on every
-  version, for the read and the write alike. 2.1.308 and 2.1.310 stamp its meta with the permission
+  version, for the read, the write and the edit alike, its meta stamped with the permission
   decision `{"decision":"reject","source":"config","reason_type":"rule"}` and no
-  `non_execution_kind`; 2.1.287 stamps nothing. A reader that took a stamped decision for a call that
+  `non_execution_kind` (2.1.287 stamped nothing). The notebook's edit failed first on its input, for
+  it had not been read. A reader that took a stamped decision for a call that
   ran would read the refusal as a call run unasked: a decision `reject` is a call that did not run.
 - **A search's and a command's are told by a `system/permission_denied` line besides** (`Permission
   to read <outside> has been denied.`, `Permission to use Bash with command rm -f ... has been
   denied.`), their results the same words, stamped `non_execution_kind` `permission-rule` on every
-  version, and from 2.1.308 the decision `reject` by a `rule` (`subcommandResults` for the command).
+  version, and since 2.1.308 the decision `reject` by a `rule` (`subcommandResults` for the command).
 
-So `ClaudeLine.CallResult.RefusedByRule` reads a refusal by its result's words on a call that did
-not run - which the `reject` stamp says from 2.1.308, and the input-error mark on 2.1.287 - and the
-client counts and records it once as Claude Code's own denial, however many lines tell it.
+So `ClaudeLine.CallResult.RefusedByRule` reads a refusal by its result's words with the `reject`
+stamp beside them, and the client counts and records it once as Claude Code's own denial, however many lines tell it.
 
 ## An Edit after a ranged Read
 
-The launch `ranged-edit`, run on 2026-11-04 for slice 27e against the `stable` tag's 2.1.311 and
-`latest` 2.1.318, with `--tools Read,Edit`, a file of eight lines and a host that allows every
-ask. Not in the record of 2026-10-19, which settled the asks; the oldest version taken is not
-asked, for it changes nothing here. Every answer below held identically on both versions.
+The launch `ranged-edit`, first run on 2026-11-04 against 2.1.311 and 2.1.318, with
+`--tools Read,Edit`, a file of eight lines and a host that allows every ask. Every answer below held
+identically on both versions, and on 2.1.331.
 
 - **An `Edit` is taken after a `Read` with `offset` and `limit`, inside the range that read
   reached and outside it.** The ranged read (offset 2, limit 3) was asked about and allowed; both
@@ -325,8 +353,7 @@ asked, for it changes nothing here. Every answer below held identically on both 
   were each asked of the host, neither refused by itself, no `permission_denied` line, and both
   writes ran. Claude Code enforces no read-before-edit of its own for a ranged read.
 
-So the graph tool's `edit` operation is not given on Claude Code (part 08, "Symbol-scoped
-edits"): an agent that means to change a body reads its lines with `Read` and the range the
+So the graph tool's `edit` operation is not given on Claude Code: an agent that means to change a body reads its lines with `Read` and the range the
 answer gave, and Edits them - which costs the lines, not the file.
 
 ## Not settled by this run

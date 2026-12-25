@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -34,7 +35,7 @@ public sealed class FlowInterrupts(Action? stopAsked = null)
     private int _pressed;
     private int _applied;
     private FlowCoordinator? _coordinator;
-    private Func<TimeSpan, CommandOutcome>? _cutOff;
+    private Func<TimeSpan, CancellationToken, CommandOutcome>? _cutOff;
 
     /// <summary>How many interrupts the session bound, or about to be, has been given.</summary>
     public int Presses
@@ -120,9 +121,11 @@ public sealed class FlowInterrupts(Action? stopAsked = null)
     /// <summary>
     /// How the session answers being cut off by its terminal, once it has a run to answer for: as every command over a
     /// run answers - the run and its records named, its line in the run's log, its document where --json asked for it.
-    /// Called by the service that drives it; let go at the session's end.
+    /// Called by the service that drives it; let go at the session's end. The answer is given the drain and the stop its
+    /// line is written under: the hard stop, which has come, so its writes are each tried once and a stop met there is said
+    /// as a line its log could not take, the answer standing.
     /// </summary>
-    internal void CutOffAnsweredBy(Func<TimeSpan, CommandOutcome> answer)
+    internal void CutOffAnsweredBy(Func<TimeSpan, CancellationToken, CommandOutcome> answer)
     {
         ArgumentNullException.ThrowIfNull(answer);
 
@@ -133,16 +136,18 @@ public sealed class FlowInterrupts(Action? stopAsked = null)
     }
 
     /// <summary>The session's own answer to being cut off <paramref name="drain"/> after the second interrupt; null where it has no run to answer for yet.</summary>
-    internal CommandOutcome? CutOff(TimeSpan drain)
+    /// <param name="drain">How long the session was given to end after the second interrupt.</param>
+    /// <param name="hardStop">The hard stop, which has come: the stop the answer's line is written under.</param>
+    internal CommandOutcome? CutOff(TimeSpan drain, CancellationToken hardStop)
     {
-        Func<TimeSpan, CommandOutcome>? answer;
+        Func<TimeSpan, CancellationToken, CommandOutcome>? answer;
 
         lock (_gate)
         {
             answer = _cutOff;
         }
 
-        return answer?.Invoke(drain);
+        return answer?.Invoke(drain, hardStop);
     }
 
     /// <summary>What each interrupt not yet applied asks of the bound session's engine, each counted applied; nothing where none is bound. Under the lock the caller holds.</summary>
@@ -203,6 +208,9 @@ public sealed class FlowTerminal
     private readonly TimeProvider _clock;
     private readonly TimeSpan _drain;
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Stopped as the session is cut off, its drain over: the stop of every wait its work makes for a program that holds a file.</summary>
+    private readonly CancellationTokenSource _cutOff = new();
     private readonly Lock _gate = new();
     private ITimer? _drainTimer;
     private bool _ended;
@@ -247,7 +255,16 @@ public sealed class FlowTerminal
 
         try
         {
-            var running = session(Interrupts, CancellationToken.None);
+            // A wait the session makes for a program that holds a file - a record of its run's, as it ends among them - ends
+            // where the session is cut off, and never where it is asked to end: a stopped session still writes what it ends
+            // with. The session's own flow alone carries that stop - taken as it starts - never the terminal's answer below.
+            Task<CommandOutcome> running;
+
+            using (FileHolds.StoppedBy(_cutOff.Token))
+            {
+                running = session(Interrupts, CancellationToken.None);
+            }
+
             var ended = await Task.WhenAny(running, _drained.Task).ConfigureAwait(false);
 
             if (ended == running)
@@ -256,8 +273,11 @@ public sealed class FlowTerminal
             }
 
             // The session answers for its run where it has one - the run and its records named, the run's log told - and
-            // the terminal for a command cut off before any run was made or taken up.
-            return Interrupts.CutOff(_drain) ?? CommandOutcome.Failed(HarnessExit.Cancelled, CutOffLine(_drain, run: null));
+            // the terminal for a command cut off before any run was made or taken up. A wait it was making for a holder ends,
+            // and the answer's line is written under that hard stop: tried once, a stop met said as a line the log could not
+            // take, the answer standing.
+            await _cutOff.CancelAsync().ConfigureAwait(false);
+            return Interrupts.CutOff(_drain, _cutOff.Token) ?? CommandOutcome.Failed(HarnessExit.Cancelled, CutOffLine(_drain, run: null));
         }
         finally
         {
@@ -266,6 +286,8 @@ public sealed class FlowTerminal
                 _ended = true;
                 _drainTimer?.Dispose();
             }
+
+            _cutOff.Dispose();
         }
     }
 
@@ -282,7 +304,7 @@ public sealed class FlowTerminal
 
         if (count == 1)
         {
-            Warn(_output, _command, "interrupted: a safe pause was asked - the agents hand off and the machine steps finish, then the run is paused; a second interrupt stops it where it stands");
+            Warn(_output, _command, "interrupted: a safe pause was asked - the agents still at work hand off and the machine steps finish, then the run is paused; a second interrupt stops it where it stands");
         }
         else if (count == 2)
         {
@@ -315,9 +337,9 @@ public sealed class FlowTerminal
         {
             output.Warn(command, line);
         }
-        catch (IOException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // The terminal is gone: nobody reads the line.
+            // The terminal is gone, or the system aborted the write to it: nobody reads the line.
         }
     }
 

@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 /// message is the template filled or its own; git refusing unstages what it staged; and what an attempt before left
 /// staged is settled first.
 /// </summary>
-public sealed class CommitStepTests
+public sealed class CommitStepTests : AsTheEngineRuns
 {
     private static readonly WorkflowDefinition Definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
         name: flow
@@ -122,7 +122,7 @@ public sealed class CommitStepTests
         Assert.Equal([mine], commit.Folds);
         Assert.All(ledger.Of(mine)!.Paths, path => Assert.Equal("c1", path.Committed));
         Assert.All(ledger.Of(theirs)!.Paths, path => Assert.Null(path.Committed));
-        Assert.Equal("checkpoint", File.ReadAllText(kit.Layout.InstanceCommitMessageFile("commit")));
+        Assert.Equal("checkpoint", File.ReadAllText(kit.Layout.InstanceCommitMessageFile(kit.Harness.FileSystem, "commit")));
     }
 
     /// <summary>With nothing upstream owed - no fold, or every one committed - the step is done, committed false, and runs no git at all.</summary>
@@ -153,15 +153,19 @@ public sealed class CommitStepTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"), ("b.txt", "folded\n"));
+
+        // A run this build began names its folds' steps by their keys, and a message says each by its spelling.
+        var ids = new FlowInstanceTree(keyed: true);
+        var fold = ids.Named("items[0].fold");
+        _ = await FoldedAsync(kit, fold, ("a.txt", "folded\n"), ("b.txt", "folded\n"));
         OrchestrationKit.Write(kit.Main, "a.txt", "edited by hand\n");
         OrchestrationKit.Write(kit.Main, "b.txt", "two\n");
 
-        var changed = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
+        var changed = await Runner(kit).RunAsync(Run(kit, Step(), fold) with { Instance = ids.Named("commit"), Held = SpeltRun.HeldAmong(ids) }, Token);
 
         Assert.Equal(HarnessExit.Refused, changed.Exit);
         Assert.Equal(
-            "'a.txt' (folded by 'fold'), 'b.txt' (folded by 'fold') have changed since; commit or restore them, then resume. Nothing was staged.",
+            "'a.txt' (folded by 'items[0].fold'), 'b.txt' (folded by 'items[0].fold') have changed since; commit or restore them, then resume. Nothing was staged.",
             changed.Error);
         Assert.Equal([" M a.txt"], await StatusAsync(kit));
 
@@ -170,11 +174,43 @@ public sealed class CommitStepTests
         OrchestrationKit.Write(kit.Main, "mine.txt", "the person's\n");
         await kit.GitAsync(kit.Main, "add", "--", "mine.txt");
 
-        var held = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
+        var held = await Runner(kit).RunAsync(Run(kit, Step(), fold) with { Instance = ids.Named("commit"), Held = SpeltRun.HeldAmong(ids) }, Token);
 
         Assert.Equal(HarnessExit.Refused, held.Exit);
         Assert.Equal("'commit' commits only what the run's folds wrote, and the index holds A  mine.txt: commit or unstage it, then resume. Nothing was staged.", held.Error);
         Assert.Empty(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits);
+    }
+
+    /// <summary>
+    /// The refusal of paths changed since their folds, more than a line has room for, sends the reader to the file the run's
+    /// ledger stands in: the document an earlier release kept whole, until a change of it is written, and the log after.
+    /// </summary>
+    /// <param name="earlier">Whether an earlier release wrote the ledger.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MorePathsChangedSinceThanALineNames_AreReadInTheFileTheLedgerStandsIn(bool earlier)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        (string Path, string Text)[] folded = [.. Enumerable.Range(0, (Core.Pages.PageRoom.Line / 100) + 1).Select(n => ($"{new string('p', 100)}{n}.txt", "folded\n"))];
+        _ = await FoldedAsync(kit, "items[0].fold", folded);
+
+        if (earlier)
+        {
+            _ = EarlierRelease.KeepWhole(kit.Layout.FoldsFile, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!);
+        }
+
+        foreach (var (path, _) in folded)
+        {
+            OrchestrationKit.Write(kit.Main, path, "edited by hand\n");
+        }
+
+        var changed = await Runner(kit).RunAsync(Run(kit, Step(), "items[0].fold"), Token);
+
+        Assert.Equal(HarnessExit.Refused, changed.Exit);
+        Assert.Contains($"against the run's {(earlier ? "folds.json" : "folds.jsonl")}) have changed since; ", changed.Error, StringComparison.Ordinal);
+        Assert.Equal(earlier, !File.Exists(kit.Layout.FoldsFile));
     }
 
     /// <summary>
@@ -238,7 +274,7 @@ public sealed class CommitStepTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var ledger = Ledger(kit);
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, id);
         ledger.Settle(kit.Layout, id, HarnessExit.Success);
@@ -260,7 +296,7 @@ public sealed class CommitStepTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var ledger = Ledger(kit);
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, id);
         ledger.Settle(kit.Layout, id, HarnessExit.Success);
@@ -358,7 +394,7 @@ public sealed class CommitStepTests
         }
 
         // The person's shell, as the tool inherits it: a locale of its own, whatever the machine running the test has.
-        var git = new GitClient(new InTheLocale(kit.Harness.ProcessRunner, Locale, Language), kit.Harness.Output, localVariables: kit.Harness.LocalVariables);
+        var git = new GitClient(new InTheLocale(kit.Harness.ProcessRunner, Locale, Language), kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables);
         var ended = await Runner(kit, git, new GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables))).RunAsync(Run(kit, Step(), "fold"), Token);
 
         Assert.True(ended.Passed, ended.Error);
@@ -464,6 +500,80 @@ public sealed class CommitStepTests
         Assert.Equal("'commit' commits only what the run's folds wrote, and the index holds A  mine.txt: commit or unstage it, then resume. Nothing was staged.", refused.Error);
         Assert.Equal([" M a.txt", "A  mine.txt"], await StatusAsync(kit));
         Assert.Equal(FlowCommitEntry.Unstaged, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits.Single(commit => commit.Id == left).State);
+    }
+
+    /// <summary>
+    /// A path a fold wrote that lies below a link now - its directory turned into one - is none the main tree holds,
+    /// though the link leads to the very file the fold left: changed since, refused and nothing staged, until HEAD holds
+    /// none either. Nothing looks it up through the link, and git is not asked to read it.
+    /// </summary>
+    [Fact]
+    public async Task APathBelowALinkNow_IsChangedSince_UntilHeadHoldsNoneEither_AndNothingLooksThroughTheLink()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await FoldedAsync(kit, "fold", ("docs/x.md", "folded\n"), ("a.txt", "folded\n"));
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "folded\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+        var read = new List<string>();
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { BeforeListStagedIds = read.AddRange };
+
+        var refused = await Runner(kit, git, fileSystem: files).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "'docs/x.md' (folded by 'fold') has changed since; commit or restore it, then resume. Nothing was staged."),
+            (refused.Exit, refused.Error));
+
+        // Taken out of HEAD by hand, with what git would see through the link left where it is.
+        await kit.GitAsync(kit.Main, "rm", "--quiet", "--cached", "--", "docs/x.md");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "the directory is a link now");
+        File.AppendAllText(Path.Combine(kit.Main, ".git", "info", "exclude"), "/docs\n");
+
+        var ended = await Runner(kit, git, fileSystem: files).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+        Assert.Equal(["a.txt"], ended.Output!["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
+        Assert.DoesNotContain("docs/x.md", read);
+        Assert.Empty(files.Looked);
+        Assert.Equal("folded\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
+    }
+
+    /// <summary>
+    /// A staged set an attempt before left - a fold's deletion, cut off after its commit was made - whose directory is a
+    /// link now, to one that holds a file of that name, is settled as committed: below a link the main tree holds no file,
+    /// as the set staged, and HEAD holds none, whatever the link leads to. Nothing looks it up through the link.
+    /// </summary>
+    [Fact]
+    public async Task ASetLeftStaged_OfADeletionBelowALinkNow_IsCommitted_AndNothingLooksThroughTheLink()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var ledger = Ledger(kit);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["docs/x.md"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+        File.Delete(Path.Combine(kit.Main, "docs", "x.md"));
+        await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, fold);
+        ledger.Settle(kit.Layout, fold, HarnessExit.Success);
+        var id = ledger.Staging(kit.Layout, "commit", 1, await HeadAsync(kit), [new FlowCommitPath("docs/x.md", null)], [fold]);
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-am", "the commit the crash cut off");
+        var made = await HeadAsync(kit);
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "x\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+
+        var ended = await Runner(kit, fileSystem: files).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal($$"""{"committed":true,"sha":"{{made}}","paths":["docs/x.md"],"ignored":[]}""", ended.Output!.ToJsonString());
+
+        var file = kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!;
+
+        Assert.Equal((id, FlowCommitEntry.Committed, made), (Assert.Single(file.Commits).Id, file.Commits[0].State, file.Commits[0].Sha));
+        Assert.Empty(files.Looked);
+        Assert.Equal("x\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
     }
 
     /// <summary>
@@ -665,6 +775,122 @@ public sealed class CommitStepTests
         Assert.Equal("c2", kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Of(fold)!.Paths[0].Committed);
     }
 
+    /// <summary>
+    /// git not answering what the step asks before anything is staged - the branch, the tree's status - ends it unmeasured,
+    /// to be run again, nothing staged; and the run after commits. Red where it fails in git's code, which nothing waits for.
+    /// </summary>
+    [Fact]
+    public async Task GitSilentBeforeAnythingIsStaged_EndsTheStepUnmeasured_AndTheNextRunCommits()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { ResolveCommitFails = (_, reference) => reference == "HEAD" };
+
+        var silent = FlowStepResult.Raised(await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, git: git).RunAsync(Run(kit, Step(), "fold"), Token)));
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, true), (silent.Passed, silent.Exit, silent.NotAnswered));
+        Assert.Empty(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits);
+        Assert.True((await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token)).Passed);
+    }
+
+    /// <summary>
+    /// A commit a hook swept more into, whose id git then did not say, is held to its set by the attempt that finds it: that
+    /// one fails (20) naming what else went in, once, and the next settles it as the person left it. Red where a commit
+    /// found is taken for the step's whatever it holds.
+    /// </summary>
+    [Fact]
+    public async Task ACommitWhoseIdGitDidNotSay_IsHeldToItsSetByTheAttemptThatFindsIt()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        OrchestrationKit.Write(kit.Main, "other.txt", "not the fold's\n");
+        var hook = Path.Combine(kit.Main, ".git", "hooks", "pre-commit");
+        File.WriteAllText(hook, "#!/bin/sh\ngit add other.txt\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, File.GetUnixFileMode(hook) | UnixFileMode.UserExecute);
+        }
+
+        var before = await HeadAsync(kit);
+        var staged = false;
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            ResolveCommitFails = (_, reference) => reference == "HEAD" && (staged |= kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits.Count > 0),
+        };
+
+        var publisher = new GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables));
+        var said = await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, git: git, publisher: publisher).RunAsync(Run(kit, Step(), "fold"), Token));
+        Assert.StartsWith("git made the commit, which stands, and its id could not be read: ", said.Message, StringComparison.Ordinal);
+
+        var made = await HeadAsync(kit);
+        File.Delete(hook);
+        var found = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal(
+            (false, HarnessExit.CommandFailed, $"what 'commit' staged is in {made}, and that is not what its folds left alone: it took 'other.txt' besides. The commit is left as it is: keep it, or undo it with git reset --soft {before}, then resume, which settles it."),
+            (found.Passed, found.Exit, found.Error));
+        Assert.Equal(["other.txt"], Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits).Strayed!.Besides);
+
+        var kept = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 3), Token);
+        Assert.Equal($$"""{"committed":true,"sha":"{{made}}","paths":["a.txt"],"ignored":[]}""", kept.Output!.ToJsonString());
+    }
+
+    /// <summary>
+    /// The commit found is held to its own parent: a person's own commit made between the staging and it is no part of it,
+    /// so the set committed alone after one settles, and one that took more says that alone, naming an undo that leaves the
+    /// person's commit before it - with what was committed after it said to go too. Red where it is compared with the commit
+    /// the branch named as the set was staged.
+    /// </summary>
+    /// <param name="unborn">Whether the branch had no commit as the set was staged.</param>
+    /// <param name="more">Whether the commit that took the set took another path too, and another commit was made after it.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACommitFoundAfterAPersonsOwn_IsHeldToItsOwnParent(bool unborn, bool more)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (unborn)
+        {
+            await kit.GitAsync(kit.Main, "checkout", "--quiet", "--orphan", "fresh");
+            await kit.GitAsync(kit.Main, "rm", "-r", "--cached", "--quiet", ".");
+        }
+
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var died = Substitute.For<IGitPublisher>();
+        died.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new InvalidOperationException("the process died")));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => Runner(kit, publisher: died).RunAsync(Run(kit, Step(), "fold"), Token));
+        _ = Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits);
+
+        OrchestrationKit.Write(kit.Main, "person.txt", "a person's\n");
+        await kit.GitAsync(kit.Main, "add", "person.txt");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "a person's own");
+        var persons = await HeadAsync(kit);
+        OrchestrationKit.Write(kit.Main, "more.txt", "more\n");
+        await kit.GitAsync(kit.Main, [.. new[] { "add", "a.txt" }, .. more ? ["more.txt"] : Array.Empty<string>()]);
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "the set");
+        var took = await HeadAsync(kit);
+
+        if (more)
+        {
+            await kit.GitAsync(kit.Main, "commit", "--quiet", "--allow-empty", "-m", "after it");
+        }
+
+        var found = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal(
+            more
+                ? (false, HarnessExit.CommandFailed, $"what 'commit' staged is in {took}, and that is not what its folds left alone: it took 'more.txt' besides. The commit is left as it is: keep it, or undo it, and every commit made after it, with git reset --soft {persons}, then resume, which settles it.")
+                : (true, HarnessExit.Success, null),
+            (found.Passed, found.Exit, found.Error));
+    }
+
     /// <summary>On a branch with no commit yet the commit is the branch's first, holding the folds' paths and nothing else.</summary>
     [Fact]
     public async Task OnABranchWithNoCommitYet_TheCommitIsItsFirst()
@@ -702,7 +928,7 @@ public sealed class CommitStepTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        _ = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        _ = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
 
         var refused = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
 
@@ -1152,7 +1378,9 @@ public sealed class CommitStepTests
 
     /// <summary>
     /// git refusing the commit and its unstaging then not finishing in time fails the step with git's refusal and the
-    /// unstaging's both (20): the set stays staged for the next attempt to settle, and what git said is never lost.
+    /// unstaging's both (20): the set stays staged for the next attempt to settle, and what git said is never lost - nor
+    /// the cause its refusal carries, kept in the attempt's record as every refusal a step hands on keeps its own
+    /// (<c>FlowStepResult.Refused</c>).
     /// </summary>
     [Fact]
     public async Task ARefusedCommitWhoseUnstagingIsLate_FailsWithGitsRefusal_TheSetLeftStaged()
@@ -1161,7 +1389,7 @@ public sealed class CommitStepTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
         var publisher = Substitute.For<IGitPublisher>();
-        publisher.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new HarnessException(HarnessExit.CommandFailed, "git did not commit: the hook says no")));
+        publisher.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new HarnessException(HarnessExit.CommandFailed, "git did not commit: the hook says no", new IOException("the hook's pipe broke"))));
         publisher.UnstageAsync(default!, default!, default, Token).ReturnsForAnyArgs(Task.FromException(new HarnessException(HarnessExit.Incomplete, "git reset did not finish within 15 minutes")));
 
         var refused = await Runner(kit, publisher: publisher).RunAsync(Run(kit, Step(), "fold"), Token);
@@ -1169,7 +1397,35 @@ public sealed class CommitStepTests
         Assert.Equal(
             (HarnessExit.CommandFailed, "'commit': git did not commit: the hook says no; and what it staged could not be unstaged (git reset did not finish within 15 minutes): fix what git reported, then resume, which settles it."),
             (refused.Exit, refused.Error));
+        Assert.Equal(
+            ("git did not commit: the hook says no", "the hook's pipe broke"),
+            (refused.Thrown?.Message, Assert.Single(refused.Thrown!.Causes).Message));
         Assert.Equal(FlowCommitEntry.Staged, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits[0].State);
+    }
+
+    /// <summary>
+    /// git refusing the commit for a cause its words cannot say - one the refusal carries - fails the step with the step's
+    /// own words and that cause kept in the attempt's record, as every refusal a step hands on keeps its own
+    /// (<c>FlowStepResult.Refused</c>): never the words alone, the cause dropped.
+    /// </summary>
+    [Fact]
+    public async Task ARefusedCommitCarryingItsCause_FailsTheStep_TheCauseKeptInItsRecord()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var publisher = Substitute.For<IGitPublisher>();
+        publisher.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new HarnessException(HarnessExit.CommandFailed, "git did not commit: the hook says no", new IOException("the hook's pipe broke"))));
+        publisher.UnstageAsync(default!, default!, default, Token).ReturnsForAnyArgs(Task.CompletedTask);
+
+        var refused = await Runner(kit, publisher: publisher).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "'commit': git did not commit: the hook says no; what it staged was unstaged: fix what git reported, then resume."),
+            (refused.Exit, refused.Error));
+        Assert.Equal(
+            ("git did not commit: the hook says no", "the hook's pipe broke"),
+            (refused.Thrown?.Message, Assert.Single(refused.Thrown!.Causes).Message));
     }
 
     private static FoldLedger Ledger(OrchestrationKit kit) => new(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
@@ -1198,14 +1454,14 @@ public sealed class CommitStepTests
         public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit pushes nothing");
 
-        public Task<GitPullRequest?> FindPullRequestAsync(string tree, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
+        public Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");
 
-        public Task<GitPullRequest> OpenPullRequestAsync(string tree, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
+        public Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");
     }
 
-    private static CommitStepRunner Runner(OrchestrationKit kit, IGitClient? git = null, IGitPublisher? publisher = null, IAgentIsolation? isolation = null)
+    private static CommitStepRunner Runner(OrchestrationKit kit, IGitClient? git = null, IGitPublisher? publisher = null, IAgentIsolation? isolation = null, IFileSystem? fileSystem = null)
         => new(
             kit.Harness.ContextLoader,
             kit.Harness.Platform,
@@ -1213,7 +1469,7 @@ public sealed class CommitStepTests
             Ledger(kit),
             git ?? kit.Harness.GitClient,
             publisher ?? kit.Harness.GitPublisher,
-            kit.Harness.FileSystem,
+            fileSystem ?? kit.Harness.FileSystem,
             isolation ?? new TestIsolation());
 
     /// <summary>
@@ -1232,14 +1488,17 @@ public sealed class CommitStepTests
             [],
             new NoEvents(),
             Place: new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Definition, branch),
-            Read: new Dictionary<string, FlowValue> { ["folds"] = FlowValue.Of(new JsonArray(folds)) });
+            Read: new Dictionary<string, FlowValue> { ["folds"] = FlowValue.Of(new JsonArray(folds)) })
+        {
+            Held = SpeltRun.HeldOf(new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Definition)),
+        };
 
     /// <summary>A fold of <paramref name="instance"/> that wrote each of <paramref name="writes"/> into the main tree, settled applied.</summary>
     private static async Task<string> FoldedAsync(OrchestrationKit kit, string instance, params (string Path, string Text)[] writes)
     {
         var ledger = Ledger(kit);
         var planned = new AgentPlanned([], [], [], [], null) { Written = [.. writes.Select(write => write.Path)] };
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", "a1", planned, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", "a1", planned, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
 
         foreach (var (path, text) in writes)
         {
@@ -1306,6 +1565,10 @@ public sealed class CommitStepTests
         public void HandoffTaken()
         {
         }
+
+        public void PlanToldTaken()
+        {
+        }
     }
 
     /// <summary>
@@ -1324,6 +1587,8 @@ public sealed class CommitStepTests
             return inner.RunAsync(request with { Environment = environment }, cancellationToken);
         }
 
-        public string? FindExecutable(string command) => inner.FindExecutable(command);
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
     }
 }

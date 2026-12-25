@@ -38,6 +38,7 @@ internal static class TestChild
             "close-input-then-sleep" => CloseInputThenSleep(arguments),
             "sleep" => Sleep(arguments),
             "print-ids" => PrintIds(standardOutput),
+            "print-timestamp" => PrintTimestamp(standardOutput),
             "spawn-orphan" => SpawnOrphan(standardOutput, arguments),
             "spawn-orphan-and-sleep" => SpawnOrphanAndSleep(standardOutput, arguments),
             "spawn-holder" => SpawnHolder(standardOutput, arguments),
@@ -56,10 +57,10 @@ internal static class TestChild
             "step-reaching-nothing" => StepReachingNothing(standardError),
             "say-pid-and-sleep" => SayPidAndSleep(standardOutput, arguments),
             "say-pid-then" => SayPidThen(standardOutput, arguments),
-            "contain-and-wait" => ContainAndWait(standardOutput, arguments),
-            "contain-recorded-and-wait" => RecordedAndWait(standardOutput, arguments, scoped: false),
-            "scoped-recorded-and-wait" => RecordedAndWait(standardOutput, arguments, scoped: true),
-            "bind-and-wait" => BindAndWait(standardOutput, arguments),
+            "contain-and-wait" => ContainAndWait(standardOutput, standardError, arguments),
+            "contain-recorded-and-wait" => RecordedAndWait(standardOutput, standardError, arguments, scoped: false),
+            "scoped-recorded-and-wait" => RecordedAndWait(standardOutput, standardError, arguments, scoped: true),
+            "bind-and-wait" => BindAndWait(standardOutput, standardError, arguments),
             "interrupt-own-console" => InterruptOwnConsole(standardOutput),
             "print-code-page" => PrintCodePage(standardOutput),
             "print-parent" => PrintParent(standardOutput),
@@ -69,6 +70,9 @@ internal static class TestChild
             "sweep-own-leader" => ChildSessionsTests.SweepFromInside(standardOutput, arguments),
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
+            "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
+            HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
+            HostPlatformTests.SystemFolderChild => HostPlatformTests.SystemFolderFromInside(standardOutput),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),
@@ -76,6 +80,7 @@ internal static class TestChild
             "flood-both" => Flood(standardOutput, arguments) + Flood(standardError, arguments),
             "print-file" => PrintFile(standardOutput, arguments),
             "print-bytes" => PrintBytes(arguments),
+            "git-filter" => GitFilter(arguments),
             "spawn-grandchild" => SpawnGrandchild(arguments),
             "last-resort" => LastResort(standardOutput, arguments),
             "any-started" => AnyStarted(standardOutput),
@@ -85,7 +90,7 @@ internal static class TestChild
             "link-directory" => LinkDirectory(arguments),
             "link-itself" => LinkItself(arguments),
             "claude-code" => ClaudeCode(standardOutput, arguments),
-            "flow-interrupted" => FlowServiceTests.InterruptedChild(standardOutput, arguments),
+            "flow-interrupted" => (int)SaidKeys.InAChild("flow-interrupted", () => FlowServiceTests.InterruptedChild(standardOutput, arguments))!,
             StructuralScannerTests.AssertionsChild => StructuralScannerTests.AssertionsOnASmallStack(standardOutput, arguments),
             ChildRun.Mode => ChildRun.Run(standardOutput, standardError, arguments),
             ChildRun.UnprivilegedMode => ChildRun.RunUnprivileged(standardOutput, standardError, arguments),
@@ -334,6 +339,13 @@ internal static class TestChild
         }
 
         return 98;
+    }
+
+    /// <summary>Prints the machine's monotonic timestamp as this process reads it, and how many of them make a second.</summary>
+    private static int PrintTimestamp(TextWriter output)
+    {
+        output.Write(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{TimeProvider.System.GetTimestamp()} {TimeProvider.System.TimestampFrequency}\n"));
+        return 0;
     }
 
     /// <summary>
@@ -886,7 +898,7 @@ internal static class TestChild
     /// process's own group reads, since the one started as always is in that group and the
     /// contained one is not.
     /// </summary>
-    private static int ContainAndWait(TextWriter output, string[] arguments)
+    private static int ContainAndWait(TextWriter output, TextWriter errors, string[] arguments)
     {
         var runner = new Core.Processes.ProcessRunner(new Core.Platform.HostPlatform(), Core.Platform.FilePermissionsFactory.Create(), arguments[0]);
         var containedId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -894,7 +906,7 @@ internal static class TestChild
         var contained = runner.RunAsync(Saying(containedId) with { Contained = true });
         var ordinary = runner.RunAsync(Saying(ordinaryId));
 
-        if (Task.WhenAny(Task.WhenAll(containedId.Task, ordinaryId.Task), contained, ordinary).GetAwaiter().GetResult() is not Task<string[]>)
+        if (!AllSaid(errors, [containedId.Task, ordinaryId.Task], [contained, ordinary]))
         {
             return 95;
         }
@@ -922,7 +934,7 @@ internal static class TestChild
     /// were - writes its own id and both of theirs on one line, and waits for them: the process a test kills where it
     /// stands, so the one bound is seen to end with it and the other to outlive it.
     /// </summary>
-    private static int BindAndWait(TextWriter output, string[] arguments)
+    private static int BindAndWait(TextWriter output, TextWriter errors, string[] arguments)
     {
         var runner = new Core.Processes.ProcessRunner(new Core.Platform.HostPlatform(), Core.Platform.FilePermissionsFactory.Create(), arguments[0]);
         var boundId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -930,7 +942,7 @@ internal static class TestChild
         var bound = runner.RunAsync(Saying(boundId) with { Bound = true });
         var ordinary = runner.RunAsync(Saying(ordinaryId));
 
-        if (Task.WhenAny(Task.WhenAll(boundId.Task, ordinaryId.Task), bound, ordinary).GetAwaiter().GetResult() is not Task<string[]>)
+        if (!AllSaid(errors, [boundId.Task, ordinaryId.Task], [bound, ordinary]))
         {
             return 95;
         }
@@ -953,6 +965,31 @@ internal static class TestChild
     }
 
     /// <summary>
+    /// Waits until the children have each said their line, or one has ended: whether all did, how each that ended first ended told on
+    /// <paramref name="errors"/> where they did not. The lines themselves are asked, never which of the two the wait heard first: a
+    /// line is handed on before its child's run ends, but what waits for it is told through the thread pool, and a child that ends
+    /// right after its line - on a machine whose pool is behind - has its end heard before it.
+    /// </summary>
+    private static bool AllSaid(TextWriter errors, Task<string>[] said, Task<Core.Processes.ProcessResult>[] children)
+    {
+        Task.WhenAny([Task.WhenAll(said), .. children]).GetAwaiter().GetResult();
+
+        if (said.All(line => line.IsCompleted))
+        {
+            return true;
+        }
+
+        foreach (var ended in children.Where(child => child.IsCompleted))
+        {
+            errors.WriteLine(ended.IsCompletedSuccessfully
+                ? $"a child ended {ended.Result.ExitCode} without its line; output: '{ended.Result.StandardOutput}'; errors: '{ended.Result.StandardError}'"
+                : $"a child ended without its line: {ended.Exception?.InnerException}");
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Starts a child through a process runner of its own that starts its contained and apart children through the tool
     /// <c>arguments[0]</c> names, recorded in the step directory <c>arguments[1]</c> as an orchestrator's step records one:
     /// a sleeper for <c>arguments[2]</c> milliseconds, contained, writing its own id and the sleeper's as <c>child</c> -
@@ -962,7 +999,7 @@ internal static class TestChild
     /// so the record names a session or a group whose owner has gone, or the job that bound the child ends it - or lets
     /// end, leaving what its child left.
     /// </summary>
-    private static int RecordedAndWait(TextWriter output, string[] arguments, bool scoped)
+    private static int RecordedAndWait(TextWriter output, TextWriter errors, string[] arguments, bool scoped)
     {
         var platform = new Core.Platform.HostPlatform();
         var permissions = Core.Platform.FilePermissionsFactory.Create();
@@ -1004,7 +1041,7 @@ internal static class TestChild
             child = runner.RunAsync(request with { Contained = true, SessionRecord = sessions.For(arguments[1]) });
         }
 
-        if (Task.WhenAny(said.Task, child).GetAwaiter().GetResult() != said.Task)
+        if (!AllSaid(errors, [said.Task], [child]))
         {
             return 95;
         }
@@ -1309,6 +1346,73 @@ internal static class TestChild
         using var output = Console.OpenStandardOutput();
         output.Write(File.ReadAllBytes(arguments[0]));
         return 0;
+    }
+
+    /// <summary>
+    /// Serves git as a filter that checks every file out by one process does, by git's own protocol for one: each in
+    /// capitals, and none whose name holds <c>arguments[0]</c>, which it says it fails on.
+    /// </summary>
+    private static int GitFilter(string[] arguments)
+    {
+        using var input = Console.OpenStandardInput();
+        using var output = Console.OpenStandardOutput();
+
+        // Each says what it is, then what it can do; from then on git asks for one file at a time, until it closes.
+        _ = Read();
+        Say("git-filter-server\n", "version=2\n");
+        _ = Read();
+        Say("capability=smudge\n");
+
+        while (Read() is { } asked)
+        {
+            var contents = Read();
+
+            if (asked.Contains(arguments[0], StringComparison.Ordinal))
+            {
+                Say("status=error\n");
+                continue;
+            }
+
+            Say("status=success\n");
+            Say(contents!.ToUpperInvariant());
+            Say();
+        }
+
+        return 0;
+
+        // What git says up to the empty packet that ends it; null once it has closed.
+        string? Read()
+        {
+            var said = new StringBuilder();
+            var length = new byte[4];
+
+            while (input.ReadAtLeast(length, length.Length, throwOnEndOfStream: false) == length.Length)
+            {
+                var packet = new byte[Math.Max(0, int.Parse(Encoding.ASCII.GetString(length), NumberStyles.HexNumber, CultureInfo.InvariantCulture) - length.Length)];
+
+                if (packet.Length == 0)
+                {
+                    return said.ToString();
+                }
+
+                input.ReadExactly(packet);
+                said.Append(Encoding.Latin1.GetString(packet));
+            }
+
+            return null;
+        }
+
+        // Each in a packet, and the empty one that ends them.
+        void Say(params string[] packets)
+        {
+            foreach (var packet in packets)
+            {
+                output.Write(Encoding.Latin1.GetBytes(FormattableString.Invariant($"{packet.Length + 4:x4}{packet}")));
+            }
+
+            output.Write("0000"u8);
+            output.Flush();
+        }
     }
 
     /// <summary>How many characters <see cref="Flood"/> writes at a time.</summary>

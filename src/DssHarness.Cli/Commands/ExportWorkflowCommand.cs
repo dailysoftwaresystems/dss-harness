@@ -1,5 +1,6 @@
 using System.CommandLine;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Cli.Commands;
 
@@ -23,7 +24,7 @@ internal static class ExportWorkflowCommand
 
     private static readonly Option<bool> ShippedOption = new("--shipped")
     {
-        Description = $"Export the workflow this tool ships ({WorkflowTemplates.ShippedWorkflowName}), to make a version of your own.",
+        Description = $"Export a workflow this tool ships ({ReportText.Listed(WorkflowTemplates.ShippedWorkflows, "or")}), to make a version of your own.",
     };
 
     private static readonly Option<string> FromOption = new("--from")

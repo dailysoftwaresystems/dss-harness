@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="units.exe" errors="0" failures="1" skipped="1" tests="23" hostname="tbd" time="0.000" timestamp="2026-12-02T14:06:31Z">
+    <properties>
+      <property name="random-seed" value="3757399567"/>
+    </properties>
+    <testcase classname="units.exe.global" name="skips" time="0.000" status="run">
+      <skipped type="SKIP">
+SKIPPED
+not today
+at units.cpp(62)
+      </skipped>
+    </testcase>
+    <testcase classname="units.exe.global" name="Anonymous test case 1" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="with a, comma" time="0.000" status="run"/>
+    <testcase classname="units.exe.Cart" name="checks" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="sizes - double" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="counts - 1" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="fills - std::list&lt;int>" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="Adds" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="fills - std::vector&lt;int>" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="fails" time="0.000" status="run">
+      <failure message="1 == 2" type="REQUIRE">
+FAILED:
+  REQUIRE( 1 == 2 )
+at units.cpp(64)
+      </failure>
+    </testcase>
+    <testcase classname="units.exe.global" name="over
+two lines" time="0.000" status="run"/>
+    <testcase classname="units.exe.Cart" name="keeps" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="with * stars? and" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="a &quot;quoted&quot; \ backslash" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="counts - 2" time="0.000" status="run"/>
+    <testcase classname="units.exe.Cart" name="Scenario: sells" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="café ✓" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="adds by itself" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="adds" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="adds/small" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="adds/large" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="two [brackets] in the name" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="sizes - int" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="Scenario: a cart empties" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="Scenario: a cart empties/Given: a cart" time="0.000" status="run"/>
+    <testcase classname="units.exe.global" name="Scenario: a cart empties/Given: a cart/When: it is cleared" time="0.000" status="run"/>
+    <system-out/>
+    <system-err/>
+  </testsuite>
+</testsuites>

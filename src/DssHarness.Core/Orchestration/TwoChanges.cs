@@ -47,10 +47,18 @@ internal sealed record TwoChangePolicy(string? ArmRegistry, IReadOnlySet<string>
 
         return new TwoChangePolicy(
             context.Config.Mutations.Registry is { Length: > 0 } registry ? PathPatterns.Normalize(registry) : null,
-            new[] { context.Config.Anchors.PendingAnchorsPath, context.Config.Anchors.DoneAnchorsPath }.Select(AnchorRegistryLocator.Normalize).ToHashSet(StringComparer.Ordinal),
+            new[] { context.Config.Anchors.PendingAnchorsPath, context.Config.Anchors.DoneAnchorsPath }.Select(PathPatterns.Normalize).ToHashSet(StringComparer.Ordinal),
             merge.Select(PathPatterns.Normalize).ToHashSet(StringComparer.Ordinal),
             context);
     }
+
+    /// <summary>
+    /// This policy with each path named to be merged under the one name its file is weighed under, where two of them differ in
+    /// case alone and are one file: either is taken.
+    /// </summary>
+    /// <param name="weighedAs">The name each such path is weighed under.</param>
+    public TwoChangePolicy Under(IReadOnlyDictionary<string, string> weighedAs)
+        => this with { Merge = Merge.Select(path => weighedAs.GetValueOrDefault(path, path)).ToHashSet(StringComparer.Ordinal) };
 
     /// <summary>How <paramref name="path"/> is resolved where both trees changed it.</summary>
     /// <param name="path">The path, as git names it.</param>
@@ -374,7 +382,7 @@ internal sealed record TwoChangeOffer
 
     /// <summary>The line that refuses the path, ended with what a merge of it gives.</summary>
     /// <param name="reason">The line as it reads without a word of a merge.</param>
-    public string After(string reason) => Said.Length == 0 ? reason : $"{reason}; {Said}";
+    public string After(string reason) => Said.Length == 0 ? reason : $"{ReportText.Clause(reason)}; {Said}";
 
     /// <summary>This clean merge as a plan holds it until it is written over <paramref name="into"/>.</summary>
     /// <param name="into">The copies it is written over, in the order they are written.</param>
@@ -385,7 +393,31 @@ internal sealed record TwoChangeOffer
 /// <summary>What a file is: its content, and whether it can be run, where the platform keeps such a bit.</summary>
 /// <param name="Digest">The SHA-256 of its content.</param>
 /// <param name="Executable">Whether it can be run; never on a platform that keeps no such bit.</param>
-public readonly record struct FileIdentity(string Digest, bool Executable);
+public readonly record struct FileIdentity(string Digest, bool Executable)
+{
+    /// <summary>
+    /// What the file at <paramref name="path"/> is, its content and whether it can be run, both of the one file opened: from
+    /// its directory held from <paramref name="root"/>, its tree's, with no link on the way (<see cref="UnfollowedFiles"/>),
+    /// so a link put there since the path was looked at leads nothing of another's here. The one reading of a file's
+    /// identity in a place an isolated process writes: a fold's of either tree, and a view's of a tree and of the copy a red
+    /// test is run again in (<see cref="Flow.RerunTree"/>).
+    /// </summary>
+    /// <param name="fileSystem">Holds the file's directory.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way, or at the file.</exception>
+    /// <exception cref="IOException">No file is there, it is no regular file, or it could not be read.</exception>
+    public static async Task<FileIdentity> OfUnfollowedAsync(IFileSystem fileSystem, string root, string path, CancellationToken cancellationToken)
+    {
+        var read = UnfollowedFiles.OpenRead(fileSystem, root, path);
+
+        await using (read.ConfigureAwait(false))
+        {
+            return new FileIdentity(await FileContentHash.OfStreamAsync(read, cancellationToken).ConfigureAwait(false), UnfollowedFiles.IsExecutable(read));
+        }
+    }
+}
 
 /// <summary>A copy a merge is written over: the file, the tree it is in, and what it was when it was weighed.</summary>
 /// <param name="File">The file.</param>
@@ -464,6 +496,28 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
     /// <param name="ours">Whether ours can.</param>
     /// <param name="theirs">Whether theirs can.</param>
     public static bool MergedBit(bool ancestor, bool ours, bool theirs) => ours != ancestor ? ours : theirs;
+
+    /// <summary>
+    /// What the <c>merge</c> attribute of <paramref name="path"/> in the work tree at <paramref name="tree"/> declares, where
+    /// it asks for another merge than git's own of text, which nothing here makes; null where it asks for that one -
+    /// unspecified, set or <c>text</c>. The one reading of it, for every merge of text a command makes: two changes of a
+    /// path, and an item's change taken out of a tree (<see cref="Flow.OwnTakeOut"/>).
+    /// </summary>
+    /// <param name="git">Reads the attribute.</param>
+    /// <param name="tree">The work tree whose attributes are read.</param>
+    /// <param name="path">The path, relative to its root with forward separators.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not read the attribute.</exception>
+    public static async Task<string?> OtherMergeAsync(IGitClient git, string tree, string path, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(git);
+
+        var declared = await git.ReadAttributesAsync(tree, [MergeAttribute], [path], cancellationToken: cancellationToken).ConfigureAwait(false);
+        var attribute = declared.GetValueOrDefault(path)?.GetValueOrDefault(MergeAttribute) ?? GitAttributes.Unspecified;
+
+        // Unspecified, set and "text" are all git's own merge of text; anything else asks for another, which is not made here.
+        return attribute is GitAttributes.Unspecified or GitAttributes.Set or "text" ? null : attribute;
+    }
 
     /// <summary>
     /// Whether <paramref name="offer"/> is written: a clean merge of a path the policy lets be merged - one named to be, or
@@ -547,7 +601,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
             digest = await git.CheckedOutAsync(ask.Tree, ask.Path, merge.Blob!, executable, async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return TwoChangeOffer.Unoffered(ask.Path, rule, NoMerge.NotCheckedOut(ex.Message));
         }
@@ -659,7 +713,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                 ? await CommittedBytes.CheckedOutAsync(git, ask.Tree, ask.Path, blob.Id, cancellationToken).ConfigureAwait(false)
                 : await BytesAsync(ask.Tree, ask.Path, ask.Ours.Content, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return TwoChangeOffer.Unoffered(ask.Path, TwoChangeRule.Arms, NoMerge.VersionNotCheckedOut(ex.Message));
         }
@@ -740,11 +794,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
             return (null, NoMerge.BothMade);
         }
 
-        var declared = await git.ReadAttributesAsync(ask.Tree, [MergeAttribute], [ask.Path], cancellationToken: cancellationToken).ConfigureAwait(false);
-        var attribute = declared.GetValueOrDefault(ask.Path)?.GetValueOrDefault(MergeAttribute) ?? GitAttributes.Unspecified;
-
-        // Unspecified, set and "text" are all git's own merge of text; anything else asks for another, which is not made here.
-        if (attribute is not (GitAttributes.Unspecified or GitAttributes.Set or "text"))
+        if (await OtherMergeAsync(git, ask.Tree, ask.Path, cancellationToken).ConfigureAwait(false) is { } attribute)
         {
             return (null, NoMerge.Attribute(attribute));
         }
@@ -824,7 +874,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                 if (keeping)
                 {
                     // Kept so the search is made once; where it cannot be, it is made again, and nothing is lost.
-                    await git.UnpackedAsync(main, stored, file => kept.KeepAsync(digest, file, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await git.UnpackedAsync(main, stored, file => kept.KeepAsync(digest, root: null, file, cancellationToken), cancellationToken).ConfigureAwait(false);
                 }
 
                 return (new GitContent.BlobAsFile(stored, CheckedOutIn: null), null);
@@ -844,7 +894,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                     return (new GitContent.BlobAsFile(blob, CheckedOutIn: main), null);
                 }
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+            catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {
                 unread++;
                 why ??= ex.Message;
@@ -864,7 +914,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
 
             if (keeping)
             {
-                await kept.KeepAsync(digest, file, cancellationToken).ConfigureAwait(false);
+                await kept.KeepAsync(digest, root: null, file, cancellationToken).ConfigureAwait(false);
             }
 
             return true;

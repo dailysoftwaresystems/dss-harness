@@ -193,7 +193,9 @@ public sealed class PhaseTailTests
             return Task.FromResult(new DssHarness.Core.Processes.ProcessResult(1, string.Empty, string.Empty, TimeSpan.FromMilliseconds(5), TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A runner that prints on standard output, then standard error, then standard output again, and fails.</summary>
@@ -213,6 +215,8 @@ public sealed class PhaseTailTests
                 TimedOut: false));
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }

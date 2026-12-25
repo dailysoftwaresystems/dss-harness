@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The Claude Code client's smoke (slice 19b): the client itself, with every check it holds a launch to, against the
+/// The Claude Code client's smoke: the client itself, with every check it holds a launch to, against the
 /// machine's own <c>claude</c> - which the suite skips unless the machine says it may run it, for it signs in with the
 /// person's login, runs a live program and spends what its launches cost. It runs four steps in a scratch tree on a
 /// cheap model: one whose call is allowed and whose answer is held to a schema, one whose call the engine refuses, one

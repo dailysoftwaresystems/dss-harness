@@ -797,7 +797,9 @@ public sealed class ToolUpdateServiceTests
         /// <summary>What an install or an update waits for before it answers, where a test holds it part way.</summary>
         public Func<Task>? Changing { get; set; }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

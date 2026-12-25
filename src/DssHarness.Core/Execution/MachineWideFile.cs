@@ -1,8 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
-using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
@@ -44,17 +45,55 @@ internal static class MachineWideFile
     /// <param name="fileSystem">Reads the file.</param>
     /// <param name="path">The file.</param>
     /// <param name="refusal">Says the refusal, from why the file could not be read.</param>
-    /// <exception cref="HarnessException">The file could not be read, or not as this build's JSON.</exception>
-    public static T? Read<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal)
+    /// <param name="remedy">
+    /// What to do about a file that does not read as this build's JSON, said after its refusal (<see cref="Damaged"/>) - and
+    /// only there: a file the disk would not give is one nothing says is damaged, which whoever holds it or the disk itself
+    /// may give again, so no refusal of one tells anyone to remove it.
+    /// </param>
+    /// <exception cref="HarnessException">
+    /// The file could not be read, in the code of a file failure the harness met (<see cref="HarnessExit.FileFailed"/>),
+    /// marked as the end of every run (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>); or not as this build's JSON
+    /// (<see cref="HarnessExit.Refused"/>). Either is marked as a file that could not be read (<see cref="Unread"/>).
+    /// </exception>
+    public static T? Read<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(refusal);
+        ArgumentException.ThrowIfNullOrWhiteSpace(remedy);
 
-        return TryRead<T>(fileSystem, path, out var value, out var unread)
-            ? value
-            : throw new HarnessException(HarnessExit.Refused, refusal(unread), unread);
+        if (TryRead<T>(fileSystem, path, out var value, out var unread))
+        {
+            return value;
+        }
+
+        var refused = KnownCauses.FileFailure(unread)
+            ? KnownCauses.InAFileEveryRunDecidesBy(unread, _ => refusal(unread))
+            : new HarnessException(HarnessExit.Refused, Damaged(refusal(unread), remedy), unread);
+
+        Unreads.AddOrUpdate(refused, refused);
+        throw refused;
     }
+
+    /// <summary>The refusals <see cref="Read{T}"/> raised, held as long as each is: what tells a file that could not be read from any other failure (<see cref="Unread"/>).</summary>
+    private static readonly ConditionalWeakTable<HarnessException, HarnessException> Unreads = new();
+
+    /// <summary>
+    /// Whether <paramref name="raised"/> is the refusal of a file every run decides by that could not be read, or not as this
+    /// build's JSON, as <see cref="Read{T}"/> raised it - told by the one reader that raises it, never by its code or its
+    /// words, which a write that failed (<see cref="Written"/>), a claim that could not be made or was left, or a tree the
+    /// file's entries could not be keyed by share. A test of the exception alone, nothing on the disk.
+    /// </summary>
+    /// <param name="raised">One end, as it was raised: never several raised together, which whoever asks reads part by part (<see cref="KnownCauses.EachIs"/>).</param>
+    public static bool Unread(Exception raised) => raised is HarnessException refused && Unreads.TryGetValue(refused, out _);
+
+    /// <summary>
+    /// The refusal of a file every run decides by that does not read as this build's JSON, said whole: why, then what to do
+    /// about it (<see cref="Read{T}"/>).
+    /// </summary>
+    /// <param name="refusal">Why it does not read, as its reader says it.</param>
+    /// <param name="remedy">What to do about it.</param>
+    public static string Damaged(string refusal, string remedy) => $"{refusal} {remedy}";
 
     /// <summary>
     /// Reads what <paramref name="path"/> holds as <see cref="Read{T}"/> does, for a caller that goes on where the
@@ -96,7 +135,7 @@ internal static class MachineWideFile
 
             return true;
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
         {
             value = null;
             unread = ex;
@@ -106,14 +145,16 @@ internal static class MachineWideFile
     }
 
     /// <summary>
-    /// Does <paramref name="write"/>, and refuses when it could not be done: a file every run
-    /// decides by that nobody can write stops every run alike - a directory an earlier run under
-    /// sudo left to root, a disk that is full - and is no defect in this tool.
+    /// Does <paramref name="write"/>, and ends in the code of a file failure the harness met
+    /// (<see cref="HarnessExit.FileFailed"/>) when it could not be done: a file every run decides by
+    /// that nobody can write stops every run alike - a directory an earlier run under sudo left to
+    /// root, a disk that is full - and is no defect in this tool, nor a refusal of what was asked; marked so
+    /// (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>), a leg that meets it ends the run, never failed.
     /// </summary>
     /// <param name="file">The file, as the refusal names it: <c>The run lock '...'</c>.</param>
     /// <param name="consequence">Why nothing may run until it can be written.</param>
     /// <param name="write">The write.</param>
-    /// <exception cref="HarnessException">The write failed, refused with the reason the system gave.</exception>
+    /// <exception cref="HarnessException">The write failed, with the reason the system gave (<see cref="HarnessExit.FileFailed"/>).</exception>
     public static void Written(string file, string consequence, Action write)
     {
         ArgumentNullException.ThrowIfNull(write);
@@ -122,21 +163,19 @@ internal static class MachineWideFile
         {
             write();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw new HarnessException(
-                HarnessExit.Refused,
-                $"{file} could not be written: {ex.Message.TrimEnd('.')}. {consequence}",
-                ex);
+            throw KnownCauses.InAFileEveryRunDecidesBy(ex, why => $"{file} could not be written: {why} {consequence}");
         }
     }
 
     /// <summary>
     /// Runs <paramref name="work"/> with no other process inside the same file's update, waiting for another process's
-    /// update of it as <see cref="Update{T}(string, TimeSpan, Action{WaitTold}, TimeProvider, Func{T}, CancellationToken)"/>
+    /// update of it as <see cref="Update{T}(IFileSystem, string, TimeSpan, Action{WaitTold}, TimeProvider, Func{T}, CancellationToken)"/>
     /// does, told to the running operation's teller (<see cref="Waits.Told"/>) on the system's clock, and ended by nothing
     /// but the bound it is given.
     /// </summary>
+    /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
     /// <param name="path">The file being updated, which names the mutex.</param>
     /// <param name="window">
     /// How long to wait for another process's update: <see cref="Window"/>, for as long as that process holds it, or a
@@ -145,36 +184,234 @@ internal static class MachineWideFile
     /// </param>
     /// <param name="work">The read, the decision and the write.</param>
     /// <exception cref="HarnessException">Another process held the file for longer than a bound the caller gave allows.</exception>
-    public static T Update<T>(string path, TimeSpan window, Func<T> work)
-        => Update(path, window, Waits.Told, TimeProvider.System, work, CancellationToken.None);
+    public static T Update<T>(IFileSystem fileSystem, string path, TimeSpan window, Func<T> work)
+        => Update(fileSystem, path, window, Waits.Told, TimeProvider.System, work, CancellationToken.None);
 
     /// <summary>
-    /// Runs <paramref name="work"/> as <see cref="Update{T}(string, TimeSpan, Func{T})"/> does, and says what it gave to
+    /// Runs <paramref name="work"/> as <see cref="Update{T}(IFileSystem, string, TimeSpan, Func{T})"/> does, and says what it gave to
     /// say afterwards once the file is let go - and only where the work was done, since a line about a change that was
-    /// never written would be untrue.
+    /// never written would be untrue. The change stands by then, so a line that cannot be said never leaves what it took
+    /// with a caller that was never told it: each other line is still said, what the change took is given back
+    /// (<paramref name="giveBack"/>), and the line's failure is raised once it is.
     /// </summary>
     /// <remarks>
     /// Said while the file is held, a line would hold every other process's change of it for as long as the line took
     /// to write: a console whose window has text selected in it, or a pipe nobody reads, takes as long as it likes, and
     /// every process waiting to change the file would wait on it.
     /// </remarks>
+    /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
     /// <param name="path">The file being updated, which names the mutex.</param>
     /// <param name="window">How long to wait for another process's update: <see cref="Window"/>, for as long as it holds it.</param>
     /// <param name="work">The read, the decision and the write, given where to leave what is to be said afterwards.</param>
+    /// <param name="giveBack">
+    /// Gives back what the change took, told by its answer, where a line said of it could not be: the caller, raised that
+    /// failure, never has the answer to give it back by. <see langword="null"/> where the change took nothing that its
+    /// caller does not already hold.
+    /// </param>
     /// <exception cref="HarnessException">Another process held the file for longer than a bound the caller gave allows.</exception>
-    public static T Update<T>(string path, TimeSpan window, Func<Action<Action>, T> work)
+    public static T Update<T>(IFileSystem fileSystem, string path, TimeSpan window, Func<Action<Action>, T> work, Action<T>? giveBack)
+        => Update(fileSystem, path, window, work, giveBack, claim: null);
+
+    /// <summary>
+    /// Runs <paramref name="work"/> as <see cref="Update{T}(IFileSystem, string, TimeSpan, Func{Action{Action}, T}, Action{T}?)"/> does,
+    /// under <paramref name="claim"/> as well where one is given: for a record every system of the machine changes, whose
+    /// mutex is each system's own (<see cref="SystemsClaim"/>). A change made inside another's work - one file's record
+    /// changed while another's is held - hands what it has to say, and what it took to give back where that could not be
+    /// said, to the outermost change, said once that lets go of its file and claim: never while any is held. So is another's
+    /// file left at the claim's place (<see cref="SystemsClaim.Claimed.Another"/>), whether the change stood or failed. A claim that
+    /// could not be removed as the change ended (<see cref="ClaimLeftException"/>) is raised there too, as a line that could
+    /// not be said is: the change stands, so it is never read as one that failed, and what it took is given back, its caller
+    /// never told it took it - unless <paramref name="beside"/> makes the one answer that says both.
+    /// </summary>
+    /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
+    /// <param name="path">The file being updated, which names the mutex and the claim.</param>
+    /// <param name="window">How long to wait for another process's update: <see cref="Window"/>, for as long as it holds it.</param>
+    /// <param name="work">The read, the decision and the write, given where to leave what is to be said afterwards.</param>
+    /// <param name="giveBack">Gives back what the change took where a line said of it could not be, or where <paramref name="claim"/> was left as it ended; <see langword="null"/> where it took nothing its caller does not hold.</param>
+    /// <param name="claim">The claim every system of the machine takes the file's change under; <see langword="null"/> for a file of this system alone.</param>
+    /// <param name="beside">
+    /// The answer that says both what the change came to and what was met once it stood - a line that could not be said, a claim
+    /// left - once what it took is given back: for a change whose answer must not be lost to either, a take refused naming
+    /// who holds it among them (<see cref="RunLock"/>); raised by it where the answer holds nothing to keep, and always where
+    /// it is <see langword="null"/>. Asked of the outermost change alone, which says what every change inside it met.
+    /// </param>
+    /// <exception cref="HarnessException">
+    /// Another process held the file for longer than a bound the caller gave allows, the claim could not be taken, or the
+    /// claim could not be removed as the change ended (<see cref="ClaimLeftException"/>, <see cref="HarnessExit.FileFailed"/>).
+    /// </exception>
+    public static T Update<T>(
+        IFileSystem fileSystem,
+        string path,
+        TimeSpan window,
+        Func<Action<Action>, T> work,
+        Action<T>? giveBack,
+        SystemsClaim? claim,
+        Func<T, Exception, T>? beside = null)
+        => Update(fileSystem, path, window, work, giveBack, claim, beside, Waits.Told, TimeProvider.System, MutexOpener.OfTheSystem, CancellationToken.None);
+
+    /// <summary>
+    /// The one change of a file every other <c>Update</c> here is a call of: <see cref="Update{T}(IFileSystem, string, TimeSpan, Func{Action{Action}, T}, Action{T}?, SystemsClaim?, Func{T, Exception, T}?)"/>
+    /// with each wait told to <paramref name="tell"/> on <paramref name="clock"/>, the mutex's ended by
+    /// <paramref name="cancellationToken"/>, and the mutex opened through <paramref name="opener"/> - so what a change has to say,
+    /// what it meets at its claim's place and the claim it leaves are kept by one owner, with one hand-off to the outermost
+    /// change of the thread, whichever of them was asked.
+    /// </summary>
+    /// <typeparam name="T">What the work answers.</typeparam>
+    /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
+    /// <param name="path">The file being updated, which names the mutex and the claim.</param>
+    /// <param name="window">How long to wait for another process's update of this system.</param>
+    /// <param name="work">The read, the decision and the write, given where to leave what is to be said afterwards.</param>
+    /// <param name="giveBack">Gives back what the change took where a line said of it could not be, or where <paramref name="claim"/> was left as it ended.</param>
+    /// <param name="claim">The claim every system of the machine takes the file's change under, taken once this system's mutex is held and let go before it, the mutex let go between two tries of one waited for (<see cref="RecordMutex.LetGoMeanwhile"/>): the mutex orders this system's processes, the claim the systems of the machine; <see langword="null"/> for a file of this system alone.</param>
+    /// <param name="beside">The answer that says both what the change came to and what was met once it stood.</param>
+    /// <param name="tell">Told where each wait stands, and of another's file left at the claim's place once the file is let go.</param>
+    /// <param name="clock">The clock the waits are told on.</param>
+    /// <param name="opener">
+    /// Opens this system's mutex of the file, and times the waits between two tries of it: the system's, or what a test stands
+    /// in for it. One the system will not open stops every run alike (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>), said
+    /// once, for every file changed here: those every run decides by - the run lock, a log directory's owner, the heavy legs
+    /// admitted onto a machine and the set-ups its legs hold - and every other changed through it alike (the workflow cache's
+    /// records, an orchestration store's sections, a machine's dispatch queue and claims).
+    /// </param>
+    /// <param name="cancellationToken">Ends the mutex's wait, before the work begins; the claim's wait is ended by the work's stop as well.</param>
+    /// <exception cref="HarnessException">
+    /// Another process held the file for longer than a bound the caller gave allows, the claim could not be taken, or removed as
+    /// the change ended - raised beside what the work raised, never in its place - or the mutex could not be opened: each a
+    /// failure that ends every run.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">A stop ended a wait; nothing was changed.</exception>
+    internal static T Update<T>(
+        IFileSystem fileSystem,
+        string path,
+        TimeSpan window,
+        Func<Action<Action>, T> work,
+        Action<T>? giveBack,
+        SystemsClaim? claim,
+        Func<T, Exception, T>? beside,
+        Action<WaitTold> tell,
+        TimeProvider clock,
+        MutexOpener opener,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(work);
 
         var afterwards = new List<Action>();
-        var answer = Update(path, window, () => work(afterwards.Add));
+        var outer = Outermost.Value;
+        var handed = outer ?? [];
 
-        foreach (var say in afterwards)
+        // The outermost change of this thread keeps what every change inside it has to say: said once the last file and
+        // claim are let go, never while one is held (a change of one file's record inside another's, RunLock.Take's).
+        Outermost.Value = handed;
+
+        T answer;
+        Func<Exception>? left;
+        var stood = false;
+
+        try
         {
-            say();
+            (answer, left) = Changed(
+                fileSystem,
+                path,
+                window,
+                tell,
+                clock,
+                () =>
+                {
+                    var worked = work(afterwards.Add);
+                    stood = true;
+
+                    return worked;
+                },
+                // Among this change's own lines where it stood; where it failed, whose own are never said, among those that are.
+                another => (stood ? afterwards : handed).Add(() => tell(another)),
+                cancellationToken,
+                claim,
+                opener);
+        }
+        catch (Exception ex) when (outer is null && handed.Count > 0)
+        {
+            // This change failed, so what it had to say of itself is never said; the changes inside it stood, so theirs is -
+            // said once this thread holds no change, as on success: a give-back a line that cannot be said runs is a change
+            // of its own then, never one handing its lines to the list being said. Raised as it came, beside whatever
+            // saying them raises.
+            Outermost.Value = outer;
+            ExceptionDispatchInfo.Throw(EachPart.Met(ex, handed)!);
+            throw;
+        }
+        finally
+        {
+            Outermost.Value = outer;
         }
 
-        return answer;
+        if (outer is not null && afterwards.Count == 0 && left is null)
+        {
+            return answer;
+        }
+
+        if (outer is not null)
+        {
+            // Handed whole to the outermost change: its lines said there in turn, and where one could not be, what this
+            // change took given back with the outermost's own.
+            outer.Add(() =>
+            {
+                if (Said(afterwards, left, giveBack, answer) is { } unsaid)
+                {
+                    ExceptionDispatchInfo.Throw(unsaid);
+                }
+            });
+
+            return answer;
+        }
+
+        // Theirs first, as each was made first; where any could not be said, what this change took is given back too, its
+        // caller never told it took it.
+        if (Said([.. handed, .. afterwards], left, giveBack, answer) is not { } met)
+        {
+            return answer;
+        }
+
+        if (beside is null)
+        {
+            ExceptionDispatchInfo.Throw(met);
+        }
+
+        return beside(answer, met);
+    }
+
+    /// <summary>
+    /// Says each of <paramref name="lines"/> in turn whatever came before it, and answers what could not be said, the claim
+    /// <paramref name="left"/> after them, together once, in one step - work linear in how many lines there are
+    /// (<see cref="EachPart.Met"/>) - once what the change took is given back by <paramref name="giveBack"/>, what that met
+    /// last; <see langword="null"/> where every line was said and no claim left. The claim is said once the give-back is done,
+    /// as it then stands: giving back changes the record again, which removes it.
+    /// </summary>
+    private static Exception? Said<T>(IReadOnlyList<Action> lines, Func<Exception>? left, Action<T>? giveBack, T answer)
+    {
+        var unsaid = EachPart.Met(null, lines);
+
+        if (unsaid is null && left is null)
+        {
+            return null;
+        }
+
+        var gaveBack = giveBack is null ? null : EachPart.Met(null, () => giveBack(answer));
+
+        return EachPart.Met(
+            unsaid,
+            () =>
+            {
+                if (left is not null)
+                {
+                    ExceptionDispatchInfo.Throw(left());
+                }
+            },
+            () =>
+            {
+                if (gaveBack is not null)
+                {
+                    ExceptionDispatchInfo.Throw(gaveBack);
+                }
+            });
     }
 
     /// <summary>
@@ -186,12 +423,13 @@ internal static class MachineWideFile
     /// for another process's change of the file by its path, and ended by <paramref name="cancellationToken"/>.
     /// </summary>
     /// <remarks>
-    /// The mutex is taken by a hold on a thread of its own (<see cref="MachineWideMutex.HoldAsync"/>), which keeps it until
+    /// The mutex (<see cref="RecordMutex"/>) is taken by a hold on a thread of its own (<see cref="MachineWideMutex.HoldAsync(string, string, TimeSpan, CancellationToken, bool)"/>), which keeps it until
     /// the hold is let go: the work, synchronous, runs on the calling thread meanwhile, and the hold lets the mutex go from
-    /// whichever thread ends it. A work under a file's update that updates the same file again goes on inside the hold it
-    /// runs under, as a mutex its own thread held was taken again at once.
+    /// whichever thread ends it. A work under a file's update that updates the same file again, however it spells its path,
+    /// goes on inside the hold it runs under, as a mutex its own thread held was taken again at once.
     /// </remarks>
     /// <typeparam name="T">What the work answers.</typeparam>
+    /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
     /// <param name="path">The file being updated, which names the mutex.</param>
     /// <param name="window">How long to wait for another process's update: <see cref="Window"/>, for as long as it holds it, or a bound of the caller's own.</param>
     /// <param name="tell">Told where the wait stands, in the one form a wait is told in (<see cref="WaitTold.Line"/>).</param>
@@ -200,70 +438,113 @@ internal static class MachineWideFile
     /// <param name="cancellationToken">Ends the wait, before the work begins.</param>
     /// <exception cref="HarnessException">Another process held the file for longer than a bound the caller gave allows.</exception>
     /// <exception cref="OperationCanceledException">The token ended the wait; nothing was changed.</exception>
-    public static T Update<T>(string path, TimeSpan window, Action<WaitTold> tell, TimeProvider clock, Func<T> work, CancellationToken cancellationToken)
+    public static T Update<T>(IFileSystem fileSystem, string path, TimeSpan window, Action<WaitTold> tell, TimeProvider clock, Func<T> work, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(work);
+
+        // Nothing of its own to say afterwards nor to give back, and a file of this system alone.
+        return Update(fileSystem, path, window, _ => work(), giveBack: null, claim: null, beside: null, tell, clock, MutexOpener.OfTheSystem, cancellationToken);
+    }
+
+    /// <summary>
+    /// The change itself, held: <paramref name="work"/> run with no other change of the file beside it, under this
+    /// system's mutex of it and <paramref name="claim"/>, with what it answered, and - where it was done and only the claim
+    /// could not then be removed - the failure of that removal (<see cref="ClaimLeftException"/>), <see langword="null"/>
+    /// otherwise: a change that stands, for its caller to raise as that, said as the claim stands when it is asked, with
+    /// nothing held (<see cref="SystemsClaim.Claimed.AsItStands"/>). Where the work raised, the claim's failure is raised beside it. Another's file left at the claim's place is handed to <paramref name="another"/>, whatever the work came to,
+    /// for its caller to say once this has let the file go: never said here, where the file is held.
+    /// </summary>
+    private static (T Answer, Func<Exception>? ClaimLeft) Changed<T>(
+        IFileSystem fileSystem,
+        string path,
+        TimeSpan window,
+        Action<WaitTold> tell,
+        TimeProvider clock,
+        Func<T> work,
+        Action<WaitTold> another,
+        CancellationToken cancellationToken,
+        SystemsClaim? claim,
+        MutexOpener opener)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(tell);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(work);
+        ArgumentNullException.ThrowIfNull(opener);
 
-        var name = NameFor(path);
         var held = HeldHere.Value!;
+        using var mutex = RecordMutex.Take(fileSystem, path, held, window, tell, clock, opener, cancellationToken);
 
-        // A work under this file's hold that updates the file again goes on inside the hold, as a mutex its thread holds
-        // is taken again at once: the hold is another thread's, and a wait on it would wait on itself for ever.
-        if (held.Contains(name))
+        // A work under this file's hold that updates the file again - by whichever spelling of its path - goes on inside the
+        // hold, as a mutex its thread holds is taken again at once.
+        if (mutex is null)
         {
-            return work();
+            return (work(), null);
         }
 
-        // The caller's bound is the hold's own: the take ends there with nothing held, as it ends at the token.
-        var end = Waits.ForAsync(
-                token => MachineWideMutex.HoldAsync(name, $"'{path}'", window, token),
-                new WaitWatch($"another process's change of '{path}'", tell, Bound: null, clock),
-                cancellationToken)
-            .GetAwaiter()
-            .GetResult();
-
-        if (end.Value is null)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            throw new HarnessException(
-                HarnessExit.Refused,
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Another {ToolPackage.Id} process has been updating '{path}' for {window.TotalSeconds:0} seconds, so nothing was changed."));
-        }
-
-        using var hold = end.Value;
-        held.Add(name);
+        held.UnionWith(mutex.Names);
 
         try
         {
-            return work();
+            var claimed = claim?.Take(mutex, tell, clock, cancellationToken);
+            var done = default(T)!;
+            var worked = false;
+            Func<Exception>? left = null;
+
+            // The claim removed whatever the work raised, and a removal that fails raised beside the work's own failure,
+            // never in its place (EachPart.Done).
+            EachPart.Done(
+                () =>
+                {
+                    done = work();
+                    worked = true;
+                },
+                () =>
+                {
+                    try
+                    {
+                        claimed?.Dispose();
+                    }
+                    catch (HarnessException ex) when (KnownCauses.Answerable(ex) && worked && ClaimLeftException.Alone(ex))
+                    {
+                        left = claimed!.AsItStands;
+                    }
+
+                    if (claimed?.Another is { } standing)
+                    {
+                        another(standing);
+                    }
+                });
+
+            return (done, left);
         }
         finally
         {
-            held.Remove(name);
+            held.ExceptWith(mutex.Names);
         }
     }
 
     /// <summary>
-    /// The files whose work under an update (<see cref="Update{T}(string, TimeSpan, Action{WaitTold}, TimeProvider, Func{T}, CancellationToken)"/>)
+    /// The files whose work under an update (<see cref="Update{T}(IFileSystem, string, TimeSpan, Action{WaitTold}, TimeProvider, Func{T}, CancellationToken)"/>)
     /// runs on this thread now, by their mutex's name: the work is synchronous, so the thread it runs on is the one that
     /// asks again.
     /// </summary>
     private static readonly ThreadLocal<HashSet<string>> HeldHere = new(() => new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>
-    /// One mutex per file, however its path is spelled.
+    /// What the outermost change running on this thread has to say once it lets every file and claim go
+    /// (<see cref="Update{T}(IFileSystem, string, TimeSpan, Func{Action{Action}, T}, Action{T}?, SystemsClaim?, Func{T, Exception, T}?)"/>), where one runs:
+    /// a change inside it hands its own lines there, so nothing is said while any file or claim is held.
     /// </summary>
-    /// <remarks>
-    /// Case is always folded, whatever the filesystem says. On a case-sensitive one that can only
-    /// make two genuinely different files share a lock, which costs a moment of waiting; the other
-    /// way round, two spellings of one file would each believe they held it.
-    /// </remarks>
-    private static string NameFor(string path)
-        => MachineWideMutex.NameFor("file", [path], ignoreCase: true);
+    private static readonly ThreadLocal<List<Action>?> Outermost = new(() => null);
+
+    /// <summary>
+    /// The name of the mutex every update of the file takes: one per file, whatever links, junctions and - on Windows - short
+    /// names lead to its directory (<see cref="RecordMutex.NamesOf"/>).
+    /// </summary>
+    /// <param name="fileSystem">Tells where the file's directory leads.</param>
+    /// <param name="path">The file being updated.</param>
+    /// <exception cref="HarnessException">Where its directory leads could not be asked, as <see cref="RecordMutex.NamesOf"/> says.</exception>
+    internal static string NameFor(IFileSystem fileSystem, string path) => RecordMutex.NamesOf(fileSystem, path)[0];
 }

@@ -148,6 +148,62 @@ public sealed class MutationRegistryParserTests
         Assert.Contains(reading.Problems, problem => problem.StartsWith(expected, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// An arm prove-affected-tests alone reads leaves out its target, runner, cases and diag, each '-': it is read whole,
+    /// its C and G rows by test, nothing of the four kept but the mark, and its diag cited by no row - so a text directory
+    /// holding no diag of it is whole.
+    /// </summary>
+    [Fact]
+    public void AnArmThatLeavesOutItsTargetRunnerCasesAndDiag_IsOneTheProofAloneReads()
+    {
+        var reading = MutationRegistryParser.Parse(
+            [
+                "A | report-total | src/report.cs | texts/total.before | texts/total.after | TEST-RED | - | - | - | - | the total is the sum",
+                "C | report-total | Shop.Tests.ReportTests.TheTotal_IsTheSum | reddens",
+                "G | report-total | Shop.Tests.PriceTests.APrice_IsItsOwn | stays green",
+            ],
+            new TextDirectoryListing("texts", ["total.after", "total.before"]));
+
+        Assert.Empty(reading.Problems);
+
+        var arm = Assert.Single(reading.Registry.Arms);
+
+        Assert.True(arm.OnlyProved);
+        Assert.Equal(RedKind.TestRed, arm.Kind);
+        Assert.Equal(("-", "-", 0, "-"), (arm.Target, arm.Runner, arm.Cases, arm.Diagnostic));
+        Assert.Equal(["Shop.Tests.ReportTests.TheTotal_IsTheSum"], arm.Reds);
+        Assert.Equal(["Shop.Tests.PriceTests.APrice_IsItsOwn"], arm.Greens);
+        Assert.False(Parse(TestRedArm, "C | charge | Fixture.Charge | reddens").Registry.Arms[0].OnlyProved);
+    }
+
+    /// <summary>
+    /// An arm that leaves out some of the four is its line's problem, and so is a BUILD-RED arm that leaves out all of them:
+    /// the proof judges the tests an arm reddens.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "A | x | src/a.cs | t/a.b | t/a.a | TEST-RED | - | - | - | t/a.d | why",
+        "line 1: arm 'x' leaves out some of its target, runner, cases and diag: an arm prove-affected-tests alone reads gives '-' for "
+        + "all four, and one check-mutations sweeps for none of target, cases and diag")]
+    [InlineData(
+        "A | x | src/a.cs | t/a.b | t/a.a | TEST-RED | fx | fx | - | t/a.d | why",
+        "line 1: arm 'x' leaves out some of its target, runner, cases and diag: an arm prove-affected-tests alone reads gives '-' for "
+        + "all four, and one check-mutations sweeps for none of target, cases and diag")]
+    [InlineData(
+        "A | x | src/a.cs | t/a.b | t/a.a | TEST-RED | - | fx | - | - | why",
+        "line 1: arm 'x' leaves out some of its target, runner, cases and diag: an arm prove-affected-tests alone reads gives '-' for "
+        + "all four, and one check-mutations sweeps for none of target, cases and diag")]
+    [InlineData(
+        "A | x | src/a.cs | t/a.b | t/a.a | BUILD-RED | - | - | - | - | why",
+        "line 1: arm 'x' is BUILD-RED and leaves out its target, runner, cases and diag: prove-affected-tests judges the tests an arm "
+        + "reddens, so an arm it alone reads is TEST-RED")]
+    public void AnArmThatLeavesOutSomeOfTheFour_OrIsBuildRed_IsRefusedAtItsLine(string row, string expected)
+    {
+        var reading = Parse(row, "C | x | Fixture.A | why");
+
+        Assert.Contains(expected, reading.Problems);
+    }
+
     /// <summary>What a BUILD-RED arm cannot carry - a C, G, M or second B row - is refused at the row, with its line.</summary>
     [Theory]
     [InlineData("C | private-ctor | Fixture.A | why", "line 3: arm 'private-ctor' is BUILD-RED and carries a C row: nothing runs, so no case can redden")]

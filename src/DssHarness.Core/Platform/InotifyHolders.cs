@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.Output;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -97,7 +98,7 @@ internal sealed class InotifyHolders(string proc, Func<string, string?> linkTarg
         {
             processes = Directory.EnumerateDirectories(_proc).ToList();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -145,7 +146,7 @@ internal sealed class InotifyHolders(string proc, Func<string, string?> linkTarg
                     .Count(line => line.StartsWith(WatchLine, StringComparison.Ordinal)) ?? 0;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -167,7 +168,7 @@ internal sealed class InotifyHolders(string proc, Func<string, string?> linkTarg
         {
             return File.ReadAllText(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -182,7 +183,7 @@ internal sealed class InotifyHolders(string proc, Func<string, string?> linkTarg
         {
             return new FileInfo(path).LinkTarget;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Execution;
 
@@ -136,7 +137,7 @@ public sealed class PhaseTimings : IEnumerable<PhaseTiming>
         {
             lines = FileLines.Read(_fileSystem!, Record!).GetEnumerator();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             throw Unread(ex.Message, ex);
         }
@@ -156,7 +157,7 @@ public sealed class PhaseTimings : IEnumerable<PhaseTiming>
 
                     mark = JsonSerializer.Deserialize<Mark>(lines.Current.Text, JsonStateFile.LineOptions);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException)
                 {
                     throw Unread(ex.Message, ex);
                 }

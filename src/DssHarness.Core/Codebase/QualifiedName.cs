@@ -31,7 +31,7 @@ public sealed class QualifiedName
     /// This name's own part, the separator that joins it to the one before it written before it - a dot, a bracket, a
     /// slash - or, where no name is before it, the whole name's text.
     /// </summary>
-    private readonly string _own;
+    private string _own;
 
     /// <summary>
     /// Text the whole name begins with, before the name's first part - an implementation's name before an id's - the
@@ -55,8 +55,8 @@ public sealed class QualifiedName
         // The hash of the text the parts write in order - the text before them, then the name before, then this own -
         // composed of the one before's own hash, so equal texts hash equally however each was made.
         _hash = before is null
-            ? Hash(prefix) * Pow(own.Length) + Hash(own)
-            : Hash(prefix) * Pow(before._length + own.Length) + before._hash * Pow(own.Length) + Hash(own);
+            ? HashOf(prefix) * Pow(own.Length) + HashOf(own)
+            : HashOf(prefix) * Pow(before._length + own.Length) + before._hash * Pow(own.Length) + HashOf(own);
     }
 
     /// <summary><paramref name="text"/> as one whole name of a single part.</summary>
@@ -81,12 +81,18 @@ public sealed class QualifiedName
         return new(this, separator + piece, "");
     }
 
+    /// <summary>Takes the text <paramref name="texts"/> holds for its own part, one that spells the same: the name is what it was.</summary>
+    internal void Share(SharedTexts texts) => _own = texts.Of(_own);
+
     /// <summary>
     /// This name with <paramref name="text"/> standing before its whole name - an implementation's name before an
     /// id's - the text shared, never copied into the name or any part joined to it.
     /// </summary>
     /// <param name="text">The text the name begins with; nothing, where it keeps what it begins with.</param>
     public QualifiedName Prepend(string text) => text.Length == 0 ? this : new(_before, _own, text + _prefix);
+
+    /// <summary>The hash of the whole name's text, the same in every process: what a record of names holds in place of them.</summary>
+    internal ulong Hash => _hash;
 
     /// <summary>How long the whole name's text is.</summary>
     public int Length => _length;
@@ -236,7 +242,7 @@ public sealed class QualifiedName
     public static implicit operator QualifiedName(string text) => Of(text);
 
     /// <summary><paramref name="text"/> as its characters raise the hash, empty at none.</summary>
-    private static ulong Hash(string text)
+    internal static ulong HashOf(string text)
     {
         var hash = 0ul;
 

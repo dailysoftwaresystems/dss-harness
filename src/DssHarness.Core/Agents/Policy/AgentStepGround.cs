@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
@@ -22,9 +23,9 @@ public static class AgentStepGround
     /// older tool wrote with no tree reads the main checkout alone. Every agent reads the run's inputs
     /// (<see cref="OrchestratorLayout.InputsDirectoryOf"/>), the copies of the files the run's own file inputs named as it
     /// started, which its steps read for those inputs, wherever its own tree was cut from. The tool's own state under each
-    /// tree it touches - its worktree, and always the main checkout, whose run records and other worktrees a command reaches
-    /// from the worktree - git's own files beneath both under the worktree rules, and every credential slot of the main
-    /// checkout (<see cref="HarnessLayout.SecretSlotDirectoriesUnder"/>), every Claude Code directory and every place the
+    /// tree it touches - its worktree, and always the main checkout, whose run records and other worktrees a write reaches
+    /// from the worktree - git's own files beneath both, and every credential slot of both
+    /// (<see cref="HarnessLayout.SecretSlotDirectoriesUnder"/>), every Claude Code directory and every place the
     /// user keeps credentials in, no action of the agent's reaches.
     /// </summary>
     /// <param name="config">The configuration, whose <c>agentPolicy</c> restricts and whose state paths are guarded.</param>
@@ -32,8 +33,7 @@ public static class AgentStepGround
     /// <param name="step">The step, whose <c>restrictions</c> add and whose <c>writes</c> narrow.</param>
     /// <param name="workspace">Where the run works, as the step's agent answers it.</param>
     /// <param name="webSearchGiven">Whether the run is given a web search, which without it the agent has not.</param>
-    /// <param name="claudeDirectories">Every Claude Code directory a client of this run uses, and the tool's own.</param>
-    /// <param name="credentialPlaces">Every place the user keeps credentials in on this machine (<see cref="Isolation.UserCredentials.Of"/>).</param>
+    /// <param name="hidden">Every Claude Code directory and every place the user keeps credentials in on this machine, read once for the launch (<see cref="ReasonLaunch.HiddenAsync"/>).</param>
     /// <param name="readsOnly">
     /// Whether the run only reads whatever its definition gives it - the run's advisor, which works where the asking step
     /// works and writes nothing there, and its reporter: its own work directory is all it writes.
@@ -42,27 +42,31 @@ public static class AgentStepGround
     /// Where the step's agent is handed what it reads - its skills, its continuation record's copies
     /// (<see cref="OrchestratorLayout.HandedDirectory"/>) - a root it reads and never writes; null where it is handed none.
     /// </param>
+    /// <param name="earlierVisits">
+    /// Where the earlier visits of the work the step goes on with are kept as the run goes, which its continuation record
+    /// names (<see cref="AgentContinuedVisits"/>) - in the first visit's own <c>handed/</c>, a root it reads and never
+    /// writes; null where its work has none.
+    /// </param>
     public static AgentPolicyGround Of(
         HarnessConfig config,
         AgentDefinition? definition,
         WorkflowStep step,
         AgentWorkspace workspace,
         bool webSearchGiven,
-        IReadOnlyList<string> claudeDirectories,
-        IReadOnlyList<Isolation.HiddenPlace> credentialPlaces,
+        Isolation.HiddenGround hidden,
         bool readsOnly = false,
-        string? handed = null)
+        string? handed = null,
+        string? earlierVisits = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(step);
         ArgumentNullException.ThrowIfNull(workspace);
-        ArgumentNullException.ThrowIfNull(claudeDirectories);
-        ArgumentNullException.ThrowIfNull(credentialPlaces);
+        ArgumentNullException.ThrowIfNull(hidden);
 
         var policy = config.AgentPolicy ?? new AgentPolicyConfig();
 
         // Every tree the agent touches: its worktree where it has one, and always the main checkout it was made from, whose
-        // state - the run's records among it - and whose git's own files a command's write reaches from the worktree.
+        // state - the run's records among it - and whose git's own files a file tool's write reaches from the worktree.
         IReadOnlyList<string> trees = workspace.Worktree is { Length: > 0 } worktree ? Distinct([worktree, workspace.MainCheckout]) : [workspace.MainCheckout];
 
         // The capabilities its definition names - all four where it names none - less the web where this run is given
@@ -101,6 +105,11 @@ public static class AgentStepGround
             reads.Add(handed);
         }
 
+        if (earlierVisits is not null)
+        {
+            reads.Add(earlierVisits);
+        }
+
         // The files the run's own file inputs named, copied as the run started: every agent of the run reads them, one whose
         // work is folded as well as one that only reads, whichever commit its tree was cut from - a root it reads and never
         // writes, in the run's directory beside what it is handed.
@@ -119,8 +128,7 @@ public static class AgentStepGround
             Distinct(reads),
             writable,
             HarnessLayout.SecretSlotDirectoriesUnder(workspace.MainCheckout),
-            Distinct([.. claudeDirectories]),
-            credentialPlaces,
+            hidden,
             restrictions,
             capabilities,
             policy.WebDomains is { Count: > 0 } domains ? [.. domains] : null,
@@ -128,9 +136,11 @@ public static class AgentStepGround
             ReporterRoot: null,
             WorktreeRules: policy.WorktreeRules ?? true,
             ProtectedPaths: policy.ProtectedPaths ?? true,
-            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(StringComparer.OrdinalIgnoreCase)])
+            [.. trees.SelectMany(tree => HarnessLayout.StatePathsUnder(tree, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)).Distinct(PathCase.Comparer)])
         {
             Trees = trees,
+            TreeSlots = [.. trees.Where(tree => !PathCase.Comparer.Equals(tree, workspace.MainCheckout)).SelectMany(HarnessLayout.SecretSlotDirectoriesUnder)],
+            Child = AgentChildSettings.Of(policy),
             RunDirectory = workspace.RunDirectory,
         };
     }
@@ -146,9 +156,8 @@ public static class AgentStepGround
     /// </summary>
     /// <param name="config">The configuration the run starts under.</param>
     /// <param name="mainCheckout">The main checkout's root, which each file input is read from.</param>
-    /// <param name="claudeDirectories">Every Claude Code directory a client of this run uses, and the tool's own (<see cref="ReasonLaunch.ClaudeDirectories"/>).</param>
-    /// <param name="credentialPlaces">Every place the user keeps credentials in on this machine (<see cref="ReasonLaunch.CredentialPlaces"/>).</param>
-    public static AgentPolicyGround OfFileInputs(HarnessConfig config, string mainCheckout, IReadOnlyList<string> claudeDirectories, IReadOnlyList<Isolation.HiddenPlace> credentialPlaces)
+    /// <param name="hidden">Every Claude Code directory and every place the user keeps credentials in on this machine (<see cref="ReasonLaunch.HiddenAsync"/>).</param>
+    public static AgentPolicyGround OfFileInputs(HarnessConfig config, string mainCheckout, Isolation.HiddenGround hidden)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
@@ -158,12 +167,42 @@ public static class AgentStepGround
             new WorkflowStep { Name = "inputs", Type = "reason" },
             new AgentWorkspace(Worktree: null, WorkDirectory: mainCheckout, MainCheckout: mainCheckout, ExtraRoots: [], WorkingDirectory: mainCheckout, RunDirectory: mainCheckout),
             webSearchGiven: false,
-            claudeDirectories,
-            credentialPlaces,
+            hidden,
             readsOnly: true);
 
         // A decision and no run: no run's directory, and nothing held of it.
         return read with { ReadRoots = [], WritableRoots = [], RunDirectory = null };
+    }
+
+    /// <summary>
+    /// The ground a value a workflow's <c>run</c> step reads from what an agent produced is decided on
+    /// (<see cref="Runtime.AgentValuePlaces"/>): an agent's read or write of <paramref name="tree"/>, the tree the step's legs
+    /// run in - the ground of an agent of no definition, restriction or writes of its own working there (<see cref="Of"/>) -
+    /// so the place tables an agent's own <c>run_runner</c> call is held to hold here too: every credential slot of the main
+    /// checkout, every Claude Code directory and every place the user keeps credentials in - <c>agentPolicy.hiddenPlaces</c>
+    /// among them - git's own files and the tool's own state beneath the tree and the main checkout, the tool's policy and
+    /// the protected paths as the configuration's switches say, and every read and write
+    /// <c>agentPolicy.restrictions</c> refuse. Inside the tree is not enough. Its one root is the tree, read and written.
+    /// </summary>
+    /// <param name="config">The configuration the run's legs run under.</param>
+    /// <param name="tree">The tree the step's legs run in: the agent's worktree its <c>in</c> names, else the main checkout.</param>
+    /// <param name="mainCheckout">The main checkout's root.</param>
+    /// <param name="hidden">Every Claude Code directory and every place the user keeps credentials in on this machine (<see cref="ReasonLaunch.HiddenAsync"/>).</param>
+    public static AgentPolicyGround OfAgentValues(HarnessConfig config, string tree, string mainCheckout, Isolation.HiddenGround hidden)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tree);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
+
+        var ground = Of(
+            config,
+            definition: null,
+            new WorkflowStep { Name = "values", Type = "reason" },
+            new AgentWorkspace(Worktree: tree, WorkDirectory: tree, MainCheckout: mainCheckout, ExtraRoots: [], WorkingDirectory: tree, RunDirectory: tree),
+            webSearchGiven: false,
+            hidden);
+
+        // A decision and no run: the tree its one root, and nothing held of a run's directory.
+        return ground with { ReadRoots = [], WritableRoots = [tree], RunDirectory = null };
     }
 
     /// <summary>The paths a writing step may write, as its <c>writes</c> name them; null where it narrows nothing.</summary>
@@ -173,5 +212,5 @@ public static class AgentStepGround
 
     /// <summary>The paths, each once, in the order they were given.</summary>
     private static IReadOnlyList<string> Distinct(IReadOnlyList<string> paths)
-        => [.. paths.Distinct(StringComparer.OrdinalIgnoreCase)];
+        => [.. paths.Distinct(PathCase.Comparer)];
 }

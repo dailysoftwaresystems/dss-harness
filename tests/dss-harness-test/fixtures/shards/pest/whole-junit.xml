@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="D:\a\app\app\shop\phpunit.xml" tests="26" assertions="19" errors="4" failures="1" skipped="3" time="0.041523">
+    <testsuite name="Feature" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.015957">
+      <testsuite name="Shop\tests\Feature\CartTest" file="shop\tests\Feature\CartTest.php" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.015957">
+        <testcase name="it adds in a feature" file="shop\tests\Feature\CartTest.php::it adds in a feature" class="Shop\tests\Feature\CartTest" classname="Shop.tests.Feature.CartTest" assertions="1" time="0.015627"/>
+        <testcase name="it multiplies" file="shop\tests\Feature\CartTest.php::it multiplies" class="Shop\tests\Feature\CartTest" classname="Shop.tests.Feature.CartTest" assertions="1" time="0.000330"/>
+      </testsuite>
+    </testsuite>
+    <testsuite name="Unit" tests="24" assertions="17" errors="4" failures="1" skipped="3" time="0.025565">
+      <testsuite name="Shop\tests\Unit\ArchTest" file="shop\tests\Unit\ArchTest.php" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.010247">
+        <testcase name="the cart is final" file="shop\tests\Unit\ArchTest.php::the cart is final" class="Shop\tests\Unit\ArchTest" classname="Shop.tests.Unit.ArchTest" assertions="1" time="0.010247"/>
+      </testsuite>
+      <testsuite name="Tests\Unit\CartClassTest" file="Cart Class (Tests\Unit\CartClass)" tests="3" assertions="2" errors="0" failures="0" skipped="1" time="0.006252">
+        <testsuite name="Adds" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000971">
+          <testcase name="Adds with data set &quot;one&quot;" file="Cart Class (Tests\Unit\CartClass)::Adds with data set &quot;one&quot;" class="Tests\Unit\CartClassTest" classname="Tests.Unit.CartClassTest" assertions="1" time="0.000834"/>
+          <testcase name="Adds with data set &quot;a|b (c)&quot;" file="Cart Class (Tests\Unit\CartClass)::Adds with data set &quot;a|b (c)&quot;" class="Tests\Unit\CartClassTest" classname="Tests.Unit.CartClassTest" assertions="1" time="0.000137"/>
+        </testsuite>
+        <testcase name="Waits" file="Cart Class (Tests\Unit\CartClass)::Waits" class="Tests\Unit\CartClassTest" classname="Tests.Unit.CartClassTest" assertions="0" time="0.005281">
+          <skipped/>
+        </testcase>
+      </testsuite>
+      <testsuite name="Shop\tests\Unit\ExampleTest" file="shop\tests\Unit\ExampleTest.php" tests="10" assertions="8" errors="0" failures="1" skipped="2" time="0.004564">
+        <testcase name="it adds" file="shop\tests\Unit\ExampleTest.php::it adds" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.001310"/>
+        <testcase name="it removes" file="shop\tests\Unit\ExampleTest.php::it removes" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000246"/>
+        <testcase name="it fails" file="shop\tests\Unit\ExampleTest.php::it fails" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.001156">
+          <failure type="PHPUnit\Framework\ExpectationFailedException">it failsFailed asserting that 1 is identical to 2.&#13;
+at shop\tests\Unit\ExampleTest.php:19</failure>
+        </testcase>
+        <testcase name="it skips" file="shop\tests\Unit\ExampleTest.php::it skips" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="0" time="0.000437">
+          <skipped/>
+        </testcase>
+        <testcase name="it is a todo" file="shop\tests\Unit\ExampleTest.php::it is a todo" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="0" time="0.000223">
+          <skipped/>
+        </testcase>
+        <testcase name="it waits" file="shop\tests\Unit\ExampleTest.php::it waits" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000221"/>
+        <testcase name="it adds a/b (c) d.e f+ g* h? i|j $k ^l \m [n]" file="shop\tests\Unit\ExampleTest.php::it adds a/b (c) d.e f+ g* h? i|j $k ^l \m [n]" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000207"/>
+        <testcase name="is the same by test()" file="shop\tests\Unit\ExampleTest.php::is the same by test()" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000185"/>
+        <testcase name="`cart` → it holds" file="shop\tests\Unit\ExampleTest.php::`cart` → it holds" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000351"/>
+        <testcase name="`cart` → `deeply` → it holds too" file="shop\tests\Unit\ExampleTest.php::`cart` → `deeply` → it holds too" class="Shop\tests\Unit\ExampleTest" classname="Shop.tests.Unit.ExampleTest" assertions="1" time="0.000228"/>
+      </testsuite>
+      <testsuite name="Shop\tests\Unit\DatasetsTest" file="shop\tests\Unit\DatasetsTest.php" tests="10" assertions="6" errors="4" failures="0" skipped="0" time="0.004502">
+        <testsuite name="it holds an amount" tests="1" assertions="0" errors="1" failures="0" skipped="0" time="0.002087">
+          <testcase name="it holds an amount with data set #0" file="shop\tests\Unit\DatasetsTest.php::it holds an amount with data set #0" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="0" time="0.002087">
+            <error type="Pest\Exceptions\DatasetDoesNotExist">it holds an amount with data set #0Pest\Exceptions\DatasetDoesNotExist: A dataset named [amounts] does not exist. You may create one using `dataset('amounts', ['a', 'b']);`.</error>
+          </testcase>
+        </testsuite>
+        <testsuite name="it holds a pair" tests="1" assertions="0" errors="1" failures="0" skipped="0" time="0.000287">
+          <testcase name="it holds a pair with data set #0" file="shop\tests\Unit\DatasetsTest.php::it holds a pair with data set #0" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="0" time="0.000287">
+            <error type="Pest\Exceptions\DatasetDoesNotExist">it holds a pair with data set #0Pest\Exceptions\DatasetDoesNotExist: A dataset named [pairs] does not exist. You may create one using `dataset('pairs', ['a', 'b']);`.</error>
+          </testcase>
+        </testsuite>
+        <testsuite name="it holds a named set" tests="1" assertions="0" errors="1" failures="0" skipped="0" time="0.000346">
+          <testcase name="it holds a named set with data set #0" file="shop\tests\Unit\DatasetsTest.php::it holds a named set with data set #0" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="0" time="0.000346">
+            <error type="Pest\Exceptions\DatasetDoesNotExist">it holds a named set with data set #0Pest\Exceptions\DatasetDoesNotExist: A dataset named [named] does not exist. You may create one using `dataset('named', ['a', 'b']);`.</error>
+          </testcase>
+        </testsuite>
+        <testsuite name="it holds a given set" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000784">
+          <testcase name="it holds a given set with data set &quot;('x')&quot;" file="shop\tests\Unit\DatasetsTest.php::it holds a given set with data set &quot;('x')&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000572"/>
+          <testcase name="it holds a given set with data set &quot;('y')&quot;" file="shop\tests\Unit\DatasetsTest.php::it holds a given set with data set &quot;('y')&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000211"/>
+        </testsuite>
+        <testsuite name="it repeats" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000494">
+          <testcase name="it repeats with data set &quot;(1)&quot;" file="shop\tests\Unit\DatasetsTest.php::it repeats with data set &quot;(1)&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000257"/>
+          <testcase name="it repeats with data set &quot;(2)&quot;" file="shop\tests\Unit\DatasetsTest.php::it repeats with data set &quot;(2)&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000237"/>
+        </testsuite>
+        <testsuite name="it is of a dataset by its chain" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000504">
+          <testcase name="it is of a dataset by its chain with data set &quot;(3)&quot;" file="shop\tests\Unit\DatasetsTest.php::it is of a dataset by its chain with data set &quot;(3)&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000269"/>
+          <testcase name="it is of a dataset by its chain with data set &quot;(4)&quot;" file="shop\tests\Unit\DatasetsTest.php::it is of a dataset by its chain with data set &quot;(4)&quot;" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="1" time="0.000236"/>
+        </testsuite>
+        <testcase name="it depends on another" file="shop\tests\Unit\DatasetsTest.php::it depends on another" class="Shop\tests\Unit\DatasetsTest" classname="Shop.tests.Unit.DatasetsTest" assertions="0" time="0.000000">
+          <error type="PHPUnit\Framework\InvalidDependencyException">it depends on anotherThis test depends on "P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_adds" which does not exist</error>
+        </testcase>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>

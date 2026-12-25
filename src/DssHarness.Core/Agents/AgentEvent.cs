@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Orchestration.Flow;
 
 namespace DssHarness.Core.Agents;
 
@@ -42,6 +43,7 @@ namespace DssHarness.Core.Agents;
 [JsonDerivedType(typeof(TurnRestarted), "turnRestarted")]
 [JsonDerivedType(typeof(FallbackStarted), "fallbackStarted")]
 [JsonDerivedType(typeof(FallbackPassedOver), "fallbackPassedOver")]
+[JsonDerivedType(typeof(LaunchLeft), "launchLeft")]
 [JsonDerivedType(typeof(OutputRepair), "outputRepair")]
 [JsonDerivedType(typeof(OutputCorrection), "outputCorrection")]
 [JsonDerivedType(typeof(Compacted), "compacted")]
@@ -99,7 +101,8 @@ public enum AgentMessageKind
 
     /// <summary>
     /// The step's envelope said in words: after the first message where the provider holds no schema or refused it as one on
-    /// the run's model earlier in the client's life, or once it refused it as one.
+    /// the run's model earlier in the client's life, or once it refused it as one, or once the model's answer matched nothing
+    /// of it.
     /// </summary>
     EnvelopeInWords,
 
@@ -168,6 +171,48 @@ public sealed record AgentUsage(long InputTokens, long OutputTokens, long CacheR
             CacheWriteTokens + other.CacheWriteTokens,
             CacheWrite1hTokens + other.CacheWrite1hTokens,
             Searches + other.Searches);
+
+    /// <summary>The larger of this and <paramref name="other"/>, member by member: of two counts of the same work, each kind as the one that says more of it.</summary>
+    /// <param name="other">Another count of the same work.</param>
+    public AgentUsage Most(AgentUsage other)
+        => new(
+            Math.Max(InputTokens, other.InputTokens),
+            Math.Max(OutputTokens, other.OutputTokens),
+            Math.Max(CacheReadTokens, other.CacheReadTokens),
+            Math.Max(CacheWriteTokens, other.CacheWriteTokens),
+            Math.Max(CacheWrite1hTokens, other.CacheWrite1hTokens),
+            Math.Max(Searches, other.Searches));
+
+    /// <summary>
+    /// What this says was used past <paramref name="told"/>, member by member, nothing where that told as much: this a sum whose
+    /// cache writes are whole, with no lifetime said (<see cref="CacheWriteTokens"/>), <paramref name="told"/> one that says them.
+    /// </summary>
+    /// <param name="told">What was told of it.</param>
+    /// <param name="forAnHour">Whether what it wrote past that is kept for the hour, as what was told says.</param>
+    public AgentUsage Past(AgentUsage told, bool forAnHour)
+    {
+        ArgumentNullException.ThrowIfNull(told);
+        var written = Math.Max(0, CacheWriteTokens + CacheWrite1hTokens - told.CacheWriteTokens - told.CacheWrite1hTokens);
+
+        return new(
+            Math.Max(0, InputTokens - told.InputTokens),
+            Math.Max(0, OutputTokens - told.OutputTokens),
+            Math.Max(0, CacheReadTokens - told.CacheReadTokens),
+            forAnHour ? 0 : written,
+            forAnHour ? written : 0,
+            Math.Max(0, Searches - told.Searches));
+    }
+
+    /// <summary><paramref name="other"/> taken from this, member by member: a sum with one of the parts it was made of taken out.</summary>
+    /// <param name="other">A usage this was made with.</param>
+    public AgentUsage Less(AgentUsage other)
+        => new(
+            InputTokens - other.InputTokens,
+            OutputTokens - other.OutputTokens,
+            CacheReadTokens - other.CacheReadTokens,
+            CacheWriteTokens - other.CacheWriteTokens,
+            CacheWrite1hTokens - other.CacheWrite1hTokens,
+            Searches - other.Searches);
 }
 
 /// <summary>One call an assistant message made, by its id.</summary>
@@ -176,7 +221,7 @@ public sealed record AgentUsage(long InputTokens, long OutputTokens, long CacheR
 public sealed record AgentToolCall(string Id, string Name);
 
 /// <summary>
-/// One question an agent asks the person or a step's output writes, in the shape every question holds (part 04): what is
+/// One question an agent asks the person or a step's output writes, in the shape every question holds: what is
 /// asked, what stands in the way, what was tried, what depends on it, the choices, the one recommended and why.
 /// </summary>
 /// <param name="Question">What is asked.</param>
@@ -186,15 +231,57 @@ public sealed record AgentToolCall(string Id, string Name);
 /// <param name="Options">The choices, at least two, each a sentence that says what it leads to.</param>
 /// <param name="Recommended">The one recommended, word for word as it stands among the choices.</param>
 /// <param name="Why">Why, by the bar the agent was given.</param>
-public sealed record AgentQuestion(string Question, string Problem, string Tried, string Means, IReadOnlyList<string> Options, string Recommended, string Why)
+/// <param name="Type">Whether one thing is done, <see cref="FlowQuestions.YesNo"/>, or how to go on, <see cref="FlowQuestions.How"/>; null reads as how.</param>
+/// <param name="Days">What the choice recommended takes, in a person's working days - of a <see cref="FlowQuestions.YesNo"/> question what the yes takes, whichever is recommended -; 0 where it makes no work, null where nothing says.</param>
+/// <param name="Workaround">A quick win beside the choices, where a sensible one exists; null where none does.</param>
+public sealed record AgentQuestion(
+    string Question,
+    string Problem,
+    string Tried,
+    string Means,
+    IReadOnlyList<string> Options,
+    string Recommended,
+    string Why,
+    string? Type = null,
+    decimal? Days = null,
+    AgentWorkaround? Workaround = null)
 {
+    /// <summary>What <see cref="Days"/> estimates takes, in a person's working days; null where it makes no work, or nothing says.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? Estimated => Days is > 0 ? Days : null;
+
+    /// <summary>What the choice recommended takes, in a person's working days: the yes's where that is recommended, and none for a no.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? RecommendedTakes => Type == FlowQuestions.YesNo && Recommended != Options[0] ? null : Estimated;
+
+    /// <summary>The question as a person reads it: what is asked and why, each choice, the one recommended with its estimate - a yes's beside the yes -, and the quick win where one is given - a line each.</summary>
+    public IEnumerable<string> Said()
+    {
+        yield return $"asked: {Question}";
+        yield return $"  {Problem}";
+
+        var takes = Estimated is { } days ? $" ({FlowDays.Said(days)})" : string.Empty;
+
+        foreach (var (at, option) in (Options ?? []).Index())
+        {
+            yield return $"  - {option}{(Type == FlowQuestions.YesNo && at == 0 ? takes : string.Empty)}";
+        }
+
+        yield return $"  recommended: '{Recommended}', {Why}{(Type == FlowQuestions.YesNo ? string.Empty : takes)}";
+
+        if (Workaround is { } quick)
+        {
+            yield return $"  {new FlowQuestionOption(FlowQuestions.Workaround, quick.Does, Days: quick.Days, Leaves: quick.Leaves).Said()}";
+        }
+    }
+
     /// <summary>This question with every text of it masked.</summary>
     /// <param name="mask">The run's mask.</param>
     public AgentQuestion MaskedBy(ILineMask mask)
     {
         ArgumentNullException.ThrowIfNull(mask);
 
-        return new(mask.Redact(Question), mask.Redact(Problem), mask.Redact(Tried), mask.Redact(Means), [.. Options.Select(mask.Redact)], mask.Redact(Recommended), mask.Redact(Why));
+        return new(mask.Redact(Question), mask.Redact(Problem), mask.Redact(Tried), mask.Redact(Means), [.. Options.Select(mask.Redact)], mask.Redact(Recommended), mask.Redact(Why), Type, Days, Workaround?.MaskedBy(mask));
     }
 
     /// <summary>
@@ -251,7 +338,44 @@ public sealed record AgentQuestion(string Question, string Problem, string Tried
             problems.Add(AgentEnvelope.Empty(nameof(Why)));
         }
 
+        var type = AgentEnvelope.Member(nameof(Type));
+
+        if (Type is { } said && !FlowQuestions.Types.Contains(said, StringComparer.Ordinal))
+        {
+            problems.Add($"{type}: {AgentEnvelope.Quoted(said)} is no type of a question: {string.Join(" or ", FlowQuestions.Types)}");
+        }
+
+        if (Type == FlowQuestions.YesNo && !HasAYesAndANo())
+        {
+            problems.Add($"{named}: a question of the type {FlowQuestions.YesNo} has two, the first beginning with yes and the second with no; one with other choices is of the type {FlowQuestions.How}");
+        }
+
+        if (Type == FlowQuestions.YesNo && Workaround is not null)
+        {
+            problems.Add($"{AgentEnvelope.Member(nameof(Workaround))}: a question of the type {FlowQuestions.YesNo} has none; one with a quick win beside the solution is of the type {FlowQuestions.How}");
+        }
+
+        if (Days < 0)
+        {
+            problems.Add($"{AgentEnvelope.Member(nameof(Days))}: is under 0; say how many of a person's working days {(Type == FlowQuestions.YesNo ? "the yes" : "the choice you recommend")} takes, 0 where it makes no work");
+        }
+
+        problems.AddRange((Workaround?.Problems() ?? []).Select(problem => $"{AgentEnvelope.Member(nameof(Workaround))}.{problem}"));
+
         return problems;
+    }
+
+    /// <summary>Whether it is one of the type <see cref="FlowQuestions.YesNo"/>: two choices, a yes and a no, and no quick win beside them.</summary>
+    internal bool IsYesOrNo() => HasAYesAndANo() && Workaround is null;
+
+    private bool HasAYesAndANo()
+    {
+        return Options is { Count: AgentEnvelope.FewestOptions } options && Begins(options[0], FlowQuestions.Yes) && Begins(options[1], FlowQuestions.No);
+
+        static bool Begins(string? option, string word)
+            => option is not null
+                && option.StartsWith(word, StringComparison.OrdinalIgnoreCase)
+                && (option.Length == word.Length || !char.IsLetterOrDigit(option[word.Length]));
     }
 
     /// <summary>
@@ -259,10 +383,46 @@ public sealed record AgentQuestion(string Question, string Problem, string Tried
     /// - or null where every one of them holds together.
     /// </summary>
     /// <param name="questions">The questions, in order.</param>
-    public static string? ProblemIn(IReadOnlyList<AgentQuestion?> questions)
-        => AgentEnvelope.ProblemIn(AgentEnvelope.Questions, questions, question => question.Problems());
+    /// <param name="shown">Whether a step's output wrote them and a <c>pause</c> step shows them as they stand (<see cref="ProblemsShown"/>).</param>
+    public static string? ProblemIn(IReadOnlyList<AgentQuestion?> questions, bool shown = false)
+        => AgentEnvelope.ProblemIn(AgentEnvelope.Questions, questions, question => shown ? question.ProblemsShown() : question.Problems());
+
+    /// <summary>
+    /// What is wrong with a question a step's output wrote, as the <c>pause</c> step that shows it reads one: it asks nothing,
+    /// says no problem, or gives no choice. Whatever else it says - a recommendation outside its choices - is shown as it stands.
+    /// </summary>
+    private List<string> ProblemsShown()
+        => [
+            .. string.IsNullOrWhiteSpace(Question) ? [AgentEnvelope.Empty(nameof(Question))] : Array.Empty<string>(),
+            .. string.IsNullOrWhiteSpace(Problem) ? [AgentEnvelope.Empty(nameof(Problem))] : Array.Empty<string>(),
+            .. (Options ?? []).Count < AgentEnvelope.FewestOptions ? [$"{AgentEnvelope.Member(nameof(Options))}: holds {Counted((Options ?? []).Count)}, and a question offers at least {AgentEnvelope.FewestOptions}"] : Array.Empty<string>(),
+        ];
 
     private static string Counted(int options) => $"{options} option{(options == 1 ? string.Empty : "s")}";
+}
+
+/// <summary>A quick win an agent gives beside the choices of its question: a workaround, never what it recommends.</summary>
+/// <param name="Does">What it does.</param>
+/// <param name="Days">What it takes, in a person's working days.</param>
+/// <param name="Leaves">What it leaves unsolved.</param>
+public sealed record AgentWorkaround(string Does, decimal Days, string Leaves)
+{
+    /// <summary>This workaround with every text of it masked.</summary>
+    /// <param name="mask">The run's mask.</param>
+    public AgentWorkaround MaskedBy(ILineMask mask)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+
+        return new(mask.Redact(Does), Days, mask.Redact(Leaves));
+    }
+
+    /// <summary>What is wrong with it, each problem named by its member; empty where nothing is.</summary>
+    public IReadOnlyList<string> Problems()
+        => [
+            .. string.IsNullOrWhiteSpace(Does) ? [AgentEnvelope.Empty(nameof(Does))] : Array.Empty<string>(),
+            .. Days <= 0 ? [$"{AgentEnvelope.Member(nameof(Days))}: is not over 0; say how many of a person's working days it takes"] : Array.Empty<string>(),
+            .. string.IsNullOrWhiteSpace(Leaves) ? [AgentEnvelope.Empty(nameof(Leaves))] : Array.Empty<string>(),
+        ];
 }
 
 /// <summary>One thing an agent assumed where a person could have told it: what was open, what it took, and why.</summary>
@@ -405,7 +565,21 @@ public sealed record ToolCallInputDelta(string Id, string Fragment) : AgentEvent
 /// for a call refused (a denial of the policy, a tool the step is not given, a call made where no tool runs) or whose
 /// input did not read. Null in a stream written before its client said so, where whether it succeeded stands for it.
 /// </param>
-public sealed record ToolCallFinished(string Id, bool Ok, TimeSpan Duration, string Input, string Result, string? ResultFile = null, bool? Ran = null) : AgentEvent;
+/// <param name="GraphPage">
+/// The page past the first of an answer of the graph's the call was answered, as the graph tool kept it
+/// (<see cref="GraphPageAsk"/>); null for any other call - what a run's account counts its graph pages by.
+/// </param>
+public sealed record ToolCallFinished(string Id, bool Ok, TimeSpan Duration, string Input, string Result, string? ResultFile = null, bool? Ran = null, GraphPageAsk? GraphPage = null) : AgentEvent;
+
+/// <summary>
+/// A page past the first of one answer of the codebase graph's, as the graph tool kept it: the answer by the key the tool
+/// keeps its result under - its operation and the ask as the tool resolved it, each node by its id, each default filled
+/// in, a whole number as it read it - so two spellings of one ask are one answer, whoever counts its pages.
+/// </summary>
+/// <param name="Op">The operation, as <c>op</c> names it.</param>
+/// <param name="Answer">The key of the answer it is a page of, as the graph tool keeps it.</param>
+/// <param name="Page">The page given, past the first.</param>
+public sealed record GraphPageAsk(string Op, string Answer, int Page);
 
 /// <summary>A permission the agent asked for was denied.</summary>
 /// <param name="Tool">The tool it asked to run.</param>
@@ -426,7 +600,9 @@ public sealed record WebRequested(string QueryOrAddress, AgentToolRunner Runner,
 /// <summary>What the run has used, as the client reported it.</summary>
 /// <param name="Turn">This turn's usage.</param>
 /// <param name="Cumulative">The run's, as it stands.</param>
-public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative) : AgentEvent;
+/// <param name="Unsaid">Why more was used than is said here, how much not known: a request left, or an answer cut, before its provider said all it used; null where this is all of it.</param>
+/// <param name="Model">The model that used it, where it is none that serves the run: one a client's program asked beside its agent; null for the one serving.</param>
+public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative, string? Unsaid = null, string? Model = null) : AgentEvent;
 
 /// <summary>A failure that will be retried, after a delay.</summary>
 /// <param name="Cause">What failed.</param>
@@ -456,6 +632,15 @@ public sealed record TurnRestarted(string Why) : AgentEvent;
 /// <param name="ToKey">The name of the key the entry that takes over signs in with, where it signs in with one; never its value.</param>
 /// <param name="FromEffort">The level the step was at, where it was at one; null otherwise.</param>
 /// <param name="ToEffort">The level the entry that takes over goes on at, where the step gives it one; null where it goes on at the model's own default.</param>
+/// <param name="Left">
+/// What a stop of the launch moved from left - a call of its tools its end stopped, its copy left
+/// (<see cref="AgentRunResult.StopLeft"/>) - said here, at the move, once, masked: the launch moved to answers for itself
+/// alone, and the run's result carries it on (<see cref="AgentRunResult.EarlierLeft"/>), its error saying it no more where
+/// no entry moved to could start and the launch moved from is the run's ending after all. Null where it left nothing, where
+/// it was said already - by an earlier move from the same launch, the entry that one reached unable to start, or by the
+/// cause of a retry that could not - and for a chat's move, handed back: its run ends with the launch moved from, whose own
+/// ending says it.
+/// </param>
 public sealed record FallbackStarted(
     string FromModel,
     string FromProvider,
@@ -471,7 +656,8 @@ public sealed record FallbackStarted(
     string? FromKey = null,
     string? ToKey = null,
     string? FromEffort = null,
-    string? ToEffort = null) : AgentEvent
+    string? ToEffort = null,
+    string? Left = null) : AgentEvent
 {
     /// <summary>
     /// The fallback a refused key makes, on every client: the same model of the same provider and client, on the next of
@@ -492,13 +678,58 @@ public sealed record FallbackStarted(
 
 /// <summary>An entry of the fallback that was not taken.</summary>
 /// <param name="Model">The model not taken.</param>
-/// <param name="Why">Why: it cannot be used on this machine, or the limit that was met covers it.</param>
-public sealed record FallbackPassedOver(string Model, string Why) : AgentEvent;
+/// <param name="Why">Why: it cannot be used on this machine, the limit that was met covers it, it was tried and could not be started, or its provider does not serve it.</param>
+/// <param name="Tried">
+/// Whether the walk tried the entry - moved to it, or tried it again after a failure - and it could not be started: the
+/// launch it was handed, whatever session it opened, began nothing, and the run stands where it stood before the walk went
+/// on to it. Said by the walk alone (<c>AgentRunner</c>), at that one place; false for every entry passed over untried - one
+/// the machine cannot use, the declining model's other keys, a key refused, one a limit covers - which changes nothing of
+/// the run, for one a client passed over inside its launch (<paramref name="Unserved"/>), and in a stream written before the
+/// walk said it, read so.
+/// </param>
+/// <param name="Unserved">
+/// Whether a client moved to the entry inside the launch under way (<see cref="FallbackStarted"/>), asked it, and its
+/// provider does not serve it: the launch goes on, whatever it began standing, and the run stands on the entry that move
+/// left. Said by a client alone, of its own last move; never beside <paramref name="Tried"/>, which ends a launch of the walk's.
+/// </param>
+/// <param name="Provider">The provider that lists the entry's model; null in a stream written before the event named its whole entry.</param>
+/// <param name="Client">The client the entry is reached through; null in a stream written before the event named its whole entry.</param>
+/// <param name="Key">The name of the entry's key; null where its client signs in with the machine's login, and in a stream written before the event named its whole entry.</param>
+public sealed record FallbackPassedOver(string Model, string Why, bool Tried = false, bool Unserved = false, string? Provider = null, string? Client = null, string? Key = null) : AgentEvent
+{
+    /// <summary><paramref name="entry"/> passed over: the one way the walk and a client say it, so each names the whole entry.</summary>
+    /// <param name="entry">The entry not taken.</param>
+    /// <param name="why">Why it was not.</param>
+    /// <param name="tried">Whether the walk tried it and it could not be started.</param>
+    /// <param name="unserved">Whether a client asked it and its provider does not serve it.</param>
+    public static FallbackPassedOver Of(AgentRunEntry entry, string why, bool tried = false, bool unserved = false)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        return new(entry.Model, why, tried, unserved, entry.Provider, entry.Client, entry.Key);
+    }
+}
+
+/// <summary>
+/// The walk leaves the try under way for another of the step - a move to another entry, or the same entry tried again
+/// after a failure - each the start of a launch of its own: whatever the launch under way began stands, whatever the next
+/// comes to, and what the run stands on now is what a next entry the walk tries and cannot start leaves it on
+/// (<see cref="FallbackPassedOver.Tried"/>). Said by the walk alone (<c>AgentRunner</c>), before the move's own events
+/// and before a retry's wait - never by a client, whose own moves (<see cref="FallbackStarted"/>), entries not served
+/// (<see cref="FallbackPassedOver.Unserved"/>) and waits (<see cref="WaitingToRetry"/>) go on in the launch under way - so a reader of the stream reads where a launch ends from
+/// the walk that knows it, never from what a client said. A stream written before the walk said it holds none.
+/// </summary>
+public sealed record LaunchLeft : AgentEvent;
 
 /// <summary>The output did not read against its schema, and was sent back to be repaired.</summary>
 /// <param name="Attempt">Which repair attempt this is.</param>
 /// <param name="Problems">The schema problems sent back.</param>
-public sealed record OutputRepair(int Attempt, IReadOnlyList<string> Problems) : AgentEvent;
+/// <param name="Answer">The answer sent back, as the agent gave it, masked: a paid answer is kept whether or not it read; null where it gave none.</param>
+public sealed record OutputRepair(int Attempt, IReadOnlyList<string> Problems, string? Answer = null) : AgentEvent
+{
+    /// <summary>The output sent back, masked, which the next answer's members left out keep their values of; null where the answer held none.</summary>
+    public System.Text.Json.Nodes.JsonObject? Output { get; init; }
+}
 
 /// <summary>
 /// The output read against its schema, and a step that reads it found it wrong: it was handed back to be put right, in the
@@ -506,7 +737,11 @@ public sealed record OutputRepair(int Attempt, IReadOnlyList<string> Problems) :
 /// </summary>
 /// <param name="Round">Which output of the run this is that was handed back so: 1 for the first.</param>
 /// <param name="Problems">What the step that reads it found wrong, as it words each.</param>
-public sealed record OutputCorrection(int Round, IReadOnlyList<string> Problems) : AgentEvent;
+public sealed record OutputCorrection(int Round, IReadOnlyList<string> Problems) : AgentEvent
+{
+    /// <inheritdoc cref="OutputRepair.Output"/>
+    public System.Text.Json.Nodes.JsonObject? Output { get; init; }
+}
 
 /// <summary>The conversation was compacted.</summary>
 /// <param name="Why">Why it was compacted.</param>
@@ -526,7 +761,12 @@ public sealed record HandoffAsked(string Why, TimeSpan Bound) : AgentEvent;
 /// <summary>The handoff turn ended.</summary>
 /// <param name="Answered">Whether the agent answered.</param>
 /// <param name="WhyNot">Why it did not, where it did not; null where it answered.</param>
-public sealed record HandoffAnswered(bool Answered, string? WhyNot = null) : AgentEvent
+/// <param name="Answer">
+/// What it answered, masked, as the run's own answer holds it (<see cref="AgentHandoffSignal.AnswerOf"/>): the one place the
+/// stream says it whole, for an answer held to a schema is no message of the agent's on every client. Null where it did not
+/// answer, and in a stream written before this was kept.
+/// </param>
+public sealed record HandoffAnswered(bool Answered, string? WhyNot = null, string? Answer = null) : AgentEvent
 {
     /// <summary>What a run's <paramref name="handoff"/> tells as the event that ends its handoff turn, on every client.</summary>
     /// <param name="handoff">The run's handoff.</param>
@@ -534,7 +774,7 @@ public sealed record HandoffAnswered(bool Answered, string? WhyNot = null) : Age
     {
         ArgumentNullException.ThrowIfNull(handoff);
 
-        return new(handoff.Answered, handoff.WhyNone);
+        return new(handoff.Answered, handoff.WhyNone, handoff.Answer);
     }
 }
 
@@ -548,7 +788,19 @@ public sealed record PersonAnswered(string Answer) : AgentEvent;
 
 /// <summary>Something said that is none of the above's: worth a record, worth no shape of its own.</summary>
 /// <param name="Text">What was said.</param>
-public sealed record Notice(string Text) : AgentEvent;
+public sealed record Notice(string Text) : AgentEvent
+{
+    /// <summary>
+    /// Whether it says what a launch left and could not take away, which no error of its ending says
+    /// (<see cref="AgentRunResult.StopLeft"/>) - what a call Claude Code cancelled left, what the calls the end of a launch
+    /// that ended with no error stopped left, a child the launch's end could not reach, one a verb of
+    /// <c>harness_read</c> left running, an answer's file begun and abandoned that could not be removed, a session file it
+    /// could not remove: for a listener whose person is told no line of the stream to keep, and say with its answer. Never
+    /// written: the text says it.
+    /// </summary>
+    [JsonIgnore]
+    public bool SaysLeft { get; init; }
+}
 
 /// <summary>
 /// The run of a step began: the first event of every run, written by the runner before a client is chosen - never by a

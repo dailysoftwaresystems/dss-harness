@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -6,6 +5,7 @@ using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Pages;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents;
 
@@ -76,6 +76,24 @@ public sealed class AgentCallRecords : IDisposable
     }
 
     /// <summary>
+    /// The log of the phase a call ran whose answer is what the phase's child wrote on its standard output -
+    /// <c>harness_read</c>'s verb - beside the call's file (<see cref="ResultFile"/>): the child's command line, what it
+    /// wrote on both its streams, and how it ended.
+    /// </summary>
+    /// <param name="stepDirectory">The step's own directory.</param>
+    /// <param name="callId">The call's id, as its client named it.</param>
+    public static string PhaseLogFile(string stepDirectory, string callId)
+    {
+        ArgumentNullException.ThrowIfNull(stepDirectory);
+        ArgumentNullException.ThrowIfNull(callId);
+
+        return Path.Combine(stepDirectory, ToolResultsDirectoryName, PageKey.OfCall(callId) + PhaseLogExtension);
+    }
+
+    /// <summary>What a call's phase log ends with, beside its answer's <c>.txt</c>.</summary>
+    public const string PhaseLogExtension = ".log";
+
+    /// <summary>
     /// A call's id as the name of what the step keeps of the call apart from its result - a measure call's folder: the id
     /// itself where every character of it is a letter, a digit, <c>-</c> or <c>_</c> and it is shorter than a digest's name
     /// and not spelt as one, so a provider's id reads as itself; else the name its digest spells (<see cref="PageKey.OfCall"/>),
@@ -104,8 +122,8 @@ public sealed class AgentCallRecords : IDisposable
     /// <paramref name="result"/> as its call is answered and its event carries it, masked: whole where it is one page of a
     /// tool's answer to a model (<see cref="Runtime.KeptResults.Room"/>); else kept whole in its call's file
     /// (<see cref="ResultFile"/>) and given as its first page, whose header says how many pages it holds and how
-    /// <c>read_result</c> gives the next, and names the file - nothing of it cut. What is given, and the file where one was
-    /// written.
+    /// <c>read_result</c> gives the next, and names the file to a step told paths (<see cref="Runtime.KeptPlaces.WholeIn"/>) -
+    /// nothing of it cut. What is given, and the file where one was written.
     /// </summary>
     /// <param name="callId">The call's id.</param>
     /// <param name="result">The result, as the call answered it.</param>
@@ -126,13 +144,13 @@ public sealed class AgentCallRecords : IDisposable
         var bytes = Encoding.UTF8.GetBytes(masked);
         var file = ResultFile(_run.StepDirectory, callId);
 
-        if (Runtime.KeptResults.FirstPageOf(bytes, callId, file) is not { } first)
+        if (Runtime.KeptResults.FirstPageOf(bytes, callId, file, Runtime.KeptPlaces.OfCalls(_run.Ground ?? throw new InvalidOperationException(AgentEndings.NoPolicy))) is not { } first)
         {
             return (masked, null);
         }
 
         _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-        _fileSystem.WriteAtomic(file, stream => stream.Write(bytes));
+        _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), CancellationToken.None);
 
         return (first, file);
     }
@@ -147,7 +165,7 @@ public sealed class AgentCallRecords : IDisposable
     {
         ArgumentNullException.ThrowIfNull(callId);
 
-        return new ResultLines(_fileSystem, _run.Mask, ResultFile(_run.StepDirectory, callId));
+        return new ResultLines(_fileSystem, _run.Mask, ResultFile(_run.StepDirectory, callId), _events);
     }
 
     /// <summary>Records a call refused: a line of <c>denials.jsonl</c>, then a <see cref="PermissionDenied"/>, each masked.</summary>
@@ -345,6 +363,7 @@ public sealed class ResultLines : IAsyncDisposable
     private readonly IFileSystem _fileSystem;
     private readonly ILineMask _mask;
     private readonly string _file;
+    private readonly IAgentEventSink _events;
     private readonly StringBuilder _held = new();
 
     /// <summary>The blocks the lines held so far have ended, in order: handed to the file's writer once the answer passes a page.</summary>
@@ -353,7 +372,13 @@ public sealed class ResultLines : IAsyncDisposable
     private readonly Channel<Piece> _pieces = Channel.CreateBounded<Piece>(
         new BoundedChannelOptions(Waiting) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
 
+    /// <summary>The answer's own stop, given where it is let go of before its end: what ends its file's writer then (<see cref="Whole"/>).</summary>
+    private readonly CancellationTokenSource _abandoned = new();
+
     private Task? _writing;
+
+    /// <summary>Whether what the file's writer failed with was raised to a line handed after it (<see cref="HandAsync"/>): said there, then.</summary>
+    private bool _handed;
     private bool _first = true;
     private volatile bool _ended;
 
@@ -374,12 +399,16 @@ public sealed class ResultLines : IAsyncDisposable
         OfBlock,
     }
 
-    /// <summary>A writer of the answer whose file, once it passes a page, is <paramref name="file"/>.</summary>
-    internal ResultLines(IFileSystem fileSystem, ILineMask mask, string file)
+    /// <summary>
+    /// A writer of the answer whose file, once it passes a page, is <paramref name="file"/>, saying what an abandoned
+    /// answer's writer left to <paramref name="events"/>.
+    /// </summary>
+    internal ResultLines(IFileSystem fileSystem, ILineMask mask, string file, IAgentEventSink events)
     {
         _fileSystem = fileSystem;
         _mask = mask;
         _file = file;
+        _events = events;
     }
 
     /// <summary>How many lines were written, every one counted.</summary>
@@ -492,6 +521,48 @@ public sealed class ResultLines : IAsyncDisposable
         _block = null;
     }
 
+    /// <summary>What an answer's write does, as its failure says it.</summary>
+    internal const string Keeping = "keeping its answer";
+
+    /// <summary>
+    /// What the answer raises of <paramref name="failed"/>, a file failure that ended a write of its file: the failure as the
+    /// call is told it, naming no path (<see cref="StoreWriteFailure"/>); and what the write could not take back, named,
+    /// said for a person (<see cref="Notice"/>). Made once: every raise after it - a later line's, the answer's end's - is the
+    /// same failure, and nothing is said again.
+    /// </summary>
+    private async Task<StoreWriteFailure> UnkeptAsync(Exception failed)
+    {
+        if (_unkept is { } raised)
+        {
+            return raised;
+        }
+
+        var unkept = _unkept = new StoreWriteFailure(failed, Keeping) { LeftSaid = true };
+
+        if (TemporaryBeside.Left(failed) is { } left)
+        {
+            await _events.EmitAsync(new Notice(_mask.Redact($"the answer written into '{_file}' could not be kept, and {left}")) { SaysLeft = true }).ConfigureAwait(false);
+        }
+
+        return unkept;
+    }
+
+    /// <summary>The file failure that ended a write of the answer's file, as it was first raised (<see cref="UnkeptAsync"/>); null where none did.</summary>
+    private StoreWriteFailure? _unkept;
+
+    /// <summary>Waits for <paramref name="written"/>, a write of the answer's file: a file failure that ended it raised as <see cref="UnkeptAsync"/> says it, any other end as it came.</summary>
+    private async Task KeptByAsync(Task written)
+    {
+        try
+        {
+            await written.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw await UnkeptAsync(ex).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Hands <paramref name="piece"/> to the file's writer, waiting while it is behind: a writer that failed raises why.</summary>
     private async ValueTask HandAsync(Piece piece, CancellationToken cancellationToken)
     {
@@ -502,7 +573,8 @@ public sealed class ResultLines : IAsyncDisposable
         catch (ChannelClosedException)
         {
             // Closed by the writer that failed: what it failed with is the answer's.
-            await _writing!.ConfigureAwait(false);
+            _handed = true;
+            await KeptByAsync(_writing!).ConfigureAwait(false);
             throw;
         }
     }
@@ -520,7 +592,8 @@ public sealed class ResultLines : IAsyncDisposable
     /// Writes the call's file again, once the answer has ended past a page, as <paramref name="write"/> makes it of what the
     /// file holds: the answer's lines read a piece at a time, never held whole, and what is written about them the
     /// caller's, masked by it. The file is put in place whole (<see cref="IFileSystem.WriteAtomic"/>), on a thread of its
-    /// own, as the answer's lines were. Blocks its lines headed are of the lines as they were written: the digest they end
+    /// own, as the answer's lines were; what ends the writing is raised as it came, never the flush of what its writer still
+    /// held (<see cref="TemporaryBeside.Written"/>) - a file failure said as the answer's own write's is. Blocks its lines headed are of the lines as they were written: the digest they end
     /// with is no longer the file's, and its pages are laid as its lines alone (<see cref="TextBlocks"/>).
     /// </summary>
     /// <param name="write">Writes the file anew, given what it held and where the new one is written.</param>
@@ -534,17 +607,18 @@ public sealed class ResultLines : IAsyncDisposable
             throw new InvalidOperationException("Only an answer that has ended past a page has a file to write again.");
         }
 
-        return Task.Factory.StartNew(
+        return KeptByAsync(Task.Factory.StartNew(
             () => _fileSystem.WriteAtomic(file, stream =>
             {
                 using var reader = new StreamReader(_fileSystem.OpenRead(file), Utf8NoMark);
-                using var writer = new StreamWriter(stream, Utf8NoMark, leaveOpen: true);
 
-                write(reader, writer);
-            }),
+                // Its writer closed by the one rule of a close after an ending: what ended the writing is raised as it
+                // came, the flush of what the writer still held no end of its own (TemporaryBeside.Written).
+                TemporaryBeside.Written(new StreamWriter(stream, Utf8NoMark, leaveOpen: true), writer => write(reader, writer));
+            }, CancellationToken.None),
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+            TaskScheduler.Default));
     }
 
     /// <summary>Ends the answer: once it returns, every line is in the call's file, and every block its lines headed beside it, where the answer passed a page.</summary>
@@ -561,22 +635,57 @@ public sealed class ResultLines : IAsyncDisposable
 
         if (_writing is { } writing)
         {
-            await writing.ConfigureAwait(false);
+            await KeptByAsync(writing).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Lets the file's writer go: an answer not ended leaves no file.</summary>
+    /// <summary>
+    /// Lets the file's writer go: an answer not ended leaves no file. What its writer could not take back - the file begun,
+    /// and its blocks' where it had begun them, each named (<see cref="TemporaryBeside.Left"/>), whatever ended the writer:
+    /// the abandoning, a file failure, a refusal or a defect of its own - is said, never dropped with the answer
+    /// (<see cref="Notice"/>, marked as saying what was left), where no line handed raised it already; and an ending of the writer's own before the
+    /// abandoning is said too, in its own words as it came (<see cref="TemporaryBeside.Came"/>), whether or not it left
+    /// anything - a writer's defect whose file was taken back is reported here or nowhere. The abandoning is the caller's,
+    /// already on its way, so nothing is raised over it.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (!_ended)
+        if (!_ended && !_abandoned.IsCancellationRequested)
         {
+            // The stop stands before the writer is let go, so what it raises is raised on a token that is cancelled.
+            await _abandoned.CancelAsync().ConfigureAwait(false);
             _pieces.Writer.TryComplete();
 
             if (_writing is { } writing)
             {
                 await writing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                if (!_handed && writing.Exception?.InnerException is { } ended && Abandoned(ended) is { } said)
+                {
+                    await _events.EmitAsync(new Notice(_mask.Redact(said)) { SaysLeft = TemporaryBeside.Left(ended) is not null }).ConfigureAwait(false);
+                }
             }
         }
+
+        _abandoned.Dispose();
+    }
+
+    /// <summary>
+    /// What an abandoned answer says of its writer's ending, <paramref name="ended"/>: where the abandoning ended it, what it
+    /// could not take back, and nothing where it left nothing; where it ended of its own before - a file failure, a
+    /// refusal, a defect - that ending in its own words, and what it left after them (<see cref="TemporaryBeside.Told"/>).
+    /// </summary>
+    /// <param name="ended">What the writer raised.</param>
+    private string? Abandoned(Exception ended)
+    {
+        var came = TemporaryBeside.Came(ended);
+
+        if (KnownCauses.Stop(came))
+        {
+            return TemporaryBeside.Left(ended) is { } left ? $"the answer written into '{_file}' was abandoned before its end, and {left}" : null;
+        }
+
+        return TemporaryBeside.Told(Output.ReportText.Sentence($"the answer written into '{_file}' was abandoned before its end, its writer having ended of its own: {came.Message}"), ended);
     }
 
     /// <summary>
@@ -592,7 +701,7 @@ public sealed class ResultLines : IAsyncDisposable
             _fileSystem.CreateDirectory(Path.GetDirectoryName(_file)!);
             _fileSystem.WriteAtomic(_file, stream =>
             {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                using var hash = FileContentHash.Running();
 
                 if (Pump(stream, hash, blocks: null) is { } first)
                 {
@@ -604,13 +713,13 @@ public sealed class ResultLines : IAsyncDisposable
                         Pump(stream, hash, blocks);
                         Whole();
 
-                        // The digest FileContentHash gives the bytes the file holds, taken as they were written.
-                        blocks.End(Convert.ToHexStringLower(hash.GetHashAndReset()));
-                    });
+                        // The digest of the bytes the file holds, taken as they were written.
+                        blocks.End(hash.Content());
+                    }, CancellationToken.None);
                 }
 
                 Whole();
-            });
+            }, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -625,7 +734,7 @@ public sealed class ResultLines : IAsyncDisposable
     /// written, and each block into <paramref name="blocks"/> - where none is given yet, the first block a piece brings is
     /// returned, for its file to be opened, and the pieces after it are left; null once every piece is written.
     /// </summary>
-    private TextBlock? Pump(Stream text, IncrementalHash hash, TextBlocks.Writer? blocks)
+    private TextBlock? Pump(Stream text, RunningHash hash, TextBlocks.Writer? blocks)
     {
         var reader = _pieces.Reader;
 
@@ -637,7 +746,7 @@ public sealed class ResultLines : IAsyncDisposable
                 {
                     // Each piece is whole lines, or a line feed and a line, so no character is parted from the one after it.
                     var bytes = Utf8NoMark.GetBytes(piece.Text!);
-                    hash.AppendData(bytes);
+                    hash.Append(bytes);
                     text.Write(bytes);
                 }
                 else if (blocks is null)
@@ -655,12 +764,12 @@ public sealed class ResultLines : IAsyncDisposable
     }
 
     /// <summary>Refuses to put in place what an answer abandoned before its end wrote.</summary>
-    /// <exception cref="OperationCanceledException">The answer was abandoned.</exception>
+    /// <exception cref="OperationCanceledException">The answer was abandoned: its own stop, on its own token.</exception>
     private void Whole()
     {
         if (!_ended)
         {
-            throw new OperationCanceledException("the answer was abandoned before its end, and its file is not put in place");
+            throw new OperationCanceledException("the answer was abandoned before its end, and its file is not put in place", _abandoned.Token);
         }
     }
 

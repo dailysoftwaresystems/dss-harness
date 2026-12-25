@@ -216,6 +216,9 @@ public static class CiDigest
         var logs = new List<Diagnostic>();
         var covered = new HashSet<int>();
 
+        // Whether each annotation with a place is one a tool's form read from the log too, its line saying all it says.
+        var annotated = new bool[placed.Count];
+
         foreach (var diagnostic in found.Diagnostics)
         {
             if (diagnostic.Log is { } range)
@@ -232,6 +235,7 @@ public static class CiDigest
                 && Taken(byPlace, (Relative(file) ?? file, diagnostic.Line, diagnostic.Column, diagnostic.Message)) is { } annotation)
             {
                 said[annotation] = diagnostic with { File = placed[annotation].Path };
+                annotated[annotation] = true;
                 continue;
             }
 
@@ -273,6 +277,13 @@ public static class CiDigest
         foreach (var diagnostic in said.Concat(logs))
         {
             gathering.Add(diagnostic);
+        }
+
+        // An annotation no line of the log was read as: its place, its title and its details are the forge's alone, and the
+        // log holds its message at most.
+        if (annotated.Contains(false))
+        {
+            gathering.GatheredBeyondTheLog();
         }
 
         foreach (var failure in found.Failures)

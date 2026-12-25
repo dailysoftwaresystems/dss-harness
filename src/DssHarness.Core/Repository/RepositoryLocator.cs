@@ -1,7 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
-using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Repository;
@@ -14,12 +13,15 @@ namespace DssHarness.Core.Repository;
 /// </remarks>
 /// <param name="gitClient">Asks git where the tree and its main checkout are.</param>
 /// <param name="fileSystem">Looks for an agent's repository's own configuration, and for a kept tree's <c>.git</c>.</param>
-/// <param name="platform">How paths compare.</param>
-public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform) : IRepositoryLocator
+/// <param name="pins">
+/// What every live launch's work writes (<see cref="GitDirectoryPins.WorkWrites"/>): where it writes the tree, a <c>.git</c>
+/// that is a link is refused, never followed, and elsewhere followed as git follows it; none known where null.
+/// </param>
+public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSystem, GitDirectoryPins? pins = null) : IRepositoryLocator
 {
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly IHostPlatform _platform = platform;
+    private readonly GitDirectoryPins? _pins = pins;
 
     public async Task<HarnessLayout?> LocateAsync(
         string startDirectory,
@@ -27,14 +29,16 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(startDirectory);
 
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.Find(startDirectory, _fileSystem) is { } found)
         {
             return found;
         }
 
-        var layout = await LocatedAsync(startDirectory, cancellationToken).ConfigureAwait(false);
+        // An agent's tree the session told by its mark and its git directory, as a deletion does before it reads the tree's
+        // configuration, is located by those: git would answer its questions the same.
+        var layout = known?.AgentTreeOf(startDirectory, _fileSystem) ?? await LocatedAsync(startDirectory, cancellationToken).ConfigureAwait(false);
 
         if (layout is not null)
         {
@@ -47,11 +51,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
     /// <summary>Where git places <paramref name="startDirectory"/>, asked of it now.</summary>
     private async Task<HarnessLayout?> LocatedAsync(string startDirectory, CancellationToken cancellationToken)
     {
-        var repositoryRoot = await _gitClient
-            .GetRepositoryRootAsync(startDirectory, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (repositoryRoot is null)
+        if (await _gitClient.GetRepositoryRootAndPrefixAsync(startDirectory, cancellationToken).ConfigureAwait(false) is not var (repositoryRoot, prefix))
         {
             return null;
         }
@@ -59,19 +59,19 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // Asking git for the main worktree is what makes worktree handling correct
         // without parsing the ".git" file ourselves. A worktree created on Windows
         // records a drive-lettered gitdir path that a POSIX git cannot follow, and
-        // hand-rolled parsing of it is a defect this avoids entirely.
-        var main = await _gitClient
-            .GetMainWorktreeAsync(startDirectory, cancellationToken)
+        // hand-rolled parsing of it is a defect this avoids entirely. Told the tree's top, git is
+        // asked twice where the tree is a main checkout, as most are, and more only of the others.
+        var told = await _gitClient
+            .GetMainWorktreeAsync(startDirectory, repositoryRoot, cancellationToken)
             .ConfigureAwait(false);
 
         // There is deliberately no fallback to the tree itself. Inside a linked
         // worktree that guess is wrong, and every path derived from it moves with it:
         // worktrees would nest, and the run lock and ssh secrets would resolve inside
         // the worktree, where two runs of the same leg could no longer see each other.
-        if (main is null)
+        if (told is not var (main, listed))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git found a repository at '{repositoryRoot}' but names no checkout as its main worktree - "
                 + "as for a worktree of one whose git directory was made apart from it, which records none - "
                 + "so the main checkout cannot be located. Run it from the main checkout, or record that "
@@ -89,23 +89,23 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // An agent's tree is a repository of its own, which git names its own main checkout: its mark names the main
         // checkout it was made from, taken as the tree's only where that checkout still lends it its objects. One whose
         // checkout does not is refused, never taken for a main checkout: every path derived from it would be the agent's.
-        if (!PathContainment.AreSame(main.Path, repositoryRoot, _platform.PathComparison))
+        if (!PathContainment.AreSame(main.Path, repositoryRoot, PathCase.Compared))
         {
             return new HarnessLayout(repositoryRoot, main.Path);
         }
 
         // A mark an engine's session found lent - here, or where an agent's tree was told (AgentRepositories.IsAtAsync) - by
         // a main checkout the session located is the tree's still: what NotLentAsync asks, answered by the session.
-        var known = SessionTrees.OfSession(_platform.PathComparison);
+        var known = SessionTrees.OfSession();
 
         if (known?.LentMarkOf(repositoryRoot, _fileSystem) is { } lent && known.IsMainCheckout(lent.MainCheckout, _fileSystem))
         {
             return new HarnessLayout(repositoryRoot, lent.MainCheckout);
         }
 
-        if (await AgentRepositoryMark.ReadAsync(_gitClient, _fileSystem, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } mark)
+        if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot, WorkWrites) is { } mark)
         {
-            if (await mark.NotLentAsync(_gitClient, _fileSystem, _platform, repositoryRoot, cancellationToken).ConfigureAwait(false) is { } why)
+            if (await mark.NotLentAsync(_gitClient, _fileSystem, repositoryRoot, WorkWrites, cancellationToken).ConfigureAwait(false) is { } why)
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -118,6 +118,13 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return new HarnessLayout(repositoryRoot, mark.MainCheckout);
         }
 
-        return new HarnessLayout(repositoryRoot, main.Path);
+        // A start below the top may stand where a worktree lost its .git: what git told of it and of the worktrees is kept for the one rule of that (WorktreeStart).
+        return new HarnessLayout(repositoryRoot, main.Path)
+        {
+            Start = prefix.Length > 0 ? new HarnessLayout.StartBelow(prefix.Split('/', StringSplitOptions.RemoveEmptyEntries), listed) : null,
+        };
     }
+
+    /// <summary>Whether any live launch's work may write <paramref name="place"/>, whole: none known where no pins are given.</summary>
+    private bool WorkWrites(string place) => GitDirectoryPins.WorkWritesOf(_pins, place);
 }

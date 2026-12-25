@@ -25,7 +25,7 @@ internal static class CheckMutationsCommand
 
     private static readonly Option<bool> ForceLockOption = new("--force-lock")
     {
-        Description = "Take a lock, or a worker, another run holds, on this host or another. Always a human decision.",
+        Description = "Take a lock, or a worker, another run held as this command began, on this host or another; one taken since is met as without it. Always a human decision.",
     };
 
     private static readonly Option<bool> UseStagedOption = DispatchOptions.UseStaged("Sweep");
@@ -96,7 +96,7 @@ internal static class CheckMutationsCommand
                 ArmNames = arguments.GetResult(ArmsOption) is { Implicit: false }
                     ? arguments.GetValue(ArmsOption) ?? []
                     : null,
-                ForceLock = arguments.GetValue(ForceLockOption),
+                ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                 Json = context.Json,
                 UseStaged = arguments.GetValue(UseStagedOption),
                 Here = arguments.GetValue(DispatchOptions.Here),

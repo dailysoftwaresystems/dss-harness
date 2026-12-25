@@ -7,6 +7,8 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -105,7 +107,7 @@ public sealed class FlowRunReportTests
                 dependsOn: [fix]
             """);
         FlowStepRecord Ran(string instance, int from, int to, bool group = false)
-            => new(instance, FlowInstanceId.PathOf(instance), group, "Done", 1, FlowInstanceId.VisitOf(instance), [], [], Type: group ? null : "orient", StartedAt: Began.AddSeconds(from), FinishedAt: Began.AddSeconds(to));
+            => new(instance, OrchestrationKit.Spelt.PathOf(instance), group, "Done", 1, OrchestrationKit.Spelt.VisitOf(instance), [], [], Type: group ? null : "orient", StartedAt: Began.AddSeconds(from), FinishedAt: Began.AddSeconds(to));
 
         var source = Source() with
         {
@@ -141,6 +143,250 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// The critical path goes on through a recovery's own steps, each linked as it is declared in the recovery though its visit
+    /// stands in the group the failure was taken in, and from the ending that raised a handler that repeats to the first step
+    /// of its first iteration: whichever way the run names its instances. Red where a step's declaration is looked for by
+    /// where it stands, or an iteration is asked for what raised its loop.
+    /// </summary>
+    [Fact]
+    public void TheCriticalPath_GoesThroughARecoverysSteps_AndIntoALoopAnEndingRaised()
+    {
+        var definition = WorkflowFileParser.Parse(
+            "workflows/flow/flow.yml",
+            """
+            name: flow
+            recover:
+              maxVisits: 1
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: diagnose
+                  type: orient
+                - name: mend
+                  type: orient
+                  dependsOn: [diagnose]
+            steps:
+              - name: stage
+                steps:
+                  - name: build
+                    type: orient
+                    onFailure: recover
+              - name: gate
+                type: orient
+                dependsOn: [stage]
+              - name: fix
+                on: {step: gate, outcome: failure}
+                repeat:
+                  until: change.ok
+                  maxIterations: 2
+                steps:
+                  - name: change
+                    type: orient
+            """);
+        FlowStepRecord Ran(string instance, int from, int to, bool group = false, string? declared = null)
+            => new(instance, declared ?? OrchestrationKit.Spelt.PathOf(instance), group, "Done", 1, OrchestrationKit.Spelt.VisitOf(instance), [], [], Type: group ? null : "orient", StartedAt: Began.AddSeconds(from), FinishedAt: Began.AddSeconds(to));
+
+        var flow = Source().Flow with
+        {
+            Steps =
+            [
+                Ran("stage", 0, 40, group: true),
+                Ran("stage.build", 0, 10),
+                Ran("stage.recover", 10, 25, group: true, declared: "recover").RaisedFor("stage.build"),
+                Ran("stage.recover.diagnose", 10, 15, declared: "recover.diagnose"),
+                Ran("stage.recover.mend", 15, 25, declared: "recover.mend"),
+                Ran("stage.build+2", 25, 40),
+                Ran("gate", 40, 50),
+                Ran("fix", 50, 70, group: true).RaisedFor("gate"),
+                Ran("fix#1", 50, 60, group: true),
+                Ran("fix#1.change", 50, 60),
+                Ran("fix#2", 60, 70, group: true),
+                Ran("fix#2.change", 60, 70),
+            ],
+        };
+
+        foreach (var held in new[] { flow, SpeltRun.Keyed(flow, flow), SpeltRun.Keyed(flow, flow).ByPlace(definition) })
+        {
+            var path = FlowRunReport.CriticalPathOf(held.PlacedIn(definition), FlowInstanceTree.Of(held), at: null);
+
+            Assert.Equal(
+                ["stage.build", "stage.recover.diagnose", "stage.recover.mend", "stage.build+2", "gate", "fix#1.change", "fix#2.change"],
+                path.Select(link => link!["step"]!.GetValue<string>()));
+            Assert.Equal(70.0, path.Sum(link => link!["seconds"]!.GetValue<double>()));
+        }
+    }
+
+    /// <summary>
+    /// What comes before a group is found once for every step first in it, however many and however deep: of a group that
+    /// waits for as many steps as the groups nest in it, each level with a step of its own and the next group, every step
+    /// comes after the longest of those, in work linear in both. Red where a step looks for it through the groups around it
+    /// again, rather than in the one node the first step to ask linked.
+    /// </summary>
+    [Fact]
+    public void WhatComesBeforeAGroup_IsFoundOnceForEveryStepFirstInIt_InWorkLinearInTheStepsAndTheDepth()
+        => LinearWork.Holds(
+            size =>
+            {
+                var firsts = Enumerable.Range(1, size).Select(at => DeepFlow.Name("a", at)).ToList();
+                var definition = DeepFlow.Read(DeepFlow.List(
+                [
+                    .. firsts.Select(name => DeepFlow.Step(name, "orient")),
+                    DeepFlow.Map(
+                        ("name", DeepFlow.Text("around")),
+                        ("dependsOn", DeepFlow.List([.. firsts.Select(DeepFlow.Text)])),
+                        ("steps", DeepFlow.Nest(
+                            size,
+                            (level, inner) =>
+                            [
+                                DeepFlow.Step(DeepFlow.Name("s", level), "orient"),
+                                DeepFlow.Map(("name", DeepFlow.Text(DeepFlow.Name("g", level))), ("steps", inner)),
+                            ],
+                            DeepFlow.Step("leaf", "orient")))),
+                ]));
+                var ids = new FlowInstanceTree(keyed: true);
+                var steps = new List<FlowStepRecord>();
+
+                string Ran(string? scope, string path, int from, int to, bool group = false)
+                {
+                    var id = ids.Member(scope, path[(path.LastIndexOf('.') + 1)..], 1);
+
+                    steps.Add(new FlowStepRecord(id, path, group, "Done", 1, 1, [], [], Type: group ? null : "orient", StartedAt: Began.AddSeconds(from), FinishedAt: Began.AddSeconds(to)));
+                    return id;
+                }
+
+                foreach (var (name, at) in firsts.Select((name, at) => (name, at + 1)))
+                {
+                    _ = Ran(null, name, 0, at);
+                }
+
+                var (scope, path) = (Ran(null, "around", size, size + 5, group: true), "around");
+
+                for (var level = 1; level <= size; level++)
+                {
+                    _ = Ran(scope, $"{path}.{DeepFlow.Name("s", level)}", size, size + 1);
+                    path = $"{path}.{DeepFlow.Name("g", level)}";
+                    scope = Ran(scope, path, size, size + 5, group: true);
+                }
+
+                _ = Ran(scope, $"{path}.leaf", size, size + 5);
+
+                var placed = (Source().Flow with { Steps = steps }).PlacedIn(definition);
+
+                return () => Assert.Equal(
+                    [firsts[^1], $"{path}.leaf"],
+                    FlowRunReport.CriticalPathOf(placed, ids, at: null).Select(link => link!["step"]!.GetValue<string>()));
+            },
+            50,
+            "what comes before the steps first in a deep group");
+
+    /// <summary>
+    /// A run's report is the same whichever way the run names its instances: by the keys a run this build begins writes, each
+    /// step record linked to where it stands, or by the spellings an earlier release did - every section of it, each step,
+    /// work item, proof and issue by its spelling. A road of the critical path is told from another of the same time by which
+    /// the run made first - the third item before the eleventh, which neither their spellings' order nor their keys' says - and
+    /// what comes after a <c>forEach</c> comes after its longest item, though the last one ended in the same second as the
+    /// list. Red where the report names one by its record's id, reads a tie by an id's text, or takes an item's record for a
+    /// visit of the list.
+    /// </summary>
+    [Fact]
+    public void TheReport_IsTheSame_WhicheverWayTheRunNamesItsInstances()
+    {
+        FlowStepRecord Ran(string instance, int from, int to, bool group = false, string type = "orient")
+            => new(instance, OrchestrationKit.Spelt.PathOf(instance), group, "Done", 1, OrchestrationKit.Spelt.VisitOf(instance), [], [], Type: group ? null : type, StartedAt: Began.AddSeconds(from), FinishedAt: Began.AddSeconds(to))
+            {
+                Measure = group ? null : new FlowStepMeasure(Attempts: [Attempt(1, "Done", usd: 0.01, model: "model-x")], Totals: new FlowStepTotals(Usd: 0.01)),
+            };
+
+        // The third item and the eleventh take the longest, alike, and the last of the list ends with it.
+        static int EndOf(int at) => at is 2 or 10 ? 40 : 20;
+
+        var flow = Source().Flow with
+        {
+            Steps =
+            [
+                Ran("plan", 0, 10),
+                Ran("items", 10, 41, group: true),
+                .. Enumerable.Range(0, 12).Select(at => Ran($"items[{at}]", 10, at == 11 ? 41 : EndOf(at) + 1, group: true)),
+                .. Enumerable.Range(0, 12).SelectMany(at => new[] { Ran($"items[{at}].build", 10, EndOf(at)), Ran($"items[{at}].verify", EndOf(at), EndOf(at) + 1, type: "test") }),
+                Ran("ship", 41, 50),
+            ],
+        };
+        var proof = new FlowProofTest("Shop.RateTests.Holds", "Shop.RateTests", FlowProofVerdicts.Own, "items[2]", "it passed without its changes, twice", new FlowProofRuns("red", "red", "passed", "passed"))
+        {
+            Evidence = [new FlowProofReach("items[10]", "eleven", "changes", [])],
+        };
+        var source = Source() with
+        {
+            Definition = WorkflowFileParser.Parse(
+                "workflows/flow/flow.yml",
+                """
+                name: flow
+                steps:
+                  - name: plan
+                    type: orient
+                  - name: items
+                    forEach: plan.list
+                    dependsOn: [plan]
+                    steps:
+                      - name: build
+                        type: orient
+                      - name: verify
+                        type: test
+                        dependsOn: [build]
+                  - name: ship
+                    type: orient
+                    dependsOn: [items]
+                """),
+            Flow = flow,
+            Questions = new FlowQuestionsFile(1, "r1", Began,
+            [
+                new FlowQuestionEntry("q1", "open", "failure", Began.AddSeconds(20), [], [new FlowQuestionOption("retry", "runs it again"), new FlowQuestionOption("abort", "ends the run")], [], RaisedBy: new FlowQuestionRaisedBy("step", "items[10].verify")),
+            ]),
+            Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began,
+            [
+                new FlowAffectedTests("items[2]", [], "items[2].verify", Began) { Item = "items[2]", Name = "three", Named = [new AffectedNamed("Check.1", AffectedNamers.Check)], Legs = [] },
+                new FlowAffectedTests("shared", ["Plan.1"], "ship", Began),
+            ]),
+            Proofs = [new FlowProof(FlowProof.CurrentSchema, "items[2].verify", 1, "items[2]", [new FlowProofLeg("linux", [proof], null)]) { ItemSaid = "work item 'three' (items[2])", Ended = true }],
+            NextRound = new FlowNextRoundFile(1, "r1", Began, [new FlowNextIssue("nx-1", "a broken test", "what it is", ["src/a.cs"], ["src/a.cs"], "the parser", [], "triage", Began) { SettledBy = "items[10]" }]),
+        };
+        var keyed = SpeltRun.Keyed(source, flow);
+
+        keyed = keyed with { Affected = keyed.Affected!.AsWritten(FlowItems.Of(keyed.Flow)) };
+
+        Assert.Null(keyed.Flow.Problem());
+        Assert.All(keyed.Flow.Steps, step => Assert.True(FlowInstanceId.IsKey(step.Instance), step.Instance));
+        Assert.Equal((true, true), (FlowInstanceId.IsKey(keyed.Proofs![0].Step), FlowInstanceId.IsKey(keyed.NextRound!.Issues[0].SettledBy!)));
+
+        var report = FlowRunReport.Of(source);
+
+        Assert.Equal(report.ToJsonString(ReportJson.Options), FlowRunReport.Of(keyed).ToJsonString(ReportJson.Options));
+        Assert.Equal(["plan", "items[2].build", "items[2].verify", "ship"], report["criticalPath"]!.AsArray().Select(link => link!["step"]!.GetValue<string>()));
+        Assert.Equal("items[2].verify@1/linux/Shop.RateTests.Holds", report["whoBrokeIt"]!["tests"]![0]!["id"]!.GetValue<string>());
+        Assert.Equal(("items[2]", "items[10]"), (report["whoBrokeIt"]!["tests"]![0]!["owner"]!.GetValue<string>(), report["whoBrokeIt"]!["tests"]![0]!["selectedBy"]![0]!.GetValue<string>()));
+        Assert.Equal(["items[2]", "shared"], report["affectedTests"]!["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
+        Assert.Equal("'nx-1' a broken test: fixed in a later round, by 'items[10]'", report["convergence"]!["nextRound"]![0]!["said"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// An issue owed the next round that a triage of the same issue took up before it is said so, by that triage, whose own record
+    /// says what became of it - given up, here. Red where the report says a later round fixed it.
+    /// </summary>
+    [Fact]
+    public void AnIssueATriageTookUpBeforeItsRound_IsNotSaidFixedInALaterOne()
+    {
+        var source = Source();
+        var triage = new FlowStepRecord("triage", "triage", false, "Skipped", 1, 1, [], [], Type: "reason", StartedAt: Began, FinishedAt: Began.AddSeconds(1), Issue: new FlowPreExistingReport("a line dropped", "what it is", "src/a.cs", "read the file and saw it", true));
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with { Steps = [.. source.Flow.Steps, triage] },
+            NextRound = new FlowNextRoundFile(1, "r1", Began, [new FlowNextIssue("nx-1", "a line dropped", "what it is", ["src/a.cs"], ["src/a.cs"], "the parser", [], "triage", Began) { SettledBy = "triage" }]),
+        });
+
+        Assert.Equal("'nx-1' a line dropped: taken up again before that round, by 'triage'", report["convergence"]!["nextRound"]![0]!["said"]!.GetValue<string>());
+    }
+
+    /// <summary>
     /// The run's own times are its records': its pause the time between its sessions, its active time the union of every
     /// attempt's runs - two steps running at once counted once, a step whose measure keeps no runs by its own start and
     /// end - and its wait for a person each question's to its first answer, or to the run's last record where it is still
@@ -150,7 +396,7 @@ public sealed class FlowRunReportTests
     public void TheRunsTimes_AreItsPausesBetweenSessions_ItsRunsUnion_AndEachQuestionsWaitToItsFirstAnswer()
     {
         FlowStepRecord Ran(string name, (int From, int To)[] runs, int from, int to)
-            => Step(name, "orient", "Done", Began.AddSeconds(from), Began.AddSeconds(to), measure: runs.Length == 0 ? null : new FlowStepMeasure(Attempts: [new FlowStepAttempt(1, Outcome: "Done", Runs: [.. runs.Select(run => new FlowStepSpan(Began.AddSeconds(run.From), Began.AddSeconds(run.To)))])]));
+            => Step(name, "orient", "Done", Began.AddSeconds(from), Began.AddSeconds(to), measure: runs.Length == 0 ? null : new FlowStepMeasure(Ran: runs.Sum(run => run.To - run.From), Attempts: [new FlowStepAttempt(1, Outcome: "Done", Runs: [.. runs.Select(run => new FlowStepSpan(Began.AddSeconds(run.From), Began.AddSeconds(run.To)))])]));
 
         var source = Source() with
         {
@@ -165,10 +411,10 @@ public sealed class FlowRunReportTests
             },
             Events =
             [
-                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan)),
-                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "paused"),
-                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.Resumed)),
-                new(4, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done"),
+                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 1),
+                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "paused", Session: 1),
+                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.Resumed), Session: 2),
+                new(4, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done", Session: 2),
             ],
             Questions = new FlowQuestionsFile(1, "r1", Began,
             [
@@ -197,6 +443,30 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// The critical path weighs a step's runs by what its measure says they took - the seconds the engine counted as each
+    /// closed - never their times summed again from its record, which says them to the second: a run from 0.9 s to 1.1 s past
+    /// the minute, read back as from 0 s to 1 s, weighs the 0.2 s the step ran, not a whole second. Red where the report
+    /// sums the runs' times again (FlowRunReport.WeightOf).
+    /// </summary>
+    [Fact]
+    public void TheCriticalPath_WeighsAStepsRunsByWhatItsMeasureSaysTheyTook()
+    {
+        var minute = Began.AddMinutes(1);
+        var attempt = new FlowStepAttempt(1, Outcome: "Done", Runs: [new FlowStepSpan(minute, minute.AddSeconds(1))], Ran: 0.2);
+        var source = Source() with
+        {
+            Flow = Source().Flow with
+            {
+                Steps = [Step("a", "orient", "Done", minute, minute.AddSeconds(1), measure: new FlowStepMeasure(Ran: 0.2, Attempts: [attempt]))],
+            },
+        };
+
+        var path = FlowRunReport.Of(source)["criticalPath"]!.AsArray();
+
+        Assert.Equal([("a", 0.2)], path.Select(link => (link!["step"]!.GetValue<string>(), link["seconds"]!.GetValue<double>())));
+    }
+
+    /// <summary>
     /// The run's pause is the time from a session's last record to the next session's first event, whatever its kind: a
     /// resume's start writes what it takes up - a stopped step made a new attempt, the handoff it is given, a stop it applies,
     /// an answer it takes - before it records that it began, every write it held stamped as the hold is made, so the time
@@ -214,12 +484,12 @@ public sealed class FlowRunReportTests
         {
             Events =
             [
-                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan)),
-                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "paused"),
-                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(first), Instance: "a"),
-                new(4, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.Step), Instance: "a"),
-                new(5, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.SessionBegan), Detail: "taken up from a run state holding 3 steps"),
-                new(6, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done"),
+                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 1),
+                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "paused", Session: 1),
+                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(first), Instance: "a", Session: 2),
+                new(4, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.Step), Instance: "a", Session: 2),
+                new(5, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.SessionBegan), Detail: "taken up from a run state holding 3 steps", Session: 2),
+                new(6, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done", Session: 2),
             ],
         };
 
@@ -240,10 +510,10 @@ public sealed class FlowRunReportTests
         {
             Events =
             [
-                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan)),
-                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.Step), Instance: "a"),
-                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.SessionBegan)),
-                new(4, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done"),
+                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 1),
+                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.Step), Instance: "a", Session: 1),
+                new(3, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 2),
+                new(4, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done", Session: 2),
             ],
         };
 
@@ -309,36 +579,6 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
-    /// An older build's events name no session and are read as that build's were - the pause from a session's last record
-    /// to the next event, and after a crash to the next session's record of its beginning - and one of this build's that
-    /// follows them begins a session of its own: the pause runs from the older session's last event to it.
-    /// </summary>
-    /// <param name="thenThisBuild">Whether the second session is this build's, its events naming it; else the older build's too.</param>
-    /// <param name="paused">The run's pause.</param>
-    [Theory]
-    [InlineData(false, 1.0)]
-    [InlineData(true, 900.0)]
-    public void TheRunsPause_OfEventsThatNameNoSession_IsReadAsTheirBuildReadIt(bool thenThisBuild, double paused)
-    {
-        var source = Source() with
-        {
-            Events =
-            [
-                new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan)),
-                new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "paused"),
-                new(3, Began.AddSeconds(101), FlowEvent.KindOf(FlowChangeKind.Answer), Detail: "'q1' answered 'go' by a person"),
-                new(4, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.Step), Instance: "a", Session: thenThisBuild ? 2 : null),
-                new(5, Began.AddSeconds(1000), FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: thenThisBuild ? 2 : null),
-                new(6, Began.AddSeconds(1100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done", Session: thenThisBuild ? 2 : null),
-            ],
-        };
-
-        var run = FlowRunReport.Of(source)["theRun"]!;
-
-        Assert.Equal((2, paused), (run["sessions"]!.GetValue<int>(), run["pausedSeconds"]!.GetValue<double>()));
-    }
-
-    /// <summary>
     /// Each signal fires on what it names - the slowest steps, the most expensive, the most retried, every fallback,
     /// the longest wait for a person, a queue wait past its share of a step's time, a cache share under its bound,
     /// a step that read past the depth of one graph answer, output a digest held unread, a review at its bound, a class
@@ -360,8 +600,8 @@ public sealed class FlowRunReportTests
         Assert.Equal(
             [
                 "c attempt 1: leg 'linux' printed 4 line(s) that look like errors and no parser read",
-                "'c-rate' of agent 'item-1' was reopened 2 times",
-                "'c-frame' of agent 'item-2' was reopened 2 times",
+                "'c-rate' of agent 'item-1' was reopened twice",
+                "'c-frame' of agent 'item-2' was reopened twice",
             ],
             signals.Where(signal => signal!["kind"]!.GetValue<string>() is "unparsedOutput" or "classReopenedTwice").Select(signal => signal!["said"]!.GetValue<string>()));
 
@@ -381,6 +621,129 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// The report says what ended each attempt of a step that ran more than one - the engine's death that cut one off, which
+    /// failed nothing, as the failure of another - with how long it ran and what it spent, and that an agent's attempt no
+    /// turn's usage was reported of spent what is not known; and the signal of the step says why it ran again. A step of one
+    /// attempt has no row. Red where the attempts are left to the run's records (FlowRunReport.AttemptsOf), as a model that
+    /// read the report and searched them for an engine's death was paid for.
+    /// </summary>
+    [Fact]
+    public void WhatEndedEachAttempt_OfAStepThatRanMoreThanOne_IsSaid()
+    {
+        const string Died = "the engine's process ended";
+        var source = Source();
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    source.Flow.Steps[0],
+                    Step("b", "reason", "Done", Began, Began.AddSeconds(60), measure: new FlowStepMeasure(Attempts:
+                    [
+                        Attempt(1, "Stopped", model: "model-y", error: Died) with { Ran = 245 },
+                        Attempt(2, "Failed", exit: 20, error: "it did not pass"),
+                        Attempt(3, "Done", usd: 0.12069, model: "model-y", tokens: new AgentUsage(4, 6, 10, 0, 0, 0), exit: 0) with { Ran = 187.04 },
+                    ])),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            [
+                $$"""{"id":"b@1","step":"b","attempt":1,"ended":"Stopped","why":"{{Died}}","exit":null,"ranSeconds":245,"model":"model-y","tokens":null,"usd":null,"uncounted":"no turn of it was reported whole, so what it spent is not known"}""",
+                """{"id":"b@2","step":"b","attempt":2,"ended":"Failed","why":"it did not pass","exit":20,"ranSeconds":null,"model":null,"tokens":null,"usd":null,"uncounted":null}""",
+                """{"id":"b@3","step":"b","attempt":3,"ended":"Done","why":null,"exit":0,"ranSeconds":187,"model":"model-y","tokens":20,"usd":0.1207,"uncounted":null}""",
+            ],
+            report["attempts"]!.AsArray().Select(row => row!.ToJsonString(ReportJson.LineOptions)));
+
+        var lines = FlowRunReport.Text(report).Split('\n');
+        var at = Array.IndexOf(lines, "attempts of the steps that ran more than once:");
+
+        Assert.Equal(
+            [
+                $"  b@1 ended stopped ({Died}), ran 245.0 s, on model-y; no turn of it was reported whole, so what it spent is not known",
+                "  b@2 ended failed (it did not pass), exit 20",
+                "  b@3 ended done, exit 0, ran 187.0 s, on model-y, 20 tokens, 0.1207 USD",
+            ],
+            lines[(at + 1)..(at + 4)]);
+        Assert.Equal(
+            $"b ran 3 attempts: attempt 1 ended stopped ({Died}); attempt 2 ended failed (it did not pass)",
+            report["signals"]!.AsArray().Single(signal => signal!["kind"]!.GetValue<string>() == "retriedStep")!["said"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A wait that rounds to 0.0 s is said nowhere, and is no signal however little its step took; and a step that waited
+    /// before it started is weighed from when it was ready, so its wait is a share of the time it is inside. Red where a wait
+    /// is weighed before it is read as its words say it (FlowRunReport.IsSaid), and where a wait before the start is held to
+    /// the step's run alone.
+    /// </summary>
+    [Fact]
+    public void AWaitSaidAsNothing_IsNoSignal_AndAWaitIsAShareOfTheTimeFromReady()
+    {
+        var source = Source();
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    Step("a", "orient", "Done", Began, Began.AddSeconds(0.05), measure: new FlowStepMeasure(Ran: 0.05, Waited: [new FlowStepWait(FlowWaits.NotWeighed, 0.04)])),
+                    Step("b", "orient", "Done", Began.AddSeconds(60), Began.AddSeconds(65), measure: new FlowStepMeasure(ReadyAt: Began, Ran: 5, Waited: [new FlowStepWait(FlowWaits.NotWeighed, 0.04), new FlowStepWait(FlowWaits.Quiet, 60)])),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            ["b waited 60.0 s on the run to be quiet, over 10% of its 65.0 s"],
+            report["signals"]!.AsArray().Where(signal => signal!["kind"]!.GetValue<string>() == "queueWait").Select(signal => signal!["said"]!.GetValue<string>()));
+        Assert.Equal([null, "60.0 s on the run to be quiet"], report["steps"]!.AsArray().Select(step => step!["waited"]?.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// A total a part of which is not known says so wherever it stands - the run's budget, the totals and the step's own cell - and
+    /// the document holds why beside each. Red where the totals or the step's row show what was counted as the whole.
+    /// </summary>
+    /// <param name="usd">What was counted of the step.</param>
+    /// <param name="cell">What the step's cost is said as.</param>
+    [Theory]
+    [InlineData(0.9473, "at least 0.9473 USD")]
+    [InlineData(0.0, "not known")]
+    public void ATotalAPartOfWhichIsNotKnown_SaysSo_WhereverItStands(double usd, string cell)
+    {
+        const string Why = "an answer of 'model-x' was cut";
+        var source = Source();
+        var attempt = Attempt(1, "Stopped", usd: usd, model: "model-x", tokens: new AgentUsage(10, 0, 0, 0, 0, 0)) with { Uncounted = Why };
+        var step = source.Flow.Steps[0] with { Measure = new FlowStepMeasure().Charged(1, new FlowTurnSpend(attempt.Tokens!, usd, Why, "model-x")) };
+        var report = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [step], Spent = new FlowBudgetRecord(usd, 10, 1, Why) } });
+        var lines = FlowRunReport.Text(report).Split('\n').Select(line => line.Trim()).ToList();
+        var said = $"at least {usd.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture)} USD (the rest is not known: {Why})";
+
+        Assert.Equal((Why, Why), (report["totals"]!["uncounted"]!.GetValue<string>(), report["steps"]![0]!["uncounted"]!.GetValue<string>()));
+        Assert.Contains($"usd: {said}", lines);
+        Assert.Contains($"budget: {said}, 10 tokens, 1.0 minutes of reasoning", lines);
+        Assert.DoesNotContain(lines, line => line.StartsWith("uncounted:", StringComparison.Ordinal));
+        Assert.Contains($" {cell} ", Assert.Single(lines, line => line.StartsWith("a ", StringComparison.Ordinal) && line.Contains(" orient ", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The graph's figures are said in words, each count with what it counts and nothing that is nought, so a graph no step
+    /// asked anything of is said as that. Red where the totals say the members' own names (FlowRunReport.GraphSaid).
+    /// </summary>
+    /// <param name="graph">The one step's graph.</param>
+    /// <param name="said">The totals' line.</param>
+    [Theory]
+    [InlineData("""{"mode":"tools","pack":{"seeds":0,"nodes":0,"tokens":0,"used":0},"calls":0,"servedTokens":0}""", "  graph: 1 step given a graph: none asked it anything")]
+    [InlineData("""{"mode":"tools","calls":1,"servedTokens":90,"textHits":7,"wholeFileReads":{"count":2,"tokens":500},"escapes":{"count":1,"tokens":70,"lowConfidence":1,"stated":0}}""", "  graph: 1 step given a graph: 1 graph call (90 tokens served, 7 text hits), 2 whole-file reads (500 tokens), 1 graph escape (70 tokens, 1 low-confidence escape)")]
+    public void TheGraphsFigures_AreSaidInWords_AndNoneThatIsNought(string graph, string said)
+    {
+        var source = Source();
+        var report = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [source.Flow.Steps[0] with { Graph = JsonNode.Parse(graph) }] } });
+
+        Assert.Equal([said], FlowRunReport.Text(report).Split('\n').Where(line => line.StartsWith("  graph: ", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
     /// A signal that names no step - a review at its bound, a class reopened twice, spend that could not be counted - is
     /// said by its id and its words in every form, its steps an empty list in the document and no word of the text; and a
     /// member of a row that holds an empty list is said as nothing, as a null one is, so no name is said without a value.
@@ -392,8 +755,8 @@ public sealed class FlowRunReportTests
         string[] said =
         [
             "reviewAtItsBound#1: a loop reached its bound and asked",
-            "classReopenedTwice#1: 'c-rate' of agent 'item-1' was reopened 2 times",
-            "classReopenedTwice#2: 'c-frame' of agent 'item-2' was reopened 2 times",
+            "classReopenedTwice#1: 'c-rate' of agent 'item-1' was reopened twice",
+            "classReopenedTwice#2: 'c-frame' of agent 'item-2' was reopened twice",
             "uncountedSpend#1: the run's dollars are not known past 0.0300 USD: no provider lists 'model-z'",
         ];
 
@@ -409,7 +772,7 @@ public sealed class FlowRunReportTests
 
         // A question's row with a member holding an empty list is said without it, in every form that says the row.
         report["people"]![0]!.AsObject().Insert(3, "options", new JsonArray());
-        var person = "q1; question q1; kind failure; askedAt";
+        var person = "q1; question q1; kind failure; type how; askedAt";
 
         Assert.Contains(FlowRunReport.Text(report).Split('\n'), line => line.StartsWith($"  id {person}", StringComparison.Ordinal));
         Assert.Contains(FlowRunReport.Markdown(report).Split('\n'), line => line.StartsWith($"- id {person}", StringComparison.Ordinal));
@@ -473,7 +836,7 @@ public sealed class FlowRunReportTests
                       "exit": 70,
                       "cause": "LockHeld",
                       "error": "it threw",
-                      "exception": {"type": "InvalidOperationException", "message": "the node has a parent", "stack": [{"text": "at Rows.Keep()", "file": "src/Rows.cs", "line": 12, "kind": "call", "inTree": true}], "causedBy": [], "stackCut": 0, "causesCut": 0},
+                      "exception": {"type": "InvalidOperationException", "message": "the node has a parent", "stack": [{"text": "at Rows.Keep()", "file": "src/Rows.cs", "line": 12, "column": null, "module": null, "symbol": null, "kind": "call", "inTree": true}]},
                       "firstError": {"code": "CS0103", "file": "src/b.cs", "line": 7},
                       "handledBy": "fix",
                       "question": "q1"
@@ -488,6 +851,58 @@ public sealed class FlowRunReportTests
         Assert.Contains($"  {Second}", FlowRunReport.Text(report).Split('\n'));
         Assert.Contains($"- {First}", FlowRunReport.Markdown(report).Split('\n'));
         Assert.Contains($"- {Second}", FlowRunReport.Markdown(report).Split('\n'));
+    }
+
+    /// <summary>
+    /// Every attempt that answered what is kept nowhere in the run's record of affected tests is a row of its own
+    /// (<c>&lt;instance&gt;@&lt;attempt&gt;</c>), however it ended: what and why, read from the attempt's own entry - an
+    /// attempt before the last keeps its own, and one whose answer was kept whole says nothing - and every form says each
+    /// under a section of its own. A run none of whose attempts answered such holds the list empty, and no form says the
+    /// section. Red where the report reads the step's last attempt alone, or leaves the section out.
+    /// </summary>
+    [Fact]
+    public void EachAttemptsAnswerKeptNowhere_IsARowOfItsOwn_ReadFromItsEntry_InEveryForm()
+    {
+        const string Gone = "how the units it was given came out is kept nowhere: the entry it kept them in, 'k', was taken out while it ran, by a step of its own owner that its when skipped";
+        const string Refused = "its check named N.1 for work item 'items[0]', kept under the item itself, 'items[0]', under which the run's record of affected tests keeps the units 'first' kept, of a step of no work item";
+        var source = Source();
+        var stopped = source.Flow.Steps[1] with
+        {
+            Measure = new FlowStepMeasure(Attempts: [new FlowStepAttempt(1, Outcome: "Stopped", KeptNowhere: Refused)]),
+        };
+        var retried = source.Flow.Steps[2] with
+        {
+            Measure = new FlowStepMeasure(Attempts:
+            [
+                new FlowStepAttempt(1, Outcome: "Failed", Exit: 75, Error: "the runner was cut off", KeptNowhere: Gone),
+                new FlowStepAttempt(2, Outcome: "Done", Exit: 0),
+            ]),
+        };
+
+        var report = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [source.Flow.Steps[0], stopped, retried] } });
+        var nowhere = report["keptNowhere"]!.AsArray();
+
+        Assert.Equal(2, nowhere.Count);
+        Assert.True(JsonNode.DeepEquals(new JsonObject { ["id"] = "b@1", ["step"] = "b", ["attempt"] = 1, ["said"] = Refused }, nowhere[0]), nowhere[0]!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(new JsonObject { ["id"] = "c@1", ["step"] = "c", ["attempt"] = 1, ["said"] = Gone }, nowhere[1]), nowhere[1]!.ToJsonString());
+
+        var text = FlowRunReport.Text(report).Split('\n');
+        var at = Array.IndexOf(text, "kept nowhere:");
+
+        Assert.True(at >= 0, string.Join("\n", text));
+        Assert.Equal([$"  b@1: {Refused}", $"  c@1: {Gone}"], text[(at + 1)..(at + 3)]);
+
+        var markdown = FlowRunReport.Markdown(report).Split('\n');
+        var heading = Array.IndexOf(markdown, "## Kept nowhere");
+
+        Assert.True(heading >= 0, string.Join("\n", markdown));
+        Assert.Equal([string.Empty, $"- b@1: {Refused}", $"- c@1: {Gone}"], markdown[(heading + 1)..(heading + 4)]);
+
+        var none = FlowRunReport.Of(Source());
+
+        Assert.Empty(none["keptNowhere"]!.AsArray());
+        Assert.DoesNotContain("kept nowhere:", FlowRunReport.Text(none).Split('\n'));
+        Assert.DoesNotContain("## Kept nowhere", FlowRunReport.Markdown(none).Split('\n'));
     }
 
     /// <summary>
@@ -510,6 +925,82 @@ public sealed class FlowRunReportTests
         Assert.Equal(IdsOf(report["signals"]!).Length, IdsOf(report["signals"]!).Distinct(StringComparer.Ordinal).Count());
     }
 
+    /// <summary>
+    /// The run's record of affected tests is a section of its own, alike in every form: each entry as it reads, each of
+    /// its legs' choice counted by what chose each unit, each unit a check named of which a leg's runner lists a unit no
+    /// change chose - what the graph missed, said only where every leg chose, and never of a name its runner
+    /// lists nothing for, which ran nowhere - the units named and run nowhere, and the run's totals of each. A run that
+    /// keeps no record says nothing of it, and one whose record does not read says so in its notes, never refusing the
+    /// whole report.
+    /// </summary>
+    [Fact]
+    public void TheAffectedTests_AreToldEntryByEntry_WithWhatTheGraphMissed_AndTheRunsTotals()
+    {
+        var chose = new AffectedLeg(
+            "wsl",
+            3,
+            [
+                new AffectedUnit("A.1", AffectedSources.Changes, ["t:A"], [new ChangeAsked("src/a.cs")], []),
+                new AffectedUnit("Check.1", AffectedSources.Named, [], [], []),
+                new AffectedUnit("Smoke.1", AffectedSources.Filter, [], [], []),
+            ],
+            [],
+            false)
+        {
+            NamedUnits = [new AffectedNamedUnits("Check.1", ["Check.1"]), new AffectedNamedUnits("Gone", [])],
+            Filters = ["Smoke*"],
+        };
+        var whole = new AffectedLeg("native", 0, [], [], true) { WholeBecause = "noGraph: the run graphs no codebase" };
+        var untested = new AffectedUntested(new ChangeAsked("docs/a.md"), [new AffectedStep("md:docs/a.md", "a.md", "was changed")]);
+        var a = new FlowAffectedTests("items[0]", [], "items[0].verify", Began)
+        {
+            Item = "items[0]",
+            Name = "a",
+            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
+            Legs = [chose],
+            Untested = [untested],
+            Nowhere = ["Gone"],
+        };
+        var b = new FlowAffectedTests("items[1]", [], "items[1].verify", Began) { Item = "items[1]", Name = "b", Named = [new AffectedNamed("Other.1", AffectedNamers.Check)], Legs = [chose with { Units = [] }, whole] };
+        var step = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+        var source = Source() with { Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began, [a, b, step]) };
+
+        var report = FlowRunReport.Of(source);
+        var affected = report["affectedTests"]!;
+
+        Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
+        Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
+        Assert.Equal(
+            """[{"id":"wsl","listed":3,"changes":1,"named":1,"filter":1,"whole":null}]""",
+            affected["entries"]![0]!["legs"]!.ToJsonString());
+        Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
+        Assert.Equal(
+            """{"entries":3,"changes":1,"named":1,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1}""",
+            affected["totals"]!.ToJsonString());
+
+        string[] lines =
+        [
+            a.Told(),
+            "the graph missed 'Check.1' of 'items[0]': a check named it, and a unit a leg's runner lists for it was chosen for no change",
+            b.Told(),
+            step.Told(),
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 1, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1",
+        ];
+
+        Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
+        Assert.Contains($"## Affected tests\n\n{string.Join("\n", lines.Select(line => $"- {line}"))}\n", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+
+        Assert.Null(FlowRunReport.Of(Source())["affectedTests"]);
+        Assert.DoesNotContain("affected tests", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
+
+        var unread = FlowRunReport.Of(source with { Affected = null, AffectedUnread = ("/r/affected-tests.json", new StoreUnread("its schema is 3, and this build reads 1 and 2", AsOne: true)) });
+
+        Assert.Contains(
+            $"'/r/affected-tests.json' does not read: its schema is 3, and this build reads 1 and 2 - so the report says nothing of the tests the run's work items affected",
+            unread["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+    }
+
     /// <summary>A run still going is said so at the time of its last record, marked partial.</summary>
     [Fact]
     public void ARunStillGoing_IsSaidSoAtItsLastRecord_MarkedPartial()
@@ -523,11 +1014,14 @@ public sealed class FlowRunReportTests
     /// <summary>
     /// The report's notes say what its records could not give it: an events file not read whole, in its reader's own
     /// words - a torn last line, and apart from it the lines a power loss left from the first that holds a NUL on - the
-    /// report as of the event before it; and a definition that is not there, or is there and does not read with why said,
-    /// so no critical path is named.
+    /// report as of the event before it; a definition that is not there, or is there and does not read with why said; and a
+    /// step's record that names none of the definition's steps, with the file and the record - so no critical path is named,
+    /// and none is worked out without what that step waits for.
+    /// A record this process could not read at all - the definition, the record of affected tests, a proof - is said so,
+    /// never said not to read (<see cref="StoreUnread"/>).
     /// </summary>
     [Fact]
-    public void TheNotes_SayAnEventsFileNotReadWhole_AndADefinitionThatIsNotThereOrDoesNotRead()
+    public void TheNotes_SayAnEventsFileNotReadWhole_AndADefinitionThatIsNotThereOrDoesNotReadOrHoldsNoStepOfARecord()
     {
         var source = Source();
         using var temp = new TempDirectory();
@@ -537,8 +1031,8 @@ public sealed class FlowRunReportTests
 
         foreach (var file in new[] { torn, cut })
         {
-            using var log = FlowEventLog.Open(files, file);
-            _ = log.Append(Began, FlowChangeKind.SessionBegan);
+            using var log = FlowEventLog.Open(files, file, FlowEventLog.Read(files, file));
+            _ = log.Append(Began, FlowChangeKind.SessionBegan, 1);
         }
 
         File.AppendAllText(torn, """{"seq": 2, "at""");
@@ -556,7 +1050,28 @@ public sealed class FlowRunReportTests
             FlowRunReport.Of(source with { EventsSetAside = FlowEventLog.Read(files, cut).Torn })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
         Assert.Equal(
             [$"'{source.Layout.DefinitionFile}' does not read: it holds null - so the report names no critical path: the steps' dependencies are the definition's"],
-            FlowRunReport.Of(source with { Definition = null, DefinitionWhy = "it holds null" })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+            FlowRunReport.Of(source with { Definition = null, DefinitionWhy = new StoreUnread("it holds null", AsOne: true) })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+
+        foreach (var (step, place, why) in new[] { ("nowhere.b", (int?)null, "names step 'nowhere.b', and the run's definition holds none there"), ("b", 3, "names step 3 of the run's definition, and the definition holds 3"), ("b", 2, "names step 2 of the run's definition, which is 'c' and not 'b'") })
+        {
+            var misplaced = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [.. source.Flow.Steps.Select(record => record.Instance == "b" ? record with { Step = step, Place = place } : record)] } });
+
+            Assert.Equal(
+                [$"'{source.Layout.FlowFile}', the record of 'b', {why} - so the report names no critical path: the steps' dependencies are the definition's"],
+                misplaced["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+            Assert.Empty(misplaced["criticalPath"]!.AsArray());
+            Assert.Equal(["a", "b", "c"], misplaced["steps"]!.AsArray().Select(row => row!["step"]!.GetValue<string>()));
+        }
+
+        // Records this process could not read at all are said so, never said not to read.
+        var disk = new StoreUnread("the disk is unreadable", AsOne: false);
+        Assert.Equal(
+            [
+                $"'{source.Layout.DefinitionFile}' could not be read: the disk is unreadable - so the report names no critical path: the steps' dependencies are the definition's",
+                $"'{source.Layout.AffectedTestsFile}' could not be read: the disk is unreadable - so the report says nothing of the tests the run's work items affected",
+                "'/r/proof.json' could not be read: the disk is unreadable - so the report says nothing of who broke the red tests it proved",
+            ],
+            FlowRunReport.Of(source with { Definition = null, DefinitionWhy = disk, AffectedUnread = (source.Layout.AffectedTestsFile, disk), ProofsUnread = [("/r/proof.json", disk)] })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
     }
 
     /// <summary>
@@ -596,6 +1111,218 @@ public sealed class FlowRunReportTests
 
         Assert.Equal(HarnessExit.Refused, analysed.ExitCode);
         Assert.Contains($"'{layout.DefinitionFile}' does not read: it holds null, so run 'o1' holds no definition to analyse", analysed.StandardOutput + analysed.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run whose log says once what holds a whole class of its steps, and whose definition - which alone tells a step's
+    /// class - is not there or does not read, is read all the same: the listing and the report answer 0, each step that has
+    /// not started told by its own words as written (one its own words hold on nothing is what runs next), and each says once,
+    /// naming the file and why, that the class's word is not told of them; the analysis keeps its own refusal. A read refused
+    /// for the definition would leave a run nobody can list.
+    /// </summary>
+    /// <param name="there">Whether the definition is there, not reading; else it is not there at all.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunWhoseDefinitionDoesNotRead_IsListedAndReported_ByEachStepsOwnWords_SayingOnceWhy(bool there)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var store = kit.Harness.OrchestrationStore;
+        var source = Source().Flow;
+        var waiting = new FlowStepRecord("d", "d", false, nameof(FlowInstanceState.NotStarted), 1, 1, [], [], Type: "orient");
+        store.WriteFlow(layout, source with { Run = "o1", Status = "Running", Steps = [.. source.Steps, waiting] });
+
+        // The log says once that every ordinary step waits on the resume, as the engine says a pause: no step's record says it.
+        File.AppendAllText(layout.StepsFile, $"{{\"at\":\"2026-12-12 12:00:00.000\",\"waits\":[{{\"class\":\"ordinary\",\"on\":[{JsonValue.Create(FlowWaits.Resume).ToJsonString()}]}}]}}\n");
+        store.WriteFlowState(layout, store.ReadFlowState(layout)! with { Log = new FlowStepsAt(OrchestratorLayout.StepsFileName, new FileInfo(layout.StepsFile).Length) });
+
+        if (there)
+        {
+            File.WriteAllText(layout.DefinitionFile, "null");
+        }
+        else
+        {
+            File.Delete(layout.DefinitionFile);
+        }
+
+        var warned = $"{DssHarness.Core.Hosts.ToolPackage.Id}: WARN - {OrchestrationStore.ClassWordsUntold(layout, there ? new StoreUnread("it holds null", AsOne: true) : null)}";
+        var listed = await CliRunner.RunAsync(["list-orchestrator", "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+        var reported = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+        var analysed = await CliRunner.RunAsync([FlowService.AnalyzeReportCommand, "o1", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, 0), (listed.ExitCode, reported.ExitCode));
+        Assert.Equal(["d"], JsonNode.Parse(listed.StandardOutput)!["orchestrators"]![0]!["run"]!["next"]!.AsArray().Select(next => next!.GetValue<string>()));
+        Assert.Single(listed.StandardError.Replace("\r\n", "\n").Split('\n'), line => line == warned);
+        Assert.Single(reported.StandardError.Replace("\r\n", "\n").Split('\n'), line => line == warned);
+        Assert.Equal("o1", JsonNode.Parse(reported.StandardOutput)!["report"]!["run"]!.GetValue<string>());
+
+        Assert.Equal(HarnessExit.Refused, analysed.ExitCode);
+        Assert.Contains(
+            there ? $"'{layout.DefinitionFile}' does not read: it holds null, so run 'o1' holds no definition to analyse" : $"'{layout.DefinitionFile}' is not there, so run 'o1' holds no definition to analyse",
+            analysed.StandardOutput + analysed.StandardError,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The verb reads the run's record of affected tests from disk into its report - one a release from 0.6.21 to 0.7.2 wrote as what it says,
+    /// each unit it kept one of no known giver; a record that is there and does not read is a note in the report, naming the
+    /// file it stands in, which answers 0 all the same, never a refusal of the whole read.
+    /// </summary>
+    [Fact]
+    public async Task TheRunsRecordOfAffectedTests_IsReadIntoItsReport_AndOneThatDoesNotReadIsANote()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var entry = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+
+        kit.Harness.OrchestrationStore.WriteFlow(layout, Source().Flow with { Run = "o1" });
+        kit.Harness.OrchestrationStore.WriteAffectedTests(layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "o1", Began, [entry]), FlowInstanceTree.Of(null));
+
+        var read = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [entry.Told()],
+            JsonNode.Parse(read.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
+
+        _ = EarlierRelease.KeepWhole(layout.AffectedTestsFile, """
+            {
+              "schema": 1,
+              "run": "o1",
+              "updatedAt": "2026-12-01 10:00:00",
+              "entries": [
+                {
+                  "key": "verify",
+                  "units": [
+                    "Plan.*"
+                  ],
+                  "by": "verify",
+                  "at": "2026-12-01 10:00:00"
+                }
+              ]
+            }
+            """);
+
+        var older = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["'verify': a release from 0.6.21 to 0.7.2 kept its units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given a runner, and every leg runs whole at the gate: Plan.*"],
+            JsonNode.Parse(older.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
+
+        await IsANoteAsync(EarlierRelease.KeepWhole(layout.AffectedTestsFile, "null"), "it holds null");
+
+        File.WriteAllText(layout.AffectedTestsFile, "null\n");
+        await IsANoteAsync(layout.AffectedTestsFile, "line 1: it holds null");
+
+        async Task IsANoteAsync(string file, string why)
+        {
+            var unread = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+            Assert.Equal(0, unread["exitCode"]!.GetValue<int>());
+            Assert.Null(unread["report"]!["affectedTests"]);
+            Assert.Contains(
+                $"'{file}' does not read: {why} - so the report says nothing of the tests the run's work items affected",
+                unread["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
+        }
+    }
+
+    /// <summary>
+    /// Who broke it: each red test a test step proved, with what the run's red results say of it, its owner or not known,
+    /// and how it came out in each run of its proof; each proof with how many red tests each verdict holds, its runs, the
+    /// views of a copy it made and whether it ended; and the run's totals - the same in text, Markdown and JSON. A run that
+    /// proved nothing says nothing of it, and a proof that does not read is a note.
+    /// </summary>
+    [Fact]
+    public void WhoBrokeEachRedTest_IsToldTestByTest_WithEachProofsCounts_AndTheRunsTotals()
+    {
+        var own = new FlowProofTest("Shop.RateTests.Holds", "Shop.RateTests", FlowProofVerdicts.Own, "items[0]", "it passed without its changes, twice", new FlowProofRuns("red", "red", "passed", "passed"));
+        var item = new FlowProof(FlowProof.CurrentSchema, "items[0].verify", 2, "items[0]", [new FlowProofLeg("linux", [own], null)])
+        {
+            ItemSaid = "work item 'a' (items[0])",
+            Ended = true,
+            Runs = [new FlowProofRun(1, "/w/a1", "again", ["linux"], false, true, "/r/1"), new FlowProofRun(2, "/c", "without", ["linux"], false, false, "/r/2"), new FlowProofRun(3, "/c", "once more", ["linux"], false, true, "/r/3")],
+            Views = [new FlowProofView("items[0]", "/c", ["src/rate.txt"], [], null)],
+        };
+        var red = new FlowProofTest("linux", null, FlowProofVerdicts.Red, null, "its build failed, and a build reads the same inputs in the same tree; no work item whose folded changes this tree holds selected it, so who broke it is not known", new FlowProofRuns("red", "notRun", null, null));
+        var gate = new FlowProof(FlowProof.CurrentSchema, "gate", 1, null, [new FlowProofLeg("linux", [red], "why")]) { Ended = true };
+        var cut = new FlowProofTest("T.Holds", null, FlowProofVerdicts.Untold, null, "its proof has not ended", new FlowProofRuns("red", null, null, null));
+        var stopped = new FlowProof(FlowProof.CurrentSchema, "items[1].verify", 1, "items[1]", [new FlowProofLeg("linux", [cut], null)]) { ItemSaid = "work item 'b' (items[1])" };
+
+        var report = FlowRunReport.Of(Source() with { Proofs = [item, gate, stopped] });
+        var proved = report["whoBrokeIt"]!;
+
+        Assert.Equal(
+            ["items[0].verify@2/linux/Shop.RateTests.Holds", "gate@1/linux/linux", "items[1].verify@1/linux/T.Holds"],
+            proved["tests"]!.AsArray().Select(test => test!["id"]!.GetValue<string>()));
+        Assert.Equal([own.Said(item.ItemSaid), red.Said(null), cut.Said(stopped.ItemSaid)], proved["tests"]!.AsArray().Select(test => test!["said"]!.GetValue<string>()));
+        Assert.Equal("""{"with":"red","again":"red","without":"passed","withoutAgain":"passed"}""", proved["tests"]![0]!["runs"]!.ToJsonString());
+        Assert.Equal(
+            """[{"id":"items[0].verify@2","ended":true,"own":1,"before":0,"changing":0,"untold":0,"red":0,"runs":3,"views":1},{"id":"gate@1","ended":true,"own":0,"before":0,"changing":0,"untold":0,"red":1,"runs":0,"views":0},{"id":"items[1].verify@1","ended":false,"own":0,"before":0,"changing":0,"untold":1,"red":0,"runs":0,"views":0}]""",
+            proved["proofs"]!.ToJsonString());
+        Assert.Equal("""{"tests":3,"own":1,"before":0,"changing":0,"untold":1,"red":1,"runs":3,"views":1}""", proved["totals"]!.ToJsonString());
+
+        string[] lines =
+        [
+            $"items[0].verify@2/linux/Shop.RateTests.Holds: {own.Said(item.ItemSaid)} - owner items[0]; runs: its run red, again in its tree red, without the item's changes passed, once more there passed",
+            $"gate@1/linux/linux: {red.Said(null)} - owner not known; runs: its run red, again in its tree notRun",
+            $"items[1].verify@1/linux/T.Holds: {cut.Said(stopped.ItemSaid)} - owner not known; runs: its run red",
+            "items[0].verify@2: 1 own, 0 before, 0 changing, 0 untold, 0 red; 3 run(s), 1 view(s) of a copy",
+            "gate@1: 0 own, 0 before, 0 changing, 0 untold, 1 red; 0 run(s), 0 view(s) of a copy",
+            "items[1].verify@1: 0 own, 0 before, 0 changing, 1 untold, 0 red; 0 run(s), 0 view(s) of a copy; cut off before it ended, so it names no owner",
+            "in all, 3 red test(s): 1 own, 0 before, 0 changing, 1 untold, 1 red; 3 run(s), 1 view(s) of a copy",
+        ];
+
+        Assert.Contains($"who broke it:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
+        Assert.Contains($"## Who broke it\n\n{string.Join("\n", lines.Select(line => $"- {line}"))}\n", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+        Assert.Null(FlowRunReport.Of(Source())["whoBrokeIt"]);
+        Assert.DoesNotContain("who broke it", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
+        Assert.Contains(
+            "'/r/proof.json' does not read: its schema is 2, and this build reads 1 - so the report says nothing of who broke the red tests it proved",
+            FlowRunReport.Of(Source() with { ProofsUnread = [("/r/proof.json", new StoreUnread("its schema is 2, and this build reads 1", AsOne: true))] })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// The verb reads each test step's proof from its directory into its report; a proof that is there and does not read
+    /// is a note in the report, which answers 0 all the same.
+    /// </summary>
+    [Fact]
+    public async Task EachTestStepsProof_IsReadIntoTheRunsReport_AndOneThatDoesNotReadIsANote()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var proof = new FlowProof(FlowProof.CurrentSchema, "verify", 1, null, [new FlowProofLeg("linux", [new FlowProofTest("T.Holds", null, FlowProofVerdicts.Changing, null, "it passed when run again in the same tree", new FlowProofRuns("red", "passed", null, null))], null)]) { Ended = true };
+        var file = Path.Combine(layout.InstanceDirectory("verify", null), OrchestratorLayout.ProofFileName);
+
+        kit.Harness.OrchestrationStore.WriteFlow(layout, Source().Flow with { Run = "o1", Steps = [.. Source().Flow.Steps, Step("verify", "test", "Done", Began, Began.AddSeconds(5))] });
+        kit.Harness.FileSystem.CreateDirectory(layout.InstanceDirectory("verify", null));
+        kit.Harness.OrchestrationStore.WriteProof(file, proof);
+
+        var read = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(
+            ["changes from run to run: it passed when run again in the same tree"],
+            read["report"]!["whoBrokeIt"]!["tests"]!.AsArray().Select(test => test!["said"]!.GetValue<string>()));
+
+        File.WriteAllText(file, "null");
+
+        var unread = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(0, unread["exitCode"]!.GetValue<int>());
+        Assert.Null(unread["report"]!["whoBrokeIt"]);
+        Assert.Contains(
+            $"'{file}' does not read: it holds null - so the report says nothing of who broke the red tests it proved",
+            unread["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
+
+        File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(proof with { Schema = 2 }, JsonStateFile.Options));
+
+        var later = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Contains(
+            $"'{file}' does not read: its schema is 2, and this build reads 1 - so the report says nothing of who broke the red tests it proved",
+            later["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
     }
 
     /// <summary>
@@ -639,7 +1366,7 @@ public sealed class FlowRunReportTests
         // An events file whose writer stopped mid-line: the report reads the events before it, and its notes say so.
         File.WriteAllText(
             layout.EventsFile,
-            System.Text.Json.JsonSerializer.Serialize(new FlowEvent(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan)), JsonStateFile.LineOptions) + "\n{\"seq\":2,\"at\":\"2026-");
+            System.Text.Json.JsonSerializer.Serialize(new FlowEvent(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 1), JsonStateFile.LineOptions) + "\n{\"seq\":2,\"at\":\"2026-");
 
         var torn = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!["report"]!;
 
@@ -705,6 +1432,56 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// <c>--steps</c> names a step by the spelling every answer names it by, however deep it stands, in a run whose records
+    /// hold its key - its row is kept, named by that spelling - and takes no key: one is refused as naming no step of the run.
+    /// </summary>
+    [Fact]
+    public async Task TheVerbsSteps_AreNamedByTheirSpellings_InARunOfKeys_AndNoneByItsKey()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        static FlowStepRecord Ran(string instance, bool group = false)
+            => new(instance, OrchestrationKit.Spelt.PathOf(instance), group, "Done", 1, 1, [], [], Type: group ? null : "orient", StartedAt: Began, FinishedAt: Began.AddSeconds(10));
+        var flow = Source().Flow with { Run = "o1", Steps = [Ran("items", group: true), Ran("items[2]", group: true), Ran("items[2].build"), Ran("ship")] };
+        kit.Harness.OrchestrationStore.WriteFlow(layout, SpeltRun.Keyed(flow, flow));
+        kit.Harness.OrchestrationStore.WriteDefinition(
+            layout,
+            WorkflowFileParser.Parse(
+                "workflows/flow/flow.yml",
+                "name: flow\nsteps:\n  - name: items\n    forEach: plan.list\n    steps:\n      - name: build\n        type: orient\n  - name: ship\n    type: orient\n"));
+
+        Task<DssHarness.Core.Processes.ProcessResult> ReadAsync(string step)
+            => CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--steps", step, "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        var kept = await ReadAsync("items[2].build");
+        Assert.True(kept.ExitCode == 0, kept.StandardOutput + kept.StandardError);
+        Assert.Equal(["items[2].build"], JsonNode.Parse(kept.StandardOutput)!["report"]!["steps"]!.AsArray().Select(row => row!["step"]!.GetValue<string>()));
+
+        var key = SpeltRun.KeyOf("items[2].build");
+        var refused = await ReadAsync(key);
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Contains($"--steps names '{key}', which run 'o1' does not hold", refused.StandardOutput + refused.StandardError, StringComparison.Ordinal);
+
+        // A refusal says back what it was given, here a key: no step is named by one to a person who did not write it.
+        _ = SaidKeys.Taken();
+    }
+
+    /// <summary>
+    /// The report's dollars are the run's spend by the one fold the resume makes of it: a run whose state carries what a build
+    /// that kept no measures recorded - a quarter of a dollar - says its steps' 0.03 and that quarter, 0.28, as the run's
+    /// <c>spent.usd</c> holds them. Red where the report sums the measures alone (FlowBudgetSpent.Summed in FlowRunReport).
+    /// </summary>
+    [Fact]
+    public void TheReportsDollars_AreTheRunsSpend_WithWhatABuildThatKeptNoMeasuresRecorded()
+    {
+        var source = Source();
+        var unmeasured = source with { Flow = source.Flow with { Spent = source.Flow.Spent with { Usd = 0.28, Unmeasured = new FlowUnmeasuredSpend(0.25, 1_000) } } };
+
+        Assert.Equal(0.28, FlowRunReport.Of(unmeasured)["totals"]!["usd"]!.GetValue<double>());
+    }
+
+    /// <summary>
     /// The report's own numbers: the totals are the steps' measures summed, the run's spend is their sum, and the dollars
     /// are grouped by each part of each attempt by the model that served it - an attempt that fell back over to another
     /// model is two parts, each at its own price - with each step's advice by the advisor's model; by the provider, the
@@ -735,7 +1512,13 @@ public sealed class FlowRunReportTests
                         Model: "model-b",
                         FallbackFrom: "model-a",
                         Usd: 0.6,
-                        Parts: [new FlowStepPart("model-a", "p1", new AgentUsage(1000, 0, 0, 0, 0, 0), 0.5), new FlowStepPart("model-b", "p2", new AgentUsage(200, 0, 0, 0, 0, 0), 0.1)]),
+                        Parts:
+                        [
+                            // One model at two prices, its large-prompt set's the second: one group by its model all the same.
+                            new FlowStepPart("model-a", "p1", new AgentUsage(600, 0, 0, 0, 0, 0), 0.125, null, new FlowStepPrice("p1", "model-a", "USD", InputMiss: 1.0)),
+                            new FlowStepPart("model-a", "p1", new AgentUsage(400, 0, 0, 0, 0, 0), 0.375, null, new FlowStepPrice("p1", "model-a", "USD", InputMiss: 2.0)),
+                            new FlowStepPart("model-b", "p2", new AgentUsage(200, 0, 0, 0, 0, 0), 0.1),
+                        ]),
                 ],
                 Advice: new FlowStepAdvice("model-c", 50, 0.05),
                 Totals: new FlowStepTotals(new AgentUsage(1200, 0, 0, 0, 0, 0), 0.6)),
@@ -782,6 +1565,65 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// A step whose graph figures are partial - gathered from records not all read, as its own <c>partial</c> says - makes
+    /// the run's graph totals partial: the totals name it, and the report's notes say so, in every form that says them; a
+    /// run whose steps' figures are whole says neither. A run whose records name its steps by their keys names the step by
+    /// its spelling all the same. Red where the totals sum partial figures as if they were whole, and where a key is said.
+    /// </summary>
+    [Fact]
+    public void TheRunsGraphTotals_OfAStepWhoseFiguresArePartial_ArePartial_AndSaidSoInItsNotes()
+    {
+        var source = Source();
+        var steps = source.Flow.Steps;
+        var whole = source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    steps[0] with { Graph = JsonNode.Parse("""{"mode":"tools","pack":{"seeds":0,"nodes":0,"tokens":0,"used":0},"calls":4,"servedTokens":2000}""") },
+                    steps[1] with { Graph = JsonNode.Parse("""{"mode":"map","pack":{"seeds":2,"nodes":5,"tokens":800,"used":1},"calls":0,"servedTokens":0}""") },
+                    steps[2],
+                ],
+            },
+        };
+        var held = whole with
+        {
+            Flow = whole.Flow with
+            {
+                Steps =
+                [
+                    whole.Flow.Steps[0] with { Graph = JsonNode.Parse("""{"mode":"tools","pack":{"seeds":0,"nodes":0,"tokens":0,"used":0},"calls":4,"servedTokens":2000,"partial":["its graph.jsonl does not read: a line is torn."]}""") },
+                    whole.Flow.Steps[1],
+                    whole.Flow.Steps[2],
+                ],
+            },
+        };
+        var note = $"the codebase graph figures of '{steps[0].Instance}' are partial - not every graph record of theirs was read, as each step's own graph says - so the run's graph totals are partial too";
+
+        var report = FlowRunReport.Of(held);
+
+        Assert.Equal($"[\"{steps[0].Instance}\"]", report["totals"]!["graph"]!["partial"]!.ToJsonString());
+        Assert.Equal(4, report["totals"]!["graph"]!["calls"]!.GetValue<int>());
+        Assert.Equal([note], report["notes"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Contains($"  {note}", FlowRunReport.Text(report).Split('\n'));
+        Assert.Contains($"- {note}", FlowRunReport.Markdown(report).Split('\n'));
+        Assert.Contains(FlowRunReport.Text(report).Split('\n'), line => line == $"  graph: 2 steps given a graph: 800 tokens of packs handed, 4 graph calls (2000 tokens served); partial: {steps[0].Instance}");
+
+        var keyed = held with { Flow = SpeltRun.Keyed(held.Flow, held.Flow) };
+        var keyedReport = FlowRunReport.Of(keyed);
+
+        Assert.True(FlowInstanceId.IsKey(keyed.Flow.Steps[0].Instance));
+        Assert.Equal(report["totals"]!["graph"]!.ToJsonString(), keyedReport["totals"]!["graph"]!.ToJsonString());
+        Assert.Contains(note, keyedReport["notes"]!.AsArray().Select(line => line!.GetValue<string>()));
+
+        var wholeReport = FlowRunReport.Of(whole);
+
+        Assert.Null(wholeReport["totals"]!["graph"]!["partial"]);
+        Assert.Empty(wholeReport["notes"]!.AsArray());
+    }
+
+    /// <summary>
     /// Every number the sections an analysis may cite hold has its unit in the report's one table of units, and every
     /// entry of the table is a member the report writes: a number the builder writes with no unit is one no placeholder of
     /// an impact could write, and an entry no member is names a unit for nothing - so a member added, renamed or moved
@@ -804,9 +1646,14 @@ public sealed class FlowRunReportTests
         var thrown = new ExceptionRecord("InvalidOperationException", "the node has a parent", [new StackFrame("at Rows.Keep()", File: "src/Rows.cs", Line: 12, Column: 3, InTree: true)], []);
 
         // A run that holds every member the report can write: a step's graph figures and its run, an attempt's exception
-        // and first error, a step's exit, a pause between sessions, the budget's minutes and an item's closure counts.
+        // and first error, a step's exit, a pause between sessions, the budget's minutes, an item's closure counts and the
+        // critical path - which a run whose records name a step its definition does not declare has none of, so the check
+        // step is declared too.
         var held = source with
         {
+            Definition = WorkflowFileParser.Parse(
+                "workflows/flow/flow.yml",
+                "name: flow\nsteps:\n  - name: a\n    type: orient\n  - name: b\n    type: orient\n    dependsOn: [a]\n  - name: c\n    type: orient\n    dependsOn: [b]\n  - name: d\n    type: orient\n    dependsOn: [c]\n"),
             Flow = source.Flow with
             {
                 Spent = source.Flow.Spent with { Minutes = 1.5 },
@@ -817,7 +1664,10 @@ public sealed class FlowRunReportTests
                         Graph = JsonNode.Parse("""{"mode":"tools","from":"base","view":"base","mapTokens":300,"pack":{"seeds":2,"nodes":5,"tokens":800,"used":3},"changesTokens":40,"pulled":{"map":{"pages":1,"tokens":300},"pack":{"pages":1,"tokens":500,"nodes":12,"used":2}},"calls":3,"servedTokens":1200,"bodies":1,"textHits":4,"edits":{"made":1,"refused":0},"wholeFileReads":{"count":1,"tokens":90},"outlinedReads":{"count":1,"tokens":2000,"outlineTokens":150},"escapes":{"count":1,"tokens":70,"lowConfidence":0,"stated":1}}"""),
                         Measure = steps[0].Measure! with { Ran = 10 },
                     },
-                    steps[1],
+                    steps[1] with
+                    {
+                        Measure = steps[1].Measure! with { Attempts = [steps[1].Measure!.Attempts![0] with { Exit = 20, Ran = 4 }, steps[1].Measure!.Attempts![1]] },
+                    },
                     steps[2] with
                     {
                         Exit = 20,
@@ -829,7 +1679,7 @@ public sealed class FlowRunReportTests
                     Step("d", FlowClosureRecords.CheckType, "Done", Began.AddSeconds(60), Began.AddSeconds(70), output: JsonNode.Parse($$"""{"passed":true,"problems":[],"hotspots":[{"class":"c-rate","path":"src/Rates/Home.cs","touches":6}],"touches":[],"record":{{Record}}}""")),
                 ],
             },
-            Events = [.. source.Events!, new FlowEvent(3, Began.AddSeconds(200), FlowEvent.KindOf(FlowChangeKind.Resumed), null, null, null, null, null, null)],
+            Events = [.. source.Events!, new FlowEvent(3, Began.AddSeconds(200), FlowEvent.KindOf(FlowChangeKind.Resumed), Session: 2)],
         };
 
         var report = FlowRunReport.Of(held);
@@ -884,6 +1734,199 @@ public sealed class FlowRunReportTests
         Assert.Equal(
             [FlowUnit.Seconds, FlowUnit.Minutes, FlowUnit.Dollars, FlowUnit.Percent, FlowUnit.Tokens, FlowUnit.Of("graph call", "graph calls"), FlowUnit.Tokens, FlowUnit.Of("search", "searches"), FlowUnit.Seconds, FlowUnit.Of("touch", "touches"), FlowUnit.ByItsPath, FlowUnit.Of("cell pinned", "cells pinned")],
             pinned.Select(FlowRunReport.UnitOf));
+    }
+
+    /// <summary>
+    /// A work item opened again in the place of its group's earlier visit is told once, by the instance that first carried
+    /// it: by the newest check that judged it, its rounds of review counted over both. One that may be doing another's work
+    /// again is told by its own, so neither hides the other's record.
+    /// </summary>
+    [Fact]
+    public void AnItemOpenedAgain_IsToldOnce_AndOneThatMayBeAnothersIsToldByItsOwn()
+    {
+        static JsonNode Checked(string named) => JsonNode.Parse($$"""
+            {"passed":true,"problems":[],"hotspots":[{"class":"{{named}}","path":"src/Home.cs","touches":6}],"touches":[],
+             "record":[{"class":"{{named}}","claim":"it holds","sites":[{"path":"src/Home.cs","after":"home"}],"universe":{"axes":[],"cellsPinned":1,"cellsArmed":0},"neighbours":[]}]}
+            """)!;
+
+        FlowStepRecord Check(string item, string named)
+            => Step($"{item}.check", FlowClosureRecords.CheckType, "Done", Began, Began.AddSeconds(1), output: Checked(named));
+
+        FlowStepRecord Route(string item)
+            => Step($"{item}.route", FlowClosureRecords.RouteType, "Done", Began, Began.AddSeconds(1), output: JsonNode.Parse("""{"reopened":[]}"""));
+
+        var source = Source();
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+                    ItemSteps.Group("items[0]", "one"),
+                    Route("items[0]"),
+                    Check("items[0]", "c-first"),
+                    ItemSteps.Group("items[1]", "two"),
+                    Route("items[1]"),
+                    Check("items[1]", "c-two"),
+                    new FlowStepRecord("items+2", "items", Group: true, nameof(FlowInstanceState.Done), 1, 2, [], [], InPlaceOf: "items"),
+                    ItemSteps.Group("items+2[0]", "one", carriesOn: "items[0]"),
+                    Route("items+2[0]"),
+                    Check("items+2[0]", "c-again"),
+                    ItemSteps.Group("items+2[1]", "three"),
+                    Check("items+2[1]", "c-three"),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            [("items[0]", 2, "c-again"), ("items[1]", 1, "c-two"), ("items+2[1]", 0, "c-three")],
+            report["convergence"]!["items"]!.AsArray()
+                .Select(FlowClosureItem.In)
+                .Select(item => (item.Item, item.ReviewRounds, string.Join(", ", item.Classes.Select(found => found.Class)))));
+        Assert.Equal(
+            ["c-again", "c-two", "c-three"],
+            report["convergence"]!["hotspots"]!.AsArray().Select(hotspot => hotspot!["class"]!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// A check whose output's record counts its cells pinned below none - an earlier release stored its agent's answer as
+    /// given, which no door held to a least of 0 - never refuses the report: it is made, the class kept among its item's
+    /// counts with its cells pinned left out of the document and said uncounted, and a note names the step by its instance,
+    /// the count and where it stands, and the report as what leaves it out - the step as a person reads it, its spelling,
+    /// where the run keeps its steps by their keys. Records an earlier release wrote read forever. Red where the stored count
+    /// refuses the report, or the note names no step, a step by its key, or no report.
+    /// </summary>
+    [Fact]
+    public void ACheckCountingItsCellsPinnedBelowNone_IsReportedUncounted_WithANoteNamingTheStep()
+    {
+        var source = Source();
+        var held = source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+
+                    // The loop's own visit beside its item, as every run holds it: the item is that visit's, and a run kept by
+                    // its keys places the item by it.
+                    new FlowStepRecord("items", "items", Group: true, nameof(FlowInstanceState.Done), 1, 1, [], []),
+                    ItemSteps.Group("items[0]", "one"),
+                    Step(
+                        "items[0].check",
+                        FlowClosureRecords.CheckType,
+                        "Done",
+                        Began,
+                        Began.AddSeconds(1),
+                        output: JsonNode.Parse("""
+                            {"passed":true,"problems":[],"hotspots":[],"touches":[],
+                             "record":[{"class":"c-rate","claim":"it holds","universe":{"axes":[],"cellsPinned":-1,"cellsArmed":0},"neighbours":[]}]}
+                            """)),
+                ],
+            },
+        };
+        var keyed = held with { Flow = SpeltRun.Keyed(held.Flow, held.Flow) };
+
+        // The premise: the run kept by its keys names the check by its key - the check added last, beside the source's own.
+        var check = keyed.Flow.Steps[^1];
+        Assert.Equal((FlowClosureRecords.CheckType, true), (check.Type, FlowInstanceId.IsKey(check.Instance)));
+
+        foreach (var report in new[] { FlowRunReport.Of(held), FlowRunReport.Of(keyed) })
+        {
+            Said(report);
+        }
+
+        static void Said(JsonObject report)
+        {
+            const string Note = "The output of 'items[0].check' counts -1 at '$.record[0].universe.cellsPinned', no whole number of none or more, and a record is never guessed at: "
+                + "the run's report leaves it out of its counts, saying it uncounted";
+
+            Assert.Equal(Note, report["notes"]!.AsArray()[^1]!.GetValue<string>());
+            Assert.Single(report["notes"]!.AsArray(), note => string.Equals(note!.GetValue<string>(), Note, StringComparison.Ordinal));
+
+            var item = report["convergence"]!["items"]!.AsArray().Single(row => string.Equals(row!["item"]!.GetValue<string>(), "items[0]", StringComparison.Ordinal))!;
+
+            Assert.False(item["classes"]![0]!.AsObject().ContainsKey("cellsPinned"));
+            Assert.Contains("item 'items[0]': 0 review round(s), 0 home audit(s), classes 'c-rate' (0 site(s) consolidated, 0 deleted, cells pinned uncounted, 0 neighbour(s) measured, 0 unmeasured, never sent back)", FlowRunReport.Text(report), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The classes a run's items closed, in its report, are read by the record's one class reader
+    /// (<see cref="ClassClosureRecord.ClassOf"/>): an entry of a check's record naming no class - or one that is no text -
+    /// is no class closed, left out as the item's counts leave it, never said as the claim of a class ''. Red where the
+    /// report reads the class itself.
+    /// </summary>
+    [Fact]
+    public void AClosingRecordsEntryNamingNoClass_IsNoClassTheReportSaysClosed()
+    {
+        var source = Source();
+
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+                    ItemSteps.Group("items[0]", "one"),
+                    Step(
+                        "items[0].check",
+                        FlowClosureRecords.CheckType,
+                        "Done",
+                        Began,
+                        Began.AddSeconds(1),
+                        output: JsonNode.Parse("""
+                            {"passed":true,"problems":[],"hotspots":[],"touches":[],
+                             "record":[{"class":"c-rate","claim":"the rate holds"},{"claim":"it names no class"},{"class":7,"claim":"its class is no text"}]}
+                            """)),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            """[{"id":"classesClosed:items[0]:c-rate","item":"items[0]","class":"c-rate","claim":"the rate holds"}]""",
+            report["convergence"]!["classesClosed"]!.ToJsonString());
+    }
+
+    /// <summary>
+    /// A class's claim in the report is said by the one owner the run's words say it by
+    /// (<see cref="FlowClosureRecords.ClaimsOf"/>), the claim read by the record's own reading
+    /// (<see cref="ClassClosureRecord.ClaimOf"/>): a claim that is no text - a stored output changed by hand - is said empty,
+    /// as <c>{run.claims}</c> says it (<see cref="FlowPreExistingTests.TheRunsWords_GatherEachItemsNewestJudgedRecord_ByTheStepsThatJudgeAndCountIt"/>),
+    /// never as the digits the words leave out. Red where the report reads the claim itself.
+    /// </summary>
+    [Fact]
+    public void AClaimThatIsNoText_IsSaidEmptyInTheReport_AsTheRunsWordsSayIt()
+    {
+        var source = Source();
+
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+                    ItemSteps.Group("items[0]", "one"),
+                    Step(
+                        "items[0].check",
+                        FlowClosureRecords.CheckType,
+                        "Done",
+                        Began,
+                        Began.AddSeconds(1),
+                        output: JsonNode.Parse("""
+                            {"passed":true,"problems":[],"hotspots":[],"touches":[],
+                             "record":[{"class":"c-count","claim":7},{"class":"c-rate","claim":"the rate holds"}]}
+                            """)),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            """[{"id":"classesClosed:items[0]:c-count","item":"items[0]","class":"c-count","claim":""},{"id":"classesClosed:items[0]:c-rate","item":"items[0]","class":"c-rate","claim":"the rate holds"}]""",
+            report["convergence"]!["classesClosed"]!.ToJsonString());
     }
 
     /// <summary>
@@ -953,8 +1996,8 @@ public sealed class FlowRunReportTests
         ]);
         var events = new List<FlowEvent>
         {
-            new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), null, null, null, null, null, null),
-            new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), null, null, null, null, null, "done"),
+            new(1, Began, FlowEvent.KindOf(FlowChangeKind.SessionBegan), Session: 1),
+            new(2, Began.AddSeconds(100), FlowEvent.KindOf(FlowChangeKind.SessionEnded), Detail: "done", Session: 1),
         };
 
         return new FlowRunReportSource(

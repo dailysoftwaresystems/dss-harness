@@ -69,7 +69,7 @@ public sealed class AgentProvidersService(
                 resolved.Problems);
         }
 
-        var present = _keys.Present(context.Layout);
+        var present = _keys.Present(context.Layout, providers.Appointed());
 
         if (present.Problems.Count > 0)
         {
@@ -86,13 +86,15 @@ public sealed class AgentProvidersService(
     private static AgentProviderList List(HarnessConfig config, AgentProviders resolved, AgentSlotPresent present)
     {
         bool Holds(string name) => present.Holds(name);
+        string? Unusable(string name) => present.Unusable.GetValueOrDefault(name);
+        AgentKeyListing Key(string name) => new(name, Holds(name), Unusable(name));
 
         List<AgentProviderListing> providers = [.. config.Providers.Select(provider => new AgentProviderListing(
             provider.Name,
             provider.Type,
             provider.Api,
             provider.Client,
-            [.. provider.ApiKeyNames.Select(name => new AgentKeyListing(name, Holds(name)))],
+            [.. provider.ApiKeyNames.Select(Key)],
             [.. provider.Models.Select(model => new AgentModelListing(
                 model.Code,
                 model.Name,
@@ -127,7 +129,7 @@ public sealed class AgentProvidersService(
             }
             else if (auth is not null && resolved.TokenOf(client) is { } token)
             {
-                clients.Add(new AgentClientListing(client, AgentAuth.Described(auth), [new AgentKeyListing(token, Holds(token))]));
+                clients.Add(new AgentClientListing(client, AgentAuth.Described(auth), [Key(token)]));
             }
             else if (auth == AgentAuth.ApiKey)
             {
@@ -136,7 +138,7 @@ public sealed class AgentProvidersService(
                     clients.Add(new AgentClientListing(
                         client,
                         $"the key of provider '{provider.Name}'",
-                        [.. provider.ApiKeyNames.Select(name => new AgentKeyListing(name, Holds(name)))]));
+                        [.. provider.ApiKeyNames.Select(Key)]));
                 }
             }
         }
@@ -148,8 +150,8 @@ public sealed class AgentProvidersService(
             config.BalanceKeyUsage is true,
             tiers,
             clients,
-            [.. resolved.SettingsRead().Select(read => new AgentSettingListing(read.Client, read.Setting.Key, read.Name, Holds(read.Name)))],
-            [.. resolved.SourceKeys().Select(key => new AgentSourceKeyListing(key.Source, key.Name, Holds(key.Name)))],
-            [.. present.Names.Where(name => !appointed.Any(key => string.Equals(key.Name, name, StringComparison.OrdinalIgnoreCase)))]);
+            [.. resolved.SettingsRead().Select(read => new AgentSettingListing(read.Client, read.Setting.Key, read.Name, Holds(read.Name), Unusable(read.Name)))],
+            [.. resolved.SourceKeys().Select(key => new AgentSourceKeyListing(key.Source, key.Name, Holds(key.Name), Unusable(key.Name)))],
+            [.. present.Names.Where(name => !appointed.Any(key => EnvironmentVariables.ConfiguredNames.Equals(key.Name, name)))]);
     }
 }

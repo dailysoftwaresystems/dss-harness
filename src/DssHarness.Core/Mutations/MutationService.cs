@@ -48,7 +48,7 @@ public sealed record MutationRequest(
     string Directory,
     IReadOnlyList<string>? LegNames,
     IReadOnlyList<string>? ArmNames,
-    bool ForceLock = false,
+    LockForce ForceLock = LockForce.Unoffered,
     bool Json = false,
     bool UseStaged = false,
     HostId? Here = null,
@@ -59,6 +59,9 @@ public sealed record MutationRequest(
 {
     /// <summary>Who is told of the sweep's legs as it goes - placed, each copy made, each ended; <see langword="null"/> where nobody is.</summary>
     public ILegRunWatch? Watch { get; init; }
+
+    /// <summary>Whether each leg waits for a lock another run holds in place of ending refused-locked (<see cref="LegRunRequest.WaitsForLocks"/>).</summary>
+    public bool WaitsForLocks { get; init; }
 
     /// <summary>What holds the work of each leg this machine sweeps inside the operating system's isolation (<see cref="LegRunRequest.Isolation"/>); <see langword="null"/> where none does.</summary>
     public ILegIsolation? Isolation { get; init; }
@@ -181,6 +184,16 @@ public sealed class MutationService(
         => (await ExecuteAsync(request, runId, cancellationToken).ConfigureAwait(false)).ToOutcome(request.Json, _output.Shown);
 
     /// <summary>
+    /// The workers a sweep makes and claims, carrying its <c>--force-lock</c> (<see cref="MutationRequest.ForceLock"/>) once:
+    /// given, a worker another live sweep held as the command began is taken; offered, it is
+    /// refused, a holder this process cannot ask after named with that option as the way out - as the sweep's own lock is
+    /// taken.
+    /// </summary>
+    /// <param name="forcing">What that option takes, as the command began.</param>
+    internal WorkerCopies Copies(LockForcing forcing)
+        => new(_syncService, _localTransport, _fileSystem, _output, _identity, CommandName, forcing);
+
+    /// <summary>
     /// Sweeps every selected leg and answers what the run reached, in the terms its caller answers in: what the mutation
     /// use case answers with - which a step of an orchestrator run will call - and the command's own body below it.
     /// </summary>
@@ -197,6 +210,19 @@ public sealed class MutationService(
         ArgumentNullException.ThrowIfNull(runId);
 
         var context = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
+        var forcing = await _legRuns.ForcingAsync(request.Directory, request.ForceLock, runId, cancellationToken).ConfigureAwait(false);
+
+        // Each worker kept in a tree a selected leg may be swept in, by whoever claims it as the command begins.
+        if (forcing.Asked == LockForce.Given)
+        {
+            var claims = new WorkerClaims(_fileSystem, _output, _identity, CommandName).Claims;
+
+            forcing = forcing.With(LegSelection.Resolve(context.Config, request.LegNames).Legs
+                .Select(leg => LegTrees.Here(context, leg.Leg, request.Here))
+                .Distinct(StringComparer.Ordinal)
+                .SelectMany(tree => claims.StoodBeside(Path.Combine(tree, HarnessLayout.MutationsDirectoryName, CommandName))));
+        }
+
         var arms = request.SelfTest
             ? SelfTestArms(request.ArmNames)
             : await _listings.ReadAsync(context, request.ArmNames, CommandName, cancellationToken).ConfigureAwait(false);
@@ -221,13 +247,14 @@ public sealed class MutationService(
 
         var runner = new MutationLegRunner(
             request.SelfTest ? new FixtureMutationSource() : new TreeMutationSource(_syncService),
-            new WorkerCopies(_syncService, _localTransport, _fileSystem, _output, _identity, CommandName),
+            Copies(forcing),
             new WorkerSite(_fileSystem, _clock),
             Builder(),
             new ArmTestRunner(_phaseRunner, _fileSystem, _clock),
             new CtestDescription(_processRunner, _fileSystem, _platform, _output, _clock),
             _pathBudget,
             _fileSystem,
+            _platform,
             _output,
             _clock,
             CommandName);
@@ -262,7 +289,7 @@ public sealed class MutationService(
                 new LegRunRequest(
                     request.Directory,
                     request.LegNames,
-                    request.ForceLock,
+                    forcing,
                     request.Json,
                     request.UseStaged,
                     Time: false,
@@ -295,12 +322,13 @@ public sealed class MutationService(
                     // record-writing sink a leg swept here feeds, so a sweep stopped part way keeps what it had judged.
                     HostNotes = records ? NotesOf(context) : null,
                     Watch = request.Watch,
+                    WaitsForLocks = request.WaitsForLocks,
                     Isolation = request.Isolation,
                     Priority = request.Priority,
                 },
                 (work, token) => request.SelfTest
-                    ? SelfTestAsync(runner, work, arms, request.ForceLock, token)
-                    : SweepAsync(runner, work, arms, request.ForceLock, records, request.Pending, request.Held, token),
+                    ? SelfTestAsync(runner, work, arms, token)
+                    : SweepAsync(runner, work, arms, records, request.Pending, request.Held, token),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -386,10 +414,10 @@ public sealed class MutationService(
 
     /// <summary>
     /// The builder of a sweep's arms, as every sweep makes it: over this service's build, process runner, guard of a build
-    /// directory and file system, and the sweep's own output, which says what a stop of ninja listing a worker's records
+    /// directory, file system and platform, and the sweep's own output, which says what a stop of ninja listing a worker's records
     /// could not reach or end on the worker's line (<see cref="UnreachedSaying"/>). The one place it is made.
     /// </summary>
-    internal ArmBuilder Builder() => new(_buildService, _processRunner, _buildDirectoryGuard, _fileSystem, _output);
+    internal ArmBuilder Builder() => new(_buildService, _processRunner, _buildDirectoryGuard, _fileSystem, _platform, _output);
 
     /// <summary>
     /// Lists, without sweeping, each selected arm's last verdict on each selected leg its S row names, and whether anything
@@ -404,7 +432,7 @@ public sealed class MutationService(
     /// <exception cref="HarnessException">
     /// The registry, its texts or its scopes cannot be swept (<see cref="HarnessExit.ConfigInvalid"/>); <c>--legs</c> or
     /// <c>--arms</c> names something not declared (<see cref="HarnessExit.UsageError"/>); git could not say what it ignores
-    /// in a tree (<see cref="HarnessExit.CommandFailed"/>); or a tree changed while it was read (<see cref="LegExit.InputsMoved"/>).
+    /// in a tree (<see cref="GitFailure.Exit"/>); or a tree changed while it was read, or a file of it could not be read (<see cref="LegExit.InputsMoved"/>).
     /// </exception>
     public async Task<CommandOutcome> ListAsync(MutationRequest request, CancellationToken cancellationToken = default)
     {
@@ -459,8 +487,9 @@ public sealed class MutationService(
 
     /// <summary>
     /// The options a host sweeping one of a run's legs is given, so it sweeps what this machine was asked to: a self-test
-    /// where this is one, each value <c>--arms</c> was given, as it was given - an empty one among them, which the host
-    /// refuses as this machine does - and <c>--pending</c> where this machine was asked to sweep only what is pending.
+    /// where this is one, each value <c>--arms</c> was given, as it was given and as one word with its option
+    /// (<see cref="ToolCommandLine.Valued"/>) - an empty one among them, which the host refuses as this machine does - and
+    /// <c>--pending</c> where this machine was asked to sweep only what is pending.
     /// </summary>
     /// <param name="arms">What <c>--arms</c> was given, or <see langword="null"/> where it was left out.</param>
     /// <param name="selfTest">Whether the run is a self-test.</param>
@@ -486,7 +515,7 @@ public sealed class MutationService(
 
         foreach (var arm in arms ?? [])
         {
-            options.AddRange(["--arms", arm]);
+            options.AddRange(ToolCommandLine.Valued("--arms", arm));
         }
 
         return options;
@@ -495,26 +524,26 @@ public sealed class MutationService(
     /// <summary>
     /// Sweeps <paramref name="work"/>'s leg, its workers' builds measured against every tree of the repository on this
     /// machine, as they were listed as the leg's work began here: a tree that never built the leg's variant here is
-    /// measured by another's that did. Trees beside the main checkout's that could not be listed are said, with why, and
+    /// measured by another's that did. Where not every tree beside the main checkout's could be listed, that is said, with why, and
     /// with what the workers' builds are measured by instead. Each arm's verdict is recorded as it ends where
     /// <paramref name="records"/>: on the machine the command was typed on, which keeps the record - and where it does
     /// not, told to that machine as notes, if a host swept the leg for it.
     /// </summary>
-    private async Task<LegEntry> SweepAsync(MutationLegRunner runner, LegWork work, SweepArms arms, bool force, bool records, bool pending, RecordedArms? held, CancellationToken cancellationToken)
+    private async Task<LegEntry> SweepAsync(MutationLegRunner runner, LegWork work, SweepArms arms, bool records, bool pending, RecordedArms? held, CancellationToken cancellationToken)
     {
         var beside = work.Leg.Beside ?? throw new InvalidOperationException($"Leg '{work.Leg.Name}' began its work with no trees listed beside it.");
 
         if (beside.Unlisted is { } why)
         {
-            var measured = beside.Trees.Any(tree => tree.Name == RepositoryTree.MainCheckout) ? "its own tree's and the main checkout's" : "its own tree's";
+            var measured = beside.Trees.Count > 0 ? "its own tree's and those listed beside it" : "its own tree's";
 
             _output.Warn(
                 CommandName,
-                $"leg '{work.Leg.Name}': the worktrees beside the main checkout could not be listed, so a worker's build is measured by "
+                $"leg '{work.Leg.Name}': not every tree beside the main checkout could be listed, so a worker's build is measured by "
                 + $"{measured} alone: {why}");
         }
 
-        var subject = Subject(work, arms, force, beside, records, pending, held);
+        var subject = Subject(work, arms, beside, records, pending, held);
 
         await RefuseUnignoredAsync(subject.Workers, cancellationToken).ConfigureAwait(false);
 
@@ -551,7 +580,7 @@ public sealed class MutationService(
     /// holds of the arms it drives - <paramref name="held"/> where a dispatch gave it that, and nothing held where it
     /// gave nothing, so every arm is swept.
     /// </summary>
-    internal MutationSubject Subject(LegWork work, SweepArms arms, bool force, RepositoryTreesFound beside, bool records, bool pending = false, RecordedArms? held = null)
+    internal MutationSubject Subject(LegWork work, SweepArms arms, RepositoryTreesFound beside, bool records, bool pending = false, RecordedArms? held = null)
     {
         ArgumentNullException.ThrowIfNull(beside);
 
@@ -596,7 +625,6 @@ public sealed class MutationService(
             SweptIn = RepositoryTree.Of(work.Context, leg.TreeRoot, _platform.PathComparison),
             ExpectedBuildBytes = expected?.Bytes,
             ExpectedBuildSource = expected?.Source ?? string.Empty,
-            Force = force,
         };
     }
 
@@ -621,10 +649,10 @@ public sealed class MutationService(
     /// This machine has nowhere of this user's own to keep the fixture, or it could not be written there
     /// (<see cref="HarnessExit.Refused"/>).
     /// </exception>
-    private async Task<LegEntry> SelfTestAsync(MutationLegRunner runner, LegWork work, SweepArms arms, bool force, CancellationToken cancellationToken)
+    private async Task<LegEntry> SelfTestAsync(MutationLegRunner runner, LegWork work, SweepArms arms, CancellationToken cancellationToken)
     {
         var directory = _fixtures.Directory;
-        var subject = SelfTestSubject(work, arms, force, directory, _fileSystem);
+        var subject = SelfTestSubject(work, arms, directory, _fileSystem);
 
         await RefuseUnignoredAsync(subject.Workers, cancellationToken).ConfigureAwait(false);
 
@@ -651,7 +679,7 @@ public sealed class MutationService(
     /// files staged: so the files git tracks there, which a worker's build watches, are the fixture's, and never what the
     /// tree around it tracks.
     /// </remarks>
-    internal static MutationSubject SelfTestSubject(LegWork work, SweepArms arms, bool force, string directory, IFileSystem fileSystem)
+    internal static MutationSubject SelfTestSubject(LegWork work, SweepArms arms, string directory, IFileSystem fileSystem)
     {
         ArgumentNullException.ThrowIfNull(work);
         ArgumentNullException.ThrowIfNull(arms);
@@ -678,7 +706,6 @@ public sealed class MutationService(
             ComparesKeys = true,
             PathReserve = MutationFixture.LongestBuildPath(fileSystem, workers, settings.Workers),
             Hold = MutationFixture.Hold,
-            Force = force,
         };
     }
 
@@ -694,7 +721,7 @@ public sealed class MutationService(
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         return context.Config.Mutations.Registry is { } registry
-            && fileSystem.FileExists(TreeRegistryFiles.In(context.Layout.RepositoryRoot, registry));
+            && fileSystem.IsFileOrUnlooked(TreeRegistryFiles.Configured(context.Layout.RepositoryRoot, registry));
     }
 
 

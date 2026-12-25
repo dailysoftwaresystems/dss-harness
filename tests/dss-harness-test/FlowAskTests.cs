@@ -26,7 +26,7 @@ public sealed class FlowAskTests
         => new(what, "two ways stand", "the map", "the route", ["left", "right"], recommended, "it is shorter");
 
     /// <summary>A runner that answers each step as its test scripted it.</summary>
-    private sealed class FakeRunner : IFlowStepRunner
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, CancellationToken, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
 
@@ -45,15 +45,20 @@ public sealed class FlowAskTests
             => On(step, _ => result);
 
         /// <summary>Holds <paramref name="step"/> until <paramref name="gate"/> answers, or a stop ends it.</summary>
-        public FakeRunner Holds(string step, Task<FlowStepResult> gate)
+        public FakeRunner Holds(string step, StepStarts.Gate<FlowStepResult> gate)
         {
-            _scripts[step] = (_, token) => gate.WaitAsync(token);
+            _scripts[step] = (_, token) => gate.Hand(token);
             return this;
         }
 
         /// <inheritdoc/>
+        public StepStarts Starts { get; } = new();
+
+        /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
             lock (Runs)
             {
                 Runs.Add(run);
@@ -95,29 +100,29 @@ public sealed class FlowAskTests
                 dependsOn: [think]
             """);
         var runner = new FakeRunner().On("think", run => run.Answers.Count == 0
-            ? FlowStepResult.Asking(new FlowQuestion("q0", "ask", "think", "the agent asked", ["answer", "decide", "abort"])
+            ? FlowStepResult.Asking(new FlowQuestion("q0", "ask", "think", "the agent asked", ["decide", "abort"])
             {
                 AgentQuestions = [Asked("which way?", "left")],
             })
             : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "left"}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var open = coordinator.OpenQuestions.Single();
 
         Assert.Equal("ask", open.Kind);
-        Assert.Equal(["answer", "decide", "abort"], open.Options);
+        Assert.Equal(["decide", "abort"], open.Options);
         Assert.Equal("which way?", open.AgentQuestions.Single().Question);
         Assert.Equal("agent", open.Recommendation.By);
         Assert.Equal(FlowInstanceState.Paused, coordinator.Instances["think"].State);
 
-        Assert.True(coordinator.TryAnswer(open.Id, "answer", "take the left way", out var problem));
+        Assert.True(coordinator.TryAnswer(open.Id, "idea", "take the left way", out var problem));
 
         Assert.Null(problem);
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var think = coordinator.Instances["think"];
@@ -148,19 +153,19 @@ public sealed class FlowAskTests
                 outputs: work.json
             """);
         var runner = new FakeRunner().On("think", run => run.Answers.Count == 0
-            ? FlowStepResult.Asking(new FlowQuestion("q0", "ask", "think", "the agent asked", ["answer", "decide", "abort"])
+            ? FlowStepResult.Asking(new FlowQuestion("q0", "ask", "think", "the agent asked", ["decide", "abort"])
             {
                 AgentQuestions = [Asked("which way?", "left")],
             })
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         var open = coordinator.OpenQuestions.Single();
 
         Assert.True(coordinator.TryAnswer(open.Id, "decide", null, out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(1, coordinator.Instances["think"].Attempt);
@@ -195,7 +200,7 @@ public sealed class FlowAskTests
             });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Single(coordinator.Instances["think"].Assumptions);
@@ -205,6 +210,43 @@ public sealed class FlowAskTests
         Assert.Equal(
             """'think' assumed about the framework: the newest (the plan names none) and [{"about":"the framework","assumed":"the newest","why":"the plan names none"}]""",
             open.Problem);
+    }
+
+    /// <summary>
+    /// A value of the run that a template reads twice is made once for that template's fill: a pause step's question naming
+    /// <c>{run.assumptions}</c> twice costs what naming it once does, beside the text it fills, after ten times the steps
+    /// that assumed as after them. Counted, never by a clock (<see cref="DssHarness.Core.Work"/>). Red where each name of
+    /// the template makes its value again.
+    /// </summary>
+    [Fact]
+    public async Task AValueOfTheRunATemplateNamesTwice_IsMadeOnceForItsFill()
+    {
+        Assert.Equal(await Cost(10, twice: true) - await Cost(10, twice: false), await Cost(100, twice: true) - await Cost(100, twice: false));
+
+        // What a run costs whose chain of steps each assumed one thing, to the question that reads what they assumed.
+        static async Task<long> Cost(int steps, bool twice)
+        {
+            var flow = new System.Text.StringBuilder("name: flow\nsteps:\n");
+            var runner = new FakeRunner();
+
+            for (var at = 0; at < steps; at++)
+            {
+                _ = flow.Append($"  - name: think-{at}\n    type: reason\n    prompt: work.md\n    outputs: work.json\n{(at == 0 ? string.Empty : $"    dependsOn: [think-{at - 1}]\n")}");
+                _ = runner.On($"think-{at}", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")) with
+                {
+                    Assumptions = [new AgentAssumption("the framework", "the newest", "the plan names none")],
+                });
+            }
+
+            _ = flow.Append($"  - name: told\n    type: pause\n    dependsOn: [think-{steps - 1}]\n    question: '{(twice ? "{run.assumptions} and {run.assumptions}" : "{run.assumptions}")}'\n    options: [go]\n");
+
+            var coordinator = TestAdvice.Coordinator(Parse(flow.ToString()), runner, new RunnerFacts(), new JumpingClock());
+            FlowSessionEnd? end = null;
+            var cost = await DssHarness.Core.Work.CountedAsync(async () => end = await coordinator.EndsAsync(TestContext.Current.CancellationToken), operations: true);
+
+            Assert.Equal(FlowRunStatus.Paused, end?.Status);
+            return cost;
+        }
     }
 
     /// <summary>
@@ -230,7 +272,7 @@ public sealed class FlowAskTests
 
         runner.On("think", FlowStepResult.SafelyPausing("still limited after 4 tries: every account is at its limit"));
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         var think = coordinator.Instances["think"];
 
         // The run is paused by the cause the step's limits are, the step stopped incomplete with why, and the engine's
@@ -248,7 +290,7 @@ public sealed class FlowAskTests
         // The resume runs that very step: a new attempt of the same visit, given the handoff, which this time finishes.
         runner.On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["think"].State);
@@ -274,9 +316,10 @@ public sealed class FlowAskTests
               - name: gate
                 type: build
             """);
-        var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new FakeRunner()
-            .Holds("gate", gate.Task)
+        var runner = new FakeRunner();
+        var gate = new StepStarts.Gate<FlowStepResult>(runner.Starts);
+        _ = runner
+            .Holds("gate", gate)
             .On("think", FlowStepResult.SafelyPausing("every account is at its limit"));
         FlowCoordinator? coordinator = null;
 
@@ -285,7 +328,7 @@ public sealed class FlowAskTests
         var records = new HandoffWatch(() => coordinator!.RequestPause("command", all: true));
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
         gate.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
@@ -307,6 +350,9 @@ public sealed class FlowAskTests
             }
         }
 
+        /// <inheritdoc/>
+        public bool Owes(string instance) => false;
+
         public void Question(IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowRefusedAnswer>? refused)
         {
         }
@@ -315,7 +361,7 @@ public sealed class FlowAskTests
         {
         }
 
-        public void AffectedTests(IReadOnlyList<FlowAffectedTests> entries)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
         {
         }
     }
@@ -340,7 +386,7 @@ public sealed class FlowAskTests
 
         runner.On("think", FlowStepResult.SafelyPausing("the provider's service failed past its 4 tries: unreachable"));
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Empty(coordinator.OpenQuestions);
@@ -348,7 +394,7 @@ public sealed class FlowAskTests
 
         runner.On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }

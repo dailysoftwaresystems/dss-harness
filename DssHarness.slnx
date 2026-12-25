@@ -28,6 +28,7 @@
   <Folder Name="/src/">
     <Project Path="src/DssHarness.Cli/DssHarness.Cli.csproj" />
     <Project Path="src/DssHarness.Core/DssHarness.Core.csproj" />
+    <Project Path="src/DssHarness.CSharp/DssHarness.CSharp.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/dss-harness-test/dss-harness-test.csproj" />

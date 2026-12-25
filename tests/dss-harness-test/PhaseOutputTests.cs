@@ -213,7 +213,7 @@ public sealed class PhaseOutputTests
         Assert.Equal(log, unread.LogFile);
         Assert.EndsWith($": {FailingLogs.Said}", unread.Message, StringComparison.Ordinal);
         Assert.IsType(denied ? typeof(UnauthorizedAccessException) : typeof(IOException), unread.InnerException);
-        Assert.True(failing.Opened is { Disposed: true }, "the log was left open");
+        Assert.True(failing.OpenedLog is { Disposed: true }, "the log was left open");
     }
 
     /// <summary>
@@ -258,7 +258,8 @@ public sealed class PhaseOutputTests
 
     /// <summary>
     /// Output made up rather than run reads as a child's stream is read - each line however it ended, one too long in
-    /// pieces - and several phases' outputs read one after another.
+    /// pieces - and several phases' outputs read one after another; what each wrote to stderr, kept apart, joins in the
+    /// same order, and is not told apart where any of them did not keep it so.
     /// </summary>
     [Fact]
     public void OutputMadeUp_ReadsAsAChildsStreamIs_AndOutputsJoinInOrder()
@@ -272,6 +273,11 @@ public sealed class PhaseOutputTests
         Assert.Equal(
             ["configure", "build 1", "build 2"],
             PhaseOutput.Joined([PhaseOutput.Of("configure\n"), PhaseOutput.Empty, PhaseOutput.Of("build 1\nbuild 2")]).Lines());
+        Assert.Equal(
+            ["warning: old", "error: gone"],
+            PhaseOutput.Joined([PhaseOutput.Of("configure\nwarning: old\n", "warning: old\n"), PhaseOutput.Of("error: gone\n", "error: gone\n")]).Errors!.Lines());
+        Assert.Null(PhaseOutput.Joined([PhaseOutput.Of("configure\n", string.Empty), PhaseOutput.Of("build 1\n")]).Errors);
+        Assert.Null(PhaseOutput.Of("build 1\n").Errors);
     }
 
     /// <summary>
@@ -285,9 +291,9 @@ public sealed class PhaseOutputTests
         public const string Said = "the device stopped answering";
 
         /// <summary>The stream last opened.</summary>
-        public Failing? Opened { get; private set; }
+        public Failing? OpenedLog { get; private set; }
 
-        public override Stream OpenRead(string path) => Opened = new Failing(base.OpenRead(path), failAfter, denied);
+        public override Stream OpenRead(string path) => OpenedLog = new Failing(base.OpenRead(path), failAfter, denied);
 
         /// <summary>A stream that fails once it has read <c>failAfter</c> times.</summary>
         public sealed class Failing(Stream inner, int failAfter, bool denied) : Stream
@@ -362,6 +368,12 @@ public sealed class PhaseOutputTests
         public const string Said = "what the phase printed could not be read back from its log 'build.log': it was written again since";
 
         public override IEnumerable<string> Lines() => throw new PhaseOutputUnreadException("build.log", "it was written again since");
+    }
+
+    /// <summary>Output every read of which fails saying <paramref name="why"/>, ended as the system ends its words.</summary>
+    internal sealed class UnreadFor(string why) : PhaseOutput
+    {
+        public override IEnumerable<string> Lines() => throw new PhaseOutputUnreadException("build.log", why);
     }
 
     /// <summary>Output that reads as <paramref name="lines"/>, and is then found cut short in its log: unread from there on.</summary>

@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -19,11 +20,11 @@ public static class WorkflowKeys
         new("name", "the workflow's name, the same as its directory's and its file's") { Required = true },
         new("description", "what the workflow is for"),
         new("maxReasoningAgents", "reasoning agents a run has at once; absent, 2"),
-        new("maxParallelProcesses", "steps that run legs a run has at once; absent, 1"),
-        new("maxOpenAgents", "agents with a worktree a run has open at once; absent, maxReasoningAgents"),
+        new("maxParallelProcesses", $"processes the steps of a run that run legs have at once: one each, and a test step with shards one for each shard, of those free as it starts and at least one; absent, {WorkflowDefinition.DefaultParallelProcesses}"),
+        new("maxOpenAgents", "agents at work with a worktree of their own at once; absent, maxReasoningAgents. A paused one is not counted - its step was stopped by an older issue, or its fix was given up - so there may be more worktrees than this; it takes a place again before its step runs on, ahead of new work. It is a limit and orders nothing: dependsOn does"),
         new("maxRetries", "retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use; absent, 3"),
         new("backoffSeconds", $"seconds a reasoning step waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, {WorkflowStep.DefaultBackoffSeconds}"),
-        new("maxInstances", $"the most step instances a run may have; absent, {WorkflowDefinition.DefaultMaxInstances}"),
+        new("maxInstances", $"the most step instances a run may have, each step skipped or never run among them; one past it is refused, whatever would make it; absent, {WorkflowDefinition.DefaultMaxInstances}"),
         new("pushCheckpoints", "push checkpoint commits as they are made; absent, the final push alone"),
         new("handoffSeconds", "how long a paused reasoning step is given to write its handoff; absent, 180"),
         new("priority", $"the run's priority in the machine's dispatch queue, which multiplies its share of the machine, a whole number from {Execution.DispatchOrder.LeastPriority}; absent, {Execution.DispatchOrder.LeastPriority}"),
@@ -48,12 +49,7 @@ public static class WorkflowKeys
     /// help names, and none it no longer declares is named.
     /// </summary>
     private static string ShippedTextsSaid
-        => WorkflowTemplates.ShippedTexts.Select(text => $"{text.Name} ({text.File})").ToArray() switch
-        {
-            [] => "none",
-            [var one] => one,
-            var all => $"{string.Join(", ", all[..^1])} and {all[^1]}",
-        };
+        => WorkflowTemplates.ShippedTexts.Count == 0 ? "none" : ReportText.Listed(WorkflowTemplates.ShippedTexts.Select(text => $"{text.Name} ({text.File})"), "and");
 
     /// <summary>What the <c>codebaseGraph</c> section takes.</summary>
     public static IReadOnlyList<KeyDescription> CodebaseGraph =>
@@ -63,7 +59,7 @@ public static class WorkflowKeys
         new("languages", "the implementations used, by name - 'help codebase-graph-languages' lists them; a file whose claimant is left out is only listed; absent, every one"),
         new("generated", $"what becomes of generated code: {Codebase.CodebaseGraphShape.GeneratedLow} (the default), its declarations kept, its file's entry naming why it is generated, or {Codebase.CodebaseGraphShape.GeneratedExclude}, the file listed and its declarations left out"),
         new("mapTokens", string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the size of a page of each of the run's repository maps - {FlowStepGraph.MapsKept} under the run's graph, and read as it is by every step of that ground after, no line dropped: the pages after the first kept with it - from 0 to {Codebase.CodebaseGraphShape.MostMapTokens:N0} tokens; 0 asks for no map; absent, {Codebase.CodebaseGraphShape.DefaultMapTokens:N0}")),
-        new("keyNaming", $"the naming policies a configuration key's last segment is joined to the name of a field or a property by - a camelCase key a PascalCase property reads, a snake_case one, a kebab-case one, or the name as it is: {string.Join(", ", Codebase.CodebaseGraphShape.NamingValues)}; one at least where it is given; absent, {string.Join(" and ", Codebase.CodebaseGraphShape.DefaultKeyNaming)}"),
+        new("keyNaming", $"the naming policies a key of a document its reader binds to a type - the type argument of a generic deserialize call at the read - is joined to the name of a field or a property of that type by, bound documents only - a camelCase key a PascalCase property reads, a snake_case one, a kebab-case one, or the name as it is: {string.Join(", ", Codebase.CodebaseGraphShape.NamingValues)}; one at least where it is given; absent, {ReportText.Listed(Codebase.CodebaseGraphShape.DefaultKeyNaming, "and")}"),
         new("claims", "the file name endings, each with its dot, mapped to the implementation that reads them - json: [.lang.json], say: claimed after an exact name the registry holds and before an extension; one mapped to an implementation codebaseGraph.languages leaves out is refused; absent, none the repository maps"),
     ];
 
@@ -107,7 +103,7 @@ public static class WorkflowKeys
     /// <summary>What the <c>budget</c> section takes.</summary>
     public static IReadOnlyList<KeyDescription> Budget =>
     [
-        new("usd", "what the run's reasoning may cost, in dollars; at least one of usd, tokens, minutes"),
+        new("usd", "what the run's reasoning may cost, in dollars, at most the largest number a cost is counted in (about 7.9e28); at least one of usd, tokens, minutes"),
         new("tokens", "what the run's reasoning may spend, in tokens"),
         new("minutes", "how long the run's reasoning may run, in minutes"),
         new("reservePercent", "the share of the budget left when the run pauses instead of spending it; absent, 10"),
@@ -148,6 +144,7 @@ public static class WorkflowKeys
         new("before", "the step past which nothing is planned again"),
         new("step", "the step that plans the update, by its path from the flow's root") { Required = true },
         new("then", "the step the updated plan goes to next, beside the step that planned it"),
+        new("judged", "the member of that step's answer that says whether a person's disagreement with one work item holds, before anything is planned; absent, it is planned as any amendment"),
         new("scope", "an expression yielding the pieces of the update") { Required = true },
         new("whenAddScope", "the step that builds scope an update adds, by its path from the flow's root") { Required = true },
         new("whenChangeScope", "the step that does again an item an update changes, by its path from the flow's root") { Required = true },

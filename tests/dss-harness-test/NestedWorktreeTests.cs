@@ -167,6 +167,35 @@ public sealed class NestedWorktreeTests
             refused.Outcome.Message);
     }
 
+    /// <summary>
+    /// Whether a name is an orchestrator's is never guessed where the directory that says so cannot be looked at: no
+    /// worktree is made, and neither is the name said to be an orchestrator's - the command ends in the code of a file
+    /// failure (16) naming the directory, and a deletion of the name, forced, deletes nothing. Red where the failed look is
+    /// read as an orchestrator's.
+    /// </summary>
+    [Fact]
+    public async Task ANameThatCannotBeToldAnOrchestrators_IsNeitherTakenNorRefusedAsTaken()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var directory = Directory.CreateDirectory(temp.Combine(HarnessLayout.OrchestratorsDirectoryName, "o1")).FullName;
+        var blind = harness.Worktrees(new UnlookedAt(harness.FileSystem, directory));
+        var why = $"Whether 'o1' is an orchestrator's name could not be told: '{directory}' could not be looked at: {UnlookedAt.Why}.";
+
+        var made = await Assert.ThrowsAsync<HarnessException>(() => blind.CreateAsync(temp.Path, "o1", useRandomName: false, cancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, why), (made.ExitCode, made.Message));
+
+        var husk = Directory.CreateDirectory(Path.Combine(Root(temp), "o1")).FullName;
+        var kept = await blind.DeleteAsync(temp.Path, "o1", force: true, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"{why} Nothing was deleted: whether '{husk}' holds worktrees below it could not be told."),
+            (kept.Outcome.ExitCode, kept.Outcome.Message));
+        Assert.True(Directory.Exists(husk));
+    }
+
     /// <summary>An agent's worktree is never made inside a plain worktree, where it would be taken for part of it.</summary>
     [Fact]
     public async Task AnAgentsWorktree_IsNeverMadeInsideAPlainOne()

@@ -56,11 +56,14 @@ All in [`tests/dss-harness-test`](../../../../tests/dss-harness-test):
 | `TestHost` | Module initialiser: isolates git configuration, the temporary root and the tool's per-user state - `DSSHARNESS_USER_STATE` (`UserState.Variable`) names a directory of the process's own below the temporary root (`UserStateDirectory`), and nothing else: `HOME`, `LOCALAPPDATA` and `XDG_*` stay the machine's, so `~` reads the real home - and every registration a test builds and every CLI it starts keeps the machine settings file, dispatch queue, records and isolation caches there; `IsKeptInTheProcesssOwnState` holds a place to it, never the machine user's (`MachineUserState`); and lets the test binary act as a child process |
 | `TestRegistrations` | The only way a test builds the tool's registrations in process (`AddDssHarness`, held by `TestRegistrationsTests`; `CompositionRootTests` alone builds the root bare): its programs run through a `ProcessRunner` whose contain-exec is the built CLI, as `HarnessFactory`'s does, so a contained child never starts through the test host and hangs |
 | `CliRunner` | Runs the real built CLI for end-to-end and exit-code tests, and parses help output; every CLI it starts inherits the test process's own per-user state, unless the test gives it a directory of its own (`OwnUserState`); a test of `~` gives it a `HOME` of its own instead |
-| `PassThroughFileSystem` | Base for one-fault `IFileSystem` doubles (`CaseOf` for a file system that folds case, `UndeletableFile`, `UnlistableDirectory`, full-disk and unlistable variants). Every read is an `OpenRead`, and every whole write a `WriteAtomic` or, of bytes in hand, a `WriteAllBytesAtomicAsync`, so a double overrides those; `Reading` gives a file's text as it reads, `WrittenText` what a write holds |
+| `PassThroughFileSystem` | Base for one-fault `IFileSystem` doubles (`CaseOf` for a file system that folds case, `UndeletableFile`, `UnlistableDirectory`, full-disk and unlistable variants). Every read is an `OpenRead`, every whole write a `WriteAtomic` or, of bytes in hand, a `WriteAllBytesAtomicAsync`, and a file read while it grows (a phase's log) is written through `OpenToWrite`, so a double overrides those; `Reading` gives a file's text as it reads, `WrittenText` what a write holds |
 | `HostTestDoubles` | Scripted hosts and copies (`ScriptedHostCommands`, `NoHosts`, `NoHostCopies`, `RecordingLauncher`) |
 | `QuietProcessRunner`, `QuietProcessTable` | A program that says one line, stays silent for a given life and exits 0 (for stall bounds); a machine running only this test process and any others given |
 | `OrchestrationKit`, `SyncKit`, `AdmissionKit`, `ActionKit` | Ready-made scenes for those areas |
-| `ManualClock`, `JumpingClock`, `SteppingClock`, `TimerClock`, `ClockWatch` | `TimeProvider` doubles; `TimerClock`'s timers fire only when the test moves it past them - every wait, or only the waits it is told to hold, the rest on the system's timer - so a test passes a bound (a handoff turn's, a drain's, a retry's) once it is armed and never waits it out; `ClockWatch` tells a test the wall clock stepped, and real-build tests skip on it |
+| `ManualClock`, `JumpingClock`, `SteppingClock`, `TimerClock`, `LateTimers`, `ClockWatch` | `TimeProvider` doubles; `TimerClock`'s timers fire only when the test moves it past them - every wait, or only the waits it is told to hold, the rest on the system's timer - so a test passes a bound (a handoff turn's, a drain's, a retry's) once it is armed and never waits it out, and `AdvanceAsync` returns once what the move fired has run; `LateTimers` moves only when told and its timers never fire, so a test shows what the clock alone decides; a test whose verdict hangs on time steps one of these to where it asserts, never sleeping or waiting the machine's time; `ClockWatch` tells a test the wall clock stepped, and real-build tests skip on it |
+| `TestThread`, `SmallStack` | The one way a test runs work on a thread of its own - a stack of a size it chooses, a holder another thread must find holding, a watcher: what the work throws is thrown again on the thread that joins it, so a row that fails fails alone and never ends the test process; `SmallStack.Run` is one of a megabyte's stack |
+| `StepStarts`, `StepStarts.Gate`, `RunWait` | The way a flow row waits on its run: a runner that holds the run's starts (`IHoldsStepStarts`, wired to the engine by `TestAdvice.Looks`) gives a wait for a start (`WaitAsync`), a record (`Written`), either of two (`EitherAsync`) or anything else the run gives (`Until`, `Ended`) as a `RunWait` - its engine alone gives a session's end so (`coordinator.EndsAsync(token)`, or `coordinator.Ends(session)` of one the row began) and an offer's weighing (`coordinator.Weighed(offer)`, which fails at once where no session is under way) - which, awaited, fails with no clock, naming what never came, once the run goes quiet without it or the session it waited in ends. Three conditions, or it ends only by the test's token: a session is under way or still to come; the row awaits nothing else meanwhile, a session begun or driven among it, save with a bound; and every call kept from ending waits on a `Gate`'s `Hand` (handed the call's token where it hears one), until its step is asked for its handoff (`AskedAsync`, or `Gate.HandAsync` for either) or on a `RunWait` - never on a source of the row's own, the asking bare or an endless `Task.Delay` (`StepStartsTests` reads the sources of such rows for each) - on a clock that passes by itself or that the test alone moves (`TimerClock`). A flow of the test beside its own that acts on the run - moves its clock, opens a hand - goes through `Beside`; never compose waits by `Task.WhenAny`. A row's other waits keep a bound |
+| `Must` | `Must.Hold(holds, $"...")`: an assertion a test makes again and again - at every change of a run, at each entry of a long list - whose text is made only where it fails; `Assert.True` makes it at each look |
 | `PathAssert`, `Prose`, `TestLinks`, `HeapWatch` | Path equality across platforms, prose matching and the repository's documents, links where the system allows them, memory measured |
 | `WorkflowFiles` | The embedded workflows, read as lines, jobs and steps — see [release-and-ci.md](release-and-ci.md) §7 |
 | `BuildTools` | Skip or fail a test that needs real build tools |
@@ -77,6 +80,9 @@ the real client and intercept one call.
   since macOS and Windows fold case and Linux does not.
 - `BuildTools.Need(...)` skips a test whose tools are missing, naming them, and fails it instead when
   `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS` is set. Visual Studio on a machine that cannot hold it always skips.
+  `BuildTools.LacksRunner(...)` is the same for another test runner, by `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS`. A
+  test that skips for a tool it lacks runs on one continuous integration runner at least, which installs the tool and
+  sets its variable.
 - Tests that measure memory or count system instances sit in non-parallel collections.
 
 ## 5. Documents and help are held to the code
@@ -101,9 +107,9 @@ the real client and intercept one call.
   `IProcessRunner`, `IGitClient`, `IHostPlatform`, `IHarnessOutput` and `TimeProvider` — see
   [repo-map.md](repo-map.md) §3. A few older Core files still call `File.*` directly; do not add more. Core never
   touches the console: `ConsoleHarnessOutput` is its one writer. The Cli writes it directly only for `help`, a
-  parser-refused command line's errors, the superuser prompt and the host commands that hand the tool its streams.
+  parser-refused command line's errors, the superuser prompt and the commands that hand the tool its streams: the host's, and `query-codebase-graph --serve`.
 - **Shape:** file-scoped namespaces; classes `sealed` unless built to be derived; records for data; primary
-  constructors with `_camelCase` fields; collection expressions; `InternalsVisibleTo` the tests is the one seam.
+  constructors with `_camelCase` fields; collection expressions; `InternalsVisibleTo` is the one seam: the Core grants it to the tests and the C# part (`DssHarness.CSharp`) alone, the part to the tests.
 - **Async:** async work that waits on I/O takes a `CancellationToken cancellationToken` and passes it on. The
   long-standing seams (`IGitClient`, `IFileSystem`, `IProcessRunner`, `IProcessTable`, `ISyncTransport`) and the
   services' entry points declare it `= default`; newer internal seams take it without one. Core awaits with
@@ -114,7 +120,12 @@ the real client and intercept one call.
   or narrates. No `TODO`/`FIXME`/`HACK`; no warning suppressed without a reason beside it.
 - **Failing:** a service returns a `CommandOutcome` (`Ok`, `Usage`, `Refused`, `Failed`) or throws
   `HarnessException` with a `HarnessExit` code; it never writes to the console or calls `Environment.Exit`.
-  `KnownCauses.Meaning` alone turns exceptions into codes. Zero always means success, and "what you asked about
+  `KnownCauses.MeaningAmong` alone reads what ended a command into its code (`KnownCauses.Meaning` for one cause,
+  `CommandSession.FailAsync` its caller), and a catch chooses a code only through its one owner - one of the owners
+  `docs/architecture.md` names and `ArchitectureTests.CodeOwners` lists (`KnownCauses.UnplacedCode` for a file failure,
+  `KnownCauses.InALegsPlace` for one in a leg's own place, `KnownCauses.CodeOfWhatStopped` for what stopped work part
+  way, and the others there) - never by hand.
+  Zero always means success, and "what you asked about
   failed" never shares a code with "the harness could not run".
 - **Refusals** are full sentences: the names and paths in single quotes, what was and was not changed ("Nothing was
   removed."), and the remedy after a semicolon. "Could not tell" refuses; it never reads as "does not exist".

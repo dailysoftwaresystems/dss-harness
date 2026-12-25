@@ -137,41 +137,34 @@ public sealed class AgentPolicyConfig
     public List<string>? WebDomains { get; init; }
 
     /// <summary>
-    /// Whether the worktree rules are on: what keeps an agent's worktree a thing the engine can measure, and its run
-    /// a thing only the engine moves - git's state-writing verbs, the merges and CI starts of <c>gh</c>, the tool's
-    /// own configuration and state. True where nothing is said. The tool's own verbs and <c>run-side-task</c> are
-    /// refused whatever this says.
+    /// Whether the worktree rules are on: an agent does not edit its own policy or what the next launch loads
+    /// (<see cref="Agents.Policy.AgentPolicy.WorktreePolicyWrites"/>). True where nothing is said. Git's own files and the
+    /// tool's own state are written by no tool of an agent's, whatever this says.
     /// </summary>
     public bool? WorktreeRules { get; init; }
 
     /// <summary>
-    /// Whether Claude Code's protected paths are refused on every client - the writes Claude Code guards, held to
-    /// alike where this tool's own clients would pass them. True where nothing is said; false takes this tool's
+    /// Whether the protected paths are refused on every client - the writes Claude Code guards, held to alike where this
+    /// tool's own clients would pass them, and this tool's own besides
+    /// (<see cref="Agents.Policy.AgentPolicy.ProtectedPathRules"/>). True where nothing is said; false takes this tool's
     /// refusal away, and each client's own guard, where it has one, stays its own.
     /// </summary>
     public bool? ProtectedPaths { get; init; }
 
     /// <summary>
-    /// The secret-shaped names a command an agent runs keeps from the tool's environment: every name ending with one of
-    /// <see cref="Agents.AgentChildEnvironment.SecretSuffixes"/> is taken from it otherwise, beside every name the
-    /// configuration appoints, which is never given back. Left out where none is given back, which is the default; given
-    /// empty it is refused.
+    /// The secret-shaped names a child of an agent keeps from the tool's environment - the <c>claude</c> child and the verb
+    /// <c>harness_read</c> runs: every name ending with one of <see cref="Agents.AgentChildEnvironment.SecretSuffixes"/> is
+    /// taken from it otherwise, beside every name the configuration appoints, which is never given back. Left out where
+    /// none is given back, which is the default; given empty it is refused.
     /// </summary>
     public List<string>? KeepEnvironment { get; init; }
 
     /// <summary>
-    /// How many seconds a command an agent runs may take where its call names no time, at most
-    /// <see cref="Agents.AgentCommandSettings.MostTimeoutSeconds"/>, what a command's timer holds. Left out, which is the
-    /// default, such a command has no time of its own: it runs until it ends, the step's stall bound ends it, or the
-    /// step's own bounds do. A call names any time up to what a timer holds, whatever this says.
-    /// </summary>
-    public int? CommandTimeoutSeconds { get; init; }
-
-    /// <summary>
-    /// Whether an agent may start where this machine has no operating-system isolation of its commands
-    /// (<see cref="Agents.Isolation.AgentIsolationMode"/>): <c>required</c> where nothing is said, so no agent that may run
-    /// a command starts without it, or <c>preferred</c>, which runs one on the words policy alone, said at every launch and
-    /// in its records.
+    /// Whether each of the tool's own executions of the agents' work - what builds, tests and runs it, and the repository's
+    /// hooks over it - may start where this machine has no operating-system isolation
+    /// (<see cref="Agents.Isolation.AgentIsolationMode"/>): <c>required</c> where nothing is said, so none starts without
+    /// it, or <c>preferred</c>, which runs each with none, said every time and in its records. An agent's launch starts
+    /// under either.
     /// </summary>
     public string? Isolation { get; init; }
 

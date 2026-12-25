@@ -77,7 +77,7 @@ public sealed record AnchorCitationReport(
     {
         ArgumentNullException.ThrowIfNull(paths);
 
-        var held = paths.Select(AnchorRegistryLocator.Normalize).ToHashSet(StringComparer.Ordinal);
+        var held = paths.Select(PathPatterns.Normalize).ToHashSet(StringComparer.Ordinal);
 
         return this with { Unresolved = [.. Unresolved.Where(citation => held.Contains(citation.Path))] };
     }
@@ -129,8 +129,8 @@ public sealed class AnchorCitationService(
         ArgumentNullException.ThrowIfNull(anchors);
 
         return [.. anchors.CitationRoots
-            .Select(AnchorRegistryLocator.Normalize)
-            .Where(value => value.Length > 0)
+            .Select(PathPatterns.Normalize)
+            .Where(value => value is not ("" or "."))
             .Distinct(StringComparer.Ordinal)];
     }
 
@@ -259,18 +259,17 @@ public sealed class AnchorCitationService(
                     .RequireHeadAsync(root, "nothing this branch changed can be told apart", "use --current-tree", cancellationToken)
                     .ConfigureAwait(false);
 
-                var branch = await ResolveDefaultBranchAsync(root, cancellationToken).ConfigureAwait(false);
+                var branch = await _gitClient.RequireDefaultBranchAsync(root, "use --current-tree or --current-commit", cancellationToken).ConfigureAwait(false);
 
                 // The disk is read, and during an unfinished merge it already holds what the merge brings in: measured as
                 // the commit finishing it would be, the branch's own changes are what is listed, and not the merge's.
-                var merging = await _gitClient.ListMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false);
-
-                var commit = await _gitClient.MergeBaseAsync(root, branch, ["HEAD", .. merging], cancellationToken).ConfigureAwait(false)
-                    ?? throw new HarnessException(
-                        HarnessExit.CommandFailed,
-                        $"HEAD shares no history with {branch}, so nothing this branch changed can be told apart. "
+                var (commit, _) = await _gitClient.PartedFromAsync(
+                    root,
+                    branch,
+                    _ => $"HEAD shares no history with {branch}, so nothing this branch changed can be told apart. "
                         + "Use --current-tree or --current-commit; where it should share some, git fsck reports a commit "
-                        + "between them that git cannot read.");
+                        + "between them that git cannot read.",
+                    cancellationToken).ConfigureAwait(false);
 
                 var changed = await _gitClient.ListNamesAsync(
                     root,
@@ -308,44 +307,7 @@ public sealed class AnchorCitationService(
 
         // A path git listed can be gone by the time it is read: a file staged and then deleted, or
         // one another process removed. It is not this command's business to report that.
-        return _fileSystem.FileExists(full) ? _fileSystem.ReadAllText(full) : null;
-    }
-
-    /// <summary>
-    /// The branch a pull request would be opened against: what the remote says is its default, where
-    /// that names a commit here, and failing that the conventional names, each tried until one resolves.
-    /// Guessing one that does not exist would make <c>--current-pr</c> compare against nothing and pass;
-    /// and a remote's HEAD still naming a branch since renamed, as after master became main, names none.
-    /// </summary>
-    private async Task<string> ResolveDefaultBranchAsync(string root, CancellationToken cancellationToken)
-    {
-        const string Remote = GitRemotes.ConventionalRemote;
-        var remote = await _gitClient.DefaultBranchAsync(root, Remote, cancellationToken).ConfigureAwait(false);
-
-        if (remote.Reference is { } found)
-        {
-            return found;
-        }
-
-        // A repository with no remote, or one never fetched, is compared with its own default branch.
-        foreach (var local in GitRemotes.ConventionalBranches)
-        {
-            if (await _gitClient.ResolveCommitAsync(root, local, cancellationToken).ConfigureAwait(false) is not null)
-            {
-                return local;
-            }
-        }
-
-        var dangling = remote.Named is not null;
-        IReadOnlyList<string> tried = [.. GitRemotes.ConventionalBranches.Select(branch => $"{Remote}/{branch}"), .. GitRemotes.ConventionalBranches];
-
-        throw new HarnessException(
-            HarnessExit.Refused,
-            $"No default branch was found to compare with (tried the remote's own HEAD"
-            + (dangling ? $", which names {remote.Named}, a branch not here" : string.Empty)
-            + $", then {string.Join(", ", tried)}). Fetch the remote"
-            + (dangling ? $", or run git remote set-head {Remote} --auto" : string.Empty)
-            + ", or use --current-tree or --current-commit.");
+        return _fileSystem.IsFileOrUnlooked(full) ? _fileSystem.ReadAllText(full) : null;
     }
 
     /// <summary>

@@ -1,0 +1,5 @@
+{
+  "name": "node-test-fixture",
+  "private": true,
+  "description": "Tests of node:test Node 22.12.0 was measured over; the files are named as each default pattern finds them."
+}

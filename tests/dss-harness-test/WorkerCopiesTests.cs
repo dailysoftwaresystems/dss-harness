@@ -327,8 +327,8 @@ public sealed class WorkerCopiesTests
         Assert.All(workers, worker => Assert.Equal(MutationWorkers.Of(tree, Variant), worker.Family));
         Assert.Equal([true, true, false, false], workers.Select(worker => worker.Made));
         Assert.Equal(MutationWorkers.PathOf(tree, Variant, 1), workers[0].Path);
-        Assert.True(workers[0].Bytes > 0);
-        Assert.Equal(4, workers[2].Bytes);
+        Assert.True(workers[0].Found.Bytes > 0);
+        Assert.Equal(4, workers[2].Found.Bytes);
 
         var own = Assert.Single(await copies.ListAsync(selfTest, cancellationToken));
 
@@ -381,11 +381,13 @@ public sealed class WorkerCopiesTests
     }
 
     /// <summary>
-    /// A claim that cannot be read holds its worker, naming its file: whatever asks - a clean of the leg, a sweep removing
-    /// a worker it no longer runs - is told the worker is held, and is never ended by the asking.
+    /// A claim that does not read as a claim is raised as the refusal it is (13), naming its file - never read as a hold:
+    /// whether a sweep holds the worker cannot be told, so whatever asks - a clean of the leg, a deletion, a sweep removing
+    /// a worker it no longer runs - leaves that worker in that code, failed, never refused-locked, which waiting would end
+    /// (<see cref="WorkerLeft.Untold"/>). Red where the claims read a claim that does not read as a hold.
     /// </summary>
     [Fact]
-    public async Task AClaimThatCannotBeRead_HoldsItsWorker_NamingItsFile()
+    public async Task AClaimThatDoesNotRead_IsRaisedAsItsRefusal_NamingItsFile_NeverAHold()
     {
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -396,11 +398,68 @@ public sealed class WorkerCopiesTests
 
         await File.WriteAllTextAsync(claim, "{ this is no claim", cancellationToken);
 
-        var held = copies.HeldBy(worker);
+        var raised = Assert.Throws<HarnessException>(() => copies.HeldBy(worker));
 
-        Assert.NotNull(held);
-        Assert.StartsWith($"The mutation worker's claim file '{claim}' could not be read: ", held, StringComparison.Ordinal);
-        Assert.EndsWith("Remove it once no sweep is using that worker.", held, StringComparison.Ordinal);
+        Assert.Equal(HarnessExit.Refused, raised.ExitCode);
+        Assert.StartsWith($"The mutation worker's claim file '{claim}' could not be read: ", raised.Message, StringComparison.Ordinal);
+        Assert.EndsWith("Remove it once no sweep is using that worker.", raised.Message, StringComparison.Ordinal);
+
+        var left = WorkerLeft.Untold(worker, raised);
+
+        Assert.Equal((LegVerdict.Failed, HarnessExit.Refused, WorkerLeftAs.NotRemoved), (left.Verdict, left.ExitCode, left.As));
+    }
+
+    /// <summary>
+    /// What a worker left adds to the end of a removal is its verdict and its code, one part every removal weighs it by
+    /// (<see cref="WorkerLeft.Ranked"/>): held, refused-locked in 13; not removed, the verdict its code maps to, in that code;
+    /// somebody's, passed in success, which keeps nothing - so a removal that leaves one of each ends where the file failure
+    /// ranks it, and a removal of workers that are all somebody's passes. Red where a part is read otherwise than its verdict
+    /// and code, or somebody's is weighed as anything that keeps a tree.
+    /// </summary>
+    [Fact]
+    public void AWorkerLeft_AddsItsVerdictAndItsCodeToTheEndOfItsRemoval_SomebodysNothing()
+    {
+        var held = new WorkerLeft("/w/1", "a sweep holds it", WorkerLeftAs.Held);
+        var unremoved = new WorkerLeft("/w/2", "the disk would not let it go", WorkerLeftAs.NotRemoved, Code: HarnessExit.FileFailed);
+        var somebodys = new WorkerLeft("/w/3", "nothing says the harness made it", WorkerLeftAs.Somebodys);
+
+        Assert.Equal(
+            [(LegVerdict.RefusedLocked, HarnessExit.Refused), (LegVerdict.FileFailed, HarnessExit.FileFailed), (LegVerdict.Passed, HarnessExit.Success)],
+            new[] { held, unremoved, somebodys }.Select(left => left.Ranked()));
+        Assert.Equal(
+            new RemovalEnd(LegVerdict.FileFailed, HarnessExit.FileFailed, 1),
+            new WorkersRemoval([], [held, unremoved, somebodys]).EndBeside([]));
+        Assert.Equal(new RemovalEnd(LegVerdict.Passed, null, null), new WorkersRemoval([], [somebodys]).EndBeside([]));
+    }
+
+    /// <summary>
+    /// A claim the disk would not give - this user denied it - leaves its worker for the file failure the harness met (16),
+    /// naming its file, never read as a hold: whatever asks leaves the worker file-failed in 16, never refused-locked; and once its
+    /// worker's copy is gone it is forgotten with it. Red where the claims read a claim the disk would not give as a hold.
+    /// </summary>
+    [Fact]
+    public async Task AClaimTheDiskWouldNotGive_LeavesItsWorkerForAFileFailure_AndIsForgottenWithItsCopy()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, tree) = await PrepareAsync(temp, cancellationToken);
+        var worker = MutationWorkers.PathOf(tree, Variant, 1);
+        var claim = worker + MutationWorkers.ClaimSuffix;
+        var claims = MutationWorkers.CopyClaims(new DeniesReading(harness.FileSystem, claim), harness.Output, harness.Identity);
+
+        await File.WriteAllTextAsync(claim, "{}", cancellationToken);
+
+        var untold = claims.Keeping(new HostCopyFound("w", worker, CopyOrigin.Made, 0));
+
+        Assert.NotNull(untold);
+        Assert.Equal(
+            (worker, $"The mutation worker's claim file '{claim}' could not be read: Access to the path '{claim}' is denied."),
+            (untold.Path, untold.Why));
+        Assert.Equal((LegVerdict.FileFailed, HarnessExit.FileFailed), (untold.Verdict, untold.ExitCode));
+
+        claims.Forget(worker);
+
+        Assert.False(File.Exists(claim));
     }
 
     /// <summary>
@@ -418,11 +477,11 @@ public sealed class WorkerCopiesTests
         var first = RunId.New();
         var second = RunId.New();
 
-        Assert.True(copies.Claim(worker, first, force: false).Taken);
+        Assert.True(copies.Claim(worker, first).Taken);
         Assert.False(Directory.Exists(worker));
         Assert.Contains(first.Value, copies.HeldBy(worker), StringComparison.Ordinal);
 
-        var refused = copies.Claim(worker, second, force: false);
+        var refused = copies.Claim(worker, second);
 
         Assert.False(refused.Taken);
         Assert.Contains(first.Value, refused.HeldBy, StringComparison.Ordinal);
@@ -430,7 +489,64 @@ public sealed class WorkerCopiesTests
         copies.Release(worker, first);
 
         Assert.Null(copies.HeldBy(worker));
-        Assert.True(copies.Claim(worker, second, force: false).Taken);
+        Assert.True(copies.Claim(worker, second).Taken);
+    }
+
+    /// <summary>
+    /// A sweep's copies carry its <c>--force-lock</c> once, as they were made with it: given, a worker another sweep still
+    /// holds is taken; not given, it is refused - the one value the claim and the holder it names both read, never a second
+    /// one handed to each claim that could say otherwise.
+    /// </summary>
+    [Fact]
+    public async Task ASweepsCopies_ClaimAWorkerAnotherSweepHolds_AsTheForceTheyWereMadeWith()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, tree) = await PrepareAsync(temp, cancellationToken);
+        var worker = MutationWorkers.PathOf(tree, Variant, 1);
+        WorkerCopies Made(LockForce asking)
+            => new(SyncKit.Service(harness), SyncKit.Transport(harness), harness.FileSystem, harness.Output, harness.Identity, MutationService.CommandName, LockForceKit.Now(asking, Owned));
+        IEnumerable<(string File, LogOwner Owner)> Owned() => new WorkerClaims(harness.FileSystem, harness.Output, harness.Identity, MutationService.CommandName).Claims.StoodBeside(worker);
+
+        var before = Made(LockForce.Given);
+
+        Assert.True(Copies(harness).Claim(worker, RunId.New()).Taken);
+
+        var refused = Made(LockForce.Offered).Claim(worker, RunId.New());
+        var forced = RunId.New();
+
+        Assert.False(refused.Taken);
+
+        // Taken since the command began, it is refused with the option as without it.
+        Assert.False(before.Claim(worker, RunId.New()).Taken);
+        Assert.True(Made(LockForce.Given).Claim(worker, forced).Taken);
+        Assert.Contains(forced.Value, Copies(harness).HeldBy(worker), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Workers that cannot be listed as a sweep given <c>--force-lock</c> begins are said, and none is told as standing, so
+    /// none is taken; a tree with no directory of workers tells none and says nothing.
+    /// </summary>
+    [Fact]
+    public async Task WorkersThatCannotBeListed_AreSaid_AndNoneStands_AndATreeWithNoneSaysNothing()
+    {
+        using var temp = new TempDirectory();
+        var (harness, tree) = await PrepareAsync(temp, TestContext.Current.CancellationToken);
+        var worker = MutationWorkers.PathOf(tree, Variant, 1);
+        var within = Path.GetDirectoryName(worker)!;
+        DirectoryClaims Claims(IFileSystem files) => new WorkerClaims(files, harness.Output, harness.Identity, MutationService.CommandName).Claims;
+
+        Assert.Empty(Claims(harness.FileSystem).StoodBeside(MutationWorkers.PathOf(temp.Combine("never-swept"), Variant, 1)));
+        Assert.DoesNotContain("could not be listed", harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        Assert.True(Copies(harness).Claim(worker, RunId.New()).Taken);
+        Assert.Single(Claims(harness.FileSystem).StoodBeside(worker));
+
+        Assert.Empty(Claims(new UnlistableDirectory(harness.FileSystem, within, () => new UnauthorizedAccessException("Access is denied."))).StoodBeside(worker));
+        Assert.Contains(
+            $"WARN - '{within}' could not be listed: Access is denied. Nothing another run claimed there is taken by --force-lock.",
+            harness.StandardError.ToString(),
+            StringComparison.Ordinal);
     }
 
     /// <summary>A worker a sweep on this machine died holding is released and said; one nobody claimed releases nothing.</summary>
@@ -492,7 +608,7 @@ public sealed class WorkerCopiesTests
         var unread = MutationWorkers.PathOf(tree, Variant, 3);
         var sweep = RunId.New();
 
-        Assert.True(copies.Claim(taken, sweep, force: false).Taken);
+        Assert.True(copies.Claim(taken, sweep).Taken);
         File.WriteAllText(
             abandoned + MutationWorkers.ClaimSuffix,
             "{ \"machine\": \"" + Environment.MachineName + "\", \"processId\": " + (int.MaxValue - 1).ToString(CultureInfo.InvariantCulture)
@@ -505,8 +621,11 @@ public sealed class WorkerCopiesTests
         }
 
         Assert.True(File.Exists(taken + MutationWorkers.ClaimSuffix));
-        Assert.Contains(sweep.Value, claims.HeldBy(taken)!.Said, StringComparison.Ordinal);
-        Assert.Equal(sweep.Value, claims.HeldBy(taken)!.Claim!.RunId);
+
+        var keeping = claims.Keeping(new HostCopyFound("w", taken, CopyOrigin.Made, 0))!;
+
+        Assert.Contains(sweep.Value, keeping.Why, StringComparison.Ordinal);
+        Assert.Equal((WorkerLeftAs.Held, sweep.Value), (keeping.As, keeping.Claim?.RunId));
         Assert.False(File.Exists(abandoned + MutationWorkers.ClaimSuffix));
         Assert.False(File.Exists(unread + MutationWorkers.ClaimSuffix));
     }
@@ -735,6 +854,15 @@ public sealed class WorkerCopiesTests
 
     private static WorkerCopies Copies(HarnessFactory harness)
         => new(SyncKit.Service(harness), SyncKit.Transport(harness), harness.FileSystem, harness.Output, harness.Identity, MutationService.CommandName);
+
+    /// <summary>The real file system, except that the file at <paramref name="denied"/> cannot be read, as one this user may not read.</summary>
+    private sealed class DeniesReading(IFileSystem inner, string denied) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(denied), StringComparison.Ordinal)
+                ? throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.")
+                : base.OpenRead(path);
+    }
 
     /// <summary>A disk that keeps which directories were weighed.</summary>
     private sealed class Weighs(IFileSystem inner) : PassThroughFileSystem(inner)

@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Catch2TestRun name="units.exe" rng-seed="3822139951" xml-format-version="3" catch2-version="3.16.1">
+  <TestCase name="sizes - int" tags="[list]" filename="units.cpp" line="43">
+    <OverallResult success="true" skips="0" durationInSeconds="0.000174"/>
+  </TestCase>
+  <TestCase name="counts - 1" tags="[n]" filename="units.cpp" line="45">
+    <OverallResult success="true" skips="0" durationInSeconds="0.000103"/>
+  </TestCase>
+  <TestCase name="Anonymous test case 1" filename="units.cpp" line="49">
+    <OverallResult success="true" skips="0" durationInSeconds="8.7e-05"/>
+  </TestCase>
+  <TestCase name="café ✓" tags="[unicode]" filename="units.cpp" line="80">
+    <OverallResult success="true" skips="0" durationInSeconds="0.000512"/>
+  </TestCase>
+  <TestCase name="with * stars? and" filename="units.cpp" line="73">
+    <OverallResult success="true" skips="0" durationInSeconds="4.6e-05"/>
+  </TestCase>
+  <TestCase name="fills - std::vector&lt;int>" filename="units.cpp" line="47">
+    <OverallResult success="true" skips="0" durationInSeconds="4.2e-05"/>
+  </TestCase>
+  <TestCase name="adds by itself" filename="units.cpp" line="58">
+    <OverallResult success="true" skips="0" durationInSeconds="4.2e-05"/>
+  </TestCase>
+  <TestCase name="with a, comma" filename="units.cpp" line="71">
+    <OverallResult success="true" skips="0" durationInSeconds="4.2e-05"/>
+  </TestCase>
+  <TestCase name="over
+two lines" tags="[fa
+st][slow]" filename="units.cpp" line="78">
+    <OverallResult success="true" skips="0" durationInSeconds="4.2e-05"/>
+  </TestCase>
+  <TestCase name="fails" filename="units.cpp" line="64">
+    <Expression success="false" type="REQUIRE" filename="units.cpp" line="64">
+      <Original>
+        1 == 2
+      </Original>
+      <Expanded>
+        1 == 2
+      </Expanded>
+    </Expression>
+    <OverallResult success="false" skips="0" durationInSeconds="0.000273"/>
+  </TestCase>
+  <TestCase name="two [brackets] in the name" tags="[tagged]" filename="units.cpp" line="82">
+    <OverallResult success="true" skips="0" durationInSeconds="4.4e-05"/>
+  </TestCase>
+  <TestCase name="counts - 2" tags="[n]" filename="units.cpp" line="45">
+    <OverallResult success="true" skips="0" durationInSeconds="4.2e-05"/>
+  </TestCase>
+  <TestCase name="Scenario: a cart empties" tags="[cart]" filename="units.cpp" line="29">
+    <Section name="Given: a cart" filename="units.cpp" line="31">
+      <Section name="When: it is cleared" filename="units.cpp" line="33">
+        <OverallResults successes="1" failures="0" expectedFailures="0" skipped="false" durationInSeconds="0"/>
+      </Section>
+      <OverallResults successes="1" failures="0" expectedFailures="0" skipped="false" durationInSeconds="9.8e-05"/>
+    </Section>
+    <OverallResult success="true" skips="0" durationInSeconds="0.000241"/>
+  </TestCase>
+  <TestCase name="fills - std::list&lt;int>" filename="units.cpp" line="47">
+    <OverallResult success="true" skips="0" durationInSeconds="4.3e-05"/>
+  </TestCase>
+  <TestCase name="a &quot;quoted&quot; \ backslash" filename="units.cpp" line="72">
+    <OverallResult success="true" skips="0" durationInSeconds="6.5e-05"/>
+  </TestCase>
+  <TestCase name="checks" tags="[cart]" filename="units.cpp" line="51">
+    <OverallResult success="true" skips="0" durationInSeconds="7.2e-05"/>
+  </TestCase>
+  <TestCase name="keeps" filename="units.cpp" line="41">
+    <OverallResult success="true" skips="0" durationInSeconds="4.6e-05"/>
+  </TestCase>
+  <TestCase name="sizes - double" tags="[list]" filename="units.cpp" line="43">
+    <OverallResult success="true" skips="0" durationInSeconds="4.3e-05"/>
+  </TestCase>
+  <TestCase name="asserts nothing" tags="[odd]" filename="units.cpp" line="66">
+    <OverallResult success="true" skips="0" durationInSeconds="4.1e-05"/>
+  </TestCase>
+  <TestCase name="adds" tags="[fast][math]" filename="units.cpp" line="23">
+    <Section name="small" filename="units.cpp" line="25">
+      <OverallResults successes="1" failures="0" expectedFailures="0" skipped="false" durationInSeconds="0"/>
+    </Section>
+    <Section name="large" filename="units.cpp" line="26">
+      <OverallResults successes="1" failures="0" expectedFailures="0" skipped="false" durationInSeconds="1e-06"/>
+    </Section>
+    <OverallResult success="true" skips="0" durationInSeconds="0.000283"/>
+  </TestCase>
+  <TestCase name="Adds" tags="[math]" filename="units.cpp" line="74">
+    <OverallResult success="true" skips="0" durationInSeconds="4.3e-05"/>
+  </TestCase>
+  <TestCase name="skips" filename="units.cpp" line="62">
+    <Skip filename="units.cpp" line="62">
+      not today
+    </Skip>
+    <OverallResult success="true" skips="1" durationInSeconds="0.000127"/>
+  </TestCase>
+  <TestCase name="Scenario: sells" filename="units.cpp" line="39">
+    <OverallResult success="true" skips="0" durationInSeconds="4.3e-05"/>
+  </TestCase>
+  <OverallResults successes="21" failures="1" expectedFailures="0" skips="1"/>
+  <OverallResultsCases successes="21" failures="1" expectedFailures="0" skips="1"/>
+</Catch2TestRun>

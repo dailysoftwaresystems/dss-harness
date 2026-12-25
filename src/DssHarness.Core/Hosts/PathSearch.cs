@@ -9,7 +9,9 @@ namespace DssHarness.Core.Hosts;
 /// programs in around it.
 /// </summary>
 /// <param name="Path">
-/// The PATH the process is given: the one its environment sets, and this process's where it sets none.
+/// The PATH the process is given: the one its environment sets, and this process's where it sets none - found in what
+/// the process is given (<see cref="ProcessRunner.Sees"/>), so a name the environment sets in any spelling is its PATH on
+/// every system, as the start gives the value every spelling of it.
 /// </param>
 /// <param name="ProgramDirectories">The directories put around it: the raised ones ahead, and the ones a survey found programs in off it after.</param>
 /// <remarks>
@@ -20,17 +22,16 @@ namespace DssHarness.Core.Hosts;
 public sealed record PathSearch(string? Path, ProgramDirectories ProgramDirectories)
 {
     /// <summary>Where a process started with <paramref name="environment"/> looks.</summary>
-    /// <param name="environment">The environment it starts with, over this process's own.</param>
+    /// <param name="environment">The environment it starts with, over this process's own; a variable without a value is one it is started without.</param>
     /// <param name="programDirectories">What its PATH is given around its own.</param>
     public static PathSearch For(IReadOnlyDictionary<string, string?> environment, ProgramDirectories programDirectories)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(programDirectories);
 
-        var declared = environment.FirstOrDefault(pair => string.Equals(pair.Key, "PATH", StringComparison.OrdinalIgnoreCase));
-
+        // Read from what the start gives the process, by its one owner, never by a rule of its own.
         return new PathSearch(
-            declared.Key is null ? Environment.GetEnvironmentVariable("PATH") : declared.Value,
+            ProcessRunner.Sees(environment).TryGetValue(ProcessRunner.PathVariable, out var path) ? path : null,
             programDirectories);
     }
 

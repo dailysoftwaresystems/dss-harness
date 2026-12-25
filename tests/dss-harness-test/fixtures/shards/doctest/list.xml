@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doctest binary="D:\a\app\app\build\units" version="2.5.3">
+  <Options order_by="file" rand_seed="0" first="0" last="4294967295" abort_after="0" subcase_filter_levels="2147483647" case_sensitive="false" no_throw="false" no_skip="false"/>
+  <TestCase name="adds" filename="units.cpp" line="27" skipped="false"/>
+  <TestCase name="  Scenario: a cart empties" filename="units.cpp" line="32" skipped="false"/>
+  <TestCase name="in a suite" testsuite="math" filename="units.cpp" line="44" skipped="false"/>
+  <TestCase name="decorated" testsuite="math" filename="units.cpp" line="46" skipped="false"/>
+  <TestCase name="  Scenario: nested scenario" testsuite="deep" filename="units.cpp" line="50" skipped="false"/>
+  <TestCase name="in a begun suite" testsuite="begun" filename="units.cpp" line="59" skipped="false"/>
+  <TestCase name="in a decorated suite" testsuite="said by a decorator" filename="units.cpp" line="62" skipped="false"/>
+  <TestCase name="holds a fixture" filename="units.cpp" line="64" skipped="false"/>
+  <TestCase name="sizes&lt;int>" filename="units.cpp" line="69" skipped="false"/>
+  <TestCase name="sizes&lt;double>" filename="units.cpp" line="69" skipped="false"/>
+  <TestCase name="shapes&lt;char>" filename="units.cpp" line="80" skipped="false"/>
+  <TestCase name="shapes&lt;long>" filename="units.cpp" line="80" skipped="false"/>
+  <TestCase name="shapes&lt;float>" filename="units.cpp" line="81" skipped="false"/>
+  <TestCase name="shapes&lt;short>" filename="units.cpp" line="81" skipped="false"/>
+  <TestCase name="expected failure" filename="units.cpp" line="85" skipped="false"/>
+  <TestCase name="fails" filename="units.cpp" line="87" skipped="false"/>
+  <TestCase name="with a, comma and \ backslash" filename="units.cpp" line="90" skipped="false"/>
+  <TestCase name="with * stars? and" filename="units.cpp" line="91" skipped="false"/>
+  <TestCase name="Adds" filename="units.cpp" line="92" skipped="false"/>
+  <TestCase name="a &quot;quoted&quot; name" filename="units.cpp" line="93" skipped="false"/>
+  <TestCase name="with : colons and / slashes" filename="units.cpp" line="94" skipped="false"/>
+  <TestCase name="over
+two lines" filename="units.cpp" line="98" skipped="false"/>
+  <TestCase name="café ✓" filename="units.cpp" line="99" skipped="false"/>
+  <TestCase name="twice" testsuite="same" filename="units.cpp" line="103" skipped="false"/>
+  <TestCase name="twice" testsuite="other" filename="units.cpp" line="107" skipped="false"/>
+  <OverallResultsTestCases unskipped="25"/>
+</doctest>

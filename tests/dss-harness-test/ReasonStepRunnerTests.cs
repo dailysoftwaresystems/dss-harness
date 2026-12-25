@@ -6,7 +6,9 @@ using DssHarness.Core.Ci;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
 using DssHarness.Core.Secrets;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -15,7 +17,7 @@ namespace DssHarness.Tests;
 /// resolved and its order built with its credentials, its prompt's skills handed over and their blocks put in the
 /// prompt, and its run's answer mapped to the step's own ending.
 /// </summary>
-public sealed class ReasonStepRunnerTests
+public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -35,6 +37,8 @@ public sealed class ReasonStepRunnerTests
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 
     /// <summary>The agent runner as a fake, keeping every request it was asked and answering as a test says.</summary>
@@ -46,18 +50,49 @@ public sealed class ReasonStepRunnerTests
         /// <summary>How the run answers; a completed run with no output unless a test changes it.</summary>
         public Func<AgentStepRequest, AgentRunResult> Answer { get; set; } = _ => new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
 
-        /// <summary>The events the run says before it answers, as a client says them.</summary>
+        /// <summary>The events the run says before it answers, as a client says them, after its launch began - which the run says itself where none of them does.</summary>
         public List<AgentEvent> Says { get; } = [];
+
+        /// <summary>Whether the run's launch begins, as every client says it of one that does; a run that ended before any launch of it began says not.</summary>
+        public bool Begins { get; set; } = true;
+
+        /// <summary>Whether the run's launch begins a conversation of its own whatever conversation the step hands it - a fallback to another client or provider - so its first message sends the continuation.</summary>
+        public bool Anew { get; set; }
 
         /// <summary>What the run's agent does while it works, after its first message and before it answers - a call of its graph tool, recorded as the runtime records one; nothing unless a test says.</summary>
         public Func<AgentStepRequest, Task>? Works { get; set; }
+
+        /// <summary>
+        /// The file system the run keeps the step's stream on, as the runner keeps one (<see cref="StoredStream"/>): opened,
+        /// and its start kept, after the continuation the run's first launch sends is read - as the runner reads it before
+        /// the run begins (<c>AgentRunner.EndAsync</c>), so the continuation's copy of the stream holds no line of this run -
+        /// then each event the run says, and its end, numbered within the run and stamped, in the step's own directory; none
+        /// kept where null, for a test that writes the stream itself.
+        /// </summary>
+        public DssHarness.Core.FileSystem.IFileSystem? Stores { get; set; }
 
         public async Task<AgentRunResult> RunAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
         {
             Asked.Add(step);
 
-            // One launch, as the runner makes it: its first message is written and the step told what of the graph it holds -
-            // a conversation that goes on where the step hands one, a new one otherwise.
+            // The continuation the run's first launch sends is read - and so made - before the run begins, as the runner reads
+            // it (AgentRunner.EndAsync): only where the conversation is a new one and begins with no compaction.
+            if ((step.Conversation is null || Anew) && step.Compaction is null && step.Continuation is { } continuation)
+            {
+                _ = await continuation.ReadAsync(cancellationToken);
+            }
+
+            using var stored = Stores is { } files && step.RecordDirectory is { } directory ? StoredStream.Open(files, directory, step.Mask ?? new Masking()) : null;
+            var kept = stored is null ? null : new Kept(events, stored);
+            events = kept ?? events;
+
+            if (kept is not null)
+            {
+                await kept.KeepAsync(new RunStarted(step.Attempt));
+            }
+
+            // One launch, as the runner makes it: the step told what of the graph it holds - a conversation that goes on where
+            // the step hands one, a new one otherwise.
             step.CodebaseGiven?.Invoke(step.Compaction is { BeforeItsTask: false }
                 ? AgentCodebaseGiven.None
                 : AgentPromptParts.CodebaseOf(step.Map, step.Codebase, step.CodebaseChanges, newConversation: step.Conversation is null));
@@ -67,12 +102,52 @@ public sealed class ReasonStepRunnerTests
                 await works(step);
             }
 
+            if (Begins && events is not null && !Says.OfType<SessionStarted>().Any())
+            {
+                await events.EmitAsync(new SessionStarted("claude-api", step.Model ?? "claude-opus-5-5", "sha", [], [], HandedConversation: step.Conversation is not null));
+            }
+
             foreach (var said in Says)
             {
                 await events!.EmitAsync(said);
             }
 
-            return Answer(step);
+            var answer = Answer(step);
+
+            // Its end, as the runner says every run's last: one that never started made nothing, whatever session it opened.
+            if (answer.Status == AgentRunStatus.NotStarted && events is not null)
+            {
+                await events.EmitAsync(new RunFinished(answer.Status, answer.Error));
+            }
+            else if (kept is not null)
+            {
+                await kept.KeepAsync(new RunFinished(answer.Status, answer.Error));
+            }
+
+            return answer;
+        }
+
+        /// <summary>
+        /// The run's events told on as they are said, and each kept in the step's stream, numbered within the run as the
+        /// runner's pump numbers them, and stamped by a clock that stands still, so a line says the same whatever the run.
+        /// </summary>
+        private sealed class Kept(IAgentEventSink? events, StoredStream stored) : IAgentEventSink
+        {
+            private long _seq;
+
+            public async ValueTask EmitAsync(AgentEvent @event)
+            {
+                if (events is not null)
+                {
+                    await events.EmitAsync(@event);
+                }
+
+                await KeepAsync(@event);
+            }
+
+            /// <summary>Keeps <paramref name="said"/> in the stream alone: the run's own start and end, which no client says.</summary>
+            public ValueTask KeepAsync(AgentEvent said)
+                => stored.EmitAsync(said with { Seq = ++_seq, At = new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero) });
         }
 
         public async IAsyncEnumerable<AgentEvent> Stream(AgentStepRequest step, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -128,27 +203,31 @@ public sealed class ReasonStepRunnerTests
     /// <summary>
     /// The runner over the kit, its agents <paramref name="agents"/> - and, where it is given the graph service, the engine's
     /// own syncs of the kit's graph unless a test gives its own, as the engine's registrations give them, so a step whose
-    /// agent only reads is synced the view of its own tree once that tree is readied, as the engine syncs it.
+    /// agent only reads is synced the view of its own tree once that tree is readied, as the engine syncs it. Its store is
+    /// the kit's unless a test gives its own (<paramref name="store"/>): what the step reads of the run's records through
+    /// it - its graph's among them - and nothing the engine's own syncs read.
     /// </summary>
-    private static ReasonStepRunner Runner(OrchestrationKit kit, IAgentRunner agents, ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, DssHarness.Core.Codebase.ICodebaseGraphService? graphService = null, MeasuredTests? tests = null, FlowGraphSyncs? graphSyncs = null)
+    private static ReasonStepRunner Runner(OrchestrationKit kit, IAgentRunner agents, ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, DssHarness.Core.Codebase.ICodebaseGraphService? graphService = null, MeasuredTests? tests = null, FlowGraphSyncs? graphSyncs = null, DssHarness.Core.Git.IGitClient? git = null, OrchestrationStore? store = null, DssHarness.Core.FileSystem.IFileSystem? fileSystem = null, FlowIssues? issues = null, DssHarness.Core.Repository.IHarnessContextLoader? loader = null, TimeProvider? clock = null)
         => new(
-            kit.Harness.ContextLoader,
+            loader ?? kit.Harness.ContextLoader,
             kit.Harness.Platform,
-            kit.Harness.OrchestrationStore,
+            store ?? kit.Harness.OrchestrationStore,
             new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService),
             agents,
-            kit.Harness.FileSystem,
+            fileSystem ?? kit.Harness.FileSystem,
             Keys(kit),
             new GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables),
             kit.Harness.Output,
-            TimeProvider.System,
+            clock ?? TimeProvider.System,
             isolation ?? new TestIsolation(),
-            tests ?? new MeasuredTests(),
-            kit.Harness.ChildSessions,
-            kit.Harness.GitClient,
+            new FlowLegTools(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.ChildSessions, isolation ?? new TestIsolation(), tests ?? new MeasuredTests(), NoLegs.One, NoLegs.One, new ActionFileParser(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.Platform), new ActionValuesReader(kit.Harness.FileSystem, kit.Harness.Output), kit.Harness.GitClient, kit.Harness.FilePermissions),
+            git ?? kit.Harness.GitClient,
+            kit.Harness.Local(fileSystem ?? kit.Harness.FileSystem),
             updates,
             graphService,
-            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs));
+            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),
+            itemChanges: kit.Harness.ItemChanges,
+            issues: issues);
 
     /// <summary>
     /// The kit's configuration with one leg declared, of the configuration <c>debug</c>: what a step's measure tool is
@@ -172,7 +251,8 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// The test service a step's measure tool is answered by, keeping every request it was asked and the process scope
-    /// each ran under, and answering the leg's line a test sets - or a run cut off, a run with no line, or a refusal.
+    /// each ran under, and answering the leg's line a test sets - or a run cut off, a run with no line, or a refusal. The
+    /// line of a run that passed tells each test named passed, as this build's run does.
     /// </summary>
     private sealed class MeasuredTests : DssHarness.Core.Application.Legs.ITestLegs
     {
@@ -228,6 +308,9 @@ public sealed class ReasonStepRunnerTests
                                 Duration = TimeSpan.Zero,
                                 Detail = Detail,
                                 LogTail = ["last line of the run"],
+                                Asked = passed && request.Tests is DssHarness.Core.Testing.Affected.NamedTestsAsk named
+                                    ? [.. named.Tests.Select(test => new DssHarness.Core.Testing.Affected.LegAgainTest(test, null, DssHarness.Core.Testing.Affected.AgainOutcomes.Passed))]
+                                    : null,
                             },
                         ],
                     0),
@@ -240,8 +323,39 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>The kit's slot, as the runner reads it.</summary>
+    /// <summary>
+    /// The kit's configuration on the client that starts a program of its own (<c>claude-code</c>), the program its slot
+    /// names one found on this machine that answers a version - dotnet: the update service a step makes it ready by, and
+    /// the program.
+    /// </summary>
+    /// <param name="kit">The kit.</param>
+    private static async Task<(ClaudeCodeUpdateService Updates, string Program)> ClaudeCodeReadyAsync(OrchestrationKit kit)
+    {
+        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
+        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
+        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+
+        File.WriteAllText(
+            Path.Combine(kit.Main, ".harness-config", "config.json"),
+            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
+        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
+
+        return (new ClaudeCodeUpdateService(
+            kit.Harness.ProcessTable,
+            kit.Harness.ProcessRunner,
+            kit.Harness.FileSystem,
+            kit.Harness.FilePermissions,
+            kit.Harness.Platform,
+            kit.Harness.Identity,
+            Keys(kit)), named);
+    }
+
     private static AgentKeyStore Keys(OrchestrationKit kit)
         => new(kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform);
+
+    /// <summary>The workflow the run of a reason step runs where a test names no other.</summary>
+    private static readonly WorkflowDefinition Orienting = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: orient\n    type: orient\n");
 
     /// <summary>The run a reason step is asked with, with what a test changes of it.</summary>
     private static FlowStepRun Run(
@@ -268,7 +382,7 @@ public sealed class ReasonStepRunnerTests
             handoff,
             Issue: null,
             Visit: 1,
-            new FlowRunPlace(kit.Main, "o1", StartCommit: null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: orient\n    type: orient\n")),
+            new FlowRunPlace(kit.Main, "o1", StartCommit: null, Orienting),
             Read: null,
             made,
             agent,
@@ -277,6 +391,7 @@ public sealed class ReasonStepRunnerTests
             Prompts: new Dictionary<string, IReadOnlyList<FlowTemplate.Piece>>(StringComparer.Ordinal) { ["prompt"] = Filled(prompt ?? string.Empty) },
             PromptValues: new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["prompt"] = prompt is { Length: > 0 } ? [prompt] : [] })
         {
+            Held = SpeltRun.HeldOf(new FlowRunPlace(kit.Main, "o1", StartCommit: null, Orienting)),
             GoesOnWith = goesOnWith ?? [],
         };
 
@@ -308,7 +423,7 @@ public sealed class ReasonStepRunnerTests
         var config = Path.Combine(kit.Main, ".harness-config", "config.json");
         File.WriteAllText(config, File.ReadAllText(config).Replace("\"worktrees\":", "\"agentPolicy\": { \"restrictions\": [\"Read(secrets/**)\"] },\n  \"worktrees\":", StringComparison.Ordinal));
         var run = Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" };
-        run = run with { Step = run.Step with { Restrictions = ["Run(rm *)"] } };
+        run = run with { Step = run.Step with { Restrictions = ["Write(gen/**)"] } };
 
         var result = await Runner(kit, agents).RunAsync(run, Token);
 
@@ -326,7 +441,7 @@ public sealed class ReasonStepRunnerTests
         // the policy as resolved, the configuration's own defaults among it.
         Assert.True(policy["agentPolicy"]!["worktreeRules"]!.GetValue<bool>());
         Assert.True(policy["agentPolicy"]!["protectedPaths"]!.GetValue<bool>());
-        Assert.Equal(["Read(secrets/**) (config)", "Run(rm *) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
+        Assert.Equal(["Read(secrets/**) (config)", "Write(gen/**) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
 
         // The search the step asks, as its search names it: with none named, every source the configuration holds on.
         Assert.Equal(
@@ -493,37 +608,63 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the step does not
-    /// start: it ends failed with the code for what could not be started, saying why and what would give it one, and no
-    /// agent is asked. The isolation is asked of the step's own ground and its own directory. Where it is preferred, the
-    /// step starts, its request carrying why it runs on the words policy alone.
+    /// A launch starts a process of the agent's where an entry its order may serve from is on the client that starts one -
+    /// claude-code - never where that client's entries are all passed over, nor on API clients alone.
     /// </summary>
     [Fact]
-    public async Task AStepWithNoIsolationWhereItIsRequired_DoesNotStart_AndWherePreferredCarriesWhy()
+    public void ALaunchStartsAProcessOfTheAgents_WhereAnEntryItMayServeFromIsOnClaudeCode()
+    {
+        var api = new AgentRunEntry("claude-opus-5-5", "anthropic", "claude-api", "ANTHROPIC_KEY", null, Usable: true);
+        var code = new AgentRunEntry("claude-opus-5-5", "anthropic", ClaudeCodeClient.ClientName, null, null, Usable: true);
+        var passedOver = code with { Usable = false, WhyNot = "claude is not here" };
+
+        Assert.Equal(
+            (true, true, false, false, false),
+            (ReasonLaunch.StartsAProcess([code]), ReasonLaunch.StartsAProcess([api, code]), ReasonLaunch.StartsAProcess([passedOver, api]), ReasonLaunch.StartsAProcess([api]), ReasonLaunch.StartsAProcess([])));
+    }
+
+    /// <summary>
+    /// A step whose order starts no process of the agent's - an API client's - is never asked of the isolation: it starts
+    /// on any machine, its record saying it needs none. One whose order starts Claude Code's process asks it of the step's
+    /// own ground and its own directory, and where the machine has none starts under either mode all the same, its request
+    /// carrying why it runs with no isolation of the operating system's - under required, that nothing it writes is built,
+    /// tested or run here.
+    /// </summary>
+    [Fact]
+    public async Task AStepWithNoIsolation_StartsUnderEitherMode_SayingWhy_AndOneOnAnApiClientAsksNone()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         var isolation = TestIsolation.Unavailable("bubblewrap is not here", "install it");
 
-        var refused = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var api = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
 
+        Assert.True(api.Passed, api.Error);
+        Assert.Empty(isolation.Asked);
         Assert.Equal(
-            (false, HarnessExit.ToolMissing, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it"),
-            (refused.Passed, refused.Exit, refused.Error));
-        Assert.Empty(agents.Asked);
+            (DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess, (string?)null),
+            (agents.Asked.Single().Isolation!.Record.None, agents.Asked.Single().Isolation!.Notice));
+
+        var (updates, _) = await ClaudeCodeReadyAsync(kit);
+        var required =await Runner(kit, agents, updates, isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 2) with { WorksIn = "a9" }, Token);
+
+        Assert.True(required.Passed, required.Error);
+        Assert.Equal(
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            agents.Asked[1].Isolation!.Notice);
 
         var (ground, launchDirectory) = Assert.Single(isolation.Asked);
 
         Assert.Equal([kit.Worktree("a9"), kit.Layout.WorkDirectory("a9")], ground.WritableRoots);
         Assert.Equal(kit.Layout.InstanceDirectory("think", "a9"), launchDirectory);
 
-        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, null, "bubblewrap is not here", "install it"));
-        var ran = await Runner(kit, agents, isolation: preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it"));
+        var ran = await Runner(kit, agents, updates, preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 3) with { WorksIn = "a9" }, Token);
 
         Assert.True(ran.Passed, ran.Error);
         Assert.Equal(
-            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent's commands run on the words policy alone, with no isolation of the operating system's; install it",
-            agents.Asked.Single().Isolation!.Notice);
+            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it",
+            agents.Asked[2].Isolation!.Notice);
     }
 
     /// <summary>
@@ -551,6 +692,92 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal("ANTHROPIC_KEY", asked.Order!.Single().Key);
         Assert.True(asked.Order!.Single().Usable);
         Assert.Equal("sk-test-one", asked.Order!.Single().Credential!.Keys[0].Value);
+    }
+
+    /// <summary>
+    /// The step is given its run context, by the one owner of its words: that it may ask, and how often it still may - less
+    /// what its answers of this attempt already spent - and the repository's legs. A step that may not ask is told so. Red
+    /// where the request carries none, as every step's did while the shipped prompts sent it to look there.
+    /// </summary>
+    [Fact]
+    public async Task TheStepIsGivenItsRunContext_WhetherItMayAsk_AndHowOftenItStillMay()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var silent = Run(kit, agent: "reader");
+        var asking = silent with { Step = silent.Step with { Ask = true } };
+        var config = (await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)).Config;
+
+        async Task<string?> GivenAsync(FlowStepRun run)
+        {
+            var result = await Runner(kit, agents).RunAsync(run, Token);
+
+            Assert.True(result.Passed, result.Error);
+            Assert.Equal(StepRunContext.Of(config, agents.Asked[^1].Output, run.Place!.Definition), agents.Asked[^1].RunContext);
+            return agents.Asked[^1].RunContext!.Split("\n\n")[0];
+        }
+
+        Assert.Equal("You may not ask the person: decide what is open yourself, and record each under assumptions.", await GivenAsync(silent));
+        Assert.Equal("You may ask the person, under questions in your answer: 2 round(s) left.", await GivenAsync(asking));
+        Assert.Equal(
+            "You may ask the person, under questions in your answer: 1 round(s) left.",
+            await GivenAsync(asking with { Answers = [new FlowAnswerGiven("q1", "answer", "left", "ask", Attempt: 1)] }));
+    }
+
+    /// <summary>
+    /// A key a provider refused one step is passed over by the next step of the same session of the run, kept in the run's
+    /// directory by its name alone; a run resumed - another owner's session - asks it again, and a run with no owner keeps
+    /// none. Red where each step of a run asks the refused key first again.
+    /// </summary>
+    [Fact]
+    public async Task AKeyRefusedToOneStep_IsPassedOverByTheRunsNext_AndAskedAgainOnceResumed()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var store = kit.Harness.OrchestrationStore;
+        var owner = new RunOwner("this-machine", 4242, new DateTimeOffset(2026, 12, 22, 5, 0, 0, TimeSpan.Zero));
+
+        async Task<(bool, string?)> EntryAsync(bool refuses)
+        {
+            agents.Answer = step =>
+            {
+                if (refuses)
+                {
+                    step.RefusedKeys!.Refused("ANTHROPIC_KEY");
+                }
+
+                return new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+            };
+
+            await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
+            var entry = Assert.Single(agents.Asked[^1].Order!);
+            return (entry.Usable, entry.WhyNot);
+        }
+
+        await EntryAsync(refuses: true);
+        Assert.False(File.Exists(kit.Layout.RefusedKeysFile));
+
+        store.WriteOwner(kit.Layout, owner);
+        Assert.Equal((true, null), await EntryAsync(refuses: true));
+        Assert.Equal((false, "its key ANTHROPIC_KEY was refused earlier in this run"), await EntryAsync(refuses: false));
+
+        var kept = await File.ReadAllTextAsync(kit.Layout.RefusedKeysFile, Token);
+        Assert.Contains("\"key\":\"ANTHROPIC_KEY\"", kept, StringComparison.Ordinal);
+        Assert.DoesNotContain("sk-test-one", kept, StringComparison.Ordinal);
+
+        // An owner whose process has gone runs no session, so whoever asks from outside the run passes no key over.
+        var here = kit.Harness.Identity;
+        var gone = new RunOwner(here.CurrentMachine, here.CurrentId, owner.StartedAt, "a stamp of a process that ended", here.CurrentSystem);
+        var keys = new FlowRefusedKeys(kit.Harness.FileSystem, store, TimeProvider.System);
+        store.WriteOwner(kit.Layout, gone);
+        keys.RecordingIn(kit.Layout, gone)!.Refused("ANTHROPIC_KEY");
+        Assert.Equal(["ANTHROPIC_KEY"], keys.Of(kit.Layout, store.ReadOwner(kit.Layout)));
+        Assert.Empty(keys.Of(kit.Layout, new FlowRunOwner(store, here).Live(kit.Layout)));
+
+        store.WriteOwner(kit.Layout, owner with { StartedAt = owner.StartedAt.AddMinutes(1) });
+        Assert.Equal((true, null), await EntryAsync(refuses: false));
     }
 
     /// <summary>
@@ -599,7 +826,7 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// What the step's agent is handed is never written where its commands write: a link one of them planted in its work
+    /// What the step's agent is handed is never written where it writes: a link planted in its work
     /// directory, where a skill's copy would go, leads no write of the tool's out of the places it writes - the copy is in
     /// the step's own directory, which the agent reads, and what the link leads to is untouched.
     /// </summary>
@@ -653,16 +880,16 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal((false, HarnessExit.ConfigInvalid), (unnamed.Passed, unnamed.Exit));
         Assert.Equal("'think' prompt names {skill} alone: name one - {skill.<name>} names it by its folder's name", unnamed.Error);
 
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Bash\n---\nSearch.\n");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read, write]\n---\nYou work without the web.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Edit\n---\nSearch.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read]\n---\nYou work without the web.\n");
         var narrow = new WorkflowStep { Name = "think", Type = "reason", Agent = "narrow", Prompt = "prompts/plan.md", Outputs = "schemas/plan.schema.json" };
 
-        var withoutRun = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
+        var withoutWrite = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
 
-        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutRun.Passed, withoutRun.Exit));
+        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutWrite.Passed, withoutWrite.Exit));
         Assert.Equal(
-            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Bash', and agent 'narrow' has no 'run' capability",
-            withoutRun.Error);
+            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Edit', and agent 'narrow' has no 'write' capability",
+            withoutWrite.Error);
         Assert.Empty(agents.Asked);
     }
 
@@ -740,8 +967,8 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
         var asked = agents.Asked.Single();
-        Assert.Equal([new ClaudeTranscripts(kit.Harness.FileSystem, kit.Harness.Platform).ConfigDirectory], asked.Ground!.ClaudeCodeDirectories);
-        Assert.Contains(Path.Combine(kit.Harness.Platform.HomeDirectory, ".ssh"), asked.Ground.CredentialPlaces.Select(place => place.Path));
+        Assert.Equal([new ClaudeTranscripts(kit.Harness.FileSystem, kit.Harness.Platform).ConfigDirectory], asked.Ground!.Hidden.ClaudeCodeDirectories);
+        Assert.Contains(Path.Combine(kit.Harness.Platform.HomeDirectory, ".ssh"), asked.Ground.Hidden.CredentialPlaces.Select(place => place.Path));
         Assert.Equal($"the key {DssHarness.Core.Runners.ActionValues.Mask}", asked.Mask!.Redact("the key sk-test-one"));
         Assert.Equal(WorkflowDefinition.DefaultMaxRetries, asked.Retries);
     }
@@ -764,6 +991,138 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
         Assert.Equal([new FlowPreExistingReport("flaky test", "fails one run in ten", "tests/a.cs, tests/b.cs", "3 of 30 runs", Blocks: true)], result.PreExisting);
+    }
+
+    /// <summary>
+    /// The run's look at the issues it holds is handed to the step's agent as its search_issues - the very look the engine
+    /// gave the step, of a reason step that reports issues and of a triage alike - and a step given none hands its agent
+    /// none. Red where the runner leaves the look out of what it asks of the agent (ReasonStepRunner).
+    /// </summary>
+    [Fact]
+    public async Task TheRunsLookAtItsIssues_IsHandedToTheAgent_OfAReportingStepAndOfATriage()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        Func<string?, CancellationToken, Task<IReadOnlyList<string>>> reporting = (_, _) => Task.FromResult<IReadOnlyList<string>>(["pe-1: listed - a hole (src/a.cs)"]);
+        Func<string?, CancellationToken, Task<IReadOnlyList<string>>> triaging = (_, _) => Task.FromResult<IReadOnlyList<string>>([]);
+        var run = Run(kit, agent: "reader");
+
+        _ = await Runner(kit, agents).RunAsync(run with { Step = run.Step with { OnPreExisting = "triage" }, Issues = reporting }, Token);
+        _ = await Runner(kit, agents).RunAsync(
+            run with
+            {
+                Step = run.Step with { Name = "triage", Raised = WorkflowStep.RaisedByPreExisting },
+                Instance = "triage",
+                Issue = new FlowPreExistingReport("a hole", "it leaks", "src/a.cs", "a test", Blocks: false),
+                Issues = triaging,
+            },
+            Token);
+        _ = await Runner(kit, agents).RunAsync(run with { Step = run.Step with { Name = "plain" }, Instance = "plain" }, Token);
+
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Same(reporting, agents.Asked[0].Issues);
+        Assert.Same(triaging, agents.Asked[1].Issues);
+        Assert.Null(agents.Asked[2].Issues);
+    }
+
+    /// <summary>
+    /// A step that files issues is handed the issues the repository keeps for later, its look at issues giving those after the
+    /// run's own; a step that does not is handed none, and neither is one of a repository that keeps none. Red where the
+    /// runner hands them whatever the step says (ReasonStepRunner).
+    /// </summary>
+    [Fact]
+    public async Task AStepThatFilesIssues_IsHandedThoseTheRepositoryKeeps_AndNoOtherIs()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var issues = new FlowIssues(kit.Harness.OrchestrationStore, kit.Harness.AnchorRegistryService, kit.Harness.FileSystem);
+        var run = Run(kit, agent: "ag") with { Issues = (_, _) => Task.FromResult<IReadOnlyList<string>>(["pe-1: listed - a hole (src/a.cs)"]) };
+        var files = run with { Step = run.Step with { Access = "write", In = "ag", FilesIssues = true } };
+
+        _ = await Runner(kit, agents, issues: issues).RunAsync(files, Token);
+
+        var config = Path.Combine(kit.Main, ".harness-config", "config.json");
+        File.WriteAllText(config, File.ReadAllText(config).Replace("\"worktrees\":", "\"anchors\": { \"citationRoots\": [\"src\"] },\n  \"worktrees\":", StringComparison.Ordinal));
+        await kit.Harness.AnchorRegistryService.WriteAsync(kit.Main, new DssHarness.Core.Anchors.AnchorWriteRequest("D-OLD-THING-ONE", "P3", "An old thing"), dryRun: false, Token);
+
+        _ = await Runner(kit, agents, issues: issues).RunAsync(files with { Instance = "files" }, Token);
+        _ = await Runner(kit, agents, issues: issues).RunAsync(files with { Instance = "none", Step = files.Step with { FilesIssues = null } }, Token);
+
+        Assert.Equal([false, true, false], agents.Asked.Select(asked => asked.KeptIssues is not null));
+        Assert.Equal(["pe-1: listed - a hole (src/a.cs)", "D-OLD-THING-ONE: kept for later, open - An old thing"], await agents.Asked[1].Issues!(null, Token));
+        Assert.Same(run.Issues, agents.Asked[2].Issues);
+    }
+
+    /// <summary>
+    /// A triage's answer that asks a person is judged by the registries' door as it is given, so its agent puts right what could
+    /// not be filed before anybody is asked: told what is wrong, in the words of its own answer; an answer that may be filed, and
+    /// one that asks nobody, is told nothing. Red where the refusal first comes at the run's end.
+    /// </summary>
+    [Fact]
+    public async Task ATriagesAnswer_IsJudgedByTheRegistriesDoor_BeforeAPersonIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var config = Path.Combine(kit.Main, ".harness-config", "config.json");
+        File.WriteAllText(config, File.ReadAllText(config).Replace("\"worktrees\":", "\"anchors\": { \"citationRoots\": [\"src\"] },\n  \"worktrees\":", StringComparison.Ordinal));
+        var issues = new FlowIssues(kit.Harness.OrchestrationStore, kit.Harness.AnchorRegistryService, kit.Harness.FileSystem);
+        var run = Run(kit, agent: "reader") with
+        {
+            MayFile = answer => answer["asks"]?.GetValue<string>() is { } solution ? new FlowIssueToFile("triage", "Parser drops last line", "It is lost", solution, "P2", ["src/a.cs"]) : null,
+        };
+
+        _ = await Runner(kit, agents, issues: issues).RunAsync(run, Token);
+        var judge = Assert.Single(agents.Asked).Output!.Corrections!;
+
+        Assert.Empty(await judge(new JsonObject()));
+        Assert.Empty(await judge(new JsonObject { ["asks"] = "Read the rest of the buffer" }));
+        var told = Assert.Single(await judge(new JsonObject { ["asks"] = "Close D-NOT-THERE first" }));
+        Assert.StartsWith("the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: ", told, StringComparison.Ordinal);
+        Assert.Contains("D-NOT-THERE", told, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step taken up between an answer sent back and the next is handed the output sent back last, so the members its next
+    /// answer leaves out keep their values: where an answer goes on with its conversation, and where a crash cut the attempt and
+    /// another begins. An attempt that ended completed, and a first one, hold none. Red where a resumed step's short answer is
+    /// refused for what it left out.
+    /// </summary>
+    [Fact]
+    public async Task AStepTakenUpBetweenTwoAnswers_KeepsWhatWasSentBack()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var step = Run(kit, agent: "reader");
+
+        Assert.NotNull(step.Step.Outputs);
+        _ = await Runner(kit, agents).RunAsync(step, Token);
+        Assert.Null(agents.Asked[^1].Output!.Given.Output);
+
+        await Say(new RunStarted(1), new OutputRepair(1, ["$.output.a: 1 is not a string"]) { Output = new JsonObject { ["a"] = "first" } }, new OutputCorrection(1, ["wrong"]) { Output = new JsonObject { ["a"] = "last" } });
+        _ = await Runner(kit, agents).RunAsync(step with { Attempt = 2 }, Token);
+        Assert.Equal("""{"a":"last"}""", agents.Asked[^1].Output!.Given.Output!.ToJsonString());
+
+        _ = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)]), Token);
+        Assert.Equal("""{"a":"last"}""", agents.Asked[^1].Output!.Given.Output!.ToJsonString());
+
+        await Say(new RunFinished(AgentRunStatus.Completed));
+        _ = await Runner(kit, agents).RunAsync(step with { Attempt = 2 }, Token);
+        Assert.Null(agents.Asked[^1].Output!.Given.Output);
+
+        async Task Say(params AgentEvent[] events)
+        {
+            using var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+
+            foreach (var said in events)
+            {
+                await stream.EmitAsync(said);
+            }
+        }
     }
 
     /// <summary>
@@ -795,6 +1154,78 @@ public sealed class ReasonStepRunnerTests
         Assert.Null(((IFlowHandoffRunner)Runner(kit, agents)).Account(Run(kit, agent: "reader", handoff: "cut off")));
     }
 
+    /// <summary>
+    /// A step's stored stream this process cannot read at all - the disk would not give it - is said where the engine's
+    /// account of it would stand, in the refusal's own words, never taken for a stream that holds nothing to say; and a
+    /// cut-off attempt read back from it says what it spent past its record is not known because the stream could not be
+    /// read, never that it does not read. Red where either takes the refusal for a stream that does not read.
+    /// </summary>
+    [Fact]
+    public async Task AStreamThisProcessCannotRead_IsSaidAsSuch_ByTheHandoffsAccountAndTheCutAttempt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.AgentStepDirectory("reader", "think");
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new AssistantMessage("I planned.", []));
+        stream.Dispose();
+
+        var file = Path.Combine(directory, StoredStream.FileName);
+        var runner = (IFlowHandoffRunner)Runner(kit, agents, store: Refusing(kit, file));
+        var refused = $"'{file}', {OrchestrationStore.StepStreamKind}, could not be read: the disk is unreadable.";
+
+        Assert.Equal($"Its stored stream could not be read, so the engine gives no account of it: {refused}", runner.Account(Run(kit, agent: "reader", handoff: "cut off")));
+
+        var cut = await runner.AttemptOf(Run(kit, agent: "reader", attempt: 1), Token);
+
+        Assert.NotNull(cut);
+        Assert.Equal($"its stream could not be read whole, so what it spent past its record is not known: {refused.TrimEnd('.')}", cut.Unread);
+        Assert.Empty(cut.Turns);
+    }
+
+    /// <summary>
+    /// The engine's account of a step's stream reads the steps before it and writes nothing: over a step that goes on with
+    /// its kept visits it names the visit that left notes and makes no file of the earlier visits - the continuation record's
+    /// render alone writes that - and where the record of a visit does not read, a line saying so in the refusal's own words
+    /// stands in the account's place, never raised out of it. Red where the account writes the visits' file, or raises the
+    /// record's refusal.
+    /// </summary>
+    [Fact]
+    public async Task TheHandoffsAccountOverAStepsVisits_ReadsThemAlone_AndSaysARecordOfOneThatDoesNotRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking());
+
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new AssistantMessage("I planned.", []));
+        stream.Dispose();
+
+        var visit = new FlowWorkedFrom("fix#1.rework", "reader");
+        var visited = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visit.Instance, visit.Agent);
+        Directory.CreateDirectory(visited);
+        File.WriteAllText(Path.Combine(visited, OrchestratorLayout.StepNotesFileName), "what the visit left");
+        var runner = (IFlowHandoffRunner)Runner(kit, agents);
+        FlowStepRun Over(FlowEarlierVisits thread)
+            => Run(kit, agent: "reader", workedFrom: thread.After([], newestLast: false), handoff: "cut off", goesOnWith: thread.After([], newestLast: true)) with { Earlier = thread };
+
+        Assert.Contains("The steps before it that left notes: 'fix#1.rework'.", runner.Account(Over(new FlowEarlierVisits(new FlowVisitsRead(), [visit]))), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(AgentContinuedVisits.FolderOf(visited)));
+
+        var record = Path.Combine(visited, OrchestratorLayout.StepRecordFileName);
+        File.WriteAllText(record, "not a record");
+        var unread = Assert.Throws<HarnessException>(() => kit.Harness.OrchestrationStore.ReadStepRecord(record));
+
+        Assert.Equal(
+            $"A record of a step before it does not read, so the engine gives no account of it: {DssHarness.Core.Output.ReportText.Sentence(HarnessException.CauseOf(unread))}",
+            runner.Account(Over(new FlowEarlierVisits(new FlowVisitsRead(), [visit]))));
+        Assert.False(Directory.Exists(AgentContinuedVisits.FolderOf(visited)));
+    }
+
     /// <summary>A step that goes on with earlier work is given the continuation record of the instances it goes on with.</summary>
     [Fact]
     public async Task AStepThatGoesOnWithEarlierWork_IsGivenItsContinuationRecord()
@@ -813,8 +1244,101 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(gone.Passed, gone.Error);
         var asked = agents.Asked.Single();
+        Assert.NotNull(asked.Continuation?.Text);
+        Assert.Contains("You are going on with work begun by step 'plan'.", asked.Continuation.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step that goes on with earlier work, answered again and again in the stored conversation its client is handed,
+    /// makes no continuation for an answer: no answer's launch sends it, so none writes the record or copies what it reads -
+    /// the step's first launch, which begins a conversation of its own, alone makes it - and each answer is handed it unmade.
+    /// Red where the runner makes the continuation of each answer before its run, sent or not (ReasonStepRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnswersGoingOnInAStoredConversation_MakeNoContinuation()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var record = Path.GetFileName(AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId));
+        var handed = OrchestratorLayout.HandedDirectory(directory);
+        var sessions = Path.Combine(kit.Layout.AgentDirectory("reader"), "sessions", "s1");
+        Directory.CreateDirectory(sessions);
+        await File.WriteAllTextAsync(Path.Combine(sessions, "conversation.jsonl"), "[]\n", Token);
+
+        // The step's own stream: a session the engine stored the conversation of, which each answer goes on in.
+        Directory.CreateDirectory(directory);
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", SessionId: "s1"));
+        await stream.EmitAsync(new RunFinished(AgentRunStatus.Completed));
+        stream.Dispose();
+        IReadOnlyList<FlowWorkedFrom> plan = [new FlowWorkedFrom("plan", "reader")];
+        var answers = new List<FlowAnswerGiven>();
+        List<(string, long)> Handed() => [.. Directory.GetFiles(handed, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(file => (file, new FileInfo(file).Length))];
+
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", workedFrom: plan, goesOnWith: plan), Token)).Passed);
+        Assert.Contains("You are going on with work begun by step 'plan'.", agents.Asked[0].Continuation!.Text, StringComparison.Ordinal);
+        Assert.NotEqual(0, counted.WrittenTo(record));
+        var before = Handed();
+        counted.Forget();
+
+        for (var answer = 1; answer <= 3; answer++)
+        {
+            answers.Add(new FlowAnswerGiven($"q{answer.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "answer", "go on", "ask", Attempt: 1));
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", workedFrom: plan, answers: [.. answers], goesOnWith: plan), Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            Assert.Equal(new AgentSessionRef("claude-api", "anthropic", "s1"), agents.Asked[^1].Conversation);
+            Assert.Throws<InvalidOperationException>(() => agents.Asked[^1].Continuation!.Text);
+        }
+
+        Assert.Equal(0, counted.WrittenTo(record));
+        Assert.Equal(before, Handed());
+    }
+
+    /// <summary>
+    /// An answer of a step whose stream names a stored conversation, carried by a launch that begins a conversation of its
+    /// own - a fallback to another client or provider, which the stored conversation cannot be handed to - is sent the record
+    /// of the step's own work: the step's iterations and its task, never the answer alone. The runner hands every answer
+    /// that goes on with the step's own work that record, made only where a first message sends it, so a launch that goes
+    /// on in the stored conversation still writes none. Red where the record is handed only where no conversation is stored.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerANewConversationCarries_ThoughItsStepStoredOne_IsSentTheRecordOfTheStepsOwnWork()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var sessions = Path.Combine(kit.Layout.AgentDirectory("reader"), "sessions", "s1");
+        Directory.CreateDirectory(sessions);
+        await File.WriteAllTextAsync(Path.Combine(sessions, "conversation.jsonl"), "[]\n", Token);
+
+        // The step's own stream: its word, in a session the engine stored the conversation of.
+        Directory.CreateDirectory(directory);
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", SessionId: "s1"));
+        await stream.EmitAsync(new TurnStarted(1));
+        await stream.EmitAsync(new AssistantMessage("word 0", []));
+        await stream.EmitAsync(new RunFinished(AgentRunStatus.Completed));
+        stream.Dispose();
+        agents.Anew = true;
+
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]), Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        var asked = agents.Asked.Single();
+        Assert.Equal(new AgentSessionRef("claude-api", "anthropic", "s1"), asked.Conversation);
         Assert.NotNull(asked.Continuation);
-        Assert.Contains("You are going on with work begun by step 'plan'.", asked.Continuation, StringComparison.Ordinal);
+        Assert.StartsWith("You are going on with work begun by step 'think'.", asked.Continuation.Text, StringComparison.Ordinal);
+        Assert.Contains("word 0", asked.Continuation.Text, StringComparison.Ordinal);
+        Assert.True(File.Exists(AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId)));
     }
 
     /// <summary>
@@ -838,12 +1362,1337 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// The continuation record is of the work the step's conversation goes on with: the steps so far newest first - the
-    /// visits it went through, then the work its resume names last - and the last iterations word for word of the newest
-    /// of them, never of an older visit's.
+    /// How each of a step's own earlier visits ended is read of its own record once for the thread of them, and its part
+    /// of the record appended once to the file the run keeps the visits in, in the first visit's own handed/: a round
+    /// after says what the first round read of it, though its record says otherwise since, and appends the visit before
+    /// it alone; the record names the file and how many of its entries are its own, says the newest visit alone, and the
+    /// step's agent reads the folder as a root of its own. Red where each round reads every earlier visit's record again,
+    /// writes the file anew, or says the visits itself.
     /// </summary>
     [Fact]
-    public async Task AContinuationRecord_GoesOnFromTheNewestOfTheWork_AndListsItNewestFirst()
+    public async Task HowEachEarlierVisitEnded_IsReadOnceForTheThreadOfThem_AndAppendedOnce()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var store = kit.Harness.OrchestrationStore;
+        var visits = Enumerable.Range(1, 3).Select(at => new FlowWorkedFrom($"fix#{at}.rework", "reader")).ToList();
+        void Ended(string instance, string state) => store.WriteStepRecord(Path.Combine(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, instance, "reader"), OrchestratorLayout.StepRecordFileName), new FlowStepRecord(instance, "fix.rework", false, state, 1, 1, [], []));
+        Ended(visits[0].Instance, "Failed");
+        Ended(visits[1].Instance, "Done");
+        var read = new FlowVisitsRead();
+        var folder = AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "reader"));
+        var file = Path.Combine(folder, AgentContinuedVisits.FileName);
+        var nl = Environment.NewLine;
+
+        async Task<string> GoneOnAsync(int earlier)
+        {
+            var handed = new FlowEarlierVisits(read, [.. visits.Take(earlier)]);
+            var gone = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", workedFrom: handed.After([], newestLast: false), goesOnWith: handed.After([], newestLast: true)) with { Earlier = handed }, Token);
+            Assert.True(gone.Passed, gone.Error);
+            Assert.Contains(folder, agents.Asked[^1].Ground!.ReadRoots);
+            return agents.Asked[^1].Continuation!.Text!;
+        }
+
+        var second = await GoneOnAsync(2);
+
+        Assert.Equal($"- step 'fix#1.rework' ended failed.{nl}{nl}- step 'fix#2.rework' ended done.{nl}{nl}", File.ReadAllText(file));
+        Assert.Contains($"- steps 'fix#1.rework' to 'fix#2.rework', this work's 2 earlier steps, each as it ended with its notes and its output whole, the oldest first: the first 2 entries of '{file}', which view_file gives page by page, a later step's added after them; their notes and their outputs are copied beside it.", second, StringComparison.Ordinal);
+        Assert.DoesNotContain("ended failed.", second, StringComparison.Ordinal);
+
+        Ended(visits[0].Instance, "Done");
+        Ended(visits[2].Instance, "Paused");
+        var third = await GoneOnAsync(3);
+
+        Assert.Equal($"- step 'fix#1.rework' ended failed.{nl}{nl}- step 'fix#2.rework' ended done.{nl}{nl}- step 'fix#3.rework' ended stopped on a question.{nl}{nl}", File.ReadAllText(file));
+        Assert.Contains($"- steps 'fix#1.rework' to 'fix#3.rework', this work's 3 earlier steps,", third, StringComparison.Ordinal);
+
+        // The newest is said whole, once: the file holds the rest.
+        Assert.Equal(1, third.Split("- step 'fix#").Length - 1);
+        Assert.Contains("- step 'fix#3.rework' ended stopped on a question.", third, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A session that goes on with a thread of visits an earlier session kept reads the file once, keeps what agrees with
+    /// the visits as it read them - from the file's start, part by part - and writes the rest again from where they first
+    /// differ; where all agree it appends nothing. Red where a resume appends every visit again, or keeps a part that no
+    /// longer says its visit.
+    /// </summary>
+    [Fact]
+    public async Task AResumedThreadOfVisits_KeepsTheFileAsFarAsItAgrees_AndWritesTheRestAgain()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var store = kit.Harness.OrchestrationStore;
+        var visits = Enumerable.Range(1, 3).Select(at => new FlowWorkedFrom($"fix#{at}.rework", "reader")).ToList();
+        void Ended(string instance, string state) => store.WriteStepRecord(Path.Combine(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, instance, "reader"), OrchestratorLayout.StepRecordFileName), new FlowStepRecord(instance, "fix.rework", false, state, 1, 1, [], []));
+        var file = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "reader")), AgentContinuedVisits.FileName);
+        var nl = Environment.NewLine;
+        Ended(visits[0].Instance, "Done");
+        Ended(visits[1].Instance, "Failed");
+        Ended(visits[2].Instance, "Done");
+
+        // Each session keeps its own reading of the thread, as a resume begins with none.
+        async Task SessionAsync()
+        {
+            var handed = new FlowEarlierVisits(new FlowVisitsRead(), [.. visits]);
+            var gone = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", workedFrom: handed.After([], newestLast: false), goesOnWith: handed.After([], newestLast: true)) with { Earlier = handed }, Token);
+            Assert.True(gone.Passed, gone.Error);
+        }
+
+        await SessionAsync();
+        var first = File.GetLastWriteTimeUtc(file);
+        File.SetLastWriteTimeUtc(file, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        await SessionAsync();
+
+        // Every part agreed: nothing was written.
+        Assert.Equal(new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(file));
+        Assert.NotEqual(first, File.GetLastWriteTimeUtc(file));
+
+        Ended(visits[1].Instance, "Done");
+        await SessionAsync();
+
+        Assert.Equal($"- step 'fix#1.rework' ended done.{nl}{nl}- step 'fix#2.rework' ended done.{nl}{nl}- step 'fix#3.rework' ended done.{nl}{nl}", File.ReadAllText(file));
+    }
+
+    /// <summary>
+    /// A step that goes on with its own work over many rounds reads and writes, of its earlier visits, the one each round
+    /// adds alone - its notes and its output read once, its part appended once to the file the run keeps the visits in, its
+    /// notes and its output copied beside it once - and its continuation record names the file, never says the visits
+    /// again: the bytes the rounds read of the visits' notes and outputs, the bytes they write of the record and of the
+    /// visits' file, and the files they write at all, grow alike from 10 rounds to 20 as from 20 to 30. The file holds every
+    /// visit, the oldest first, each with its notes and its output whole. Red where a round reads every earlier visit again,
+    /// or writes the record whole, the file, or the copies of every visit again.
+    /// </summary>
+    [Fact]
+    public async Task AContinuationRecordOverRounds_WritesOfItsEarlierVisitsWhatEachRoundAddsAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var read = new FlowVisitsRead();
+        var visits = new List<FlowWorkedFrom>();
+        var (reads, bytes, files) = (new long[31], new long[31], new long[31]);
+        var stamp = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var record = Path.GetFileName(AgentCallRecords.ResultFile(kit.Layout.Directory, KeptResults.ContinuationId));
+        var nl = Environment.NewLine;
+        static string Said(int round) => round.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        for (var round = 1; round <= 30; round++)
+        {
+            // Every file stands as written long ago: one this round writes is one whose time moved.
+            foreach (var each in Directory.EnumerateFiles(kit.Layout.Directory, "*", SearchOption.AllDirectories))
+            {
+                File.SetLastWriteTimeUtc(each, stamp);
+            }
+
+            var earlier = new FlowEarlierVisits(read, [.. visits]);
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", workedFrom: earlier.After([], newestLast: false), goesOnWith: earlier.After([], newestLast: true)) with { Earlier = earlier }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            reads[round] = counted.ReadFrom(OrchestratorLayout.StepNotesFileName) + counted.ReadFrom(OrchestratorLayout.StepOutputFileName);
+            bytes[round] = counted.WrittenTo(record) + counted.WrittenTo(AgentContinuedVisits.FileName);
+            files[round] = files[round - 1] + Directory.EnumerateFiles(kit.Layout.Directory, "*", SearchOption.AllDirectories).Count(each => File.GetLastWriteTimeUtc(each) != stamp);
+
+            // Each visit leaves its notes and its output, as a reason step does at its end.
+            var instance = $"fix#{Said(round)}.rework";
+            var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, instance, "reader");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepNotesFileName), $"notes of round {Said(round)}");
+            File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepOutputFileName), $$"""{"round":{{Said(round)}}}""");
+            visits.Add(new FlowWorkedFrom(instance, "reader"));
+        }
+
+        LinearWork.Grows(rounds => reads[rounds], 10, "the bytes the rounds read of the visits' notes and outputs");
+        LinearWork.Grows(rounds => bytes[rounds], 10, "the bytes the rounds write of the record and of the visits' file");
+        LinearWork.Grows(rounds => files[rounds], 10, "the files the rounds write");
+
+        var folder = AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "reader"));
+        Assert.Equal(
+            string.Concat(Enumerable.Range(1, 29).Select(round => $"- step 'fix#{Said(round)}.rework' ended done.{nl}  Notes: notes of round {Said(round)}{nl}  Output: {{\"round\":{Said(round)}}}{nl}{nl}")),
+            File.ReadAllText(Path.Combine(folder, AgentContinuedVisits.FileName)));
+        Assert.Equal("notes of round 29", File.ReadAllText(Path.Combine(folder, $"{OrchestratorLayout.StepDirectoryName("fix#29.rework")}-{OrchestratorLayout.StepNotesFileName}")));
+
+        // The newest visit's notes and answer are said, once; no earlier one's.
+        var last = agents.Asked[^1].Continuation!.Text!;
+        Assert.Contains($"  Notes: notes of round 29{nl}  Output: {{\"round\":29}}", last, StringComparison.Ordinal);
+        Assert.Equal(1, last.Split("notes of round").Length - 1);
+    }
+
+    /// <summary>
+    /// A step that goes on with its own work over many rounds, its agent changing more paths at each, writes of the paths
+    /// changed what each round adds alone: a line appended once for each path to the log the run keeps beside the visits'
+    /// file, never written again nor read back within the session, and its continuation record names the log and says the
+    /// lines it added, never every path again - the bytes the rounds write of the record and of the log grow alike from 10
+    /// rounds to 20 as from 20 to 30, and the log holds every path changed, the oldest first. Red where a round lists every
+    /// path in the record, writes the log anew, or reads it back.
+    /// </summary>
+    [Fact]
+    public async Task AContinuationRecordOverRounds_WritesOfTheChangedPathsWhatEachRoundAddsAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var read = new FlowVisitsRead();
+        var visits = new List<FlowWorkedFrom>();
+        var bytes = new long[31];
+        var record = Path.GetFileName(AgentCallRecords.ResultFile(kit.Layout.Directory, KeptResults.ContinuationId));
+        var nl = Environment.NewLine;
+        static string Said(int round) => round.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        static IEnumerable<string> PathsOf(int round) => Enumerable.Range(1, 3).Select(each => $"src/r{round.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)}-{Said(each)}.cs");
+
+        for (var round = 1; round <= 30; round++)
+        {
+            // The round's fold of the agent: three paths it changed, none of them changed before.
+            var fold = new FlowFoldEntry($"f{Said(round)}", "plan", 1, "fold", "reader", "applied", DateTimeOffset.UtcNow, [.. PathsOf(round).Select(path => new FlowFoldPath(path, "written", null, new string('a', 64), Changed: true))], [], SettledAt: DateTimeOffset.UtcNow);
+            _ = kit.Harness.OrchestrationStore.UpdateFolds(kit.Layout, _ => new FlowFoldChange(Folds: [fold]));
+
+            var earlier = new FlowEarlierVisits(read, [.. visits]);
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", workedFrom: earlier.After([], newestLast: false), goesOnWith: earlier.After([], newestLast: true)) with { Earlier = earlier }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            bytes[round] = counted.WrittenTo(record) + counted.WrittenTo(AgentChangedPaths.FileName);
+
+            var instance = $"fix#{Said(round)}.rework";
+            Directory.CreateDirectory(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, instance, "reader"));
+            visits.Add(new FlowWorkedFrom(instance, "reader"));
+        }
+
+        LinearWork.Grows(rounds => bytes[rounds], 10, "the bytes the rounds write of the record and of the log of the paths changed");
+        // Of the log, one byte read at each round's opening of the log after the one that made it: the byte that ends its last line, checked as it is opened
+        // to append (AppendLog.Open) - never the log read back.
+        Assert.Equal(28, counted.ReadFrom(AgentChangedPaths.FileName));
+
+        var log = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "reader")), AgentChangedPaths.FileName);
+        Assert.Equal(string.Concat(Enumerable.Range(1, 30).SelectMany(PathsOf).Select(path => $"{{\"path\":\"{path}\",\"changed\":true}}\n")), File.ReadAllText(log));
+        Assert.EndsWith($"; this record added the last 3 of them:{nl}src/r30-1.cs{nl}src/r30-2.cs{nl}src/r30-3.cs", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+        Assert.DoesNotContain("src/r29-", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The log of the paths an agent changed says each change once, the oldest first: a path the agent changed, and one it
+    /// changed back since, each a line appended once, and the record says the lines it added. A session that goes on with
+    /// the thread after a resume reads the log once and goes on from the paths it says changed - a torn last line an append
+    /// left cut - appending nothing where nothing changed since; a whole line in its middle that is no change is refused by
+    /// its number, the log left as it is. Red where a path changed back is never said, a resume appends every change again, a
+    /// torn line is kept, or a damaged line is cut with the changes after it.
+    /// </summary>
+    [Fact]
+    public async Task TheLogOfThePathsChanged_SaysEachChangeOnce_AndAResumedSessionGoesOnFromWhatItHolds()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var worktree = kit.Worktree("ag");
+        var visits = Enumerable.Range(1, 2).Select(at => new FlowWorkedFrom($"fix#{at}.rework", "ag")).ToList();
+        var log = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "ag")), AgentChangedPaths.FileName);
+        var nl = Environment.NewLine;
+        var read = new FlowVisitsRead();
+        var named = $"The files changed so far: the first 2 lines of '{log}', which view_file gives page by page - each a JSON line naming a path this agent changed (\"changed\": true) or one it changed back since (\"changed\": false), the oldest first, a later change added after them; ";
+        const string four = "{\"path\":\"a.cs\",\"changed\":true}\n{\"path\":\"b.cs\",\"changed\":true}\n{\"path\":\"c.cs\",\"changed\":true}\n{\"path\":\"b.cs\",\"changed\":false}\n";
+
+        async Task<string> GoneOnAsync(FlowVisitsRead session, int earlier)
+        {
+            var handed = new FlowEarlierVisits(session, [.. visits.Take(earlier)]);
+            var gone = await Runner(kit, agents).RunAsync(Run(kit, agent: "ag", workedFrom: handed.After([], newestLast: false), goesOnWith: handed.After([], newestLast: true)) with { Earlier = handed }, Token);
+            Assert.True(gone.Passed, gone.Error);
+            return agents.Asked[^1].Continuation!.Text!;
+        }
+
+        OrchestrationKit.Write(worktree, "a.cs", "a");
+        OrchestrationKit.Write(worktree, "b.cs", "b");
+        var first = await GoneOnAsync(read, 1);
+
+        Assert.Equal("{\"path\":\"a.cs\",\"changed\":true}\n{\"path\":\"b.cs\",\"changed\":true}\n", File.ReadAllText(log));
+        Assert.EndsWith($"{named}this record added the last 2 of them:{nl}a.cs{nl}b.cs", first, StringComparison.Ordinal);
+
+        // The agent changes b.cs back and c.cs: the log gains those two changes alone.
+        File.Delete(Path.Combine(worktree, "b.cs"));
+        OrchestrationKit.Write(worktree, "c.cs", "c");
+        var second = await GoneOnAsync(read, 2);
+
+        Assert.Equal(four, File.ReadAllText(log));
+        Assert.EndsWith($"{named.Replace("the first 2 lines", "the first 4 lines", StringComparison.Ordinal)}this record added the last 2 of them:{nl}c.cs{nl}b.cs (changed back)", second, StringComparison.Ordinal);
+
+        // A resume begins with nothing kept: the log is read once, its torn last line cut, and nothing changed since.
+        File.AppendAllText(log, "{\"path\":\"d.");
+        var resumed = await GoneOnAsync(new FlowVisitsRead(), 2);
+
+        Assert.Equal(four, File.ReadAllText(log));
+        Assert.EndsWith($"{named.Replace("the first 2 lines", "the first 4 lines", StringComparison.Ordinal)}this record added none of them.", resumed, StringComparison.Ordinal);
+
+        // A whole line in the middle that is no change is refused by its number, the log left as it is - never cut there with
+        // the changes after it.
+        var damaged = four.Replace("{\"path\":\"b.cs\",\"changed\":true}", "{\"path\":\"\",\"changed\":true}", StringComparison.Ordinal);
+        File.WriteAllText(log, damaged);
+        var handedAgain = new FlowEarlierVisits(new FlowVisitsRead(), [.. visits.Take(2)]);
+        var refused = await Runner(kit, agents).RunAsync(Run(kit, agent: "ag", workedFrom: handedAgain.After([], newestLast: false), goesOnWith: handedAgain.After([], newestLast: true)) with { Earlier = handedAgain }, Token);
+
+        Assert.Equal(
+            (false, $"'{log}' is {AgentChangedPaths.Kind}, and does not read as one: line 2: it names no path. Nothing was changed: a record is never guessed at."),
+            (refused.Passed, refused.Error));
+        Assert.Equal(damaged, File.ReadAllText(log));
+    }
+
+    /// <summary>
+    /// A step an answer goes on with over many answers, on a client no conversation can be handed to, its agent changing
+    /// more paths before each, writes of the paths changed what each answer adds alone: the record of its own work names the
+    /// log of their changes made in the step's own handed/earlier-visits/ at its first answer, a line appended there once for
+    /// each path and never written again nor read back within the session, and says the lines it added, never every path
+    /// again - the bytes the answers write of the record and of the log grow alike from 10 answers to 20 as from 20 to 30,
+    /// and the log holds every path changed, the oldest first. Red where an answer's record lists every path, the log is
+    /// written anew, or it is read back at each answer.
+    /// </summary>
+    [Fact]
+    public async Task TheRecordOfAStepsOwnWorkOverAnswers_WritesOfTheChangedPathsWhatEachAnswerAddsAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var answers = new List<FlowAnswerGiven>();
+        var bytes = new long[31];
+        var record = Path.GetFileName(AgentCallRecords.ResultFile(kit.Layout.Directory, KeptResults.ContinuationId));
+        var nl = Environment.NewLine;
+        static string Said(int answer) => answer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        static IEnumerable<string> PathsOf(int answer) => Enumerable.Range(1, 3).Select(each => $"src/a{answer.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)}-{Said(each)}.cs");
+
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+
+        for (var answer = 1; answer <= 30; answer++)
+        {
+            // The agent's fold before the answer: three paths it changed, none of them changed before.
+            var fold = new FlowFoldEntry($"f{Said(answer)}", "think", 1, "fold", "reader", "applied", DateTimeOffset.UtcNow, [.. PathsOf(answer).Select(path => new FlowFoldPath(path, "written", null, new string('a', 64), Changed: true))], [], SettledAt: DateTimeOffset.UtcNow);
+            _ = kit.Harness.OrchestrationStore.UpdateFolds(kit.Layout, _ => new FlowFoldChange(Folds: [fold]));
+            answers.Add(new FlowAnswerGiven($"q{Said(answer)}", "answer", "go on", "ask", Attempt: 1));
+
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [.. answers]) with { Earlier = thread }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            Assert.Null(agents.Asked[^1].Conversation);
+            bytes[answer] = counted.WrittenTo(record) + counted.WrittenTo(AgentChangedPaths.FileName);
+        }
+
+        LinearWork.Grows(answered => bytes[answered], 10, "the bytes the answers write of the record of the step's own work and of the log of the paths changed");
+        // Of the log, one byte read at each answer's opening of the log after the one that made it: the byte that ends its last line, checked as it is opened
+        // to append (AppendLog.Open) - never the log read back.
+        Assert.Equal(29, counted.ReadFrom(AgentChangedPaths.FileName));
+
+        var log = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader")), AgentChangedPaths.FileName);
+        var last = agents.Asked[^1].Continuation!.Text!;
+        Assert.Equal(string.Concat(Enumerable.Range(1, 30).SelectMany(PathsOf).Select(path => $"{{\"path\":\"{path}\",\"changed\":true}}\n")), File.ReadAllText(log));
+        Assert.StartsWith("You are going on with work begun by step 'think'.", last, StringComparison.Ordinal);
+        Assert.EndsWith(
+            $"The files changed so far: the first 90 lines of '{log}', which view_file gives page by page - each a JSON line naming a path this agent changed (\"changed\": true) or one it changed back since (\"changed\": false), the oldest first, a later change added after them; "
+                + $"this record added the last 3 of them:{nl}src/a30-1.cs{nl}src/a30-2.cs{nl}src/a30-3.cs",
+            last,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("src/a29-", last, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A visit that goes on with the work's kept visits, and an answer that goes on with that visit's own work where no
+    /// conversation can be handed on, write the paths changed to one log, beside the visits' file, kept as one part for the
+    /// thread: the answer's record appends what changed since the visit's own record alone, reads the log back no more, and
+    /// says the lines it added. Red where the record of the step's own work keeps a log of its own beside the visits', lists
+    /// every path again, or reads the log back.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerToAVisitThatGoesOnWithKeptVisits_AppendsToTheirLogWhatChangedSinceTheVisitAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var worktree = kit.Worktree("ag");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var first = new FlowWorkedFrom("fix#1.rework", "ag");
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), [first]);
+        var log = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, first.Instance, "ag")), AgentChangedPaths.FileName);
+        var nl = Environment.NewLine;
+        FlowStepRun Visit(IReadOnlyList<FlowAnswerGiven>? answers = null)
+            => Run(kit, agent: "ag", workedFrom: thread.After([], newestLast: false), goesOnWith: thread.After([], newestLast: true), answers: answers) with { Earlier = thread };
+
+        OrchestrationKit.Write(worktree, "a.cs", "a");
+        Assert.True((await runner.RunAsync(Visit(), Token)).Passed);
+
+        OrchestrationKit.Write(worktree, "b.cs", "b");
+        Assert.True((await runner.RunAsync(Visit([new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]), Token)).Passed);
+
+        // The visit's own record, left in the step's results, is another work's: the answer writes the step's own whole in
+        // its place, and its first message holds it whole.
+        var answered = agents.Asked[^1].Continuation!.Text!;
+        var record = File.ReadAllText(AgentCallRecords.ResultFile(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "ag"), KeptResults.ContinuationId));
+        Assert.StartsWith("You are going on with work begun by step 'think'. This is a new conversation. What follows is the engine's record of that work", answered, StringComparison.Ordinal);
+        Assert.StartsWith("You are going on with work begun by step 'think'. This is a new conversation. What follows is the engine's record of that work", record, StringComparison.Ordinal);
+        Assert.DoesNotContain($"work begun by step '{first.Instance}'", record, StringComparison.Ordinal);
+        Assert.Equal("{\"path\":\"a.cs\",\"changed\":true}\n{\"path\":\"b.cs\",\"changed\":true}\n", File.ReadAllText(log));
+        Assert.EndsWith($"The files changed so far: the first 2 lines of '{log}', which view_file gives page by page - each a JSON line naming a path this agent changed (\"changed\": true) or one it changed back since (\"changed\": false), the oldest first, a later change added after them; this record added the last 1 of them:{nl}b.cs", answered, StringComparison.Ordinal);
+        // Of the log, one byte read at the answer's opening of the log the visit made: the byte that ends its last line, checked as it is opened
+        // to append (AppendLog.Open) - never the log read back.
+        Assert.Equal(1, counted.ReadFrom(AgentChangedPaths.FileName));
+        Assert.False(File.Exists(Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "ag")), AgentChangedPaths.FileName)));
+    }
+
+    /// <summary>
+    /// The log of the paths a step's own work changed, and the folder it is kept in, are made by the first change written:
+    /// an answer that goes on with work that changed nothing leaves no folder and no empty log in the step's own handed/,
+    /// and its record says the agent changed none; the answer after the agent's first change makes the log with that change
+    /// alone. Red where an answer that changed nothing makes the folder or the log.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerToWorkThatChangedNothing_MakesNoLogOfThePathsChanged_TillTheFirstChange()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var worktree = kit.Worktree("ag");
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var folder = AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "ag"));
+        var nl = Environment.NewLine;
+
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "ag") with { Earlier = thread }, Token)).Passed);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "ag", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token)).Passed);
+
+        Assert.EndsWith("The files: this agent has changed none.", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(folder));
+
+        OrchestrationKit.Write(worktree, "a.cs", "a");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "ag", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1), new FlowAnswerGiven("q2", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token)).Passed);
+
+        Assert.Equal("{\"path\":\"a.cs\",\"changed\":true}\n", File.ReadAllText(Path.Combine(folder, AgentChangedPaths.FileName)));
+        Assert.EndsWith($"this record added the last 1 of them:{nl}a.cs", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+    }
+
+    /// <summary>The events a run of the step says, as a client says them: the first message it was sent where one is given, the agent's word for the run and one call of view_file, its whole result in the step's own results.</summary>
+    /// <param name="agents">The agent runner, told what the run says.</param>
+    /// <param name="directory">The step's own directory.</param>
+    /// <param name="run">Which run of the step it is.</param>
+    /// <param name="sent">The first message the run was sent; none where null.</param>
+    /// <param name="wide">What the agent's word goes on with on its line; nothing where empty.</param>
+    private static void SaysWordAndCall(Agents agents, string directory, int run, string? sent = null, string wide = "")
+    {
+        var said = run.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var result = AgentCallRecords.ResultFile(directory, $"c{said}");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(result)!);
+        File.WriteAllText(result, $"result {said}");
+        agents.Stores ??= new DssHarness.Core.FileSystem.PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create());
+        agents.Says.Clear();
+
+        if (sent is not null)
+        {
+            agents.Says.Add(new MessageSent(sent, AgentMessageKind.FirstPrompt));
+        }
+
+        agents.Says.AddRange(
+        [
+            new TurnStarted(1),
+            new AssistantMessage($"word {said}{wide}", [new AgentToolCall($"c{said}", AgentTools.ViewFile)]),
+            new ToolCallStarted($"c{said}", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new ToolCallFinished($"c{said}", Ok: true, TimeSpan.FromSeconds(1), "{}", $"result {said}", ResultFile: result),
+        ]);
+    }
+
+    /// <summary>
+    /// A step an answer goes on with over many answers, on a client no conversation can be handed to, its agent saying more
+    /// at each run, writes of the record of its own work what each answer adds alone: the record whole at the first answer,
+    /// then each answer's part appended to it - the iterations since the part before - its stream copied from where the
+    /// copy before ended, and each result it names copied once by its name; the step's first message holds the part alone.
+    /// The handoff and the step so far, which no answer changed, are said by the first alone. The bytes the answers write of
+    /// the record and of the streams, and the files they write at all, grow alike from 10 answers to 20 as from 20 to 30. Red
+    /// where an answer writes the record whole, copies the stream whole, copies every result again, or says again what did
+    /// not change.
+    /// </summary>
+    [Fact]
+    public async Task TheRecordOfAStepsOwnWorkOverAnswers_WritesWhatEachAnswerAddsAlone_AndCopiesTheStreamFromWhereItEnded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var copies = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder);
+        var answers = new List<FlowAnswerGiven>();
+        var (bytes, files) = (new long[31], new long[31]);
+        var stamp = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        static string Said(int answer) => answer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.HandoffFileName), "where the work stood");
+
+        for (var answer = 1; answer <= 30; answer++)
+        {
+            // Every file stands as written long ago: one this answer writes is one whose time moved.
+            foreach (var each in Directory.EnumerateFiles(kit.Layout.Directory, "*", SearchOption.AllDirectories))
+            {
+                File.SetLastWriteTimeUtc(each, stamp);
+            }
+
+            SaysWordAndCall(agents, directory, answer);
+            answers.Add(new FlowAnswerGiven($"q{Said(answer)}", "answer", "go on", "ask", Attempt: 1));
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [.. answers]) with { Earlier = thread }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            Assert.Null(agents.Asked[^1].Conversation);
+            bytes[answer] = counted.WrittenTo(Path.GetFileName(record)) + counted.WrittenTo(StoredStream.FileName);
+            files[answer] = files[answer - 1] + Directory.EnumerateFiles(kit.Layout.Directory, "*", SearchOption.AllDirectories).Count(each => File.GetLastWriteTimeUtc(each) != stamp);
+        }
+
+        LinearWork.Grows(answered => bytes[answered], 10, "the bytes the answers write of the record of the step's own work and of the streams");
+        LinearWork.Grows(answered => files[answered], 10, "the files the answers write");
+
+        // The copy is the stream as the last answer found it, before its own run; each result it names copied once.
+        var copy = File.ReadAllText(Path.Combine(copies, StoredStream.FileName));
+        Assert.StartsWith(copy, File.ReadAllText(Path.Combine(directory, StoredStream.FileName)), StringComparison.Ordinal);
+        Assert.Contains("word 29", copy, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 30", copy, StringComparison.Ordinal);
+        Assert.Equal(
+            Enumerable.Range(0, 30).Select(run => Path.GetFileName(AgentCallRecords.ResultFile(directory, $"c{Said(run)}"))).Order(StringComparer.Ordinal),
+            Directory.EnumerateFiles(Path.Combine(copies, AgentCallRecords.ToolResultsDirectoryName)).Select(each => Path.GetFileName(each)).Order(StringComparer.Ordinal));
+        Assert.Equal("result 29", File.ReadAllText(Path.Combine(copies, AgentCallRecords.ToolResultsDirectoryName, Path.GetFileName(AgentCallRecords.ResultFile(directory, "c29")))));
+
+        // The record holds the first answer's whole and each later answer's part once; the last message holds its part alone.
+        var whole = File.ReadAllText(record);
+        Assert.StartsWith("You are going on with work begun by step 'think'. This is a new conversation. What follows is the engine's record of that work", whole, StringComparison.Ordinal);
+        Assert.Equal(29, whole.Split("What this answer's going on added to the record, after the part before").Length - 1);
+        Assert.Equal(1, whole.Split("word 28").Length - 1);
+        Assert.Equal(1, whole.Split("where the work stood").Length - 1);
+        Assert.Equal(1, whole.Split("The steps so far").Length - 1);
+
+        var last = agents.Asked[^1].Continuation!.Text!;
+        Assert.StartsWith("You are going on with work begun by step 'think'. This is a new conversation. The engine's record of that work is kept whole, each answer's part after the part before", last, StringComparison.Ordinal);
+        Assert.Contains("word 29", last, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 28", last, StringComparison.Ordinal);
+        Assert.DoesNotContain("The steps so far", last, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The copy of a long step's stream, read once against the stream where nothing kept stands for it, is read with the
+    /// stream a piece at a time, never either held whole: what is asked of the stream at once is a piece at the most, however
+    /// long the two, and the copy still ends as the stream does. Red where the copy and the stream are each read into an
+    /// array as long as they are (AgentContinuation.Found).
+    /// </summary>
+    [Fact]
+    public async Task ACopyOfALongStreamReadAgainstTheStream_IsReadByPieces_NeverHeldWhole()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+        var wide = new string('w', 3 * DssHarness.Core.FileSystem.LogLines.Piece);
+
+        SaysWordAndCall(agents, directory, 0, wide: wide);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, wide: wide);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // A torn tail the copy gained: it is not as long as the answer before left it, so it is read once against the stream.
+        File.AppendAllText(copy, "{\"torn");
+        var before = File.ReadAllText(stream);
+        Assert.True(before.Length > 4 * DssHarness.Core.FileSystem.LogLines.Piece, "the stream is not long enough to tell");
+        counted.Forget();
+
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(before, File.ReadAllText(copy));
+        Assert.InRange(counted.MostAskedOf(StoredStream.FileName), 1, DssHarness.Core.FileSystem.LogLines.Piece);
+    }
+
+    /// <summary>
+    /// The record of a step's own work says each iteration in one form wherever it says one - its whole at the first answer,
+    /// each answer's part after it, and what a compaction keeps word for word of the same attempt - for one writer says each
+    /// form (<c>AgentContinuation.Parts</c>, <c>IterationSaid</c>): a file holding the whole and the parts after it never
+    /// holds two forms. Red where the whole, a part or what a compaction keeps spells an iteration's form its own way.
+    /// </summary>
+    [Fact]
+    public async Task TheRecordOfAStepsOwnWork_SaysEachIterationInOneForm_InItsWholeItsPartsAndWhatACompactionKeeps()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var NL = Environment.NewLine;
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // The record is written whole at the first answer, before its run says more; the second answer writes its part.
+        SaysWordAndCall(agents, directory, 2, "go on 2");
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+
+        var record = File.ReadAllText(AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId));
+        var whole = record.IndexOf("What this answer's going on added to the record", StringComparison.Ordinal);
+        var kept = AgentContinuation.WordForWord(AgentAttempt.Items(AgentAttempt.Newest(kit.Harness.OrchestrationStore.ReadStepStream(directory))), 2, KeptPlaces.OfCalls(PolicyGrounds.Of(directory, [directory], [directory], [], [], [])));
+
+        Assert.True(whole > 0, record);
+        Assert.Contains($"The last iterations, the newest first:{NL}{NL}iteration 1 of 1:{NL}word 0", record[..whole], StringComparison.Ordinal);
+        Assert.Contains($"The iterations since the part before, the newest first:{NL}{NL}iteration 2 of 2:{NL}word 1", record[whole..], StringComparison.Ordinal);
+        Assert.StartsWith($"iteration 2 of 3:{NL}word 1", kept, StringComparison.Ordinal);
+        Assert.Contains($"{NL}{NL}iteration 3 of 3:{NL}word 2", kept, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step an answer goes on with over many answers, on a client no conversation can be handed to, reads of its stream
+    /// at each answer what the stream gained since the answer before alone: the runner's look for the session and the
+    /// codebase its stream names, and the record of its own work, each from where it read last, the iterations since
+    /// computed once from there. The bytes the answers read of the stream grow alike from 10 answers to 20 as from 20 to 30,
+    /// and the part the last answer added says its iteration alone and what the one before it gained since. Red where an
+    /// answer reads the stream whole - the runner's look or the record's - or reads the newest attempt from its start.
+    /// </summary>
+    [Fact]
+    public async Task AStepsOwnWorkGoneOnWithOverAnswers_ReadsOfItsStreamWhatEachAnswerAddedAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var answers = new List<FlowAnswerGiven>();
+        var reads = new long[31];
+        static string Said(int answer) => answer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+
+        for (var answer = 1; answer <= 30; answer++)
+        {
+            SaysWordAndCall(agents, directory, answer, $"go on {Said(answer)}");
+            answers.Add(new FlowAnswerGiven($"q{Said(answer)}", "answer", "go on", "ask", Attempt: 1));
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [.. answers]) with { Earlier = thread }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            reads[answer] = counted.ReadFrom(StoredStream.FileName);
+        }
+
+        LinearWork.Grows(answered => reads[answered], 10, "the bytes the answers read of the step's stream");
+
+        // The last part says the iteration the answer before wrote alone, and what the one before it gained since.
+        var part = agents.Asked[^1].Continuation!.Text!;
+        Assert.Contains($"iteration 30 of 30:{Environment.NewLine}word 29", part, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 28", part, StringComparison.Ordinal);
+        Assert.Contains($"After iteration 29, since the part before said it:{Environment.NewLine}{AgentContinuation.EngineSaid}{Environment.NewLine}go on 29", part, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's stream made again within a session - as long as the place the answer before read it to, no line of it
+    /// ending there - is read again from its start by the next answer, the runner's look and the record of the step's own
+    /// work alike, and the step goes on: the store's one reading lets the log's cut out as it came
+    /// (<c>LogCutException</c>), never as a stream that could not be read, and the copy is kept as far as it agrees with the
+    /// stream made again - none of it here - and copied again from there: the copy is the stream made again as the answer's
+    /// continuation read it, before the answer's own run began and kept its first line. Red where the reading fails the cut
+    /// as a file it could not read, or the record's writer refuses it.
+    /// </summary>
+    [Fact]
+    public async Task AStreamMadeAgainWhoseLinesEndNowhereItWasRead_IsReadFromItsStart_AndTheStepGoesOn()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var NL = Environment.NewLine;
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token)).Passed);
+
+        // The stream made again a byte longer at its start: every line of it ends a byte after where one ended.
+        var made = " " + File.ReadAllText(stream);
+        File.WriteAllText(stream, made);
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1), new FlowAnswerGiven("q2", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Equal(made, File.ReadAllText(copy));
+        Assert.Contains($"iteration 2 of 2:{NL}word 1", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's stream made again within a session, as long as the place the answer before read it to and a line of it
+    /// ending there - its last line another of the same length - is told from the one read by that line
+    /// (<c>LogLineMark</c>, kept beside the place): the next answer reads it again from its start, the copy kept as far as
+    /// it agrees with the stream made again and copied again from there - the stream made again as the answer's continuation
+    /// read it, before the answer's own run began - and the step goes on. Red where a line ending at
+    /// the place kept alone says the stream is the one read, the copy keeping a line the stream no longer holds.
+    /// </summary>
+    [Fact]
+    public async Task AStreamMadeAgainWithALineEndingWhereItWasRead_IsToldByTheLineReadThere_AndReadFromItsStart()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // The stream made again: its last line another of its lines, padded to the same length, so every line still ends
+        // where one ended - the place the answer before read to among them.
+        var read = File.ReadAllText(stream);
+        var lines = read[..^1].Split('\n');
+        var shortest = lines.MinBy(line => line.Length)!;
+        Assert.True(shortest.Length < lines[^1].Length, "the stream's last line is longer than its shortest");
+        var made = read[..(read.Length - lines[^1].Length - 1)] + shortest.PadRight(lines[^1].Length) + "\n";
+        Assert.Equal(read.Length, made.Length);
+        File.WriteAllText(stream, made);
+
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Equal(made, File.ReadAllText(copy));
+    }
+
+    /// <summary>
+    /// A step's stream the harness made again within a session - an earlier line of it another, its last line the same bytes
+    /// ending at the same place, so the line read there is the one marked - is told by its id, which every stream the
+    /// harness makes is given anew beside it (<c>StoredStream.LogIdFileName</c>): the next answer reads it again from its
+    /// start, the copy kept as far as it agrees with the stream made again and copied again from there - the stream made
+    /// again as the answer's continuation read it, before the answer's own run began - and the step goes
+    /// on. Red where the line read at the place alone says the stream is the one read, the copy keeping a line the stream
+    /// no longer holds.
+    /// </summary>
+    [Fact]
+    public async Task AStreamTheHarnessMadeAgainWithTheLineReadLastTheSame_IsToldByItsId_AndReadFromItsStart()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var named = Path.Combine(directory, StoredStream.LogIdFileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // The stream made again through the harness's own opening, a new id beside it, its first line said to have happened
+        // at another time - one digit of its year another - so every line ends where one ended and its last is the same.
+        var read = File.ReadAllText(stream);
+        var first = read[..read.IndexOf('\n', StringComparison.Ordinal)];
+        var at = first.IndexOf("\"at\":\"", StringComparison.Ordinal) + "\"at\":\"".Length;
+        Assert.True(at > "\"at\":\"".Length && char.IsAsciiDigit(first[at]), "the stream's first line says when it happened");
+        var made = string.Concat(first.AsSpan(0, at), first[at] == '9' ? "8" : "9", read.AsSpan(at + 1));
+        var id = File.ReadAllText(named);
+
+        File.Delete(stream);
+        StoredStream.Open(kit.Harness.FileSystem, directory, new Masking()).Dispose();
+        File.WriteAllText(stream, made);
+
+        Assert.Equal((read.Length, 32), (made.Length, File.ReadAllText(named).Length));
+        Assert.NotEqual(id, File.ReadAllText(named));
+
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Equal(made, File.ReadAllText(copy));
+    }
+
+    /// <summary>
+    /// A step's stream the harness makes again while an answer reads the copy of it once against it - nothing kept standing
+    /// for the copy, which gained a torn tail - an earlier line of it another and its last line the same bytes ending at the
+    /// same place, is told by the id the stream said before that reading, which the mark of the copy's last line names: made
+    /// again as the reading of the stream ends, or as its id is asked again by the reading from the copy's end on, the
+    /// stream is read once more from its start, the copy kept as far as it agrees with the stream made again and copied
+    /// again from there, and the step goes on. Red where the mark names the id asked after the copy was read against the
+    /// stream (<c>AgentContinuation.Found</c>), or where the reading from the copy's end holds the line there alone to the
+    /// mark, never its stream's id (<c>LogLineMark.Same</c>): the copy keeping a line the stream no longer holds.
+    /// </summary>
+    /// <param name="when">When the stream is made again: as the copy's reading against it ends, or as its id is asked again.</param>
+    [Theory]
+    [InlineData(StreamRemade.AsTheReadEnds)]
+    [InlineData(StreamRemade.AsItsIdIsAskedAgain)]
+    public async Task AStreamMadeAgainAsTheCopyIsReadAgainstIt_IsToldByTheIdAskedBeforeThatReading_AndReadFromItsStart(string when)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+        string? made = null;
+        var files = new StreamRemade(kit.Harness.FileSystem, directory, record, when, () =>
+        {
+            // Made again through the harness's own opening, a new id beside it, its first line said to have happened at
+            // another time - one digit of its year another - so every line ends where one ended and its last is the same.
+            var read = File.ReadAllText(stream);
+            var first = read[..read.IndexOf('\n', StringComparison.Ordinal)];
+            var at = first.IndexOf("\"at\":\"", StringComparison.Ordinal) + "\"at\":\"".Length;
+            Assert.True(at > "\"at\":\"".Length && char.IsAsciiDigit(first[at]), "the stream's first line says when it happened");
+            made = string.Concat(first.AsSpan(0, at), first[at] == '9' ? "8" : "9", read.AsSpan(at + 1));
+
+            File.Delete(stream);
+            StoredStream.Open(kit.Harness.FileSystem, directory, new Masking()).Dispose();
+            File.WriteAllText(stream, made);
+        });
+        var runner = Runner(kit, agents, store: new OrchestrationStore(files, kit.Harness.Output), fileSystem: files);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // A torn tail the copy gained: it is not as long as the answer before left it, so it is read once against the stream.
+        File.AppendAllText(copy, "{\"torn");
+        var id = File.ReadAllText(Path.Combine(directory, StoredStream.LogIdFileName));
+        files.Arm();
+
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.True(files.Remade, "the stream was never made again");
+        Assert.NotEqual(id, File.ReadAllText(Path.Combine(directory, StoredStream.LogIdFileName)));
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Equal(made, File.ReadAllText(copy));
+    }
+
+    /// <summary>
+    /// The tail an answer appends to the copy of a step's stream is the bytes the reading from the copy's end read the
+    /// stream's lines from, kept as it read them - never the stream opened again: a stream made again after that reading,
+    /// before the tail is written - one digit of the last line read another, in its place - so that its next opening is of
+    /// the stream made again, leaves the copy the stream as the answer read it. Red where the copy's tail is read again
+    /// from the stream (<c>AgentContinuation.Own</c>, <c>LogBytesKept</c>).
+    /// </summary>
+    [Fact]
+    public async Task TheCopysTail_IsTheBytesTheReadingReadItsLinesFrom_ThoughTheStreamIsMadeAgainBeforeItsNextOpening()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+        var (at, digit) = (0L, (byte)0);
+        var files = new StreamRemade(kit.Harness.FileSystem, directory, record, StreamRemade.AsThePartsEndIsWritten, () =>
+        {
+            // One digit of the last line the answer read another, in its place.
+            using var opened = new FileStream(stream, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            opened.Position = at;
+            opened.WriteByte(digit);
+        });
+        var runner = Runner(kit, agents, store: new OrchestrationStore(files, kit.Harness.Output), fileSystem: files);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // The stream as the next answer reads it from the copy's end on, and the year digit of its last line.
+        var before = File.ReadAllText(stream);
+        var last = before[..^1].LastIndexOf('\n') + 1;
+        var said = before.IndexOf("\"at\":\"", last, StringComparison.Ordinal) + "\"at\":\"".Length;
+        Assert.True(said > "\"at\":\"".Length + last && char.IsAsciiDigit(before[said]), "the stream's last line says when it happened");
+        (at, digit) = (System.Text.Encoding.UTF8.GetByteCount(before.AsSpan(0, said)), (byte)(before[said] == '9' ? '8' : '9'));
+        Assert.True(File.ReadAllText(copy).Length < before.Length, "the copy ends before the stream's last line");
+        files.Arm();
+
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.True(files.Remade, "the stream was never made again");
+        Assert.Equal(3, agents.Asked.Count);
+        Assert.Equal(before, File.ReadAllText(copy));
+    }
+
+    /// <summary>
+    /// A whole line of the bytes the copy of a step's stream agrees with the stream in, which does not read as an event, is
+    /// the stream's own damage - those bytes are the stream's lines - so the answer that reads the copy once against the
+    /// stream refuses it naming the stream, never the copy, which the tool alone writes. Red where the refusal names the
+    /// copy.
+    /// </summary>
+    [Fact]
+    public async Task AWholeLineTheCopyAgreesWithTheStreamIn_ThatDoesNotRead_IsRefusedAsTheStreams()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = thread }, Token)).Passed);
+
+        // The stream's second line, and the copy's with it, written over with what no event is, its line feed kept; the copy
+        // then gains a torn tail, so it is not as long as the answer before left it and is read once against the stream.
+        var bytes = File.ReadAllBytes(stream);
+        var first = Array.IndexOf(bytes, (byte)'\n');
+        var second = Array.IndexOf(bytes, (byte)'\n', first + 1);
+        Assert.True(first > 0 && second > first + 1 && second < bytes.Length - 1, "the stream holds three lines at least");
+        Array.Fill(bytes, (byte)'x', first + 1, second - first - 1);
+        File.WriteAllBytes(stream, bytes);
+        File.WriteAllBytes(copy, [.. bytes, .. "{\"torn"u8.ToArray()]);
+
+        SaysWordAndCall(agents, directory, 2);
+        var refused = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = thread }, Token);
+
+        Assert.False(refused.Passed);
+        Assert.StartsWith($"'{stream}' is {OrchestrationStore.StepStreamKind}, and does not read as one: line 2: ", refused.Error, StringComparison.Ordinal);
+        Assert.EndsWith(". Nothing was changed: a record is never guessed at.", refused.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The copy of a step's stream, whose last batch an end of the process left an early page of as NULs - the lines after
+    /// it whole - is read by a session's first answer as far as it agrees with the stream alone: those bytes are the
+    /// stream's own lines, so the damage after them is cut and copied again from the stream, and the step goes on. Red
+    /// where the copy is read to its end, its damaged line refusing the step at every session after.
+    /// </summary>
+    [Fact]
+    public async Task ACopyOfAStepsStreamDamagedAfterTheLinesItAgreesWith_IsCutThere_AndTheStepGoesOn()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var answers = new FlowAnswerGiven[] { new("q1", "answer", "go on", "ask", Attempt: 1), new("q2", "answer", "go on", "ask", Attempt: 1) };
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = new FlowEarlierVisits(new FlowVisitsRead(), []) }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: answers[..1]) with { Earlier = new FlowEarlierVisits(new FlowVisitsRead(), []) }, Token)).Passed);
+
+        // The copy's second line NULs to its line feed, its first and every line after it whole.
+        var bytes = File.ReadAllBytes(copy);
+        var first = Array.IndexOf(bytes, (byte)'\n');
+        var second = Array.IndexOf(bytes, (byte)'\n', first + 1);
+        Assert.True(first > 0 && second > first + 1 && second < bytes.Length - 1, "the copy holds three lines at least");
+        Array.Fill(bytes, (byte)0, first + 1, second - first - 1);
+        File.WriteAllBytes(copy, bytes);
+
+        var found = File.ReadAllText(stream);
+        SaysWordAndCall(agents, directory, 2);
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: answers) with { Earlier = new FlowEarlierVisits(new FlowVisitsRead(), []) }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(found, File.ReadAllText(copy));
+    }
+
+    /// <summary>
+    /// An answer of a step's second attempt, in the session whose answers kept the record of the first attempt's work, reads
+    /// the newest attempt from its own first run: the part numbers the second attempt's iterations from its start and says
+    /// nothing gained of the first attempt's last iteration. Red where the reading kept at the copy's end goes on across a
+    /// run of another attempt (AgentAttempt.GoOn).
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerOfALaterAttemptInTheSameSession_ReadsThatAttemptFromItsOwnStart()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var NL = Environment.NewLine;
+
+        SaysWordAndCall(agents, directory, 0);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 2, "the second attempt");
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", attempt: 2) with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 3, "go on 3");
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", attempt: 2, answers: [new FlowAnswerGiven("q2", "answer", "go on", "ask", Attempt: 2)]) with { Earlier = thread }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        var part = agents.Asked[^1].Continuation!.Text!;
+        Assert.Contains($"iteration 1 of 1:{NL}word 2", part, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 1", part, StringComparison.Ordinal);
+        Assert.DoesNotContain("After iteration", part, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step an answer goes on with over many answers, on a client no conversation can be handed to, whose record of its
+    /// own work is many pages, reads of that record at each answer what its pages need of what the answer appended alone:
+    /// the record's pages are laid on from its last page as the answer before left it, over the part, kept with what is
+    /// kept for the step's visits and in the log beside the record - a line of the marks of the pages laid on appended to it
+    /// alone - and the page the part begins on read alone. Each part holds a line as wide as a page, so every answer's pages
+    /// fall as the one before's did. The bytes the answers read of the record, and those they write of the log of its pages,
+    /// grow alike over each six answers of eighteen. Red where an answer lays the record's pages from its start, or
+    /// writes every page's mark again.
+    /// </summary>
+    [Fact]
+    public async Task ARecordOfAStepsOwnWorkOfManyPagesOverAnswers_ReadsOfItselfAndWritesOfItsPagesWhatEachAnswerNeedsAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var record = Path.GetFileName(AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId));
+        var log = Path.GetFileName(DssHarness.Core.Pages.TextPagesFreshness.FileOf(AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId)));
+        var answers = new List<FlowAnswerGiven>();
+        var reads = new long[31];
+        var marks = new long[31];
+        var wide = " " + new string('w', KeptResults.Room - 12);
+        static string Said(int answer) => answer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        SaysWordAndCall(agents, directory, 0, wide: wide);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+
+        for (var answer = 1; answer <= 30; answer++)
+        {
+            SaysWordAndCall(agents, directory, answer, wide: wide);
+            answers.Add(new FlowAnswerGiven($"q{Said(answer)}", "answer", "go on", "ask", Attempt: 1));
+            var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [.. answers]) with { Earlier = thread }, Token);
+
+            Assert.True(gone.Passed, gone.Error);
+            reads[answer] = counted.ReadFrom(record);
+            marks[answer] = counted.WrittenTo(log);
+        }
+
+        // Counted from the twelfth answer on, as many of them as before: from there every number a page's lines hold - the
+        // answer's, the iteration's before it - is written in two digits, so each answer's page holds as many bytes.
+        LinearWork.Grows(answered => reads[12 + answered] - reads[12], 6, "the bytes the answers read of the record of the step's own work");
+        LinearWork.Grows(answered => marks[12 + answered] - marks[12], 6, "the bytes the answers write of the log of the record's pages");
+
+        // The record is many pages, and the last message gives the page its part begins on and says that its iterations go on
+        // after it; their word, a line as wide as a page, begins the page after the one that holds the part's first lines.
+        const string Begins = "the part this answer added begins on page ";
+        var given = agents.Asked[^1].Continuation!.Text!;
+        Assert.Contains(Begins, given, StringComparison.Ordinal);
+
+        var first = int.Parse(given[(given.IndexOf(Begins, StringComparison.Ordinal) + Begins.Length)..].Split(',')[0], System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Contains($": pages {Said(first)} to ", given, StringComparison.Ordinal);
+        Assert.Contains("the iterations since the part before, the newest first:", given[given.IndexOf(Begins, StringComparison.Ordinal)..].ToLowerInvariant(), StringComparison.Ordinal);
+        Assert.Contains("word 29 www", (await KeptResults.Of(kit.Harness.FileSystem, directory).ReadAsync(KeptResults.ContinuationId, first + 1, Token))!.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A conversation that reads the record of a step's own work - read_result by the continuation record's id - finds the
+    /// pages the record's writer laid after its last write and kept beside it standing by the record's length and its last
+    /// page read alone, and reads the page asked: never the record whole, and never saying its pages were laid again. Red
+    /// where read_result lays the record anew in each conversation.
+    /// </summary>
+    [Fact]
+    public async Task AConversationReadingTheRecordOfAStepsOwnWork_TakesThePagesItsWriterKeptBesideIt_ReadingThePageAskedAndTheLastAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var thread = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var file = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var wide = " " + new string('w', KeptResults.Room - 12);
+
+        SaysWordAndCall(agents, directory, 0, wide: wide);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Earlier = thread }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, wide: wide);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]) with { Earlier = thread }, Token)).Passed);
+
+        var length = new FileInfo(file).Length;
+        var kept = (await DssHarness.Core.Pages.TextPagesFreshness.KeptBesideAsync(kit.Harness.FileSystem, file, DssHarness.Core.Pages.PageKey.OfCall(KeptResults.ContinuationId), length, Token))!.Pages;
+        var counted = new CountedFiles(kit.Harness.FileSystem);
+
+        var page = await KeptResults.Of(counted, directory).ReadAsync(KeptResults.ContinuationId, 2, Token);
+
+        // Its last page, to find the pages standing; then the page asked, after the bytes that say the record's encoding.
+        Assert.Equal(length, kept.Appended);
+        Assert.Equal((length - kept.Marks[^1].Offset) + 4 + (kept.Marks[2].Offset - kept.Marks[1].Offset), counted.ReadFrom(Path.GetFileName(file)));
+        Assert.Equal((2, kept.Marks.Count, (string?)null), (page!.Page, page.Pages, page.Note));
+    }
+
+    /// <summary>
+    /// A session that goes on with a step's own work after a resume finds what is kept of its record in no memory: it reads
+    /// the record for whether it is this work's and the copy of the stream once against the stream, keeps the copy as far as
+    /// it agrees in whole lines - a torn line an append left cut - appends from there, and appends its part to the record:
+    /// the iterations since, what the iteration the part before said last gained since - the engine's message after it -
+    /// alone, and again what no part of this session said: the step so far, and that no handoff and no red build or test
+    /// stands now - the parts before may have said one. Red where the resume writes the record whole, copies the stream
+    /// from its start, keeps the torn line, says what an iteration gained never or whole again, or takes what it says for
+    /// what a part of this session said.
+    /// </summary>
+    [Fact]
+    public async Task AResumeGoingOnWithAStepsOwnWork_KeepsTheRecordAndTheCopyAsFarAsTheyAgree_AndAppendsFromThere()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var copy = Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName);
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var session = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        static FlowAnswerGiven Answer(int at) => new($"q{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "answer", "go on", "ask", Attempt: 1);
+
+        SaysWordAndCall(agents, directory, 0, "the task");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Earlier = session }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1)]) with { Earlier = session }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 2, "go on 2");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1), Answer(2)]) with { Earlier = session }, Token)).Passed);
+
+        // A torn line an append left at the copy's end, then a resume: a new session, nothing kept.
+        File.AppendAllText(copy, "{\"type\":\"assis");
+        SaysWordAndCall(agents, directory, 3, "go on 3");
+        var resumed = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1), Answer(2), Answer(3)]) with { Earlier = resumed }, Token)).Passed);
+
+        var stream = File.ReadAllText(Path.Combine(directory, StoredStream.FileName));
+        var copied = File.ReadAllText(copy);
+        Assert.StartsWith(copied, stream, StringComparison.Ordinal);
+        Assert.Contains("word 2", copied, StringComparison.Ordinal);
+        Assert.EndsWith("\n", copied, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 3", copied, StringComparison.Ordinal);
+
+        var whole = File.ReadAllText(record);
+        Assert.Equal(2, whole.Split("What this answer's going on added to the record, after the part before").Length - 1);
+        Assert.Equal(1, whole.Split("word 0").Length - 1);
+        Assert.Equal(1, whole.Split("word 2").Length - 1);
+        Assert.Equal(1, whole.Split("go on 1").Length - 1);
+
+        var part = agents.Asked[^1].Continuation!.Text!;
+        Assert.Contains("word 2", part, StringComparison.Ordinal);
+        Assert.DoesNotContain("word 1", part, StringComparison.Ordinal);
+        Assert.Contains($"After iteration 2, since the part before said it:{Environment.NewLine}{AgentContinuation.EngineSaid}{Environment.NewLine}go on 2", part, StringComparison.Ordinal);
+        Assert.Contains($"The steps so far, the oldest first:{Environment.NewLine}{Environment.NewLine}- step 'think' ended done.", part, StringComparison.Ordinal);
+        Assert.Contains($"{Environment.NewLine}{Environment.NewLine}{AgentContinuation.HandoffGone}{Environment.NewLine}{Environment.NewLine}{AgentContinuation.RedLegsGone}{Environment.NewLine}{Environment.NewLine}", part, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A part of the record of a step's own work that an end of the process tore - half an append, its last character cut
+    /// part way - is cut at the next session's first answer, where the file beside the record says its last whole part
+    /// ends: the record holds the parts before it as they were and the new part right after them, nothing of the torn one,
+    /// and reads as UTF-8 again. Red where the torn part is kept and the new part appended after it.
+    /// </summary>
+    [Fact]
+    public async Task APartOfTheRecordOfAStepsOwnWorkAnEndTore_IsCutAtTheNextSessionsFirstAnswer_TheNewPartAfterTheLastWholeOne()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var session = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        var nl = Environment.NewLine;
+        static FlowAnswerGiven Answer(int at) => new($"q{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "answer", "go on", "ask", Attempt: 1);
+
+        SaysWordAndCall(agents, directory, 0, "the task");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Earlier = session }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1)]) with { Earlier = session }, Token)).Passed);
+
+        // Half a part, its last character cut after its first byte, as an end of the process leaves an append.
+        var before = File.ReadAllBytes(record);
+        using (var torn = new FileStream(record, FileMode.Append))
+        {
+            torn.Write(System.Text.Encoding.UTF8.GetBytes($"{nl}{nl}What this answer's going on added to the record, é")[..^1]);
+        }
+
+        SaysWordAndCall(agents, directory, 2, "go on 2");
+        var resumed = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1), Answer(2)]) with { Earlier = resumed }, Token)).Passed);
+
+        var given = agents.Asked[^1].Continuation!.Text!;
+        var added = given[given.IndexOf("What this answer's going on added to the record, after the part before", StringComparison.Ordinal)..];
+        var now = File.ReadAllBytes(record);
+
+        Assert.Equal(before.Concat(System.Text.Encoding.UTF8.GetBytes(nl + nl + added)).ToArray(), now);
+        Assert.Contains("word 1", new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(now), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The record of a step's own work longer than a page, whose new part begins a page - the blank line that parts it from
+    /// the part before the last line of the page before - is given by the page the part begins on: the step's first message
+    /// says that page and holds it, the part's first line among it, and its index says the page each named part of the part
+    /// is on. Red where the page given is the one before, which holds the parts before alone.
+    /// </summary>
+    [Fact]
+    public async Task ARecordOfAStepsOwnWorkLongerThanAPage_WhosePartBeginsAPage_IsGivenByThePageThePartBeginsOn()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var session = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        static FlowAnswerGiven Answer(int at) => new($"q{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "answer", "go on", "ask", Attempt: 1);
+
+        SaysWordAndCall(agents, directory, 0, "the task");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Earlier = session }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1)]) with { Earlier = session }, Token)).Passed);
+
+        // The record so far, as a session's first answer finds it: its opening line, then a line that leaves its first page
+        // room for the blank line before the next part alone - each line costs its characters and its end.
+        var opening = "You are going on with work begun by step 'think'.";
+        var filler = new string('x', KeptResults.Room - opening.Length - 3);
+        File.WriteAllText(record, $"{opening}\n{filler}");
+        File.WriteAllText(AgentContinuation.EndFileOf(record), (opening.Length + 1 + filler.Length).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        SaysWordAndCall(agents, directory, 2, "go on 2");
+        var resumed = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [Answer(1), Answer(2)]) with { Earlier = resumed }, Token)).Passed);
+
+        var given = agents.Asked[^1].Continuation!.Text!;
+        var nl = Environment.NewLine;
+        var index = string.Join(
+            nl,
+            "the part this answer added begins on page 2, which follows, and read_result with id 'continuation-record' and page gives each of the rest. What each page of that part holds:",
+            "- the iterations since the part before, the newest first (iterations 2 to 2): page 2",
+            "- what iteration 1 gained since the part before: page 2",
+            "- the handoff: page 2",
+            "- the last red build or test: page 2",
+            "- the steps so far, the oldest first (1 of them): page 2",
+            "- the files changed (0 of them): page 2");
+
+        Assert.Contains(index + nl + nl, given, StringComparison.Ordinal);
+        Assert.Contains("What this answer's going on added to the record, after the part before", given[given.IndexOf(index, StringComparison.Ordinal)..], StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('x', 64), given, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The record of a step's own work, the copy of its stream, or the log of the paths its agent changed, that another
+    /// program holds as an answer appends to it - a virus scanner, a reader that shares no writing of it - is waited for by
+    /// the work's stop, as every file opened anew for each change is, and appended to once it lets go: the answer goes on,
+    /// nothing of it lost. Red where any is opened at once, and the answer fails on the holder.
+    /// </summary>
+    /// <param name="holding">The file held: "record", "copy" or "changes".</param>
+    [Theory]
+    [InlineData("record")]
+    [InlineData("copy")]
+    [InlineData("changes")]
+    public async Task ARecordOfAStepsOwnWorkAnotherProgramHolds_IsWaitedFor_AndTheAnswersPartAppendedOnceItLetsGo(string holding)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var directory = kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader");
+        var record = AgentCallRecords.ResultFile(directory, KeptResults.ContinuationId);
+        var file = holding switch
+        {
+            "copy" => Path.Combine(OrchestratorLayout.HandedDirectory(directory), AgentContinuation.CopiesFolder, StoredStream.FileName),
+            "changes" => Path.Combine(AgentContinuedVisits.FolderOf(directory), AgentChangedPaths.FileName),
+            _ => record,
+        };
+        var held = new EntryLogTests.HeldLog(kit.Harness.FileSystem, () => new DssHarness.Core.FileSystem.AppendFileHeldException("another writer holds its claim.", new IOException("held")), file);
+        var runner = Runner(kit, agents, fileSystem: held);
+        var session = new FlowEarlierVisits(new FlowVisitsRead(), []);
+        static FlowAnswerGiven Answer(int at) => new($"q{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "answer", "go on", "ask", Attempt: 1);
+
+        SaysWordAndCall(agents, directory, 0, "the task");
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader") with { Earlier = session }, Token)).Passed);
+        SaysWordAndCall(agents, directory, 1, "go on 1");
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader", answers: [Answer(1)]) with { Earlier = session }, Token)).Passed);
+
+        // The next answer's part meets the file held twice, then free - the agent's fold before it changed a path, which
+        // the log of the paths changed is appended. The run's first fold, so f1: a ledger's folds are numbered in order.
+        var fold = new FlowFoldEntry("f1", "think", 1, "fold", "reader", "applied", DateTimeOffset.UtcNow, [new FlowFoldPath("src/a.cs", "written", null, new string('a', 64), Changed: true)], [], SettledAt: DateTimeOffset.UtcNow);
+        _ = kit.Harness.OrchestrationStore.UpdateFolds(kit.Layout, _ => new FlowFoldChange(Folds: [fold]));
+        var opened = held.Openings;
+        held.Refusals = 2;
+        SaysWordAndCall(agents, directory, 2, "go on 2");
+        var gone = await runner.RunAsync(Run(kit, agent: "reader", answers: [Answer(1), Answer(2)]) with { Earlier = session }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(3, held.Openings - opened);
+        Assert.Equal(1, File.ReadAllText(record).Split("What this answer's going on added to the record, after the part before").Length - 1);
+        Assert.Contains("word 1", File.ReadAllText(record), StringComparison.Ordinal);
+        Assert.Equal("{\"path\":\"src/a.cs\",\"changed\":true}\n", File.ReadAllText(Path.Combine(AgentContinuedVisits.FolderOf(directory), AgentChangedPaths.FileName)));
+    }
+
+    /// <summary>
+    /// The file a thread of visits is kept in that another program holds as a session appends the visits' parts - a virus
+    /// scanner, a reader that shares no writing of it - is waited for by the work's stop, and written once it lets go: the
+    /// step goes on, every visit's part in it. Red where the file is opened at once, and the step fails on the holder.
+    /// </summary>
+    [Fact]
+    public async Task AThreadsFileOfVisitsAnotherProgramHolds_IsWaitedFor_AndWrittenOnceItLetsGo()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var visits = Enumerable.Range(1, 2).Select(at => new FlowWorkedFrom($"fix#{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}.rework", "reader")).ToList();
+        foreach (var visit in visits)
+        {
+            kit.Harness.OrchestrationStore.WriteStepRecord(Path.Combine(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visit.Instance, "reader"), OrchestratorLayout.StepRecordFileName), new FlowStepRecord(visit.Instance, "fix.rework", false, "Done", 1, 1, [], []));
+        }
+
+        var file = Path.Combine(AgentContinuedVisits.FolderOf(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, visits[0].Instance, "reader")), AgentContinuedVisits.FileName);
+        var held = new EntryLogTests.HeldLog(kit.Harness.FileSystem, () => new DssHarness.Core.FileSystem.AppendFileHeldException("another writer holds its claim.", new IOException("held")), file) { Refusals = 2 };
+        var handed = new FlowEarlierVisits(new FlowVisitsRead(), [.. visits]);
+        var nl = Environment.NewLine;
+
+        var gone = await Runner(kit, agents, fileSystem: held).RunAsync(Run(kit, agent: "reader", workedFrom: handed.After([], newestLast: false), goesOnWith: handed.After([], newestLast: true)) with { Earlier = handed }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal(3, held.Openings);
+        Assert.Equal($"- step 'fix#1.rework' ended done.{nl}{nl}- step 'fix#2.rework' ended done.{nl}{nl}", File.ReadAllText(file));
+    }
+
+    /// <summary>
+    /// The continuation record is of the work the step's conversation goes on with: the steps so far oldest first - the
+    /// work its resume names, then the visits it went through - and the conversation kept for it to ask for is that of the
+    /// newest of them, never an older visit's.
+    /// </summary>
+    [Fact]
+    public async Task AContinuationRecord_GoesOnFromTheNewestOfTheWork_AndListsItOldestFirst()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
@@ -869,12 +2718,16 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(gone.Passed, gone.Error);
 
-        var continuation = agents.Asked.Single().Continuation!;
+        var continuation = agents.Asked.Single().Continuation!.Text!;
 
         Assert.Contains("You are going on with work begun by step 'implement'.", continuation, StringComparison.Ordinal);
-        Assert.Contains($"- step 'fix#2.rework' ended done.{Environment.NewLine}{Environment.NewLine}- step 'fix#1.rework' ended done.{Environment.NewLine}{Environment.NewLine}- step 'implement' ended done.{Environment.NewLine}", continuation, StringComparison.Ordinal);
-        Assert.Contains("the second round's last word", continuation, StringComparison.Ordinal);
-        Assert.DoesNotContain("the first round's last word", continuation, StringComparison.Ordinal);
+        Assert.Contains($"- step 'implement' ended done.{Environment.NewLine}{Environment.NewLine}- step 'fix#1.rework' ended done.{Environment.NewLine}{Environment.NewLine}- step 'fix#2.rework' ended done.{Environment.NewLine}", continuation, StringComparison.Ordinal);
+
+        // The conversation is none of what it is given: it is kept to be asked for, the newest step's alone.
+        Assert.DoesNotContain("last word", continuation, StringComparison.Ordinal);
+        var conversation = File.ReadAllText(AgentCallRecords.ResultFile(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "think", "reader"), KeptResults.ContinuationId));
+        Assert.Contains("the second round's last word", conversation, StringComparison.Ordinal);
+        Assert.DoesNotContain("the first round's last word", conversation, StringComparison.Ordinal);
         Assert.DoesNotContain("fix#3.review", continuation, StringComparison.Ordinal);
     }
 
@@ -924,10 +2777,10 @@ public sealed class ReasonStepRunnerTests
 
         using (var files = FlowInputs.OpenFiles(kit.Harness.FileSystem, kit.Harness.Platform, definition, FlowInputs.Resolve(definition, given), FlowSessionsTests.InputGround(new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main))))
         {
-            files.Keep(kit.Harness.FileSystem, kit.Layout);
+            files.Keep(kit.Harness.FileSystem, kit.Layout, TestContext.Current.CancellationToken);
         }
 
-        var copy = FlowInputs.AsRead(definition, given, kit.Layout, copies: true)["plan"];
+        var copy = FlowInputs.AsRead(definition, given, kit.Layout)["plan"];
 
         Assert.Equal(kit.Layout.InputCopy("plan", "notes/plan.md"), copy);
 
@@ -1284,6 +3137,175 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
+    /// A step whose writes narrow its worktree, whose start cannot tell what the worktree holds untracked - git refusing to
+    /// list it, for a cause its words cannot say - does not start: it ends unmeasured, nothing of it begun, so it is run again, in the step's own words, the
+    /// cause the refusal carries kept in the attempt's record, as every refusal a step hands on keeps its own
+    /// (<c>FlowStepResult.Refused</c>); its agent is never asked, and no record of the worktree is written.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseStartCannotTellWhatItsWorktreeHeld_DoesNotStart_TheCauseKeptInItsRecord()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
+        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<IReadOnlyList<DssHarness.Core.Git.GitWorkingFile>>(DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files", new IOException("the index is torn"))));
+        var run = Run(kit, agent: "ag");
+        run = run with { Step = run.Step with { Writes = new FlowList(["Makefile"], Expression: null) } };
+
+        var refused = await Runner(kit, agents, git: git).RunAsync(run, Token);
+
+        Assert.Equal(
+            (false, DssHarness.Core.Execution.LegExit.InputsMoved, true, "'think' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: git could not list the worktree's files."),
+            (refused.Passed, refused.Exit, refused.NothingBegan, refused.Error));
+        Assert.Equal(
+            ["git could not list the worktree's files", "the index is torn"],
+            refused.Thrown!.Causes.Select(cause => cause.Message));
+        Assert.Empty(agents.Asked);
+        Assert.False(File.Exists(Path.Combine(kit.Layout.InstanceDirectory("think", "ag"), OrchestratorLayout.StepUntrackedFileName)));
+    }
+
+    /// <summary>
+    /// A step that goes on with a person's answer, whose repository git does not answer for, waits nowhere itself: it says
+    /// that the same attempt goes on, never that nothing began, which would begin its conversation again. One that never
+    /// launched says that nothing began.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepWhoseRepositoryGitDoesNotAnswerFor_GoesOnInItsAttempt_OnlyWithAnAnswer(bool answered)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var loader = Substitute.For<DssHarness.Core.Repository.IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Repository.HarnessContext>(DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: index.lock is there.")));
+        var clock = new JumpingClock();
+        FlowAnswerGiven[] answers = answered ? [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)] : [];
+
+        var result = await Runner(kit, agents, loader: loader, clock: clock).RunAsync(Run(kit, agent: "reader", answers: answers), Token);
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, answered, !answered), (result.Passed, result.Exit, result.GoesOn, result.NothingBegan));
+        Assert.Equal("Could not inspect the repository: index.lock is there. It says nothing of the work.", result.Error);
+        Assert.Empty(clock.Waits);
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
+    /// The paid answer of a launch stands where the agent's record cannot be read once it was given, and what comes of it is
+    /// said: the next answer in the attempt brings the tree again. Red where the record's refusal takes the answer's place.
+    /// </summary>
+    [Fact]
+    public async Task ARecordThatDoesNotReadOnceTheAgentWasTold_LosesNoAnswer()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Instance = "other" }, Token)).Passed);
+        var record = kit.Layout.AgentRecordFile("reader");
+        var stood = File.ReadAllText(record);
+        agents.Answer = _ =>
+        {
+            File.WriteAllText(record, "{");
+            return new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+        };
+
+        var result = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.NotNull(result.Attempt);
+        File.WriteAllText(record, stood);
+        Assert.Contains("that the tree of its agent 'reader' stands for this attempt could not be written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A tree git did not bring back whole for a step that goes on with its answer is brought again by its next try, and the
+    /// agent is told that what it wrote there is gone - also where the bringing was done and something after it was not
+    /// answered - and told once: another answer in the attempt tells it nothing more. Red where the record names the attempt
+    /// before the tree stands, or where what is to be told is one try's own.
+    /// </summary>
+    [Theory]
+    [InlineData("the bringing")]
+    [InlineData("what came after")]
+    public async Task ATreeNotBroughtBackWhole_IsBroughtByTheNextTry_AndItsAgentIsToldOnce(string silent)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var tree = kit.Worktree("reader");
+
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token)).Passed);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Instance = "other" }, Token)).Passed);
+        OrchestrationKit.Write(tree, "theirs.txt", "scratch\n");
+
+        var asked = agents.Asked.Count;
+        var going = Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]);
+        var locked = Path.Combine(tree, ".git", "index.lock");
+        FlowStepResult first;
+
+        if (silent == "the bringing")
+        {
+            File.WriteAllText(locked, string.Empty);
+            first = await Runner(kit, agents).RunAsync(going, Token);
+            Assert.Null(kit.Record("reader").ReadiedFor);
+            File.Delete(locked);
+        }
+        else
+        {
+            var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
+            git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromException<IReadOnlyList<DssHarness.Core.Git.GitWorkingFile>>(DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files")));
+            agents.Begins = false;
+            agents.Answer = _ => throw DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files");
+            first = await Runner(kit, agents, git: git).RunAsync(going, Token);
+            asked = agents.Asked.Count;
+            agents.Begins = true;
+            agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+        }
+
+        Assert.Equal((false, true), (first.Passed, first.GoesOn));
+
+        Assert.True((await Runner(kit, agents).RunAsync(going, Token)).Passed);
+        Assert.False(File.Exists(Path.Combine(tree, "theirs.txt")));
+        Assert.Contains("whatever you wrote there is gone", agents.Asked[asked].Prompt, StringComparison.Ordinal);
+        Assert.Equal(new AgentReadiedFor("think", 1), kit.Record("reader").ReadiedFor);
+
+        Assert.True((await Runner(kit, agents).RunAsync(going, Token)).Passed);
+        Assert.DoesNotContain("whatever you wrote there is gone", agents.Asked[^1].Prompt, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A paid answer whose check asks git something it does not answer ends the step unmeasured and never says that nothing
+    /// began: its launch did, and only the runner, which counts launches, says so. Red where the check's failure is read as
+    /// the step's, and its work begun and paid again.
+    /// </summary>
+    [Fact]
+    public async Task APaidAnswerWhoseCheckGitDoesNotAnswer_NeverSaysNothingBegan()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => throw Unanswered.Ending(DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: index.lock is there."))!;
+        var clock = new JumpingClock();
+        FlowStepResult result;
+
+        try
+        {
+            result = await Runner(kit, agents, clock: clock).RunAsync(Run(kit, agent: "reader"), Token);
+        }
+        catch (HarnessException raised)
+        {
+            result = FlowStepResult.Raised(raised);
+        }
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, false), (result.Passed, result.Exit, result.NothingBegan));
+        Assert.Single(agents.Asked);
+        Assert.Empty(clock.Waits);
+    }
+
+    /// <summary>
     /// Where the configuration balances a provider's keys, the step's order runs each model's keys by least spent in
     /// the last seven days - the repository's key-spend record read where the step starts - a tie in the list's order.
     /// </summary>
@@ -1302,11 +3324,12 @@ public sealed class ReasonStepRunnerTests
                 .Replace("\"contextTokens\": 200000, \"maxOutputTokens\": 32000", "\"contextTokens\": 200000, \"maxOutputTokens\": 32000, \"priceInputMiss\": 5, \"priceInputHit\": 1, \"priceOutput\": 25")
                 .Replace("\"client\": \"claude-api\",", "\"client\": \"claude-api\", \"currency\": \"USD\", \"readOn\": \"2026-10-12\",")
                 .Replace("\"defaults\": { \"agentTier\": \"best\" }", "\"balanceKeyUsage\": true, \"defaults\": { \"agentTier\": \"best\" }"));
-        var spentFile = Path.Combine(new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main).OrchestratorsDirectory, "key-spend.jsonl");
+        var spentAt = DateTimeOffset.UtcNow;
+        var spentFile = DssHarness.Core.Agents.AgentKeySpend.FileOf(new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main), spentAt);
         Directory.CreateDirectory(Path.GetDirectoryName(spentFile)!);
         File.WriteAllText(
             spentFile,
-            $$"""{"time":"{{DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture)}}","provider":"anthropic","key":"ANTHROPIC_KEY","model":"claude-opus-5-5","cost":3.5}""");
+            $$"""{"time":"{{spentAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture)}}","provider":"anthropic","key":"ANTHROPIC_KEY","model":"claude-opus-5-5","cost":3.5}""" + "\n");
 
         var result = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
 
@@ -1329,25 +3352,7 @@ public sealed class ReasonStepRunnerTests
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
-
-        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
-        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
-        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-
-        File.WriteAllText(
-            Path.Combine(kit.Main, ".harness-config", "config.json"),
-            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
-        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
-
-        var updates = new ClaudeCodeUpdateService(
-            kit.Harness.ProcessTable,
-            kit.Harness.ProcessRunner,
-            kit.Harness.FileSystem,
-            kit.Harness.FilePermissions,
-            kit.Harness.Platform,
-            kit.Harness.Identity,
-            Keys(kit));
+        var (updates, named) = await ClaudeCodeReadyAsync(kit);
 
         var result = await Runner(kit, agents, updates).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")), Token);
 
@@ -1408,12 +3413,57 @@ public sealed class ReasonStepRunnerTests
         var dispatched = await new FlowStepRunners([runner], kit.Harness.GraphSyncs).HandoffAsync(Run(kit, agent: "reader", handoff: "cut off"), Token);
 
         Assert.Equal("what was left", dispatched);
+
+        // What it ran and does not name, the engine adds, said as its own, and keeps to be read.
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new ToolCallStarted("c1", AgentMeasureSupport.ToolName, AgentToolRunner.Harness));
+        await stream.EmitAsync(new ToolCallFinished("c1", Ok: true, TimeSpan.FromSeconds(1), "{\"cell\": \"one\"}", "{\"result\":\"passed\"}"));
+        stream.Dispose();
+
+        Assert.Equal(
+            $"what was left\n\nAdded by the engine:\nWhat it ran, and what each call came to - read_result gives an answer whole by the call's number, or its id:{Environment.NewLine}- c1: measure {{\"cell\":\"one\"}} - passed",
+            await new FlowStepRunners([runner], kit.Harness.GraphSyncs).HandoffAsync(Run(kit, agent: "reader", handoff: "cut off"), Token));
+        Assert.Equal("{\"result\":\"passed\"}", (await KeptResults.Of(kit.Harness.FileSystem, directory).ReadAsync("c1", 1, Token))!.Text);
     }
 
     /// <summary>
-    /// The engine's account of a stored stream holds what the stream shows and no more: the files the newest attempt
-    /// wrote, the last commands it ran and how each ended, and its last messages word for word - an earlier attempt's
-    /// events left out - beside the steps before it that left notes, named by step and not by path. Where the step
+    /// An attempt after one that failed and left no handoff is given the engine's account of it, and what a person answered it,
+    /// though that answer went on with the attempt that failed. Red where either is told to nobody: the next attempt then does
+    /// again what was done, and asks again what was decided.
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptAfterAFailedOne_IsToldWhatItDid_AndWhatAPersonAnsweredIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        using (var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking()))
+        {
+            await stream.EmitAsync(new RunStarted(1));
+            await stream.EmitAsync(new ToolCallStarted("m1", AgentMeasureSupport.ToolName, AgentToolRunner.Harness));
+            await stream.EmitAsync(new ToolCallFinished("m1", Ok: true, TimeSpan.Zero, """{"cell":"one"}""", """{"result":"passed"}""", Ran: true));
+            await stream.EmitAsync(new RunFinished(AgentRunStatus.Failed));
+        }
+
+        var held = SpeltRun.HeldAmong(OrchestrationKit.Spelt);
+        var asked = new FlowQuestion("q1", "ask", "think", "Keep the old format?", ["answer"]);
+        asked.Give(new FlowAnswerEntry("answer", "keep it", "person", Where: null));
+        asked.State = "answered";
+        held.Decides([asked]);
+
+        await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", attempt: 2) with { Held = held }, Token);
+
+        var prompt = agents.Asked[^1].Prompt;
+        Assert.StartsWith("<handoff>\nWritten by the engine: the attempt before this one failed.\n", prompt, StringComparison.Ordinal);
+        Assert.Contains("""- m1: measure {"cell":"one"} - passed""", prompt, StringComparison.Ordinal);
+        Assert.Contains($"{FlowDecided.Heading}\n- 'think' asked: Keep the old format? - answered answer: keep it\n</handoff>", prompt, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The engine's account of a stored stream holds what the stream shows and no more: the files the attempts
+    /// since the work was last told whole wrote - an attempt that failed before the newest among them - every call they ran and
+    /// how each ended, and the last messages word for word - beside the steps before it that left notes, named by step and not by path. Where the step
     /// streamed nothing there is no account, and the handoff stands on its first line alone.
     /// </summary>
     [Fact]
@@ -1424,10 +3474,13 @@ public sealed class ReasonStepRunnerTests
         await kit.CreateReadingAgentAsync("reader");
         var runner = (IFlowHandoffRunner)Runner(kit, agents);
 
-        var plan = kit.Layout.AgentStepDirectory("reader", "plan");
-        OrchestrationKit.Write(kit.Main, Path.Combine(plan, "notes.md"), "Planned three items.");
+        // Each instance named by its key, as a run this build begins names it: the account says each step by its spelling.
+        var ids = new FlowInstanceTree(keyed: true);
+        var plan = ids.Named("rounds#2.items[1].plan");
+        var directory = kit.Layout.AgentStepDirectory("reader", ids.Named("think"));
+        OrchestrationKit.Write(kit.Main, Path.Combine(kit.Layout.AgentStepDirectory("reader", plan), "notes.md"), "Planned three items.");
 
-        var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking());
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
 
         await stream.EmitAsync(new RunStarted(1));
         await stream.EmitAsync(new ToolCallStarted("c1", AgentTools.CreateFile, AgentToolRunner.Harness));
@@ -1436,28 +3489,35 @@ public sealed class ReasonStepRunnerTests
         await stream.EmitAsync(new RunStarted(2));
         await stream.EmitAsync(new ToolCallStarted("c2", AgentTools.CreateFile, AgentToolRunner.Harness));
         await stream.EmitAsync(new ToolCallFinished("c2", Ok: true, TimeSpan.FromSeconds(1), "{\"path\": \"src/two.cs\", \"content\": \"two\"}", "written"));
-        await stream.EmitAsync(new ToolCallStarted("c3", AgentTools.RunCommand, AgentToolRunner.Harness));
-        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"program\": \"dotnet\", \"args\": [\"test\"]}", "2 tests failed"));
-        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentTools.RunCommand)]));
+        await stream.EmitAsync(new ToolCallStarted("c3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness));
+        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"leg\": \"windows\", \"filter\": \"Shape\"}", "2 tests failed", Ran: true));
+        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentMeasureSupport.ToolName)]));
         await stream.EmitAsync(new AssistantMessage("The tests failed.", []));
         stream.Dispose();
 
-        var account = runner.Account(Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom("plan", "reader")], handoff: "cut off", attempt: 2, goesOnWith: [new FlowWorkedFrom("plan", "reader")]));
+        var account = runner.Account(Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom(plan, "reader")], handoff: "cut off", attempt: 2, goesOnWith: [new FlowWorkedFrom(plan, "reader")]).ByKey(ids));
 
         Assert.NotNull(account);
-        Assert.DoesNotContain("src/one.cs", account, StringComparison.Ordinal);
-        Assert.Contains("The files the attempt wrote:", account, StringComparison.Ordinal);
+        Assert.Contains("The files the last 2 attempts wrote:", account, StringComparison.Ordinal);
+        Assert.Contains("- src/one.cs (create_file)", account, StringComparison.Ordinal);
         Assert.Contains("- src/two.cs (create_file)", account, StringComparison.Ordinal);
-        Assert.Contains("The commands it ran and how each ended, in order:", account, StringComparison.Ordinal);
-        Assert.Contains("- dotnet test (failed)", account, StringComparison.Ordinal);
+        Assert.Contains($"What it ran since the last write, and what each call came to - read_result gives an answer whole by the call's number, or its id:{Environment.NewLine}- c3: measure {{\"leg\":\"windows\",\"filter\":\"Shape\"}} - failed{Environment.NewLine}", account, StringComparison.Ordinal);
         Assert.Contains("The agent's last messages, word for word:", account, StringComparison.Ordinal);
         Assert.Contains("I wrote the file.", account, StringComparison.Ordinal);
         Assert.Contains("The tests failed.", account, StringComparison.Ordinal);
-        Assert.EndsWith("The steps before it that left notes: 'plan'.", account, StringComparison.Ordinal);
+        Assert.EndsWith("The steps before it that left notes: 'rounds#2.items[1].plan'.", account, StringComparison.Ordinal);
 
-        File.Delete(Path.Combine(kit.Layout.AgentStepDirectory("reader", "think"), "stream.jsonl"));
+        // What it names is there to read, by the next attempt's own read_result: the answer whole, which the stream alone held, and the conversation.
+        var results = KeptResults.Of(kit.Harness.FileSystem, directory);
+        Assert.Equal("2 tests failed", (await results.ReadAsync("c3", 1, Token))!.Text);
+        var conversations = KeptResults.IdsIn(account).ToList();
+        Assert.Equal(2, conversations.Count);
+        Assert.Contains("The conversation of attempt 1", (await results.ReadAsync(conversations[0], 1, Token))!.Text, StringComparison.Ordinal);
+        Assert.Contains("The tests failed.", (await results.ReadAsync(conversations[1], 1, Token))!.Text, StringComparison.Ordinal);
 
-        Assert.Null(runner.Account(Run(kit, agent: "reader", attempt: 2)));
+        File.Delete(Path.Combine(directory, "stream.jsonl"));
+
+        Assert.Null(runner.Account(Run(kit, agent: "reader", attempt: 2).ByKey(ids)));
     }
 
     /// <summary>
@@ -1493,6 +3553,7 @@ public sealed class ReasonStepRunnerTests
         var file = Path.Combine(directory, StoredStream.FileName);
         var whole = File.ReadAllText(file);
         var endedAt = kit.Harness.OrchestrationStore.ReadStepStream(directory)[^1].At;
+        var launchedAt = kit.Harness.OrchestrationStore.ReadStepStream(directory).OfType<SessionStarted>().Last().At;
         File.AppendAllText(file, "{\"kind\":\"usageRep");
 
         var cut = await runner.AttemptOf(Run(kit, agent: "reader", attempt: 2), Token);
@@ -1500,10 +3561,13 @@ public sealed class ReasonStepRunnerTests
         Assert.NotNull(cut);
         Assert.Null(cut.Unread);
         Assert.Equal(
-            [(1100L, (double?)0.015, "claude-opus-5-5"), (2200L, 0.03, "claude-opus-5-5")],
-            cut.Turns.Select(turn => (turn.Usage.AllTokens, turn.Usd is { } usd ? Math.Round(usd, 9) : (double?)null, turn.Serving)));
+            [(1100L, (double?)0.015, "claude-opus-5-5", null), (2200L, 0.03, "claude-opus-5-5", null), (0L, 0.0, "claude-opus-5-5", "the engine's process ended before all that its agent used was said")],
+            cut.Turns.Select(turn => (turn.Usage.AllTokens, turn.Usd is { } usd ? Math.Round(usd, 9) : (double?)null, turn.Serving, turn.Uncounted)));
         Assert.Equal(("anthropic", "claude-opus-5-5", "high", 2), (cut.Account.Provider, cut.Account.Model, cut.Account.Effort, cut.Account.Turns));
         Assert.Equal(endedAt, cut.EndedAt);
+
+        // Its own launch began when its session opened, never when the attempt's before it did.
+        Assert.Equal(launchedAt, cut.LaunchBeganAt);
 
         // An attempt a newer one followed has nothing past its record to add (AgentAttempt.Of): its record was written
         // whole before the newer began. And attempt 3 never started: the stream has nothing of it either, never the
@@ -1520,13 +3584,40 @@ public sealed class ReasonStepRunnerTests
         Assert.NotNull(unread);
         Assert.StartsWith("its stream does not read whole, so what it spent past its record is not known: ", unread.Unread, StringComparison.Ordinal);
         Assert.Empty(unread.Turns);
+        Assert.Null(unread.LaunchBeganAt);
+    }
+
+    /// <summary>
+    /// A cut-off attempt whose session opened on a model its provider served no answer of, its run's end saying it never
+    /// started, launched nothing: its stream names no moment a launch of it began, so the handoff it was given stands. Red
+    /// where a session opened is read as a launch that began (ReasonStepRunner's AttemptOf).
+    /// </summary>
+    [Fact]
+    public async Task ACutOffAttemptWhoseRunNeverStarted_NamesNoLaunchThatBegan()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        Priced(kit);
+        await kit.CreateReadingAgentAsync("reader");
+        var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking());
+
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic"));
+        await stream.EmitAsync(new RunFinished(AgentRunStatus.NotStarted));
+        stream.Dispose();
+
+        var cut = await ((IFlowHandoffRunner)Runner(kit, agents)).AttemptOf(Run(kit, agent: "reader"), Token);
+
+        Assert.NotNull(cut);
+        Assert.Equal((null, (DateTimeOffset?)null), (cut.Unread, cut.LaunchBeganAt));
     }
 
     /// <summary>
     /// A continuation record says how each step before ended, as its own record states it, lists the paths this
     /// agent's folds wrote into the main tree, and holds the red legs of its newest red build or test: each by its
     /// ledger line, its digest, the raw lines its entry carries beside it - the phase's last lines where nothing was
-    /// digested - and a copy of the log its entry names, whose lines the digest's ranges number.
+    /// digested - and a copy of the log its entry names, whose lines the digest's ranges number, and why no item of a digest is
+    /// given where the step's ledger is gone. Red where the ledger's going is unsaid (LegStepRunner.DigestsOf).
     /// </summary>
     [Fact]
     public async Task AContinuationRecord_SaysHowEachStepEnded_AndHoldsTheChangedPathsAndTheRedLegs()
@@ -1546,13 +3637,11 @@ public sealed class ReasonStepRunnerTests
             Path.Combine(plan, DssHarness.Core.Orchestration.OrchestratorLayout.StepRecordFileName),
             new FlowStepRecord("plan", "plan", false, "Stopped", 1, 1, [], [], Type: "reason", Agent: "reader"));
 
-        _ = store.UpdateFolds(kit.Layout, ledger => ledger with
-        {
-            Folds =
+        _ = store.UpdateFolds(kit.Layout, _ => new FlowFoldChange(
+            Folds:
             [
                 new FlowFoldEntry("f1", "plan", 1, "fold", "reader", "applied", DateTimeOffset.UtcNow, [new FlowFoldPath("src/one.cs", "written", null, new string('a', 64), Changed: true)], [], SettledAt: DateTimeOffset.UtcNow),
-            ],
-        });
+            ]));
 
         store.WriteFlow(kit.Layout, new FlowFile(
             1,
@@ -1578,12 +3667,14 @@ public sealed class ReasonStepRunnerTests
             [],
             DateTimeOffset.UtcNow));
 
-        var gone = await Runner(kit, agents).RunAsync(
-            Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom("plan", "reader")], handoff: "what was left", goesOnWith: [new FlowWorkedFrom("plan", "reader")]),
-            Token);
+        // Its red legs among them, which the engine hands it: no step reads the run's record of its steps.
+        var going = Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom("plan", "reader")], handoff: "what was left", goesOnWith: [new FlowWorkedFrom("plan", "reader")]);
+        File.WriteAllText(kit.Layout.FlowFile, "{");
+
+        var gone = await Runner(kit, agents).RunAsync(going, Token);
 
         Assert.True(gone.Passed, gone.Error);
-        var continuation = agents.Asked.Single().Continuation!;
+        var continuation = agents.Asked.Single().Continuation!.Text!;
         Assert.Contains("step 'plan' ended stopped by a pause.", continuation, StringComparison.Ordinal);
         Assert.Contains("The files changed so far, by name:", continuation, StringComparison.Ordinal);
         Assert.Contains("src/one.cs", continuation, StringComparison.Ordinal);
@@ -1596,7 +3687,7 @@ public sealed class ReasonStepRunnerTests
         var nl = Environment.NewLine;
         var copy = Path.Combine(DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectory(kit.Layout.InstanceDirectory("think", "reader")), DssHarness.Core.Agents.AgentContinuation.CopiesFolder, "logs", "unit.test.log");
         Assert.Contains(
-            $"- leg 'unit', phase 'test': 2 tests failed{nl}  {{\"errors\":1,\"first\":{{\"kind\":\"diagnostic\",\"tool\":\"msbuild\",\"code\":\"CS0103\",\"message\":\"The name 'List<T>' does not exist & is not \\\"known\\\"\",\"file\":\"a.cs\",\"line\":1,\"column\":2,\"count\":1,\"stack\":[],\"said\":\"msbuild CS0103 a.cs(1,2): The name 'List<T>' does not exist & is not \\\"known\\\"\",\"log\":[2,2]}}}}{nl}  Its log, whose lines the digest's ranges number: {copy}{nl}",
+            $"- leg 'unit', phase 'test': 2 tests failed{nl}  {{\"errors\":1,\"first\":{{\"kind\":\"diagnostic\",\"tool\":\"msbuild\",\"code\":\"CS0103\",\"message\":\"The name 'List<T>' does not exist & is not \\\"known\\\"\",\"file\":\"a.cs\",\"line\":1,\"column\":2,\"count\":1,\"stack\":[],\"said\":\"msbuild CS0103 a.cs(1,2): The name 'List<T>' does not exist & is not \\\"known\\\"\",\"log\":[2,2]}}}}{nl}  No item of its digest can be given: its step's ledger is there no more{nl}  Its log, whose lines the digest's ranges number: '{copy}'{nl}",
             continuation,
             StringComparison.Ordinal);
         Assert.Equal("header\nerror CS0103: no x\n", File.ReadAllText(copy));
@@ -1604,6 +3695,723 @@ public sealed class ReasonStepRunnerTests
         Assert.DoesNotContain("the ledger and its logs:", continuation, StringComparison.Ordinal);
         Assert.DoesNotContain("planted", continuation, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(copy)!, "x.test.log")));
+    }
+
+    /// <summary>
+    /// A continuation record that says a red leg's digest root keeps the digest whole as the leg step's ledger holds it,
+    /// where the conversation's read_result reads each item by an id the record says - beside the copy of the log, whose
+    /// lines the item's range numbers - so the item the root names is one read away, every frame of it; by the entry's own id,
+    /// as a prompt names it; and a record said again once the digest is not read gives none by it. Red where the
+    /// record hands the root alone (ReasonStepRunner's RedLegsOf, LegStepRunner.DigestsOf, AgentContinuation's RedLegOf), names
+    /// the entry by an id of the record's own, or leaves what the record before it kept (HandedPlaces.Entry).
+    /// </summary>
+    [Fact]
+    public async Task AContinuationRecordsRedLeg_KeepsItsDigestWhole_ReadByAnItemsId()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var store = kit.Harness.OrchestrationStore;
+        var log = Path.Combine(kit.Layout.InstanceDirectory("verify", "reader"), DssHarness.Core.Orchestration.OrchestratorLayout.StepLogsDirectoryName, "unit.test.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.WriteAllText(log, "header\nerror CS0103: no x\n");
+        var digest = ResultDigest.Of(
+            [
+                new Diagnostic("msbuild", "error", "CS0103", "no x", "a.cs", 1, 2, Log: (2, 2)),
+                new Diagnostic("msbuild", "error", "CS0246", "no y", "b.cs", 3, 4, Log: (2, 2)),
+            ],
+            [],
+            []);
+        var plan = kit.Layout.AgentStepDirectory("reader", "plan");
+        OrchestrationKit.Write(kit.Main, Path.Combine(plan, "notes.md"), "Planned three items.");
+        store.WriteStepRecord(
+            Path.Combine(plan, DssHarness.Core.Orchestration.OrchestratorLayout.StepRecordFileName),
+            new FlowStepRecord("plan", "plan", false, "Stopped", 1, 1, [], [], Type: "reason", Agent: "reader"));
+
+        // The leg step's ledger, as its legs' run wrote it: the digest whole, of which its output's entry hands the root.
+        var verify = kit.Layout.InstanceDirectory("verify", "reader");
+        Directory.CreateDirectory(verify);
+        File.WriteAllText(
+            Path.Combine(verify, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        store.WriteFlow(kit.Layout, new FlowFile(
+            1,
+            "o1",
+            "flow",
+            "digest",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            nameof(FlowRunStatus.Running),
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            [new FlowStepRecord("verify", "verify", false, "Failed", 1, 1, [], [], Type: "test", Agent: "reader", FinishedAt: DateTimeOffset.UtcNow, Output: JsonNode.Parse("""
+                {"passed": false, "red": [{"leg": "unit", "verdict": "failed", "phase": "test", "detail": "2 errors", "tail": [], "digest": {"errors": 2}, "log": @LOG@}]}
+                """.Replace("@LOG@", System.Text.Json.JsonSerializer.Serialize(log), StringComparison.Ordinal)))],
+            [],
+            DateTimeOffset.UtcNow));
+
+        var going = Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom("plan", "reader")], handoff: "what was left", goesOnWith: [new FlowWorkedFrom("plan", "reader")]);
+        var gone = await Runner(kit, agents).RunAsync(going, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        var continuation = agents.Asked.Single().Continuation!.Text!;
+        var conversation = kit.Layout.InstanceDirectory("think", "reader");
+        var copy = Path.Combine(DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectory(conversation), AgentContinuation.CopiesFolder, "logs", "unit.test.log");
+        var id = KeptResults.EntryId("verify", "unit");
+        var nl = Environment.NewLine;
+
+        Assert.Contains(
+            $"- leg 'unit', phase 'test': 2 errors{nl}  {{\"errors\":2}}{nl}  Its log, whose lines the digest's ranges number: '{copy}'{nl}  Each item of its digest, whole, by the item's id: {AgentTools.ReadResult} with id '{id}' and the item",
+            continuation,
+            StringComparison.Ordinal);
+
+        var (kept, whole) = KeptResults.Of(kit.Harness.FileSystem, conversation).DigestOf(id)!.Value;
+
+        Assert.Equal(copy, kept);
+        Assert.Equal(digest.Item("d2")!.ToJsonString(), whole.Item("d2")!.ToJsonString());
+
+        // A step whose policy keeps it from the log is handed no copy of it: the digest is read by the same id, with no log.
+        var denied = await Runner(kit, agents).RunAsync(going with { Step = going.Step with { Restrictions = ["Read(**/unit.test.log)"] } }, Token);
+
+        Assert.True(denied.Passed, denied.Error);
+
+        var record = agents.Asked[^1].Continuation!.Text!;
+
+        Assert.DoesNotContain("Its log, whose lines the digest's ranges number", record, StringComparison.Ordinal);
+
+        var own = KeptResults.IdsIn(record[record.IndexOf("- leg 'unit'", StringComparison.Ordinal)..]).First();
+
+        Assert.Equal(id, own);
+        Assert.Null(KeptResults.Of(kit.Harness.FileSystem, conversation).DigestOf(own)!.Value.Log);
+
+        Assert.DoesNotContain("can be given", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        // Said again once the leg step's ledger is gone: the record says no item is given, the person is warned of it, and the
+        // id gives none - not the one the record before it kept.
+        File.Delete(Path.Combine(verify, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName));
+        var again = await Runner(kit, agents).RunAsync(going, Token);
+
+        Assert.True(again.Passed, again.Error);
+        Assert.Contains(
+            $"- leg 'unit', phase 'test': 2 errors{nl}  {{\"errors\":2}}{nl}  No item of its digest can be given: its step's ledger is there no more{nl}  Its log, whose lines the digest's ranges number: '{copy}'{nl}",
+            agents.Asked[^1].Continuation!.Text!,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "reason: WARN - 'think', of the red leg 'unit' it goes on with: No item of its digest can be given: its step's ledger is there no more.",
+            kit.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+        Assert.Null(KeptResults.Of(kit.Harness.FileSystem, conversation).DigestOf(id));
+        Assert.Equal("header\nerror CS0103: no x", (await KeptResults.Of(kit.Harness.FileSystem, conversation).ReadAsync(id, 1, Token))!.Text);
+
+        // A prompt that hands the leg's entry names it by the one id the record does.
+        Assert.Equal(id, Assert.Single(LegRedEntry.ReadsIn(JsonNode.Parse("""{"red": [{"leg": "unit", "detail": "2 errors", "digest": null, "log": "unit.test.log"}]}"""), "verify", "reader")).Id);
+    }
+
+    /// <summary>
+    /// The digest of a red entry a step's prompt was filled with is kept whole, as the leg step's ledger holds it, under the
+    /// id the prompt gives its items by - with the log the entry names, read a page at a time by the same id - before the
+    /// step's agent is launched; a leg asked of again keeps what its ledger holds by then. Red where the runner keeps none of
+    /// them (ReasonStepRunner's KeepRedReads), or keeps what was handed before (KeptResults.HandEntry).
+    /// </summary>
+    [Fact]
+    public async Task ThePromptsRedEntries_AreKeptWhole_UnderTheirIds_BeforeTheAgentIsLaunched()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var log = temp.Combine("unit.test.log");
+        File.WriteAllText(log, "header\nerror CS0103: no x\n");
+        var conversation = kit.Layout.InstanceDirectory("think", "reader");
+        var red = new RedRead(KeptResults.EntryId("verify", "unit"), "verify", "reader", "unit", log);
+        var kept = new List<(string? Log, string Item, string Page)>();
+        agents.Works = async _ =>
+        {
+            var results = KeptResults.Of(kit.Harness.FileSystem, conversation);
+            var (from, digest) = results.DigestOf(red.Id)!.Value;
+            kept.Add((from, digest.Item("d1")!.ToJsonString(), (await results.ReadAsync(red.Id, 1, Token))!.Text));
+        };
+
+        static ResultDigest Said(string code) => ResultDigest.Of([new Diagnostic("msbuild", "error", code, "no x", "a.cs", 1, 2, Log: (2, 2))], [], []);
+
+        foreach (var code in new[] { "CS0103", "CS0246" })
+        {
+            OrchestrationKit.Write(
+                kit.Main,
+                Path.Combine(kit.Layout.InstanceDirectory("verify", "reader"), DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
+                DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = Said(code) }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+
+            var ended = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { RedReads = [red] }, Token);
+
+            Assert.True(ended.Passed, ended.Error);
+        }
+
+        Assert.Equal(
+            [
+                (log, Said("CS0103").Item("d1")!.ToJsonString(), "header\nerror CS0103: no x"),
+                (log, Said("CS0246").Item("d1")!.ToJsonString(), "header\nerror CS0103: no x"),
+            ],
+            kept);
+    }
+
+    /// <summary>
+    /// A red entry of a step's prompt whose digest is not read where its step kept it - a ledger torn, or a digest kept
+    /// beside the entry's id torn, or gone - is said so once, after the prompt's words and as the step's warning: its id, why, and
+    /// that its log is still read by it; and the digest an earlier hand kept under the id is given no more. So is one of a
+    /// ledger that reads and holds another leg alone; and a check of CI's that is of a leg is never told of a ledger its step
+    /// never keeps. Red where the reason is dropped (LegStepRunner.DigestsOf, LedgerDigests.Of, RedHands.Keep), where the earlier
+    /// digest stays (KeptResults.HandEntry), or where a check's leg is looked for in a ledger (LegRedEntry.ReadsIn).
+    /// </summary>
+    [Theory]
+    [InlineData("ledger", true)]
+    [InlineData("beside", true)]
+    [InlineData("gone", false)]
+    [InlineData("check", false)]
+    [InlineData("another", true)]
+    public async Task ThePromptsRedEntries_WhoseDigestDoesNotRead_AreSaidSo_OnceAfterThePrompt(string torn, bool logged)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var log = temp.Combine("unit.test.log");
+        File.WriteAllText(log, "header\nerror CS0103: no x\n");
+        var conversation = kit.Layout.InstanceDirectory("think", "reader");
+        var red = torn == "check"
+            ? Assert.Single(LegRedEntry.ReadsIn(
+                new JsonObject { ["red"] = new JsonArray(new JsonObject { ["name"] = "unit", ["url"] = "https://checks/unit", ["leg"] = "unit", ["digest"] = new JsonObject(), ["log"] = null, ["read"] = KeptResults.EntryId("verify", "unit\nhttps://checks/unit") }) },
+                "verify",
+                "reader"))
+            : new RedRead(KeptResults.EntryId("verify", "unit"), "verify", "reader", torn is "ledger" or "another" ? "unit" : null, logged ? log : null);
+        var digest = ResultDigest.Of([new Diagnostic("msbuild", "error", "CS0103", "no x", "a.cs", 1, 2, Log: (2, 2))], [], []);
+        KeptResults.HandEntry(kit.Harness.FileSystem, conversation, red.Id, logged ? log : null, digest);
+        var verify = kit.Layout.InstanceDirectory("verify", "reader");
+
+        if (torn == "ledger")
+        {
+            OrchestrationKit.Write(kit.Main, Path.Combine(verify, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName), "{\"legs\": 7}");
+        }
+        else if (torn == "another")
+        {
+            OrchestrationKit.Write(
+                kit.Main,
+                Path.Combine(verify, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
+                DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "other", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        }
+        else if (torn == "beside")
+        {
+            OrchestrationKit.Write(kit.Main, DigestKept.FileOf(LegRedEntry.KeptBeside(verify, red.Id)), "{\"diagnostics\": 7}");
+        }
+
+        var ended = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Mend it.", agent: "reader") with { RedReads = [red] }, Token);
+
+        Assert.True(ended.Passed, ended.Error);
+
+        var prompt = agents.Asked.Single().Prompt;
+        var why = torn switch
+        {
+            "ledger" => "its step's ledger does not read: ",
+            "beside" => "what its step kept of it does not read: 'diagnostics' is no list",
+            "another" => "its step's ledger holds no digest of it",
+            _ => "what its step kept of it is there no more",
+        };
+        var said = prompt[(prompt.IndexOf("\n\n", StringComparison.Ordinal) + 2)..];
+
+        Assert.StartsWith($"Mend it.\n\nNo item of the digest '{red.Id}' names can be given: {why}", prompt, StringComparison.Ordinal);
+        Assert.EndsWith(logged ? "; its log is read by that id." : "is there no more.", prompt, StringComparison.Ordinal);
+        Assert.Contains($"reason: WARN - 'think': {said}", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        var results = KeptResults.Of(kit.Harness.FileSystem, conversation);
+
+        Assert.Null(results.DigestOf(red.Id));
+        Assert.Equal(logged ? "header\nerror CS0103: no x" : null, (await results.ReadAsync(red.Id, 1, Token))?.Text);
+    }
+
+    /// <summary>
+    /// An attempt an answer goes on with in its own conversation is handed nothing again: the digest its prompt handed it is
+    /// read by the entry's id as before, though the ledger it was read from is gone since, its message is the answer alone,
+    /// and no warning is said - nor by the record of its own work, sent where a launch of it begins a conversation of its own,
+    /// which says the items are read by that id still. Red where every attempt is handed the entries of a prompt it is not
+    /// sent (ReasonStepRunner's WorkAsync), or its own record takes away what nothing read now replaces (RedHands.Legs).
+    /// </summary>
+    [Fact]
+    public async Task AnAnsweredAttempt_KeepsTheDigestItsPromptHandedIt_ThoughTheLedgerIsGoneSince()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var digest = ResultDigest.Of([new Diagnostic("msbuild", "error", "CS0103", "no x", "a.cs", 1, 2)], [], []);
+        var ledger = Path.Combine(kit.Layout.InstanceDirectory("verify", "reader"), DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName);
+        OrchestrationKit.Write(
+            kit.Main,
+            ledger,
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var red = new RedRead(KeptResults.EntryId("verify", "unit"), "verify", "reader", "unit", Log: null);
+
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { RedReads = [red] }, Token)).Passed);
+        File.Delete(ledger);
+        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
+            1,
+            "o1",
+            "flow",
+            "digest",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            nameof(FlowRunStatus.Running),
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            [new FlowStepRecord("verify", "verify", false, "Failed", 1, 1, [], [], Type: "test", Agent: "reader", FinishedAt: DateTimeOffset.UtcNow, Output: JsonNode.Parse("""{"passed": false, "red": [{"leg": "unit", "phase": "test", "detail": "1 error", "tail": [], "digest": {"errors": 1}, "log": null}]}"""))],
+            [],
+            DateTimeOffset.UtcNow));
+
+        var gone = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]) with { RedReads = [red] }, Token);
+
+        Assert.True(gone.Passed, gone.Error);
+        Assert.Equal("The person answered:\ngo on", agents.Asked[^1].Prompt);
+
+        var nl = Environment.NewLine;
+
+        Assert.Contains(
+            $"- leg 'unit', phase 'test': 1 error{nl}  {{\"errors\":1}}{nl}  Each item of its digest, whole, by the item's id: {AgentTools.ReadResult} with id '{red.Id}' and the item",
+            agents.Asked[^1].Continuation!.Text!,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            digest.Item("d1")!.ToJsonString(),
+            KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader")).DigestOf(red.Id)!.Value.Digest.Item("d1")!.ToJsonString());
+        Assert.DoesNotContain("can be given", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The record of an attempt's own work, made again once the leg step's ledger is gone, keeps what the conversation was
+    /// handed: a digest held, not read, replaces nothing kept under the entry's id where no log is at hand, so the log an earlier
+    /// record copied is read by that id still; and to a step its policy keeps from the log, the root it was handed stands - of an
+    /// entry that handed the log's lines alone too - and the last lines the ledger gives no more are said not given, with the
+    /// ledger's reason, in the record and as the step's warning, but of an entry that holds them itself. Red where a held digest takes the log away from the id
+    /// (AgentContinuation's RedLegOf, AgentRedLeg.Held), the root of an entry that handed none is dropped (RedHands.Legs), or the
+    /// lost lines are said by nothing (AgentRedLeg.Unlined).
+    /// </summary>
+    [Theory]
+    [InlineData("copied")]
+    [InlineData("root")]
+    [InlineData("lines")]
+    [InlineData("lined")]
+    public async Task AnAttemptsOwnRecord_MadeAgainOnceTheLedgerIsGone_KeepsWhatItWasHanded_AndSaysTheLinesItLost(string entry)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var verify = kit.Layout.InstanceDirectory("verify", "reader");
+        var ledger = Path.Combine(verify, OrchestratorLayout.StepLedgerFileName);
+        var log = Path.Combine(verify, OrchestratorLayout.StepLogsDirectoryName, "unit.test.log");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        OrchestrationKit.Write(kit.Main, log, "unit begins\na.c:3: error: no x\nunit ends\n");
+        OrchestrationKit.Write(
+            kit.Main,
+            ledger,
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest, LogTail = ["unit ends"] }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var (id, nl) = (KeptResults.EntryId("verify", "unit"), Environment.NewLine);
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+        var made = entry == "lines"
+            ? new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }
+            : new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = entry == "lined" ? new JsonArray("unit ends") : new JsonArray(), ["digest"] = JsonNode.Parse(root), ["log"] = log, ["read"] = id };
+        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
+            1,
+            "o1",
+            "flow",
+            "digest",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            nameof(FlowRunStatus.Running),
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            [new FlowStepRecord("verify", "verify", false, "Failed", 1, 1, [], [], Type: "test", Agent: "reader", FinishedAt: DateTimeOffset.UtcNow, Output: new JsonObject { ["passed"] = false, ["red"] = new JsonArray(made) })],
+            [],
+            DateTimeOffset.UtcNow));
+        var red = Assert.Single(LegRedEntry.ReadsIn(new JsonObject { ["red"] = new JsonArray(made.DeepClone()) }, "verify", "reader"));
+        IReadOnlyList<string> denied = entry == "copied" ? [] : ["Read(**/unit.test.log)"];
+        FlowStepRun Denied(FlowStepRun run) => run with { RedReads = [red], Step = run.Step with { Restrictions = denied } };
+        var answered = Denied(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]));
+        var results = KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader"));
+
+        Assert.True((await Runner(kit, agents).RunAsync(Denied(Run(kit, agent: "reader")), Token)).Passed);
+
+        if (entry == "copied")
+        {
+            // The record of its own work copies the log, and the id gives the copy.
+            Assert.True((await Runner(kit, agents).RunAsync(answered, Token)).Passed);
+            File.Delete(log);
+        }
+
+        File.Delete(ledger);
+
+        var again = await Runner(kit, agents).RunAsync(answered, Token);
+
+        Assert.True(again.Passed, again.Error);
+        Assert.Equal(digest.Item("d1")!.ToJsonString(), results.DigestOf(id)!.Value.Digest.Item("d1")!.ToJsonString());
+
+        const string Lost = "The last lines its phase printed cannot be given: its step's ledger is there no more";
+        var each = $"Each item of its digest, whole, by the item's id: {AgentTools.ReadResult} with id '{id}' and the item";
+
+        if (entry == "copied")
+        {
+            Assert.Equal("unit begins\na.c:3: error: no x\nunit ends", (await results.ReadAsync(id, 1, Token))!.Text);
+            Assert.Contains($"- leg 'unit', phase 'test': 1 error{nl}  {root}{nl}  {each}", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+            Assert.DoesNotContain("cannot be given", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        }
+        else if (entry == "lined")
+        {
+            // An entry that holds its last lines itself loses none of them with the ledger.
+            Assert.Contains($"- leg 'unit', phase 'test': 1 error{nl}  {root}{nl}  Its lines:{nl}    unit ends{nl}  {each}", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+            Assert.DoesNotContain("cannot be given", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains($"- leg 'unit', phase 'test': 1 error{nl}  {root}{nl}  {Lost}{nl}  {each}", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+            Assert.Contains($"reason: WARN - 'think', of the red leg 'unit' it goes on with: {Lost}.", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+            Assert.Null(results.DigestOf(id)!.Value.Log);
+            Assert.DoesNotContain("unit begins", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+            Assert.DoesNotContain("unit.test.log", agents.Asked[^1].Continuation!.Text!, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// An attempt a compaction's record begins a new conversation of is handed nothing again: the digest its prompt handed it is
+    /// read by the entry's id the record holds, though the ledger is gone since, and no warning is said; and where there is
+    /// nothing to compact the prompt is sent, its entries handed again as they are now - the digest gone, why said after its words.
+    /// The prompt, a log its policy keeps it from in it, names that log and says its text neither way. Red where entries are
+    /// handed again whether the prompt is sent or not (ReasonStepRunner's WorkAsync).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACompactedAttempt_KeepsTheDigestItsPromptHandedIt_AndOneSentItsPromptIsHandedItAgain(bool compacts)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var verify = kit.Layout.InstanceDirectory("verify", "reader");
+        var ledger = Path.Combine(verify, OrchestratorLayout.StepLedgerFileName);
+        var log = Path.Combine(verify, OrchestratorLayout.StepLogsDirectoryName, "unit.test.log");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        OrchestrationKit.Write(kit.Main, log, "unit begins\na.c:3: error: no x\nunit ends\n");
+        OrchestrationKit.Write(
+            kit.Main,
+            ledger,
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest, LogTail = ["unit ends"] }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var output = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["leg"] = "unit", ["tail"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }) };
+        var (id, results) = (KeptResults.EntryId("verify", "unit"), KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader")));
+
+        Assert.True((await Runner(kit, agents).RunAsync(Filled(Run(kit, agent: "reader"), "{verify.red}", output, "verify", "Read(**/unit.test.log)"), Token)).Passed);
+
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+        var handed = $$"""[{"leg":"unit","tail":["unit ends"],"digest":{{root}},"log":null,"read":"{{id}}"}]""";
+
+        Assert.Equal(handed, agents.Asked[^1].Prompt);
+
+        if (compacts)
+        {
+            using var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking());
+            await stream.EmitAsync(new RunStarted(1));
+            await stream.EmitAsync(new MessageSent(handed, AgentMessageKind.FirstPrompt));
+            await stream.EmitAsync(new TurnStarted(1));
+            await stream.EmitAsync(new AssistantMessage("Reading it now.", []));
+            await stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
+        }
+
+        File.Delete(ledger);
+
+        var gone = await Runner(kit, agents).RunAsync(
+            Filled(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "compact", null, "contextLimit", Attempt: 1)]), "{verify.red}", output, "verify", "Read(**/unit.test.log)"),
+            Token);
+
+        Assert.True(gone.Passed, gone.Error);
+
+        var asked = agents.Asked[^1];
+        const string Why = "What leg 'unit' printed cannot be given: its step's ledger is there no more.";
+
+        Assert.Equal(compacts ? digest.Item("d1")!.ToJsonString() : null, results.DigestOf(id)?.Digest.Item("d1")!.ToJsonString());
+        Assert.Equal(compacts, asked.Compaction?.Record.Contains(id, StringComparison.Ordinal) ?? false);
+        Assert.Equal(compacts, !kit.Harness.StandardError.ToString().Contains(Why, StringComparison.Ordinal));
+        Assert.Equal("""[{"leg":"unit","tail":[],"digest":null,"log":null}]""" + (compacts ? string.Empty : $"\n\n{Why}"), asked.Prompt);
+    }
+
+    /// <summary>
+    /// The shipped repair's prompt says of an entry what the entry it is filled with holds, whether its step reads the log by an
+    /// id, outside what it may open, or is kept from it: each member the prompt names stands in the
+    /// entry or is said to be absent as it is, and the prompt names no directory of the run, which such a step opens nothing
+    /// of. Red where the prompt says the log is a file alone, null only where it could not be brought back, or that the items are
+    /// read by `read` alone.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheShippedRepairsPrompt_SaysOfAnEntry_WhatTheEntryItHandsHolds(bool denied)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var verify = kit.Layout.InstanceDirectory("verify", "ag");
+        var log = denied ? Path.Combine(kit.Worktree("ag"), "unit.build.log") : temp.Combine("unit.build.log");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2)), new Diagnostic("gcc", "error", null, "no y", "a.c", 5, Log: (3, 3))], [], []);
+        File.WriteAllText(log, "unit begins\na.c:3: error: no x\na.c:5: error: no y\nunit ends\n");
+        OrchestrationKit.Write(
+            kit.Main,
+            Path.Combine(verify, OrchestratorLayout.StepLedgerFileName),
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest, LogTail = ["unit ends"] }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var id = KeptResults.EntryId("verify", "unit");
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!;
+        var output = new JsonObject
+        {
+            ["runDirectory"] = verify,
+            ["red"] = new JsonArray(new JsonObject { ["leg"] = "unit", ["phase"] = "build", ["tail"] = new JsonArray(), ["digest"] = root.DeepClone(), ["log"] = log, ["read"] = id }),
+        };
+        var shipped = WorkflowTemplates.TextOf("item-pipeline/prompts/mend.md")!;
+
+        Assert.True((await Runner(kit, agents).RunAsync(Filled(Run(kit, agent: "ag"), shipped, output, "verify", denied ? "Read(**/unit.build.log)" : "Read(**/other.log)"), Token)).Passed);
+
+        var prompt = agents.Asked.Single().Prompt;
+        var said = string.Join(' ', prompt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var entry = denied
+            ? $$"""[{"leg":"unit","phase":"build","tail":["unit ends"],"digest":{{root.ToJsonString(AgentEnvelope.Written)}},"log":null,"read":"{{id}}"}]"""
+            : $$"""[{"leg":"unit","phase":"build","tail":[],"digest":{{root.ToJsonString(AgentEnvelope.Written)}},"log":"{{id}}"}]""";
+
+        Assert.Contains(entry, prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(Path.GetFileName(log), prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(verify, prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "The entry's `log` names the log that phase wrote, on this machine - a leg another machine ran has its log brought back here: its path, where you can open it; else an id, which `read_result` gives the log by, a page at a time; and null where it could not be brought back, or your policy keeps you from it, the `tail` holding the phase's last lines beside the `digest` then, as it does where the log it names does not open or read.",
+            said,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "`read_result` gives each item of a `digest` too, by the id in `read` - or by the one in `log` where that is an id, the entry holding no `read` then: asked with it and an item's id - the first's `item`, or a row's `id` -",
+            said,
+            StringComparison.Ordinal);
+
+        // The members it names of a digest are the digest's own.
+        Assert.All(new[] { "log", "item", "message" }, member => Assert.NotNull(root["first"]![member]));
+        Assert.All(new[] { "id", "kind", "said", "log" }, member => Assert.NotNull(root["items"]![0]![member]));
+    }
+
+    /// <summary>
+    /// What a wait for CI's checks keeps of a red one beside its entry's id is read a file at a time, each saying its own reason,
+    /// a line each: the page where the job failed torn or gone leaves the digest, its root told with no line of the log - of an
+    /// entry that holds a root and no line of its own as of one that holds the log's lines alone - and the digest torn or gone
+    /// leaves the root and the page, no item of it given. That the check digested nothing is never said of a digest gone: where
+    /// the page does not read either, of an entry that holds no root, the page's reason is the one said, and both torn are each
+    /// said. An entry that holds the page itself loses nothing of it; and to a step that reads the log, the page is asked for
+    /// nowhere. Red where one file that does not read takes the other with it, a rooted entry's lost page is said by nothing,
+    /// a reason is false or said twice, or the page is read for a step that may read the log (RedHands.Beside, RedHands.Keep,
+    /// LegRedEntry.ReadsIn's Lined).
+    /// </summary>
+    [Theory]
+    [InlineData("lines", "read", "torn")]
+    [InlineData("lines", "torn", "read")]
+    [InlineData("lines", "gone", "read")]
+    [InlineData("lines", "gone", "torn")]
+    [InlineData("lines", "torn", "torn")]
+    [InlineData("root", "read", "torn")]
+    [InlineData("root", "read", "gone")]
+    [InlineData("root", "torn", "torn")]
+    [InlineData("lined", "read", "torn")]
+    public async Task WhatACheckKept_OfWhichOneFileIsTorn_GivesWhatTheOtherHolds(string entry, string digested, string page)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        var id = KeptResults.EntryId("wait", "unit\nhttps://checks/unit");
+        var log = temp.Combine("unit.ci.log");
+        File.WriteAllText(log, "unit begins\na.c:3: error: no x\nunit ends\n");
+        var place = LegRedEntry.KeptBeside(kit.Layout.InstanceDirectory("wait", "reader"), id);
+        Directory.CreateDirectory(Path.GetDirectoryName(place)!);
+        DigestKept.Keep(kit.Harness.FileSystem, place, digest);
+        LegRedEntry.KeepLogless(kit.Harness.FileSystem, place, ResultDigest.Handed(digest, ["unit ends"], PhaseParsers.AsRead, log: null));
+        Tear(DigestKept.FileOf(place), digested, "{");
+        Tear(place + LegRedEntry.LoglessExtension, page, "{}");
+
+        static void Tear(string file, string how, string torn)
+        {
+            if (how == "torn")
+            {
+                File.WriteAllText(file, torn);
+            }
+            else if (how == "gone")
+            {
+                File.Delete(file);
+            }
+        }
+
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+        var made = entry switch
+        {
+            "lines" => new JsonObject { ["name"] = "unit", ["url"] = "https://checks/unit", ["failing"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log },
+            _ => new JsonObject { ["name"] = "unit", ["url"] = "https://checks/unit", ["failing"] = entry == "lined" ? new JsonArray("unit ends") : new JsonArray(), ["digest"] = JsonNode.Parse(root), ["log"] = log, ["read"] = id },
+        };
+        var output = new JsonObject { ["red"] = new JsonArray(made) };
+
+        Assert.True((await Runner(kit, agents).RunAsync(Filled(Run(kit, agent: "reader"), "{wait.red}", output, "wait", "Read(**/unit.ci.log)"), Token)).Passed);
+
+        var torn = "what its step kept of it does not read: 'lines' is no list";
+        var unread = digested == "torn" ? $"what its step kept of it does not read: {DigestKept.WhyUnread(Assert.ThrowsAny<Exception>(() => DigestKept.Read(kit.Harness.FileSystem, place)))}" : null;
+        const string Gone = "what its step kept of it is there no more";
+        string Page(string why) => $"The page where a red check's job failed cannot be given: {why}.";
+        string NoItem(string why) => $"No item of the digest '{id}' names can be given: {why}.";
+        IReadOnlyList<string> told = (entry, digested, page) switch
+        {
+            ("lines", "read", "torn") or ("root", "read", "torn") => [Page(torn)],
+            ("lines", "torn", "read") => [NoItem(unread!)],
+            ("lines", "gone", "read") => [NoItem(Gone)],
+            ("lines", "gone", "torn") => [$"What a red check printed cannot be given: {torn}."],
+            ("lines", "torn", "torn") => [$"What a red check printed cannot be given: {unread}.", Page(torn)],
+            ("root", "read", "gone") => [Page(Gone)],
+            ("root", "torn", "torn") => [NoItem(unread!), Page(torn)],
+            _ => [],
+        };
+        var lines = page == "read" ? "\"unit ends\"" : entry == "lined" ? "\"unit ends\"" : string.Empty;
+        var given = page == "read" || entry != "lines" || digested == "read" ? $"{root},\"log\":null,\"read\":\"{id}\"" : "null,\"log\":null";
+
+        Assert.Equal(
+            $$"""[{"name":"unit","url":"https://checks/unit","failing":[{{lines}}],"digest":{{given}}}]""" + string.Concat(told.Select((line, at) => (at == 0 ? "\n\n" : "\n") + line)),
+            agents.Asked.Single().Prompt);
+        Assert.All(told, line => Assert.Contains($"reason: WARN - 'think': {line}", kit.Harness.StandardError.ToString(), StringComparison.Ordinal));
+        Assert.Equal(digested == "read", KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader")).DigestOf(id) is not null);
+
+        // One whose policy lets it open the log is told the entry as it was made, and nothing of the page, which it was not asked
+        // for: only a rooted entry's digest that does not read is said, its log read by its id still.
+        Assert.True((await Runner(kit, agents).RunAsync(Filled(Run(kit, agent: "reader"), "{wait.red}", output, "wait", "Read(**/other.log)"), Token)).Passed);
+        Assert.Equal(
+            output["red"]!.ToJsonString(AgentEnvelope.Written) + (entry != "lines" && digested == "torn" ? $"\n\nNo item of the digest '{id}' names can be given: {unread}; its log is read by that id." : string.Empty),
+            agents.Asked[^1].Prompt);
+    }
+
+    /// <summary>
+    /// The digest of a red entry of a step that keeps no ledger - a wait for CI's checks - is kept whole for the conversation
+    /// as that step kept it beside the entry's id, so an item gives what the root's row leaves to it: a check that has no log
+    /// and belongs to no leg, whose annotation's details are said nowhere else. Red where a ledger alone is read
+    /// (ReasonStepRunner's KeepRedReads).
+    /// </summary>
+    [Fact]
+    public async Task ThePromptsRedEntries_OfAStepThatKeepsNoLedger_AreKeptWhole_WithWhatTheRootLeaves()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var red = new RedRead(KeptResults.EntryId("wait", "coverage\nhttps://checks/coverage"), "wait", null, Leg: null, Log: null);
+        var digest = DssHarness.Core.Ci.CiDigest.Of(
+            null,
+            [new DssHarness.Core.Ci.CiAnnotation("src/Rates.cs", 30, 41, null, null, "failure", null, "These lines are not covered", "expected 41\nactual 30")],
+            "app",
+            said => said,
+            [])!;
+        var place = LegRedEntry.KeptBeside(kit.Layout.InstanceDirectory("wait", null), red.Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(place)!);
+        DigestKept.Keep(kit.Harness.FileSystem, place, digest);
+        (string? Log, ResultDigest Digest)? kept = null;
+        agents.Works = _ =>
+        {
+            kept = KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader")).DigestOf(red.Id);
+            return Task.CompletedTask;
+        };
+
+        var ended = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { RedReads = [red] }, Token);
+
+        Assert.True(ended.Passed, ended.Error);
+        Assert.Null(kept!.Value.Log);
+
+        var item = kept.Value.Digest.Item("d1")!.ToJsonString();
+
+        Assert.Equal(digest.Item("d1")!.ToJsonString(), item);
+        Assert.Contains("actual 30", item, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A log the step's policy keeps it from is handed to it by no red entry: an item of the entry's digest is read by the
+    /// entry's id, and the id names the digest itself, its log no page of it. Red where the runner hands the log whatever the
+    /// step may read (ReasonStepRunner's Handable), which a leg tool's answer names by nothing.
+    /// </summary>
+    [Fact]
+    public async Task ThePromptsRedEntries_HandNoLogTheStepsPolicyKeepsItFrom()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var log = Path.Combine(kit.Layout.InstanceDirectory("verify", "reader"), DssHarness.Core.Orchestration.OrchestratorLayout.StepLogsDirectoryName, "unit.test.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.WriteAllText(log, "header\nerror CS0103: no x\n");
+        var digest = ResultDigest.Of([new Diagnostic("msbuild", "error", "CS0103", "no x", "a.cs", 1, 2, Log: (2, 2))], [], []);
+        OrchestrationKit.Write(
+            kit.Main,
+            Path.Combine(kit.Layout.InstanceDirectory("verify", "reader"), DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
+            DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        var red = new RedRead(KeptResults.EntryId("verify", "unit"), "verify", "reader", "unit", log);
+        (string? Log, ResultDigest Digest)? kept = null;
+        string? page = null;
+        agents.Works = async _ =>
+        {
+            var results = KeptResults.Of(kit.Harness.FileSystem, kit.Layout.InstanceDirectory("think", "reader"));
+            kept = results.DigestOf(red.Id);
+            page = (await results.ReadAsync(red.Id, 1, Token))!.Text;
+        };
+        var run = Run(kit, agent: "reader") with { RedReads = [red] };
+
+        Assert.True((await Runner(kit, agents).RunAsync(run, Token)).Passed);
+        Assert.Equal(log, kept!.Value.Log);
+
+        Assert.True((await Runner(kit, agents).RunAsync(run with { Step = run.Step with { Restrictions = ["Read(**/unit.test.log)"] } }, Token)).Passed);
+        Assert.Null(kept.Value.Log);
+        Assert.Equal(digest.Item("d1")!.ToJsonString(), kept.Value.Digest.Item("d1")!.ToJsonString());
+        Assert.DoesNotContain("header", page, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A continuation record's copies of a step are named by the step's key, the one name its own directory has in a run
+    /// this build begins, while the record says the step by its spelling.
+    /// </summary>
+    [Fact]
+    public async Task AContinuationRecordsCopies_AreNamedByTheKeyOfTheStepEachIsOf_ThatTheRecordSaysByItsSpelling()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+
+        var ids = new FlowInstanceTree(keyed: true);
+        var plan = ids.Named("rounds#2.items[1].plan");
+        var kept = Directory.CreateDirectory(kit.Layout.AgentStepDirectory("reader", plan)).FullName;
+        File.WriteAllText(Path.Combine(kept, DssHarness.Core.Orchestration.OrchestratorLayout.StepNotesFileName), "what was done and why");
+
+        var gone = await Runner(kit, agents).RunAsync(
+            Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom(plan, "reader")], goesOnWith: [new FlowWorkedFrom(plan, "reader")]).ByKey(ids),
+            Token);
+
+        Assert.True(gone.Passed, gone.Error);
+
+        var continuation = agents.Asked.Single().Continuation!.Text!;
+        var copies = Path.Combine(DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectory(kit.Layout.InstanceDirectory(ids.Named("think"), "reader")), DssHarness.Core.Agents.AgentContinuation.CopiesFolder);
+
+        Assert.Equal(plan, Path.GetFileName(kept));
+        Assert.Contains("You are going on with work begun by step 'rounds#2.items[1].plan'.", continuation, StringComparison.Ordinal);
+        Assert.Contains($"- step 'rounds#2.items[1].plan' ended done.{Environment.NewLine}  Notes: what was done and why", continuation, StringComparison.Ordinal);
+        Assert.Equal([$"{plan}-notes.md"], Directory.EnumerateFiles(copies).Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A step an answer goes on with where no conversation can be handed on is given the record of its own work, which says
+    /// the step by its spelling, at the head of the record and in the list of its steps, in a run that names it by its key.
+    /// </summary>
+    [Fact]
+    public async Task TheRecordOfAStepsOwnWork_SaysItByItsSpelling()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        var ids = new FlowInstanceTree(keyed: true);
+
+        FlowStepRun Nested(IReadOnlyList<FlowAnswerGiven>? answers = null)
+            => (Run(kit, agent: "reader", answers: answers) with { Instance = "rounds#2.items[1].think" }).ByKey(ids);
+
+        await runner.RunAsync(Nested(), Token);
+        await runner.RunAsync(Nested([new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)]), Token);
+
+        var continuation = agents.Asked[1].Continuation!.Text!;
+
+        Assert.StartsWith("You are going on with work begun by step 'rounds#2.items[1].think'.", continuation, StringComparison.Ordinal);
+        Assert.Contains("- step 'rounds#2.items[1].think' ended done.", continuation, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1624,8 +4432,8 @@ public sealed class ReasonStepRunnerTests
             Token);
 
         Assert.True(gone.Passed, gone.Error);
-        Assert.Contains("two.cs", agents.Asked.Single().Continuation!, StringComparison.Ordinal);
-        Assert.Contains("The files changed so far, by name:", agents.Asked.Single().Continuation!, StringComparison.Ordinal);
+        Assert.Contains("two.cs", agents.Asked.Single().Continuation!.Text, StringComparison.Ordinal);
+        Assert.Contains("The files changed so far, by name:", agents.Asked.Single().Continuation!.Text, StringComparison.Ordinal);
     }
 
     /// <summary>The run's answer is mapped to the step's own ending: a completed one passes with its output, a failed one fails with its words, a stop is incomplete.</summary>
@@ -1685,6 +4493,36 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
+    /// A run the stop ended, or a pause's handoff, is the step's answer to the stop - its runner says so, whatever its code -
+    /// what the stop left carried apart: so the end a stop's drain or a time limit puts in its place says the stop once, then
+    /// what it left, never the run's own words again as something met beside it. Red where the step's answer to the stop is
+    /// read by its code alone (FlowStepResult.AnswersTheStop) or what the stop left is dropped with the run's words.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentRunStatus.Cancelled, true, "the step was stopped. Then, met beside it: 'c.part-1', the temporary copy made for 'c', could not be removed: it is held.")]
+    [InlineData(AgentRunStatus.Cancelled, false, "the step was stopped")]
+    [InlineData(AgentRunStatus.HandedOff, false, "the step was stopped")]
+    public async Task ARunTheStopEnded_IsTheStepsAnswerToTheStop_SaidOnceByTheEndThatReplacesIt(AgentRunStatus status, bool leaving, string said)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+
+        agents.Answer = _ => status == AgentRunStatus.HandedOff
+            ? new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff("Done: the parser. Left: its tests."))
+            : new AgentRunResult(AgentRunStatus.Cancelled, Error: StoppedLeavingException.Told("The run was stopped before it ended", leaving ? Left : null)) { StopLeft = leaving ? Left : null };
+
+        var stopped = await runner.RunAsync(Run(kit, agent: "reader"), Token);
+
+        Assert.Equal(
+            (false, HarnessExit.Incomplete, true, leaving ? Left : null, (string?)null),
+            (stopped.Passed, stopped.Exit, stopped.AnswersTheStop, stopped.StopLeft, stopped.BesideTheStop));
+        Assert.Equal(said, stopped.EndedByTheStop("the step was stopped"));
+    }
+
+    /// <summary>
     /// The person asked is the step's question: the agent's questions ride with it, the engine's problem is written
     /// from what its records hold - each question with the answer its agent recommends - and the answers it takes are
     /// the ask kind's own.
@@ -1704,7 +4542,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.NotNull(asking.Asked);
         Assert.Equal("ask", asking.Asked.Kind);
-        Assert.Equal(["answer", "decide", "abort"], asking.Asked.Options);
+        Assert.Equal(["decide", "abort"], asking.Asked.Options);
         Assert.Equal("which way?", asking.Asked.AgentQuestions.Single().Question);
         Assert.Equal("agent", asking.Asked.Recommendation.By);
         Assert.Contains("which way?", asking.Asked.Problem, StringComparison.Ordinal);
@@ -1781,7 +4619,7 @@ public sealed class ReasonStepRunnerTests
         await stream.EmitAsync(new RunFinished(AgentRunStatus.Asked));
         await stream.EmitAsync(new RunStarted(1));
         await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic", SessionId: session));
-        await stream.EmitAsync(new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = "the record of the launch before", UserPrompt = "the person's answer" }, newConversation: true), AgentMessageKind.FirstPrompt));
+        await stream.EmitAsync(new MessageSent(AgentPromptParts.FirstMessage(launch with { Continuation = AgentContinuationText.Of("the record of the launch before"), UserPrompt = "the person's answer" }, newConversation: true), AgentMessageKind.FirstPrompt));
         await stream.EmitAsync(new TurnStarted(1));
         await stream.EmitAsync(new AssistantMessage("Reading it now.", []));
         await stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
@@ -1806,6 +4644,52 @@ public sealed class ReasonStepRunnerTests
                 + $"The task again:{NL}{NL}{first}",
             asked.Compaction!.Record);
         Assert.Equal(session, asked.Compaction.Left);
+    }
+
+    /// <summary>
+    /// A step's compaction that gives its oldest message by reference keeps it among the results of the step's own
+    /// directory, where its read_result reads it: read back by its id with the stored stream gone, never opened again.
+    /// Red where the runner hands the compaction another directory to keep its references in (ReasonStepRunner's
+    /// KeptResults.Of).
+    /// </summary>
+    [Fact]
+    public async Task AStepsCompactionReferences_AreKeptInItsOwnDirectory_ReadBackWithNoStreamOpen()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+
+        var directory = kit.Layout.AgentStepDirectory("reader", "think");
+        Directory.CreateDirectory(directory);
+
+        // An attempt whose oldest message is longer than the reduced part may be: the compaction gives it by reference.
+        var analysis = string.Concat(Enumerable.Range(0, 250_000 / 10).Select(at => at.ToString("D9", System.Globalization.CultureInfo.InvariantCulture) + " "));
+        var launch = AgentRuns.Of(directory, directory) with { RunContext = "the run context", UserPrompt = "the task" };
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new MessageSent(AgentPromptParts.FirstMessage(launch, newConversation: true), AgentMessageKind.FirstPrompt));
+        await stream.EmitAsync(new TurnStarted(1));
+        await stream.EmitAsync(new AssistantMessage(analysis, []));
+        await stream.EmitAsync(new TurnStarted(2));
+        await stream.EmitAsync(new AssistantMessage("the second", []));
+        await stream.EmitAsync(new TurnStarted(3));
+        await stream.EmitAsync(new AssistantMessage("the third", []));
+        await stream.EmitAsync(new TurnStarted(4));
+        await stream.EmitAsync(new AssistantMessage("the fourth", []));
+        await stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
+        stream.Dispose();
+
+        await Runner(kit, agents).RunAsync(
+            Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "compact", null, "contextLimit", Attempt: 1)]),
+            Token);
+
+        var id = StoredStream.MessageId(analysis);
+
+        Assert.Contains($"iteration 1: [a message of 250,000 characters, given whole by read_result with id '{id}']", agents.Asked.Single().Compaction!.Record, StringComparison.Ordinal);
+
+        File.Delete(Path.Combine(directory, StoredStream.FileName));
+
+        Assert.Contains(analysis[..100], (await KeptResults.Of(kit.Harness.FileSystem, directory).ReadAsync(id, 1, Token))!.Text, StringComparison.Ordinal);
     }
 
     private static string NL => Environment.NewLine;
@@ -2020,6 +4904,1410 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
+    /// A client of the engine's own agent runner whose launch does what a test says: the tests of a run that raises run the
+    /// runner itself, which writes how the run ended and then raises what its client did.
+    /// </summary>
+    private sealed class Launching(Func<IAgentEventSink, CancellationToken, Task<AgentRunResult>> launch) : IAgentClient
+    {
+        /// <inheritdoc/>
+        public string Name => DssHarness.Core.Agents.ClaudeApi.ClaudeApiClient.ClientName;
+
+        /// <inheritdoc/>
+        public AgentClientCapabilities Capabilities => DssHarness.Core.Agents.ClaudeApi.ClaudeApiClient.Descriptor;
+
+        /// <summary>The run launched last, as the engine's own agent runner made it of the step's request; null before one is.</summary>
+        public AgentRun? Launched { get; private set; }
+
+        /// <inheritdoc/>
+        public Task<AgentRunResult> RunAsync(AgentRun run, IAgentEventSink events, CancellationToken cancellationToken)
+        {
+            Launched = run;
+
+            return launch(events, cancellationToken);
+        }
+
+        /// <summary>The engine's own agent runner over this client alone.</summary>
+        /// <param name="kit">The kit the steps' records are written in.</param>
+        /// <param name="clock">What a retry's wait passes by; the system's where a test asks for none.</param>
+        public AgentRunner AsRunner(OrchestrationKit kit, TimeProvider? clock = null) => new([this], kit.Harness.FileSystem, kit.Harness.Platform, clock ?? TimeProvider.System);
+
+        /// <summary>What a launch that works a turn says: its session began, and one turn that read a file and asked the graph for a page past the first.</summary>
+        /// <param name="events">The launch's sink.</param>
+        public static async Task TurnAsync(IAgentEventSink events)
+        {
+            await events.EmitAsync(new SessionStarted(DssHarness.Core.Agents.ClaudeApi.ClaudeApiClient.ClientName, "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic", Effort: "high"));
+            await events.EmitAsync(new TurnStarted(1));
+            await events.EmitAsync(new ToolCallStarted("t1", AgentTools.ViewFile, AgentToolRunner.Harness));
+            await events.EmitAsync(new ToolCallFinished("t1", Ok: true, TimeSpan.Zero, """{"path":"a.txt"}""", "the file"));
+            await events.EmitAsync(new ToolCallStarted("g1", AgentGraphSupport.ToolName, AgentToolRunner.Harness));
+            await events.EmitAsync(new ToolCallFinished("g1", Ok: true, TimeSpan.Zero, """{"op":"find","query":"Plan","page":2}""", "a page", GraphPage: new GraphPageAsk("find", "find Plan", 2)));
+            await events.EmitAsync(new TurnFinished(1, "claude-opus-5-5", AgentUsage.None, "tool_use"));
+        }
+    }
+
+    /// <summary>
+    /// An output schema the engine's own agent runner takes, written in the kit's tree in place of the open one
+    /// <see cref="ReadyAsync"/> writes: it starts no agent on one no answer could be held to.
+    /// </summary>
+    private static void HeldToAClosedSchema(OrchestrationKit kit)
+        => OrchestrationKit.Write(
+            kit.Main,
+            Path.Combine(".harness-config", "workflows", "flow", "schemas", "plan.schema.json"),
+            """{"type":"object","properties":{"done":{"type":"boolean"}},"required":["done"],"additionalProperties":false}""" + "\n");
+
+    /// <summary>
+    /// A prompt that names one skill, and the skill it names written in the kit's tree - beside an output schema the engine's
+    /// own agent runner takes (<see cref="HeldToAClosedSchema"/>).
+    /// </summary>
+    private static string NamingASkill(OrchestrationKit kit)
+    {
+        HeldToAClosedSchema(kit);
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "planning", "SKILL.md"), "---\ndescription: how to plan\n---\nPlan in steps.\n");
+
+        return "Plan with {skill.planning}.";
+    }
+
+    /// <summary>
+    /// An attempt whose agent's run raised once it had worked - a stop that left something, its step's time limit and a handoff
+    /// past its bound as the stop, a refusal, a defect - answers with what the engine makes of what was raised and, beside it,
+    /// what the attempt made as every other ending answers it: the skills its agent was given, its graph's figures, and its own
+    /// account - what served it, its turns, its tools, the graph pages it asked for. Red where what an attempt made is put on
+    /// the answer only where its run returned one.
+    /// </summary>
+    /// <param name="raised">What the run raised.</param>
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("refusal")]
+    [InlineData("defect")]
+    public async Task AnAttemptWhoseRunRaised_AnswersWithWhatItMadeBeforeIt(string raised)
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        await GraphedTreeAsync(kit);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var client = new Launching(async (events, token) =>
+        {
+            await Launching.TurnAsync(events);
+
+            if (raised == "stop")
+            {
+                await stop.CancelAsync();
+                throw new StoppedLeavingException(Left, token);
+            }
+
+            throw raised == "refusal"
+                ? new HarnessException(HarnessExit.CommandFailed, "the kept results could not be read")
+                : new InvalidOperationException("the conversation's index was torn");
+        });
+
+        var result = await Runner(kit, client.AsRunner(kit), graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed(), prompt: prompt), stop.Token);
+
+        Assert.Equal(
+            raised switch
+            {
+                "stop" => (false, HarnessExit.Cancelled, Left, null),
+                "refusal" => (false, HarnessExit.CommandFailed, null, "the kept results could not be read"),
+                _ => (false, HarnessExit.InternalError, (string?)null, (string?)"the conversation's index was torn"),
+            },
+            (result.Passed, result.Exit, result.StopLeft, raised == "stop" ? result.BesideTheStop : result.Error));
+        Assert.Equal(["planning"], result.Skills.Select(skill => skill.Name));
+        Assert.Equal("tools", result.Graph?["mode"]?.GetValue<string>());
+
+        var account = result.Attempt!;
+        Assert.Equal(("claude-opus-5-5", "high", (int?)1), (account.Model, account.Effort, account.Turns));
+        Assert.Equal([new FlowStepToolUse(AgentGraphSupport.ToolName, 1, 0), new FlowStepToolUse(AgentTools.ViewFile, 1, 0)], account.Tools!.OrderBy(tool => tool.Tool, StringComparer.Ordinal));
+        Assert.Equal(new FlowStepGraphPages(1, new FlowStepGraphAsk("find", 1, 2)), account.GraphPages);
+    }
+
+    /// <summary>
+    /// An attempt given a handoff whose run raised once a launch of it had begun - its time limit or a stop, a refusal, a
+    /// defect - spends that handoff, once: the launch's prompt held it, and the attempt after it is told what this one did. And
+    /// it says, once, that what plan updates told its work was given to its agent, for the same prompt held it. Red where
+    /// either is said only where the run answered (ReasonStepRunner.RunAsync).
+    /// </summary>
+    /// <param name="raised">What the run raised.</param>
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("refusal")]
+    [InlineData("defect")]
+    public async Task ARunThatRaisedOnceALaunchBegan_SpendsTheHandoffItWasGiven(string raised)
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var client = new Launching(async (events, token) =>
+        {
+            await Launching.TurnAsync(events);
+
+            if (raised == "stop")
+            {
+                await stop.CancelAsync();
+                throw new OperationCanceledException(token);
+            }
+
+            throw raised == "refusal"
+                ? new HarnessException(HarnessExit.CommandFailed, "the kept results could not be read")
+                : new InvalidOperationException("the conversation's index was torn");
+        });
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, client.AsRunner(kit)).RunAsync(
+            Run(kit, prompt: prompt, made: new FlowMadeAgent("a9", "claude-opus-5-5"), handoff: "what was left") with { Events = spent, PlanTold = "The plan this work follows was updated." },
+            stop.Token);
+
+        Assert.Equal((false, 1, 1), (result.Passed, spent.Taken, spent.PlanTold));
+        Assert.Equal(raised switch { "refusal" => HarnessExit.CommandFailed, "stop" => HarnessExit.Cancelled, _ => HarnessExit.InternalError }, result.Exit);
+    }
+
+    /// <summary>
+    /// An attempt whose run raised before any launch of it began - a stop while it stood at its client's gate - made nothing
+    /// and was given nothing, as one whose agent was not started: its answer names no skill, no graph's figures and no
+    /// account, and the handoff its attempt was given stands.
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptWhoseRunRaisedBeforeItsAgentBegan_AnswersWithNothingMade()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        await GraphedTreeAsync(kit);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var client = new Launching(async (_, token) =>
+        {
+            await stop.CancelAsync();
+            throw new OperationCanceledException(token);
+        });
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, client.AsRunner(kit), graphService: kit.Harness.CodebaseGraph).RunAsync(
+            Graphing(kit, Graphed(), prompt: prompt) with { Handoff = "what was left", Events = spent },
+            stop.Token);
+
+        // The stop the client raised is what is answered - a stop's own code, in its words, never a defect of the engine's
+        // (FlowStepResult.Raised) - and no refusal to start it.
+        Assert.Equal((false, HarnessExit.Cancelled, nameof(HarnessException)), (result.Passed, result.Exit, result.Thrown?.Type.Split('.')[^1]));
+        Assert.Equal(0, spent.Taken);
+        Assert.Empty(result.Skills);
+        Assert.Null(result.Graph);
+        Assert.Null(result.Attempt);
+    }
+
+    /// <summary>
+    /// An attempt whose agent worked and failed, its retry unable to start, no move before it, ends as that launch ended and
+    /// answers with what it made - the skills its agent was given, its graph's figures, its account - and the handoff it was
+    /// given is spent, for the launch that worked held it: never read as an agent that never started. Red where a retry that
+    /// cannot start is the step's ending (AgentRunner.OrderedAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptWhoseRetryCannotStart_AnswersWithWhatItMade_ItsHandoffSpent()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        await GraphedTreeAsync(kit);
+        var launches = 0;
+        var client = new Launching(async (events, _) =>
+        {
+            if (++launches > 1)
+            {
+                return new AgentRunResult(AgentRunStatus.NotStarted, AgentNotStartedBecause.ProgramMissing, Model: "claude-opus-5-5", Error: "its program is gone");
+            }
+
+            await Launching.TurnAsync(events);
+
+            return new AgentRunResult(AgentRunStatus.Failed, Model: "claude-opus-5-5", Error: "the API failed") { Turns = 1 };
+        });
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, client.AsRunner(kit, new JumpingClock()), graphService: kit.Harness.CodebaseGraph).RunAsync(
+            Graphing(kit, Graphed(think: "    retries: 1\n    backoffSeconds: 1\n"), prompt: prompt) with { Handoff = "what was left", Events = spent },
+            Token);
+
+        Assert.Equal((2, 1, false), (launches, spent.Taken, result.Passed));
+        Assert.Contains("the API failed", result.Error, StringComparison.Ordinal);
+        Assert.Equal(["planning"], result.Skills.Select(skill => skill.Name));
+        Assert.Equal("tools", result.Graph?["mode"]?.GetValue<string>());
+        Assert.Equal(("claude-opus-5-5", (int?)1), (result.Attempt!.Model, result.Attempt.Turns));
+    }
+
+    /// <summary>
+    /// An attempt whose client moved, inside its launch, to an entry its provider does not serve made what its launch made:
+    /// the handoff and the plan updates it was given are spent, and its answer carries its skills, its graph's figures and
+    /// its account, on the model that worked. Red where an entry not served takes the launch's beginning back
+    /// (AgentRunSpend.EmitAsync).
+    /// </summary>
+    [Fact]
+    public async Task AnAttemptWhoseClientMovedToAnEntryNotServed_AnswersWithWhatItMade_ItsHandoffSpent()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        await GraphedTreeAsync(kit);
+        var client = new Launching(async (events, _) =>
+        {
+            const string Client = DssHarness.Core.Agents.ClaudeApi.ClaudeApiClient.ClientName;
+            await Launching.TurnAsync(events);
+            await events.EmitAsync(new FallbackStarted("claude-opus-5-5", "anthropic", Client, "claude-fable-5-1", "anthropic", Client, "limit", AgentFallback.SentAgain, 1, ThrewAway: false, CreditAsked: false));
+            await events.EmitAsync(new FallbackPassedOver("claude-fable-5-1", "the model is not given this organization", Unserved: true));
+
+            return new AgentRunResult(AgentRunStatus.Failed, Model: "claude-opus-5-5", Error: "the API failed") { Turns = 1 };
+        });
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, client.AsRunner(kit), graphService: kit.Harness.CodebaseGraph).RunAsync(
+            Graphing(kit, Graphed(think: "    retries: 0\n"), prompt: prompt) with { Handoff = "what was left", PlanTold = "The plan this work follows was updated.", Events = spent },
+            Token);
+
+        Assert.Equal((false, 1, 1), (result.Passed, spent.Taken, spent.PlanTold));
+        Assert.Equal(["planning"], result.Skills.Select(skill => skill.Name));
+        Assert.Equal("tools", result.Graph?["mode"]?.GetValue<string>());
+        Assert.Equal(("claude-opus-5-5", (int?)1, (string?)null), (result.Attempt!.Model, result.Attempt.Turns, result.Attempt.FallbackFrom));
+    }
+
+    /// <summary>
+    /// A run that ended before any launch of it began - paused while it stood at its client's gate - made nothing and was
+    /// given nothing, whatever its result's status: its answer names no skill and no account, and the handoff its attempt was
+    /// given stands for the attempt after it, which no launch was told. Red where the result's status says whether the agent
+    /// began (ReasonStepRunner.RunAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARunEndedBeforeAnyLaunchBegan_MadeNothing_AndLeavesItsHandoffStanding()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        agents.Begins = false;
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff(WhyNone: "the run paused before its launch began"));
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, agents).RunAsync(
+            Run(kit, prompt: NamingASkill(kit), made: new FlowMadeAgent("a9", "claude-opus-5-5"), handoff: "what was left") with { Events = spent },
+            Token);
+
+        Assert.Equal((1, 0), (agents.Asked.Count, spent.Taken));
+        Assert.Empty(result.Skills);
+        Assert.Null(result.Attempt);
+    }
+
+    /// <summary>
+    /// A run says the prompt that holds what plan updates told its work was given to its agent once a launch of it began,
+    /// and only then: one that ended before any launch began - paused at its client's gate - never says it, for no prompt
+    /// was sent, and the engine records no telling in a prompt of it. Red where the run says it whether or not a launch
+    /// began, or never says it (ReasonStepRunner.RunAsync).
+    /// </summary>
+    /// <param name="begins">Whether the run's launch begins.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunSaysItsPromptsPlanUpdatesWereGiven_OnlyOnceALaunchOfItBegan(bool begins)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        agents.Begins = begins;
+        var told = new CountingEvents();
+
+        _ = await Runner(kit, agents).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { Events = told, PlanTold = "The plan this work follows was updated." }, Token);
+
+        Assert.Equal((1, begins ? 1 : 0, 0), (agents.Asked.Count, told.PlanTold, told.Taken));
+    }
+
+    /// <summary>
+    /// A launch whose session opened on a model its provider served no answer of never started, and its run's end says so:
+    /// the attempt made nothing, and the handoff it was given stands, for nothing read it. Red where a session opened is
+    /// taken for a launch that began whatever the run's end says (AgentRunSpend.Began).
+    /// </summary>
+    [Fact]
+    public async Task ARunWhoseProviderServedItsModelNoAnswer_MadeNothing_AndLeavesItsHandoffStanding()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        var client = new Launching(async (events, _) =>
+        {
+            await events.EmitAsync(new SessionStarted(DssHarness.Core.Agents.ClaudeApi.ClaudeApiClient.ClientName, "claude-opus-5-5", "sha", [], [], HandedConversation: false, Provider: "anthropic"));
+
+            return new AgentRunResult(AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, Model: "claude-opus-5-5", Error: "the account is not served the model");
+        });
+        var spent = new CountingEvents();
+
+        var result = await Runner(kit, client.AsRunner(kit)).RunAsync(
+            Run(kit, prompt: prompt, made: new FlowMadeAgent("a9", "claude-opus-5-5"), handoff: "what was left") with { Events = spent },
+            Token);
+
+        Assert.Equal((false, HarnessExit.Refused, 0), (result.Passed, result.Exit, spent.Taken));
+        Assert.Empty(result.Skills);
+        Assert.Null(result.Attempt);
+    }
+
+    /// <summary>
+    /// The file system, but for the stream of the step at <paramref name="directory"/>, which <paramref name="remake"/> makes
+    /// again once, at the moment <paramref name="when"/> names after the test arms it: as the next opening of the stream to
+    /// read is disposed, or as the stream's id is asked the second time, once the file beside <paramref name="record"/> that
+    /// says where its whole parts end is read - the reading of the copy against the stream and the reading from the copy's
+    /// end, of an answer nothing kept stands for (<c>AgentContinuation.Found</c>, <c>SinceCopied</c>); or as that file is
+    /// written - after an answer's part, before the copy's tail, so the stream's next opening is of the stream made again.
+    /// </summary>
+    private sealed class StreamRemade(DssHarness.Core.FileSystem.IFileSystem inner, string directory, string record, string when, Action remake) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The stream made again as the next opening of it to read, once the record's end is read, is disposed.</summary>
+        public const string AsTheReadEnds = "asTheReadEnds";
+
+        /// <summary>The stream made again as its id is asked the second time once the record's end is read, before that ask reads it.</summary>
+        public const string AsItsIdIsAskedAgain = "asItsIdIsAskedAgain";
+
+        /// <summary>The stream made again as the record's end is written: any opening of it after that is of the stream made again.</summary>
+        public const string AsThePartsEndIsWritten = "asThePartsEndIsWritten";
+
+        private readonly Lock _lock = new();
+        private readonly string _stream = Path.GetFullPath(Path.Combine(directory, StoredStream.FileName));
+        private readonly string _id = Path.GetFullPath(Path.Combine(directory, StoredStream.LogIdFileName));
+        private readonly string _end = Path.GetFullPath(AgentContinuation.EndFileOf(record));
+        private bool _armed;
+        private bool _ready;
+        private int _asked;
+
+        /// <summary>Whether the stream was made again.</summary>
+        public bool Remade { get; private set; }
+
+        /// <summary>Lets the next answer make the stream again, at the moment this file system names.</summary>
+        public void Arm()
+        {
+            lock (_lock)
+            {
+                _armed = true;
+            }
+        }
+
+        public override Stream OpenRead(string path)
+        {
+            lock (_lock)
+            {
+                if (_armed && !Remade && when != AsThePartsEndIsWritten && Is(path, _end))
+                {
+                    _ready = true;
+                }
+                else if (_ready && when == AsItsIdIsAskedAgain && Is(path, _id) && ++_asked == 2)
+                {
+                    Made();
+                }
+                else if (_ready && when == AsTheReadEnds && Is(path, _stream))
+                {
+                    _ready = false;
+                    return new Disposed(base.OpenRead(path), () =>
+                    {
+                        lock (_lock)
+                        {
+                            Made();
+                        }
+                    });
+                }
+            }
+
+            return base.OpenRead(path);
+        }
+
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            base.WriteAtomic(path, write, cancellationToken);
+
+            lock (_lock)
+            {
+                if (_armed && !Remade && when == AsThePartsEndIsWritten && Is(path, _end))
+                {
+                    Made();
+                }
+            }
+        }
+
+        /// <summary>Whether <paramref name="path"/> is the file at <paramref name="place"/>, a full path.</summary>
+        private static bool Is(string path, string place) => string.Equals(Path.GetFullPath(path), place, StringComparison.Ordinal);
+
+        /// <summary>Makes the stream again, once, under the lock the caller holds.</summary>
+        private void Made()
+        {
+            remake();
+            Remade = true;
+            _ready = false;
+        }
+
+        /// <summary>A file opened to read, which does <paramref name="then"/> once it is disposed.</summary>
+        private sealed class Disposed(Stream opened, Action then) : Stream
+        {
+            public override bool CanRead => opened.CanRead;
+
+            public override bool CanSeek => opened.CanSeek;
+
+            public override bool CanWrite => false;
+
+            public override long Length => opened.Length;
+
+            public override long Position { get => opened.Position; set => opened.Position = value; }
+
+            public override int Read(byte[] buffer, int offset, int count) => opened.Read(buffer, offset, count);
+
+            public override int Read(Span<byte> buffer) => opened.Read(buffer);
+
+            public override long Seek(long offset, SeekOrigin origin) => opened.Seek(offset, origin);
+
+            public override void Flush()
+            {
+            }
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    opened.Dispose();
+                    then();
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
+    /// <summary>The file system, but for one record whose write raises <paramref name="raised"/>: a place no walk can see past, or a defect.</summary>
+    private sealed class UntoldRecord(DssHarness.Core.FileSystem.IFileSystem inner, string record, Exception raised) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        {
+            if (Path.GetFileName(path) == record)
+            {
+                throw raised;
+            }
+
+            base.WriteAtomic(path, write, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A place the walk could not see past, met as the step's graph's records are written once its agent's run has ended, ends
+    /// the step 13 naming it - and, where the run had raised a refusal of its own, is said beside that refusal, neither hiding
+    /// the other. What the attempt made stays on the answer either way.
+    /// </summary>
+    /// <param name="refused">Whether the agent's run raised a refusal, and did not end well.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlaceMetAsTheStepsGraphEnds_HidesNothingTheRunRaised_NorWhatTheAttemptMade(bool refused)
+    {
+        const string Refusal = "the kept results could not be read";
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        var prompt = NamingASkill(kit);
+        await GraphedTreeAsync(kit);
+        var untold = new DssHarness.Core.FileSystem.UntoldPathException(Path.Combine(kit.Main, "locked", "x"), Path.Combine(kit.Main, "locked"), "is a directory this process may not look in");
+        var place = KnownCauses.Refusal(untold).Message;
+        var client = new Launching(async (events, _) =>
+        {
+            await Launching.TurnAsync(events);
+
+            return refused ? throw new HarnessException(HarnessExit.CommandFailed, Refusal) : new AgentRunResult(AgentRunStatus.Completed, FinalText: "done", Model: "claude-opus-5-5");
+        });
+
+        var result = await Runner(
+            kit,
+            client.AsRunner(kit),
+            graphService: kit.Harness.CodebaseGraph,
+            store: new OrchestrationStore(new UntoldRecord(kit.Harness.FileSystem, OrchestratorLayout.StepWorkingSetFileName, untold), kit.Harness.Output))
+            .RunAsync(Graphing(kit, Graphed(), prompt: prompt), Token);
+
+        // A place met beside what the run raised ends them refused, both said (KnownCauses.BesideFailure).
+        Assert.Equal(
+            (false, HarnessExit.Refused, refused ? KnownCauses.Then(Refusal, place) : place),
+            (result.Passed, result.Exit, result.Error));
+        Assert.Equal(["planning"], result.Skills.Select(skill => skill.Name));
+        Assert.Equal(1, result.Attempt?.Turns);
+    }
+
+    /// <summary>
+    /// A place met as the step's graph's records are written hides nothing of how the agent's run ended where the run answered
+    /// and did not end well: the ending keeps its own code, its words and what its stop left said first, and the place after
+    /// them - in a stop's answer kept apart too, for the end that replaces its words to say once - and so a limit's question, the
+    /// agent's own and a pause of the run's stand, saying it, each said whole by an end that takes its place. Red where a place
+    /// met after the run ends the step in the run's place (ReasonStepRunner.MetAfter), or an end that takes the answer's place
+    /// drops what it asked or paused for (FlowStepResult.EndedIn).
+    /// </summary>
+    /// <param name="status">How the agent's run ended.</param>
+    [Theory]
+    [InlineData(AgentRunStatus.Cancelled)]
+    [InlineData(AgentRunStatus.Failed)]
+    [InlineData(AgentRunStatus.MaxTurns)]
+    [InlineData(AgentRunStatus.RateLimited)]
+    [InlineData(AgentRunStatus.Asked)]
+    public async Task APlaceMetAsTheStepsGraphEnds_IsSaidBesideHowTheRunEnded_NeverInItsPlace(AgentRunStatus status)
+    {
+        const string Why = "its account said so";
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        HeldToAClosedSchema(kit);
+        var untold = new DssHarness.Core.FileSystem.UntoldPathException(Path.Combine(kit.Main, "locked", "x"), Path.Combine(kit.Main, "locked"), "is a directory this process may not look in");
+        var place = KnownCauses.Refusal(untold).Message;
+        var left = status == AgentRunStatus.Cancelled ? Left : null;
+        var own = StoppedLeavingException.Told(Why, left);
+        var client = new Launching(async (events, _) =>
+        {
+            await Launching.TurnAsync(events);
+
+            return new AgentRunResult(status, Model: "claude-opus-5-5", Error: status == AgentRunStatus.Asked ? null : own)
+            {
+                StopLeft = left,
+                Questions = status == AgentRunStatus.Asked ? [new AgentQuestion("which way?", "two ways stand", "the map", "the route", ["left", "right"], "left", "it is shorter")] : [],
+                Limit = status == AgentRunStatus.RateLimited ? new AgentAccountLimit(BalanceSpent: true) : null,
+            };
+        });
+
+        var result = await Runner(
+            kit,
+            client.AsRunner(kit),
+            graphService: kit.Harness.CodebaseGraph,
+            store: new OrchestrationStore(new UntoldRecord(kit.Harness.FileSystem, OrchestratorLayout.StepWorkingSetFileName, untold), kit.Harness.Output))
+            .RunAsync(Graphing(kit, Graphed(think: "    retries: 0\n")), Token);
+
+        var both = KnownCauses.Then(own, place);
+        Assert.Equal(
+            status switch
+            {
+                AgentRunStatus.Cancelled => (HarnessExit.Incomplete, both, null, null, null, true),
+                AgentRunStatus.Failed => (HarnessExit.CommandFailed, both, null, null, null, false),
+                AgentRunStatus.MaxTurns => (HarnessExit.CommandFailed, null, "turns", both, null, false),
+                AgentRunStatus.Asked => (HarnessExit.Incomplete, null, null, null, null, false),
+                _ => (HarnessExit.Incomplete, (string?)null, (string?)null, (string?)null, (string?)both, false),
+            },
+            (result.Exit, result.Error, result.Limit, result.LimitDetail, result.Pauses, result.AnswersTheStop));
+        Assert.Equal((false, left), (result.Passed, result.StopLeft));
+        Assert.Equal(status == AgentRunStatus.Asked, result.Asked is { AgentQuestions: [{ Question: "which way?" }] } asked && asked.Problem.EndsWith(KnownCauses.ThenMet(place), StringComparison.Ordinal));
+        Assert.Equal(
+            status switch
+            {
+                AgentRunStatus.Cancelled => KnownCauses.Then(StoppedLeavingException.Told("the step was stopped", Left), place),
+                AgentRunStatus.MaxTurns => KnownCauses.Then("the step was stopped", KnownCauses.Then($"reached its turns ({Why})", place)),
+                AgentRunStatus.Asked => KnownCauses.Then("the step was stopped", result.Asked!.Problem),
+                _ => KnownCauses.Then("the step was stopped", both),
+            },
+            result.EndedByTheStop("the step was stopped"));
+        Assert.Equal(1, result.Attempt?.Turns);
+    }
+
+    /// <summary>
+    /// A defect met as the step's graph's records are written ends the step as the defect does, its record kept, whatever its
+    /// agent's run came to - what the run said first, and what its stop left carried on. Red where a defect is said beside an
+    /// ending as a place is, or hides it (ReasonStepRunner.MetAfter).
+    /// </summary>
+    [Fact]
+    public async Task ADefectMetAsTheStepsGraphEnds_EndsTheStep_WithTheRunsWordsFirst()
+    {
+        const string Left = "'c.part-1', the temporary copy made for 'c', could not be removed: it is held";
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        HeldToAClosedSchema(kit);
+        var own = StoppedLeavingException.Told("the turn was cut", Left);
+        var client = new Launching(async (events, _) =>
+        {
+            await Launching.TurnAsync(events);
+
+            return new AgentRunResult(AgentRunStatus.Cancelled, Model: "claude-opus-5-5", Error: own) { StopLeft = Left };
+        });
+
+        var result = await Runner(
+            kit,
+            client.AsRunner(kit),
+            graphService: kit.Harness.CodebaseGraph,
+            store: new OrchestrationStore(new UntoldRecord(kit.Harness.FileSystem, OrchestratorLayout.StepWorkingSetFileName, new FormatException("the record's own writer broke")), kit.Harness.Output))
+            .RunAsync(Graphing(kit, Graphed()), Token);
+
+        Assert.Equal(
+            (false, HarnessExit.InternalError, KnownCauses.Then(own, "the record's own writer broke"), Left),
+            (result.Passed, result.Exit, result.Error, result.StopLeft));
+        Assert.NotNull(result.Thrown);
+        Assert.Equal(
+            KnownCauses.Then(StoppedLeavingException.Told("the step was stopped", Left), "the record's own writer broke"),
+            result.EndedByTheStop("the step was stopped"));
+    }
+
+    /// <summary>
+    /// A red build's digests handed the way a run hands them - the build's output taken by the engine's own coordinator, the
+    /// prompt filled with its <c>red</c>, the step run by the engine's runners, reason step runner and agent runner - and read
+    /// as the conversation reads them: read_result, of the runtime a client opens over the run it is launched with, given the
+    /// id an entry of the prompt carries and the item a row of its root names. A leg whose log is here gives the item whole
+    /// and the lines it was read from; one whose log is gone, the item and that the log is there no more, by the path this step is told places by; and where the ledger is
+    /// torn, neither keeps a digest, the prompt says why of each, and the log that is here is still read by its id. Two legs
+    /// of one ledger read it once. Red where any of the hands between the build and the conversation loses the id, the digest
+    /// or the log, or the ledger is read once an entry (ReasonStepRunner's LedgersOf).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARedBuildsDigests_AreReadByItem_FromTheConversationTheRunHandsThemTo(bool torn)
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        HeldToAClosedSchema(kit);
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "prompts", "plan.md"), "{build.red}");
+        var digest = ResultDigest.Of(
+            [
+                new Diagnostic("gcc", "error", null, "first", "a.c", 1, Log: (1, 1)),
+                new Diagnostic("gcc", "error", null, "second", "b.c", 2, Log: (401, 402)),
+            ],
+            [],
+            []);
+        var build = new RedBuild(kit, digest, torn);
+        var counted = new LedgerReads(kit.Harness.FileSystem);
+        using var fetch = new DssHarness.Core.Web.HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
+        var answers = new Dictionary<string, (string Id, string Item, string Page)>(StringComparer.Ordinal);
+        Launching client = null!;
+        client = new Launching(async (events, token) =>
+        {
+            await Launching.TurnAsync(events);
+
+            var host = new AgentToolHost(kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, new DssHarness.Core.Execution.PhaseRunner(kit.Harness.ProcessRunner, kit.Harness.FileSystem, kit.Harness.Output), kit.Harness.ChildSessions, fetch, new RunningToolDouble("1.2.3"), TimeProvider.System);
+
+            // Read by its records alone: the run's web search is no part of the row, and its host is given none.
+            using var runtime = host.Open(client.Launched! with { WebSearch = null }, new RecordedEvents());
+
+            foreach (var entry in JsonNode.Parse(client.Launched!.UserPrompt.Split("\n\n")[0])!.AsArray())
+            {
+                var leg = entry!["leg"]!.GetValue<string>();
+                var id = (entry["read"] ?? entry["log"])!.GetValue<string>();
+                var item = entry["digest"]!["items"]![0]!["id"]!.GetValue<string>();
+
+                async Task<string> ReadAsync(string call, JsonObject input)
+                    => (await runtime.RunAsync(new AgentToolCallRequest($"{leg}-{call}", AgentTools.ReadResult, input.ToJsonString()), token)).Text;
+
+                answers[leg] = (id, await ReadAsync("item", new JsonObject { ["id"] = id, ["item"] = item }), await ReadAsync("page", new JsonObject { ["id"] = id }));
+            }
+
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: "{\"done\":true}", Model: "claude-opus-5-5");
+        });
+        var definition = WorkflowFileParser.Parse(
+            "workflows/flow/flow.yml",
+            "name: flow\nsteps:\n  - name: build\n    type: build\n  - name: think\n    type: reason\n    prompt: prompts/plan.md\n    outputs: schemas/plan.schema.json\n    dependsOn: [build]\n");
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, Runner(kit, client.AsRunner(kit), fileSystem: counted)], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new Dictionary<string, string>(StringComparer.Ordinal) { ["think"] = "claude-opus-5-5" },
+            workflowFile: (owner, named) => File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "workflows", "flow", named)));
+
+        var end = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(end.Status == FlowRunStatus.Done, coordinator.Instances["think"].Error ?? coordinator.Instances["build"].Error ?? end.Status.ToString());
+        Assert.Equal(["here", "gone"], answers.Keys);
+        Assert.All(answers, leg => Assert.Equal(KeptResults.EntryId(build.Instance!, leg.Key), leg.Value.Id));
+        Assert.Equal(1, counted.Reads);
+
+        var second = digest.Item("d2")!.ToJsonString(DssHarness.Core.Agents.AgentEnvelope.Written);
+        static string NoDigest(string id) => $"'{id}' keeps no digest in this conversation: an item is read by the id a red entry gives, its read, or its log where that is an id";
+
+        Assert.Equal(
+            torn ? NoDigest(answers["here"].Id)
+                : $"{second}\n{DssHarness.Core.Pages.TextPages.Numbered(401, "line 401")}\n{DssHarness.Core.Pages.TextPages.Numbered(402, "line 402")}",
+            answers["here"].Item);
+        Assert.Equal(
+            torn ? NoDigest(answers["gone"].Id) : $"{second}\nnot every line it was read from is given: '{build.LogOf("gone")}' is there no more",
+            answers["gone"].Item);
+        Assert.Contains("line 1\nline 2\n", answers["here"].Page, StringComparison.Ordinal);
+
+        if (torn)
+        {
+            Assert.Equal($"the result of '{answers["gone"].Id}' does not read: '{build.LogOf("gone")}' is there no more", answers["gone"].Page);
+            Assert.Contains($"\n\nNo item of the digest '{answers["here"].Id}' names can be given: its step's ledger does not read: ", client.Launched!.UserPrompt, StringComparison.Ordinal);
+            Assert.Contains($"\nNo item of the digest '{answers["gone"].Id}' names can be given: its step's ledger does not read: ", client.Launched.UserPrompt, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A log a step's policy keeps it from is in none of its prompt, by the run's own hands - the build's output taken by the
+    /// engine's coordinator, the prompt filled with it, the step run by the reason step runner: a long log's entry, which its
+    /// maker gave the root with the log's path, and a short one's, which it gave the whole log alone, each say no log, hold
+    /// the last lines the ledger keeps with the root, and give the id its items are read by - whether the prompt reads the
+    /// entries whole, members of one alone, or what a use's input was filled with, one use inside another: the entries in a
+    /// text, the lines and the path alone, as a value and in a text, and the output a use hands out of them - and no line of
+    /// either log but its last ones. A step of the same prompts whose policy allows the logs is told each, the short one
+    /// whole: by its path one that reads files, whose roots hold it, and by the entry's id one that reads none. A step that runs again, whose prompt reads the entries
+    /// as a value and whose resume prompt reads them in a text, is told them alike in the one it is sent. Red where a prompt goes
+    /// to an agent as the engine filled it (RedHands.Told), where a short log's lines stand with no log (LegRedEntry.Say), where
+    /// a log is named by another id than its entry's (RedHands.NamedOf), or where a value carried on says nothing of where it
+    /// came from (FlowCoordinator's OriginOf, FlowOriginsTold).
+    /// </summary>
+    [Fact]
+    public async Task ALogTheStepsPolicyKeepsItFrom_IsInNoPromptTheRunFills_NeitherItsPathNorItsText()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "blind.md"), "---\nname: blind\ndescription: reads no file\ncapabilities: [web]\n---\nYou read no file.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "deep", "schemas", "plan.schema.json"), "{\"type\":\"object\"}\n");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        var build = new LoggedBuild(kit, digest);
+        var step = """
+              - name: @NAME@
+                type: reason
+                prompt: prompts/@PROMPT@.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [@AFTER@]
+
+            """;
+        static string Denied(string named) => named + "    restrictions: [\"Read(**/*.build.log)\"]\n";
+        string Step(string name, string prompt, string after) => step.Replace("@NAME@", name, StringComparison.Ordinal).Replace("@PROMPT@", prompt, StringComparison.Ordinal).Replace("@AFTER@", after, StringComparison.Ordinal);
+        var (definition, problems) = WorkflowResolver.Resolve(
+            WorkflowFileParser.Parse(
+                "workflows/flow/flow.yml",
+                "name: flow\nsteps:\n  - name: build\n    type: build\n"
+                    + Step("allowed", "whole", "build")
+                    + Denied(Step("whole", "whole", "allowed"))
+                    + Denied(Step("parts", "parts", "whole"))
+                    + """
+                      - name: piped
+                        use: ./pipe/pipe.yml
+                        dependsOn: [parts]
+                        with:
+                          said: "What is red: {build.red}"
+                          lines: build.red[1].tail
+                          path: build.red[1].log
+                          saidLines: "It printed: {build.red[1].tail}"
+                          saidPath: "Its log: {build.red[1].log}"
+                          either: build.red[1].log ?? {build.red[1].detail}
+                          reds: build.red
+
+                    """
+                    + Denied(Step("declared", "declared", "piped"))
+                    + Step("blind", "whole", "declared") + "    agent: blind\n"),
+            "flow",
+            path => path switch
+            {
+                "flow/pipe/pipe.yml" => Inputs("pipe", "deep.lines") + """
+                    steps:
+                      - name: deep
+                        use: ../deep/deep.yml
+                        with:
+                          said: "{input.said}"
+                          lines: input.lines
+                          path: input.path
+                          saidLines: "{input.saidLines}"
+                          saidPath: "{input.saidPath}"
+                          either: input.either
+                          reds: input.reds
+
+                    """,
+                "flow/deep/deep.yml" => Inputs("deep", "input.lines") + "steps:\n" + Denied(Step("text", "text", string.Empty)) + Denied(Step("again", "first", "text")) + "    resumePrompt: prompts/again.md\n",
+                _ => null,
+            });
+
+        static string Inputs(string name, string lines)
+            => $"name: {name}\ninputs:\n{string.Concat(new[] { ("said", "text"), ("lines", "value"), ("path", "value"), ("saidLines", "text"), ("saidPath", "text"), ("either", "value"), ("reds", "value") }.Select(input => $"  - name: {input.Item1}\n    kind: {input.Item2}\n"))}outputs:\n  - name: lines\n    from: {lines}\n";
+        Assert.Empty(problems);
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, new RunsAgain(Runner(kit, agents))], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new[] { "allowed", "whole", "parts", "piped.deep.text", "piped.deep.again", "declared", "blind" }.ToDictionary(named => named, _ => "claude-opus-5-5", StringComparer.Ordinal),
+            workflowFile: (_, named) => named switch
+            {
+                "prompts/whole.md" => "{build.red}",
+                "prompts/parts.md" => "{build.red[0].log} | {build.red[0].digest} | {build.red[1].tail} | {build.red[1]}",
+                "prompts/text.md" => "{input.said} | {input.lines} | {input.path} | {input.saidLines} | {input.saidPath} | {input.either}",
+                "prompts/declared.md" => "{piped.lines}",
+                "prompts/first.md" => "{input.reds}",
+                "prompts/again.md" => "Again: {input.said}",
+                _ => throw new ArgumentException(named),
+            });
+
+        var end = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(end.Status == FlowRunStatus.Done, string.Join("; ", coordinator.Instances.Values.Select(instance => instance.Error).OfType<string>()));
+        Assert.Equal(7, agents.Asked.Count);
+
+        var prompts = agents.Asked.Select(asked => asked.Prompt).ToArray();
+        var (longId, shortId) = (KeptResults.EntryId(build.Instance!, "long"), KeptResults.EntryId(build.Instance!, "short"));
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+
+        // The long one's id stands where its maker wrote it, beside the root it handed; the short one's, handed no root, after all it was made of.
+        string Told(string leg, string rest)
+            => $$"""{"leg":"{{leg}}","verdict":"failed","phase":"build","detail":"the build failed","tail":["{{leg}} ends"],"digest":{{root}},"log":null,{{rest}}}""";
+        var toldShort = Told("short", $"\"failedUnits\":null,\"read\":\"{shortId}\"");
+        var whole = $"[{Told("long", $"\"read\":\"{longId}\",\"failedUnits\":null")},{toldShort}]";
+
+        // Those the logs are kept from nothing of: the long one's root and the short one's log whole, each log by its path to the
+        // step that reads files, the id its items are read by beside the root, and by the entry's id to the one that reads none.
+        static string Spelt(string log) => JsonValue.Create(log).ToJsonString(AgentEnvelope.Written);
+        string Allowed(string longLog, string shortLog, string read)
+            => $$"""[{"leg":"long","verdict":"failed","phase":"build","detail":"the build failed","tail":[],"digest":{{root}},"log":{{longLog}}{{read}},"failedUnits":null},{"leg":"short","verdict":"failed","phase":"build","detail":"the build failed","tail":["short begins","a.c:3: error: no x","short ends"],"digest":null,"log":{{shortLog}},"failedUnits":null}]""";
+
+        Assert.Equal(Allowed(Spelt(build.LogOf("long")), Spelt(build.LogOf("short")), $",\"read\":\"{longId}\""), prompts[0]);
+        Assert.Equal(Allowed($"\"{longId}\"", $"\"{shortId}\"", string.Empty), prompts[6]);
+
+        Assert.Equal(whole, prompts[1].Split("\n\n")[0]);
+        Assert.Equal($"null | {root} | [\"short ends\"] | {toldShort}", prompts[2].Split("\n\n")[0]);
+        Assert.Equal($"What is red: {whole} | [\"short ends\"] | null | It printed: [\"short ends\"] | Its log: null | the build failed", prompts[3].Split("\n\n")[0]);
+        Assert.Equal("[\"short ends\"]", prompts[5].Split("\n\n")[0]);
+        Assert.Equal($"Again: What is red: {whole}", prompts[4].Split("\n\n")[0]);
+        Assert.All(prompts[1..6], prompt =>
+        {
+            Assert.DoesNotContain("build.log", prompt, StringComparison.Ordinal);
+            Assert.DoesNotContain("begins", prompt, StringComparison.Ordinal);
+        });
+
+        // Each id gives its digest's items, and no page of the log.
+        var results = KeptResults.Of(kit.Harness.FileSystem, agents.Asked[1].RecordDirectory!);
+
+        foreach (var id in new[] { longId, shortId })
+        {
+            Assert.Null(results.DigestOf(id)!.Value.Log);
+            Assert.Equal(digest.Item("d1")!.ToJsonString(), results.DigestOf(id)!.Value.Digest.Item("d1")!.ToJsonString());
+        }
+    }
+
+    /// <summary>
+    /// A prompt that reads one fact of a red step is told of none of its entries: nothing follows its words and nobody is warned,
+    /// though the step's ledger is gone. One that reads the lines of an entry that handed its whole log, kept from it, and whose
+    /// records give it no more, holds no line and is told why once. Red where what a name read is taken for what the prompt hands
+    /// (RedHands.Told), or an entry's lines stand where nothing gives its last ones (LegRedEntry.Withheld).
+    /// </summary>
+    [Fact]
+    public async Task APromptThatReadsAFactOfARedStep_IsToldOfNoEntry_AndOneThatReadsItsLinesIsToldWhyNoneIsGiven()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var build = new LoggedBuild(kit, ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []), ledger: false);
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: build
+                type: build
+              - name: fact
+                type: reason
+                prompt: prompts/fact.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [build]
+                restrictions: ["Read(**/*.build.log)"]
+              - name: lines
+                type: reason
+                prompt: prompts/lines.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [fact]
+                restrictions: ["Read(**/*.build.log)"]
+            """);
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, Runner(kit, agents)], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new Dictionary<string, string>(StringComparer.Ordinal) { ["fact"] = "claude-opus-5-5", ["lines"] = "claude-opus-5-5" },
+            workflowFile: (_, named) => named == "prompts/fact.md" ? "Passed: {build.passed}; {build.red[1].detail}." : "{build.red[1].tail}");
+
+        var end = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(end.Status == FlowRunStatus.Done, string.Join("; ", coordinator.Instances.Values.Select(instance => instance.Error).OfType<string>()));
+        Assert.Equal(
+            ["Passed: false; the build failed.", "[]\n\nWhat leg 'short' printed cannot be given: its step's ledger is there no more."],
+            agents.Asked.Select(asked => asked.Prompt));
+
+        var said = kit.Harness.StandardError.ToString();
+
+        Assert.DoesNotContain("'fact'", said, StringComparison.Ordinal);
+        Assert.Contains("reason: WARN - 'lines': What leg 'short' printed cannot be given: its step's ledger is there no more.", said, StringComparison.Ordinal);
+        Assert.All(new[] { "long", "short" }, leg => Assert.Null(KeptResults.Of(kit.Harness.FileSystem, agents.Asked[0].RecordDirectory!).DigestOf(KeptResults.EntryId(build.Instance!, leg))));
+    }
+
+    /// <summary>
+    /// A prompt file changed after the check that reads, on the side of a ?? its fill passes over, a text of a name the workflow
+    /// declares none of - the work item before it there, though one the step's policy keeps from its red entry's log - is
+    /// refused where it is filled (12), from what it reads, and no agent is asked: never left for the runner's second fill to
+    /// tell as null. Red where the fill refuses only the shapes of the run's own and of a text (FlowRefusedReads.Checked), and
+    /// the undeclared text is read where the run comes to it.
+    /// </summary>
+    [Fact]
+    public async Task APromptReadingAnUndeclaredTextPastAKeptOutItem_IsRefusedWhereItIsFilled()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var build = new LoggedBuild(kit, ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2)), new Diagnostic("gcc", "error", null, "no y", "a.c", 3, Log: (2, 2))], [], []));
+        var (definition, problems) = WorkflowResolver.Resolve(
+            WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+                name: flow
+                steps:
+                  - name: build
+                    type: build
+                  - name: each
+                    forEach: build.red[0].digest.items
+                    dependsOn: [build]
+                    steps:
+                      - name: asks
+                        type: reason
+                        prompt: prompts/asks.md
+                        outputs: schemas/plan.schema.json
+                        restrictions: ["Read(**/*.build.log)"]
+                """),
+            "flow",
+            _ => null);
+        Assert.Empty(problems);
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, Runner(kit, agents)], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new Dictionary<string, string>(StringComparer.Ordinal) { ["each.asks"] = "claude-opus-5-5" },
+            workflowFile: (_, _) => "One: {item ?? text.nope}.");
+
+        _ = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        var asks = coordinator.Instances["each[0].asks"];
+
+        Assert.Equal(
+            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, "expression 'prompt' of 'each[0].asks': '{item ?? text.nope}': the workflow 'flow' declares no text 'nope'"),
+            (asks.State, asks.Exit, asks.Error));
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
+    /// A work item cut from a red entry whose log the step's policy keeps it from is told as null, and so is what an operator
+    /// makes of it, in the step's own prompt and in an input a use was filled with, a value and a text alike: the step runs, and
+    /// each is said why once after the prompt's words and as the step's warning - never a defect of the engine's. Red where an
+    /// operator's refusal of a told value is raised (FlowOriginsTold.Of), or no reason is said (RedHands.Told, the runner's
+    /// Untold).
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemOfADeniedLog_IsToldAsNull_AndSoIsWhatAnOperatorMakesOfIt_WithWhyOnce()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "pipe", "schemas", "plan.schema.json"), "{\"type\":\"object\"}\n");
+        var build = new LoggedBuild(kit, ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2)), new Diagnostic("gcc", "error", null, "no y", "a.c", 3, Log: (2, 2))], [], []));
+        var (definition, problems) = WorkflowResolver.Resolve(
+            WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+                name: flow
+                steps:
+                  - name: build
+                    type: build
+                  - name: each
+                    forEach: build.red[0].digest.items
+                    dependsOn: [build]
+                    steps:
+                      - name: asks
+                        type: reason
+                        prompt: prompts/asks.md
+                        outputs: schemas/plan.schema.json
+                        restrictions: ["Read(**/*.build.log)"]
+                      - name: piped
+                        use: ./pipe/pipe.yml
+                        dependsOn: [asks]
+                        with:
+                          of: item
+                          said: "so {item.id == 'd1'}"
+                """),
+            "flow",
+            path => path != "flow/pipe/pipe.yml" ? null : """
+                name: pipe
+                inputs:
+                  - name: of
+                    kind: value
+                  - name: said
+                    kind: text
+                steps:
+                  - name: inner
+                    type: reason
+                    prompt: prompts/inner.md
+                    outputs: schemas/plan.schema.json
+                    restrictions: ["Read(**/*.build.log)"]
+                """);
+        Assert.Empty(problems);
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, Runner(kit, agents)], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new[] { "each.asks", "each.piped.inner" }.ToDictionary(named => named, _ => "claude-opus-5-5", StringComparer.Ordinal),
+            workflowFile: (_, named) => named == "prompts/asks.md" ? "One: {item.id == 'd1'}." : "{input.of.id == 'd1'}, {input.said}");
+
+        var end = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(end.Status == FlowRunStatus.Done, string.Join("; ", coordinator.Instances.Values.Select(instance => instance.Error).OfType<string>()));
+
+        const string Item = "The work item is told as null, for this step's policy keeps it from a log the item was read of.";
+        static string Refused(string read) => $"'{{{read} == 'd1'}}' is told as null, for this step is not told all it reads: '{read}' is nothing, and a comparison compares two scalars, or null.";
+
+        Assert.Equal(
+            [$"One: null.\n\n{Item}\n{Refused("item.id")}", $"null, so null\n\n{Item}\n{Refused("input.of.id")}\n{Refused("item.id")}"],
+            agents.Asked.Select(asked => asked.Prompt));
+
+        var said = kit.Harness.StandardError.ToString();
+
+        Assert.Contains($"reason: WARN - 'each[0].asks': {Item}", said, StringComparison.Ordinal);
+        Assert.Contains($"reason: WARN - 'each[0].asks': {Refused("item.id")}", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A prompt that says the id an entry's items are read by through the entry's own <c>read</c> hands the entry, for a step
+    /// that is told its log by that id and whose entry so holds no <c>read</c> any more: its digest is kept under the id. Red
+    /// where an id so said is taken for a sentence and no value of the run's (FlowOriginsTold.Of).
+    /// </summary>
+    [Fact]
+    public async Task AnIdAPromptSaysThroughTheEntrysRead_HandsTheDigestItNames()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        var build = new LoggedBuild(kit, digest);
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: build
+                type: build
+              - name: reads
+                type: reason
+                prompt: prompts/reads.md
+                outputs: schemas/plan.schema.json
+                dependsOn: [build]
+            """);
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FlowStepRunners([build, Runner(kit, agents)], kit.Harness.GraphSyncs),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new Dictionary<string, string>(StringComparer.Ordinal) { ["reads"] = "claude-opus-5-5" },
+            workflowFile: (_, _) => "{build.red[0].detail}: read an item by {build.red[0].read}.");
+
+        var end = await coordinator.RunAsync(Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(end.Status == FlowRunStatus.Done, string.Join("; ", coordinator.Instances.Values.Select(instance => instance.Error).OfType<string>()));
+
+        var id = KeptResults.EntryId(build.Instance!, "long");
+
+        Assert.Equal($"the build failed: read an item by {id}.", agents.Asked.Single().Prompt);
+        Assert.Equal(digest.Item("d1")!.ToJsonString(), KeptResults.Of(kit.Harness.FileSystem, agents.Asked.Single().RecordDirectory!).DigestOf(id)!.Value.Digest.Item("d1")!.ToJsonString());
+    }
+
+    /// <summary>
+    /// A red check of CI's that handed its whole log is told a step its policy keeps that log from as a leg's is: by the last
+    /// lines and the root the wait kept beside the entry's id, the log named by nothing - and, what it kept there gone, with no
+    /// line of the log, why said once after the prompt's words. Red where a check's lines are said where a leg's stand
+    /// (LegRedEntry.Say), or what is kept beside the id is not read (RedHands.Beside).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARedChecksLog_TheStepsPolicyKeepsItFrom_IsInNoPrompt_NeitherItsPathNorItsText(bool kept)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        var id = KeptResults.EntryId("wait", "unit\nhttps://checks/unit");
+        var log = temp.Combine("unit.ci.log");
+        File.WriteAllText(log, "unit begins\na.c:3: error: no x\nunit ends\n");
+
+        if (kept)
+        {
+            var place = LegRedEntry.KeptBeside(kit.Layout.InstanceDirectory("wait", "reader"), id);
+            Directory.CreateDirectory(Path.GetDirectoryName(place)!);
+            DigestKept.Keep(kit.Harness.FileSystem, place, digest);
+            LegRedEntry.KeepLogless(kit.Harness.FileSystem, place, ResultDigest.Handed(digest, ["unit ends"], PhaseParsers.AsRead, log: null));
+        }
+
+        var output = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["name"] = "unit", ["url"] = "https://checks/unit", ["leg"] = "unit", ["failing"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }) };
+        var ended = await Runner(kit, agents).RunAsync(Filled(Run(kit, agent: "reader"), "{wait.red}", output, "wait", "Read(**/unit.ci.log)"), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+
+        Assert.Equal(
+            kept
+                ? $$"""[{"name":"unit","url":"https://checks/unit","leg":"unit","failing":["unit ends"],"digest":{{root}},"log":null,"read":"{{id}}"}]"""
+                : """[{"name":"unit","url":"https://checks/unit","leg":"unit","failing":[],"digest":null,"log":null}]""" + "\n\nWhat a red check printed cannot be given: what its step kept of it is there no more.",
+            agents.Asked.Single().Prompt);
+    }
+
+    /// <summary><paramref name="run"/> asked as the engine asks a step whose prompt is <paramref name="template"/>, each name of <paramref name="step"/> or of <c>source</c> read of <paramref name="output"/>, step <paramref name="step"/>'s, any other told as its own words, and whose policy denies <paramref name="denied"/>.</summary>
+    private static FlowStepRun Filled(FlowStepRun run, string template, JsonObject output, string step, string denied)
+    {
+        var fill = new FlowPromptFill(template, path => path.Root == step || path.Root == "source" ? new(FlowValue.Of(output), 0) : new(FlowValue.Of(path.Whole), path.Steps.Count), _ => null);
+        var values = new List<string>();
+        var pieces = fill.Fill(values, out _)!;
+
+        return run with
+        {
+            Step = run.Step with { Restrictions = [denied] },
+            Prompts = new Dictionary<string, IReadOnlyList<FlowTemplate.Piece>>(StringComparer.Ordinal) { ["prompt"] = pieces },
+            PromptValues = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["prompt"] = values },
+            PromptFills = new Dictionary<string, FlowPromptFilled>(StringComparer.Ordinal) { ["prompt"] = fill.Close([.. LegRedEntry.ReadsIn(output, step, run.WorksIn)]) },
+        };
+    }
+
+    /// <summary>
+    /// A step its policy keeps from the log of a red leg whose entry handed that log whole is told of the leg alike by its
+    /// prompt and by its continuation record: the root and the last lines as the leg step's ledger gives them, and, that ledger
+    /// gone, no line of the log and why. Red where a record says the entry as its maker handed it, or another thing than a
+    /// prompt does (RedHands.Legs, LegRedEntry.Withheld).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AContinuationRecord_WithholdsAShortDeniedLog_AsThePromptDoes(bool ledger)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var store = kit.Harness.OrchestrationStore;
+        var verify = kit.Layout.InstanceDirectory("verify", "reader");
+        var log = Path.Combine(verify, OrchestratorLayout.StepLogsDirectoryName, "unit.test.log");
+        OrchestrationKit.Write(kit.Main, log, "unit begins\na.c:3: error: no x\nunit ends\n");
+        var digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "no x", "a.c", 3, Log: (2, 2))], [], []);
+        var plan = kit.Layout.AgentStepDirectory("reader", "plan");
+        OrchestrationKit.Write(kit.Main, Path.Combine(plan, "notes.md"), "Planned three items.");
+        store.WriteStepRecord(Path.Combine(plan, OrchestratorLayout.StepRecordFileName), new FlowStepRecord("plan", "plan", false, "Stopped", 1, 1, [], [], Type: "reason", Agent: "reader"));
+
+        if (ledger)
+        {
+            OrchestrationKit.Write(
+                kit.Main,
+                Path.Combine(verify, OrchestratorLayout.StepLedgerFileName),
+                DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest, LogTail = ["unit ends"] }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
+        }
+
+        var output = new JsonObject { ["passed"] = false, ["red"] = new JsonArray(new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }) };
+        store.WriteFlow(kit.Layout, new FlowFile(
+            1,
+            "o1",
+            "flow",
+            "digest",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            nameof(FlowRunStatus.Running),
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            [new FlowStepRecord("verify", "verify", false, "Failed", 1, 1, [], [], Type: "test", Agent: "reader", FinishedAt: DateTimeOffset.UtcNow, Output: output.DeepClone())],
+            [],
+            DateTimeOffset.UtcNow));
+
+        var going = Run(kit, agent: "reader", workedFrom: [new FlowWorkedFrom("plan", "reader")], handoff: "what was left", goesOnWith: [new FlowWorkedFrom("plan", "reader")]);
+        var ended = await Runner(kit, agents).RunAsync(Filled(going, "{verify.red}", output, "verify", "Read(**/unit.test.log)"), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+
+        var (id, nl) = (KeptResults.EntryId("verify", "unit"), Environment.NewLine);
+        var root = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, log: null).Digest!.ToJsonString(AgentEnvelope.Written);
+        var record = agents.Asked.Single().Continuation!.Text!;
+
+        Assert.Contains(
+            ledger
+                ? $"- leg 'unit', phase 'test': 1 error{nl}  {root}{nl}  Its lines:{nl}    unit ends{nl}  Each item of its digest, whole, by the item's id: {AgentTools.ReadResult} with id '{id}' and the item"
+                : $"- leg 'unit', phase 'test': 1 error{nl}  What its phase printed cannot be given: its step's ledger is there no more{nl}",
+            record,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            ledger
+                ? $$"""[{"leg":"unit","phase":"test","detail":"1 error","tail":["unit ends"],"digest":{{root}},"log":null,"read":"{{id}}"}]"""
+                : """[{"leg":"unit","phase":"test","detail":"1 error","tail":[],"digest":null,"log":null}]""" + "\n\nWhat leg 'unit' printed cannot be given: its step's ledger is there no more.",
+            agents.Asked.Single().Prompt,
+            StringComparison.Ordinal);
+        Assert.All([record, agents.Asked.Single().Prompt], said =>
+        {
+            Assert.DoesNotContain("unit begins", said, StringComparison.Ordinal);
+            Assert.DoesNotContain("unit.test.log", said, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The reason steps' runner, a step that names a resume prompt asked as it is on its second attempt.</summary>
+    private sealed class RunsAgain(ReasonStepRunner runner) : IFlowStepTypeRunner
+    {
+        /// <inheritdoc/>
+        public string Type => runner.Type;
+
+        /// <inheritdoc/>
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+            => runner.RunAsync(run.Step.ResumePrompt is null ? run : run with { Attempt = 2 }, cancellationToken);
+    }
+
+    /// <summary>
+    /// A build step whose two legs are red, each with its log in the step's directory, as the step runner of one leaves it: a
+    /// long log, whose entry gives the root and the log's path, and a short one, whose entry gives the whole log alone - a
+    /// model pays less for it than for the root - and the ledger, which keeps the last line of each.
+    /// </summary>
+    private sealed class LoggedBuild(OrchestrationKit kit, ResultDigest digest, bool ledger = true) : IFlowStepTypeRunner
+    {
+        /// <inheritdoc/>
+        public string Type => "build";
+
+        private string _directory = string.Empty;
+
+        /// <summary>The instance it ran as; null before it ran.</summary>
+        public string? Instance { get; private set; }
+
+        /// <summary>The log it keeps of <paramref name="leg"/>, once it ran.</summary>
+        public string LogOf(string leg) => Path.Combine(_directory, OrchestratorLayout.StepLogsDirectoryName, $"{leg}.build.log");
+
+        /// <inheritdoc/>
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            Instance = run.Instance;
+            _directory = kit.Layout.InstanceDirectory(run.Instance, run.WorksIn);
+            var report = DssHarness.Core.Execution.LedgerReport.From(
+                [.. new[] { "long", "short" }.Select(leg => new DssHarness.Core.Execution.LegEntry { Leg = leg, Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Detail = "the build failed", TailPhase = "build", Digest = digest, LogTail = [$"{leg} ends"] })],
+                durationWarningFactor: 0);
+
+            OrchestrationKit.Write(kit.Main, LogOf("long"), $"long begins\na.c:3: error: no x\n{string.Concat(Enumerable.Repeat("make\n", 500))}long ends\n");
+            OrchestrationKit.Write(kit.Main, LogOf("short"), "short begins\na.c:3: error: no x\nshort ends\n");
+
+            if (ledger)
+            {
+                OrchestrationKit.Write(kit.Main, Path.Combine(_directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: []) + "\n");
+            }
+
+            var entries = report.Lines
+                .SelectMany(line => LegRedEntry.Digested(
+                    line,
+                    arms: false,
+                    (red, _) => RedLog.Of(LogOf(red.Leg), WholeLog.Of(kit.Harness.FileSystem, LogOf(red.Leg)))! with { Read = _ => KeptResults.EntryId(run.Instance, red.Leg) }))
+                .ToList();
+
+            return Task.FromResult(FlowStepResult.Ended(
+                passed: true,
+                HarnessExit.Success,
+                output: new JsonObject { ["passed"] = false, ["red"] = new JsonArray([.. entries.Select(red => (JsonNode)red.Entry)]) }) with
+            {
+                RedDigests = [.. entries.Select(red => red.Digest)],
+            });
+        }
+    }
+
+    /// <summary>
+    /// A build step whose two legs are red, as the step runner of one leaves it: the ledger in its directory, whole or torn, a
+    /// log of five hundred lines there for the one leg and gone for the other, and the output made by the one builder of it.
+    /// </summary>
+    private sealed class RedBuild(OrchestrationKit kit, ResultDigest digest, bool torn) : IFlowStepTypeRunner
+    {
+        /// <inheritdoc/>
+        public string Type => "build";
+
+        private string _directory = string.Empty;
+
+        /// <summary>The instance it ran as; null before it ran.</summary>
+        public string? Instance { get; private set; }
+
+        /// <summary>The log it keeps of <paramref name="leg"/>, once it ran.</summary>
+        public string LogOf(string leg) => Path.Combine(_directory, OrchestratorLayout.StepLogsDirectoryName, $"{leg}.build.log");
+
+        /// <inheritdoc/>
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            Instance = run.Instance;
+            _directory = kit.Layout.InstanceDirectory(run.Instance, run.WorksIn);
+            var report = DssHarness.Core.Execution.LedgerReport.From(
+                [.. new[] { "here", "gone" }.Select(leg => new DssHarness.Core.Execution.LegEntry { Leg = leg, Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Detail = "the build failed", TailPhase = "build", Digest = digest })],
+                durationWarningFactor: 0);
+
+            OrchestrationKit.Write(kit.Main, LogOf("here"), string.Concat(Enumerable.Range(1, 500).Select(line => $"line {line}\n")));
+            OrchestrationKit.Write(kit.Main, Path.Combine(_directory, OrchestratorLayout.StepLedgerFileName), torn ? "{\"legs\": [" : report.ToJson(cancelled: false, unfinished: []) + "\n");
+
+            var entries = report.Lines
+                .SelectMany(line => LegRedEntry.Digested(
+                    line,
+                    arms: false,
+                    (red, _) => RedLog.Of(LogOf(red.Leg), ResultDigestRecordTests.LongLog)! with { Read = _ => KeptResults.EntryId(run.Instance, red.Leg) }))
+                .ToList();
+
+            return Task.FromResult(FlowStepResult.Ended(
+                passed: true,
+                HarnessExit.Success,
+                output: new JsonObject { ["passed"] = false, ["red"] = new JsonArray([.. entries.Select(red => (JsonNode)red.Entry)]) }) with
+            {
+                RedDigests = [.. entries.Select(red => red.Digest)],
+            });
+        }
+    }
+
+    /// <summary>A file system that counts the times a step's ledger is opened to read.</summary>
+    private sealed class LedgerReads(DssHarness.Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>How many times a ledger was opened to read.</summary>
+        public int Reads { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            if (Path.GetFileName(path) == OrchestratorLayout.StepLedgerFileName)
+            {
+                Reads++;
+            }
+
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>
+    /// A reason step a stop of the run drains, through the engine's own coordinator, reason step runner and agent runner: its
+    /// client raises the stop, and the step's record keeps the skills its agent was given and its attempt's entry the turns and
+    /// the tools it made, as a step that ended in order does.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepAStopDrains_KeepsItsSkillsAndItsAccount()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "prompts", "plan.md"), NamingASkill(kit));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new Launching(async (events, token) =>
+        {
+            await Launching.TurnAsync(events);
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            return new AgentRunResult(AgentRunStatus.Completed);
+        });
+        var definition = WorkflowFileParser.Parse(
+            "workflows/flow/flow.yml",
+            "name: flow\nsteps:\n  - name: think\n    type: reason\n    prompt: prompts/plan.md\n    outputs: schemas/plan.schema.json\n");
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new Reasoned(Runner(kit, client.AsRunner(kit))),
+            new ConfiguredRunnerFacts(new DssHarness.Core.Configuration.HarnessConfig()),
+            TimeProvider.System,
+            runName: "o1",
+            place: new FlowRunPlace(kit.Main, "o1", StartCommit: null, definition),
+            agentModels: new Dictionary<string, string>(StringComparer.Ordinal) { ["think"] = "claude-opus-5-5" },
+            workflowFile: (owner, named) => File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "workflows", "flow", named)));
+
+        var session = coordinator.RunAsync(Token);
+        await started.Task.WaitAsync(TestBound.Hang, Token);
+        coordinator.RequestStop();
+        var end = await session.WaitAsync(TestBound.Hang, Token);
+        var think = coordinator.Instances["think"];
+        var entry = Assert.Single(think.Measure!.Attempts!);
+
+        Assert.Equal((FlowRunStatus.Stopped, FlowInstanceState.Stopped), (end.Status, think.State));
+        Assert.Equal(["planning"], think.Skills.Select(skill => skill.Name));
+        Assert.Equal((nameof(FlowInstanceState.Stopped), "claude-opus-5-5", (int?)1), (entry.Outcome, entry.Model, entry.Turns));
+        Assert.Equal(2, entry.Tools!.Count);
+    }
+
+    /// <summary>
     /// An attempt's launch is held to what is left of the run's dollars before its reserve where that is less than its
     /// agent's own bound, and a launch that bound ended reaches the run's reserve - the run pauses for its budget - never
     /// the step's own budget; where its own bound is the less, it ends at the step's own budget, which asks.
@@ -2046,7 +6334,7 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A step of a work item keeps its records where the run keeps the step - the one owner of a step instance's
-    /// directory, its item's brackets as the run's store writes them - and its handoff turn's answer is read there.
+    /// directory, named by the step's key as the run's store names it - and its handoff turn's answer is read there.
     /// </summary>
     [Fact]
     public async Task AStepOfAWorkItem_KeepsItsRecordsWhereTheRunKeepsTheStep_AndItsHandoffIsReadThere()
@@ -2060,13 +6348,14 @@ public sealed class ReasonStepRunnerTests
 
         _ = await runner.RunAsync(run, Token);
 
-        Assert.Equal(Path.Combine(kit.Layout.AgentStepsDirectory("reader"), "items@0.think"), directory);
+        Assert.Equal(Path.Combine(kit.Layout.AgentStepsDirectory("reader"), "_55da416fa6cb01999f18ebbc171d2681"), directory);
         Assert.Equal(directory, agents.Asked.Single().RecordDirectory);
 
         DssHarness.Core.FileSystem.JsonStateFile.Write(
             kit.Harness.FileSystem,
             Path.Combine(directory, AgentRunner.ResultFileName),
-            new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff("Done: the parser. Left: its tests.")));
+            new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff("Done: the parser. Left: its tests.")),
+            TestContext.Current.CancellationToken);
 
         Assert.Equal("Done: the parser. Left: its tests.", await runner.HandoffAsync(run, Token));
     }
@@ -2096,13 +6385,13 @@ public sealed class ReasonStepRunnerTests
             workflowFile: (owner, named) => File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "workflows", "flow", named)));
 
         var session = coordinator.RunAsync(Token);
-        await agents.Started.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await agents.Started.Task.WaitAsync(TestBound.Hang, Token);
         coordinator.RequestPause("interrupt");
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await session.WaitAsync(TestBound.Hang, Token);
         var think = coordinator.Instances["think"];
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal(["think"], end.Pause!.Handoffs);
+        Assert.Equal(["think"], end.Pause!.Handoffs.Select(coordinator.Said));
         Assert.Equal(new AgentHandoffAsked("the run is pausing", null), agents.AskedWith);
         Assert.Equal((FlowInstanceState.Stopped, new FlowHandoff("Done: the parser. Left: its tests.", "agent")), (think.State, think.Handoff));
     }
@@ -2135,11 +6424,16 @@ public sealed class ReasonStepRunnerTests
         {
             public async Task<AgentRunResult> RunAsync(AgentStepRequest step, IAgentEventSink? events, CancellationToken cancellationToken)
             {
+                if (events is not null)
+                {
+                    await events.EmitAsync(new SessionStarted("claude-api", step.Model ?? "claude-opus-5-5", "sha", [], [], HandedConversation: false));
+                }
+
                 owner.Started.TrySetResult();
                 owner.AskedWith = await step.Handoff!.WhenAsked.WaitAsync(cancellationToken);
 
                 var result = new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff(owner.Answer));
-                DssHarness.Core.FileSystem.JsonStateFile.Write(owner.FileSystem, Path.Combine(step.RecordDirectory!, AgentRunner.ResultFileName), result);
+                DssHarness.Core.FileSystem.JsonStateFile.Write(owner.FileSystem, Path.Combine(step.RecordDirectory!, AgentRunner.ResultFileName), result, cancellationToken);
                 return result;
             }
 
@@ -2183,6 +6477,8 @@ public sealed class ReasonStepRunnerTests
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() { }
+
+        public void PlanToldTaken() { }
     }
 
     /// <summary>The events of a run, counting the handoff it says was taken.</summary>
@@ -2190,6 +6486,9 @@ public sealed class ReasonStepRunnerTests
     {
         /// <summary>How many handoffs were taken.</summary>
         public int Taken { get; private set; }
+
+        /// <summary>How many times the run said its prompt's plan updates were given to its agent.</summary>
+        public int PlanTold { get; private set; }
 
         public void LegPlaced(string leg, bool inACopy) { }
 
@@ -2204,6 +6503,8 @@ public sealed class ReasonStepRunnerTests
         public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
 
         public void HandoffTaken() => Taken++;
+
+        public void PlanToldTaken() => PlanTold++;
     }
 
 
@@ -2225,6 +6526,16 @@ public sealed class ReasonStepRunnerTests
     /// <summary>The sync of the base of run o1's graph, as the engine asks one.</summary>
     private static DssHarness.Core.Codebase.CodebaseGraphSync BaseSync(OrchestrationKit kit)
         => new(new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main), kit.Layout, DssHarness.Core.Codebase.CodebaseGraphShape.Default, Path.Combine(kit.Main, OrchestrationKit.Settings.Root), Rebuild: false, "test");
+
+    /// <summary>
+    /// A graph service of its own over <paramref name="files"/>, and a store of its own on them, for the kit's runs: what a
+    /// test makes the disk refuse reaches the step's graph alone, never the engine's own syncs.
+    /// </summary>
+    private static DssHarness.Core.Codebase.CodebaseGraphService GraphOver(OrchestrationKit kit, DssHarness.Core.FileSystem.IFileSystem files)
+    {
+        var store = new OrchestrationStore(files, kit.Harness.Output);
+        return new(kit.Harness.GitClient, files, store, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, kit.Harness.Platform, kit.Harness.RunningTool, kit.Harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(kit.Harness.ProcessRunner, files, store, TestHost.System));
+    }
 
     /// <summary>The kit's tree holding <c>src/Planner.cs</c> and what a test adds, committed, and run o1's graph synced on it.</summary>
     private static async Task GraphedTreeAsync(OrchestrationKit kit, params (string Path, string Text)[] more)
@@ -2249,18 +6560,52 @@ public sealed class ReasonStepRunnerTests
     {
         var run = Run(kit, prompt, made: made ? new FlowMadeAgent(agent, "claude-opus-5-5") : null) with { WorksIn = agent };
 
+        var declared = definition.PlaceOf(path);
+
         return run with
         {
-            Step = FlowScope.At(path, definition)!.Step,
+            Step = declared.Step,
             Instance = instance ?? path,
-            Path = path,
+            Declared = declared,
             Place = run.Place! with { Definition = definition },
+            Held = SpeltRun.HeldOf(run.Place! with { Definition = definition }),
         };
     }
 
     /// <summary>The graph lines step instance <paramref name="instance"/> of agent <paramref name="agent"/> left.</summary>
     private static IReadOnlyList<GraphStepLine> LinesOf(OrchestrationKit kit, string instance, string agent = "a9")
         => kit.Harness.OrchestrationStore.ReadGraphStepLines(kit.Layout.InstanceDirectory(instance, agent));
+
+    /// <summary>Another class of the graph tests' tree and its method, which another work item changes.</summary>
+    private const string PricerSource = "namespace Demo;\n\npublic sealed class Pricer\n{\n    public int Price()\n    {\n        return 1;\n    }\n}\n";
+
+    /// <summary>
+    /// The lines under <c>changed:</c> in the pack of a change-first step of the work item <paramref name="item"/> that
+    /// works in its agent <paramref name="agent"/>, whose view is synced as the engine syncs it where the step starts.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ItemChangedAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+        => ChangedIn(await ItemPackAsync(kit, agents, item, agent));
+
+    /// <summary>The pack of that step, its page 1.</summary>
+    private static async Task<string> ItemPackAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+    {
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit) with { Worktree = new DssHarness.Core.Codebase.CodebaseGraphWorktree(agent, kit.Worktree(agent)) }, Token);
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{item}.think", agent: agent, made: false, prompt: "Go on."), Token);
+
+        Assert.True(result.Passed, result.Error);
+        return await PulledPackAsync(agents.Asked[^1]);
+    }
+
+    /// <summary>The lines under <c>changed:</c> in <paramref name="pack"/>; none where it lists no change.</summary>
+    private static IReadOnlyList<string> ChangedIn(string pack)
+    {
+        var lines = pack.Split('\n');
+        var section = Array.IndexOf(lines, "changed:");
+
+        return section < 0 ? [] : [.. lines.Skip(section + 1).TakeWhile(line => line.Contains(" | ", StringComparison.Ordinal))];
+    }
 
     /// <summary>
     /// Page 1 of the context pack the step's graph tool serves - what a step with the tool, pushed none, asks for.
@@ -2272,6 +6617,37 @@ public sealed class ReasonStepRunnerTests
 
         Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
         return answer.Text;
+    }
+
+    /// <summary>
+    /// A graphed reason step holds the run's graph by the read its view was made from while its agent works - the run's graph
+    /// named among the reads under way, so no sweep takes out what that view reads - and lets go of every read it took, its
+    /// view's, its map's base's and its working set's, and the view its tool answers from after a write's sync, as it ends:
+    /// none is named after it. Red where the step's view holds nothing, or the step keeps its read, or its tool's view, past
+    /// its end.
+    /// </summary>
+    [Fact]
+    public async Task AGraphedReasonStep_HoldsTheGraphWhileItsAgentWorks_AndLetsGoAsItEnds()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var held = -1;
+        string? unsynced = "not asked";
+
+        agents.Works = async step =>
+        {
+            held = Directory.EnumerateFiles(kit.Layout.GraphSyncsDirectory).Count();
+            var written = Path.Combine(kit.Main, "src", "Added.cs");
+            File.WriteAllText(written, "public class Added\n{\n}\n");
+            unsynced = await step.Graph!.AfterWriteAsync!(AgentGraphWrite.Of("create_file", written), Token);
+        };
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed(), prompt: "Plan the work on the Planner."), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal((1, (string?)null), (held, unsynced));
+        Assert.Empty(Directory.EnumerateFiles(kit.Layout.GraphSyncsDirectory));
     }
 
     /// <summary>
@@ -2619,11 +6995,16 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A reason step of a repository that declares legs is given the measure tool: each call answered through the test
-    /// service, as any leg is run - the leg it names, built as the variant it names, tested with the filter it names -
+    /// service, as any leg is run - the leg it names, built as its configuration declares, given the tests it names -
     /// in the tree of its own the step's agent that only reads is given, at the main checkout's HEAD, so no fold in flight
     /// changes what it measures and no copy is made; its verdict spelt as the ledger spells it, and its ledger kept in the call's own records of the
-    /// step's directory, by the call's id, with where the run's records are. A call naming a configuration the leg does
-    /// not build, or a leg that is not declared, is answered unmeasured with the reason, nothing run.
+    /// step's directory, by the call's id, with where the run's records are - the commit's .harness-config read from the
+    /// run's own copy of it, in committed/ of the run's directory, never from the call's records, and a step that starts in
+    /// the directory started in the call's own copy of it, in committed/ of the call's records. A call naming a test by
+    /// nothing, or a leg that is not declared, is answered unmeasured with the reason, nothing run - the first judged at the
+    /// call's door, nothing of it written in its records. Red where a step's leg tools keep the copy elsewhere
+    /// (ReasonStepRunner, OrchestratorLayout.CommittedDirectory), give the call no copy of its own
+    /// (FlowLegTools.CheckedAsync), or write it out before the call's names are judged (FlowLegTools.MeasuredAsync).
     /// </summary>
     [Fact]
     public async Task AStepOfARepositoryThatDeclaresLegs_IsGivenTheMeasureTool_AnsweredAsAnyLegIsRun()
@@ -2633,30 +7014,41 @@ public sealed class ReasonStepRunnerTests
         WithLegs(kit);
         var tests = new MeasuredTests();
 
-        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
+        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed(head: "priority: 5\n")), Token);
 
         Assert.True(result.Passed, result.Error);
 
         var asked = agents.Asked.Single();
 
-        Assert.NotNull(asked.Measure);
+        // The leg tools beside it: build_leg, and no run_runner where the repository declares no runner.
+        Assert.NotNull(asked.Legs?.Measure);
+        Assert.NotNull(asked.Legs.Build);
+        Assert.Null(asked.Legs.RunRunner);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
         var records = AgentMeasureSupport.RecordsOf(step, "toolu_1");
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "TheShape", "windows / the plain form", records), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", ["TheShape"], "windows / the plain form", records), Token);
 
         Assert.True(answer.Measured && answer.Passed, answer.Reason ?? answer.Detail);
 
         // The verdict spelt as the ledger and the help spell it, never the enum's own name.
         Assert.Equal("passed", answer.Verdict);
-        Assert.Equal("the tests passed\nlast line of the run", answer.Detail);
+        Assert.Equal("the tests passed", answer.Detail);
+        Assert.Null(answer.Red);
 
         var request = Assert.Single(tests.Asked);
 
         Assert.Equal(kit.Worktree("a9"), request.Directory);
+        Assert.Equal(
+            (Path.Combine(kit.Layout.Directory, DssHarness.Core.Repository.CommittedHarness.DirectoryName), Path.Combine(records, DssHarness.Core.Repository.CommittedHarness.DirectoryName, ".harness-config")),
+            (Path.GetDirectoryName(request.Committed!.Root), request.Committed.StartsIn(Path.Combine(request.Committed.Tree, ".harness-config"), "Step 'look' of runner 'probe'")));
         Assert.Equal(["windows"], request.LegNames);
-        Assert.Equal(["TheShape"], request.Filters);
+        Assert.Equal(["TheShape"], Assert.IsType<DssHarness.Core.Testing.Affected.NamedTestsAsk>(request.Tests).Tests);
+        Assert.Empty(request.Filters);
         Assert.False(request.LocalCopy);
+
+        // Asked of the machine's dispatch queue at the run's priority, as its step's own legs would be.
+        Assert.Equal(5, request.Priority);
 
         // Where its run's records are, and its ledger kept in the call's own records under the step's directory, by the
         // call's id - none of a red leg's logs, for its one leg passed.
@@ -2667,13 +7059,13 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal(["windows"], ledger["legs"]!.AsArray().Select(leg => leg!["leg"]!.GetValue<string>()));
         Assert.False(Directory.Exists(Path.Combine(records, OrchestratorLayout.StepLogsDirectoryName)));
 
-        // A configuration the leg does not build, and a leg that is not declared: unmeasured, with the reason, and nothing run.
-        var otherConfig = await asked.Measure.Measure(new AgentMeasureCall("toolu_2", "windows", "release", "TheShape", "windows / release", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
+        // A test named by nothing, and a leg that is not declared: unmeasured, with the reason, and nothing run.
+        var blank = await asked.Legs.Measure!(new AgentMeasureCall("toolu_2", "windows", ["TheShape", " "], "windows / nothing", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
 
-        Assert.False(otherConfig.Measured);
-        Assert.Equal("the leg 'windows' builds the configuration 'debug'", otherConfig.Reason);
+        Assert.False(blank.Measured);
+        Assert.Equal("the tests the call names cannot be run: it names a test by nothing", blank.Reason);
 
-        var noLeg = await asked.Measure.Measure(new AgentMeasureCall("toolu_3", "linux", "debug", "TheShape", "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
+        var noLeg = await asked.Legs.Measure!(new AgentMeasureCall("toolu_3", "linux", ["TheShape"], "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
 
         Assert.False(noLeg.Measured);
         Assert.Equal("no leg 'linux' is declared: the run's legs are windows", noLeg.Reason);
@@ -2700,7 +7092,7 @@ public sealed class ReasonStepRunnerTests
         Assert.True(result.Passed, result.Error);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", [], "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
 
         var record = Assert.IsType<DssHarness.Core.Processes.ProcessScope>(Assert.Single(tests.Scopes)).Record();
         var file = OrchestratorLayout.ChildFile(step, Environment.ProcessId);
@@ -2744,7 +7136,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
 
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", records), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", [], "windows", records), Token);
 
         Assert.Equal((began!.Value, $"/runs/{began.Value}"), (asItBegan!.RunId, asItBegan.RunDirectory));
         Assert.Empty(asItBegan.Legs ?? []);
@@ -2753,10 +7145,13 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A measure call's answer is its leg's verdict as the one owner of what a verdict means reads it
-    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed; every
+    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed, with its
+    /// entry as a leg step hands it - the lines it printed among it; every
     /// other verdict that is no pass measured nothing of the cell - a leg another run's lock refused, one skipped as
     /// unavailable or for a missing tool, one not admitted, stopped, whose inputs moved, or one whose filter matched no test
-    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it.
+    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it, with what
+    /// it showed as unpassed: the same entry a red leg's is, by its one owner - the leg's last lines among it - kept in the
+    /// call's answer as the agent is given it.
     /// </summary>
     [Theory]
     [InlineData(DssHarness.Core.Execution.LegVerdict.Failed, "test failed: 2 of 9 failed", true)]
@@ -2777,10 +7172,19 @@ public sealed class ReasonStepRunnerTests
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        var answer = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        var answer = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", ["Shape"], "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
         var display = DssHarness.Core.Execution.Verdicts.Display(verdict);
 
-        Assert.Equal((measured, false, display, $"{detail}\nlast line of the run"), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal((measured, false, display, detail), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal((measured, !measured), (answer.Red is not null, answer.Unpassed is not null));
+
+        var entry = (answer.Red ?? answer.Unpassed)!;
+
+        Assert.Equal(["last line of the run"], entry["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(("windows", display, detail), (entry["leg"]!.GetValue<string>(), entry["verdict"]!.GetValue<string>(), entry["detail"]!.GetValue<string>()));
+        Assert.Equal(
+            answer.Unpassed?.ToJsonString(),
+            AgentMeasureSupport.Said(new AgentMeasureCall("toolu_1", "windows", ["Shape"], "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), answer)["unpassed"]?.ToJsonString());
         Assert.Equal(measured ? "failed" : "unmeasured", answer.Result);
         Assert.Equal(measured ? null : $"the leg 'windows' came to {display}, which measures nothing of the cell: {detail}", answer.Reason);
         Assert.StartsWith("/runs/", answer.RunDirectory, StringComparison.Ordinal);
@@ -2802,10 +7206,10 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var measure = agents.Asked.Single().Measure!;
+        var measure = agents.Asked.Single().Legs!.Measure!;
         var step = kit.Layout.InstanceDirectory("think", "a9");
 
-        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure.Measure(new AgentMeasureCall(id, "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
+        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure(new AgentMeasureCall(id, "windows", [], "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
 
         var cut = await MeasureAsync("toolu_1");
 
@@ -2830,7 +7234,7 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, isolatedAgents, isolation: TestIsolation.UnavailableToExecutions("this machine has no sandbox", "install one"), tests: unisolated).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var isolated = await isolatedAgents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_4", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
+        var isolated = await isolatedAgents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_4", "windows", [], "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
 
         Assert.Equal(
             (false, "the measure call 'toolu_4' of 'think' is refused: agentPolicy.isolation is \"required\" and this machine has no sandbox, so nothing the agents wrote is built, tested or run here; install one. Nothing was run."),
@@ -2840,15 +7244,17 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A reason step whose agent has a worktree of its own - a builder in the item pipeline - measures in it: the leg
-    /// the call names works on the worktree as a test step's does, and no copy is made.
+    /// the call names works on the worktree as a test step's does, and no copy is made. The repository's .harness-config is
+    /// committed before the agent's worktree is made, as a call reads it as the worktree's HEAD holds it.
     /// </summary>
     [Fact]
     public async Task AStepWorkingInAnAgentsWorktree_MeasuresInIt_NoCopyMade()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
-        var worktree = await kit.CreateAgentAsync("a1");
         WithLegs(kit);
+        await kit.Harness.CommitAllAsync(kit.Main, "the harness", Token);
+        var worktree = await kit.CreateAgentAsync("a1");
         var tests = new MeasuredTests();
 
         var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed(), agent: "a1", made: false, prompt: "Go on."), Token);
@@ -2859,7 +7265,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.Equal(worktree, asked.Workspace.Worktree);
 
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", [], "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
 
         Assert.True(answer.Measured, answer.Reason);
 
@@ -2880,11 +7286,11 @@ public sealed class ReasonStepRunnerTests
         var result = await Runner(kit, agents).RunAsync(Graphing(kit, Graphed()), Token);
 
         Assert.True(result.Passed, result.Error);
-        Assert.Null(agents.Asked.Single().Measure);
+        Assert.Null(agents.Asked.Single().Legs);
     }
 
     /// <summary>
-    /// A step whose agent may run no command - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
+    /// A step whose agent is not given run - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
     /// is given no measure tool where the repository declares legs, by the one rule every client serves it by: a
     /// measurement builds and runs what it measures. Its launch is then asked to take no tool its server does not list.
     /// </summary>
@@ -2904,7 +7310,7 @@ public sealed class ReasonStepRunnerTests
         var asked = agents.Asked.Single();
 
         Assert.Equal([AgentCapability.Read, AgentCapability.Web], asked.Ground!.Capabilities);
-        Assert.Null(asked.Measure);
+        Assert.Null(asked.Legs);
     }
 
     /// <summary>
@@ -2935,6 +7341,209 @@ public sealed class ReasonStepRunnerTests
         Assert.True(pack.Contains("1 file(s) differing from its base", StringComparison.Ordinal), $"the pack does not lead with the worktree's change:\n{pack}");
         Assert.Contains("\nchanged:\n", pack, StringComparison.Ordinal);
         Assert.Contains("member public int Plan() | src/Planner.cs:5-8", pack, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a refresh: the item's agent is handed what another item folded and committed,
+    /// and its step is still served the item's own change alone - the other item's is in its worktree, and is the other
+    /// item's. Red where the worktree is compared with the agent's base, which no refresh moves.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARefresh_IsServedTheItemsOwnChanges_NeverTheFoldItsAgentWasHanded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "the other item's work", Token);
+
+        var refreshed = await items.RefreshAsync($"{ItemSteps.One}.catch-up", "a1");
+
+        Assert.True(refreshed.Passed, refreshed.Error);
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a seed of uncommitted work: the item's agent is made with what another item
+    /// folded and nobody committed, and its step is served the item's own change alone. Red where the worktree is compared
+    /// with the agent's base, which does not hold that work.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepWhoseAgentWasSeededWithUncommittedWork_IsServedTheItemsOwnChangesAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a rebase past the item's own fold: the item's work is folded and committed, and
+    /// its agent's base moved onto that commit - its worktree holds nothing its base does not - and its step is still
+    /// served what the item changed, with no line of it, for what a fold recorded is told by its declaration. Red where
+    /// the worktree is compared with the base it was moved to.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARebasePastItsOwnFold_IsStillServedWhatTheItemFolded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await kit.Harness.CommitAllAsync(kit.Main, "the item's own work", Token);
+        var was = kit.Record("a1").Base;
+
+        await items.RebaseAsync($"{ItemSteps.One}.rebase", "a1");
+
+        var changed = Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1"));
+
+        Assert.NotEqual(was, kit.Record("a1").Base);
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", changed, StringComparison.Ordinal);
+        Assert.EndsWith(" | changed", changed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step of a work item whose agent only reads - a review of the item in a tree of its own - is served the item's own
+    /// changes alone, where a step of no item is served every item's since the run began: what such a step works over.
+    /// </summary>
+    [Fact]
+    public async Task AReadingStep_IsServedItsItemsChanges_AndOneOfNoItem_EveryItems()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var items = new ItemSteps(kit);
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.One, "a1"), Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.Two, "a2"), Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+
+        async Task<IReadOnlyList<string>> ReadingAsync(string instance, string reader)
+        {
+            var run = Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: instance, agent: reader, prompt: "Go on.");
+            var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(run with { Place = run.Place! with { StartCommit = start, StartTree = DssHarness.Core.Repository.TreeDirectories.Of(start, []) } }, Token);
+
+            Assert.True(result.Passed, result.Error);
+            return ChangedIn(await PulledPackAsync(agents.Asked[^1]));
+        }
+
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.One}.review", "r1")), StringComparison.Ordinal);
+        Assert.Contains("member public int Price() | src/Pricer.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.Two}.review", "r2")), StringComparison.Ordinal);
+        Assert.Equal(2, (await ReadingAsync("final-review", "r3")).Count);
+    }
+
+    /// <summary>
+    /// A declaration an item changed more than once is told once, as its step's view holds it: added where the item added
+    /// it, whatever it made of it since, and with no lines where any of its changes was folded, or is another worktree's
+    /// than the view's. One the view does not hold, which the item only changed, is not told as taken out: another took it
+    /// out.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldEachDeclarationOnce_AsItsViewHoldsIt_AndNothingAnotherTookOut()
+    {
+        const string Ready = "    public int Ready() => 1;\n";
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var shop = PricerSource.Replace("Pricer", "Shop", StringComparison.Ordinal).Replace("Price", "Open", StringComparison.Ordinal);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource), (Path.Combine("src", "Shop.cs"), shop));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+
+        // Each line without the id and the digest of what the view holds of it, and without the mark of a file whose names its
+        // compiler did not bind, which every C# file of no project bears.
+        static IEnumerable<string> Told(IEnumerable<string> lines)
+            => lines.Select(line => line.Split(" | ") is [var declared, var at, "dynamic", var said] ? $"{declared[(declared.IndexOf(' ', StringComparison.Ordinal) + 1)..]} | {at.Split(' ')[0]} | {said}" : line);
+
+        static string Planner(string answer, string more) => PlannerSource.Replace("return 1;", $"return {answer};", StringComparison.Ordinal)[..^2] + more + "}\n";
+
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("2", Ready));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), "namespace Demo;\n\npublic sealed class Pricer\n{\n}\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("3", Ready.Replace("1", "2", StringComparison.Ordinal)));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Shop.cs"), shop.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+
+        var here = await ItemChangedAsync(kit, agents, ItemSteps.One, "a1");
+        var reading = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{ItemSteps.One}.review", agent: "r1", prompt: "Go on."), Token);
+
+        Assert.True(reading.Passed, reading.Error);
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Price() | src/Pricer.cs:5-8 | changed",
+                "member public int Open() | src/Shop.cs:5-8 | changed at 7",
+            ],
+            Told(here));
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Open() | src/Shop.cs:5-8 | changed",
+            ],
+            Told(ChangedIn(await PulledPackAsync(agents.Asked[^1]))));
+    }
+
+    /// <summary>
+    /// A step of a work item is told what the item took out by its file, with no lines of a commit it is told from, and
+    /// what cannot be told of the item as what could not be compared - a file's, and one of no one file - so its pack
+    /// never says nothing else changed.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldWhatItTookOut_AndEachDoubt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        File.Delete(Path.Combine(mine, "src", "Pricer.cs"));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var told = await ItemPackAsync(kit, agents, ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        var byHand = await kit.FoldAsync("a1", apply: true);
+        File.Delete(kit.Layout.OwnChangesFile("f1"));
+
+        var doubted = (await ItemPackAsync(kit, agents, ItemSteps.One, "a1")).Split('\n');
+
+        Assert.True(byHand.Succeeded, OrchestrationKit.Describe(byHand));
+        Assert.Equal(["removed type Demo.Pricer | was in src/Pricer.cs"], ChangedIn(told));
+        Assert.Contains(", 1 file(s) its work item changed itself; packed from those changes first - 1 declaration(s) added, changed or taken out, ", told, StringComparison.Ordinal);
+        Assert.Contains(
+            $", 1 file(s) its work item changed itself; 1 changed file(s) could not be compared and 1 doubt(s) of what it changed, each listed under '{DssHarness.Core.Codebase.CodebaseContextPack.NotCompared}', so packed from the task: ",
+            doubted[0],
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                DssHarness.Core.Codebase.CodebaseContextPack.NotCompared,
+                "src/Planner.cs (a command run by hand took what agent 'a1' changed there ('m1'), and kept nothing of it)",
+                "any file (what 'f1' took of agent 'a1' is not known: its record is gone)",
+            ],
+            doubted[1..4]);
     }
 
     /// <summary>
@@ -3076,6 +7685,27 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
+    /// A run's map lists first what the run's inputs are about, as the place each step is handed says them - never read from
+    /// the run's record of its steps, which is none here: of two alike declarations, the one the request names.
+    /// </summary>
+    [Fact]
+    public async Task ARunsMap_IsRankedByTheInputsItWasStartedWith_AsItsPlaceSaysThem()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Aardvark.cs"), "namespace Demo;\n\npublic sealed class Aardvark\n{\n}\n"), (Path.Combine("src", "Zebra.cs"), "namespace Demo;\n\npublic sealed class Zebra\n{\n}\n"));
+        var run = Graphing(kit, Graphed(think: "    graph: map\n"));
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(run with { Place = run.Place! with { Inputs = new Dictionary<string, string>(StringComparer.Ordinal) { ["request"] = "Feed the zebra." } } }, Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var map = agents.Asked.Single().Map!;
+        Assert.InRange(map.IndexOf("class Zebra", StringComparison.Ordinal), 0, map.IndexOf("class Aardvark", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// A map that cannot be kept - its file in the way - never fails the step: it is said, and a step whose graph is map
     /// is pushed its pack without a map, and a step with the tool is offered no <c>map</c>; the next step tries again.
     /// </summary>
@@ -3089,7 +7719,7 @@ public sealed class ReasonStepRunnerTests
         var definition = Graphed(think: "    graph: map\n", after: "  - name: look\n    type: reason\n    dependsOn: [codebase]\n    prompt: prompts/plan.md\n    outputs: schemas/plan.schema.json\n");
         var runner = Runner(kit, agents, graphService: kit.Harness.CodebaseGraph);
 
-        var result = await runner.RunAsync(Graphing(kit, definition), Token);
+        var result = await runner.RunAsync(Graphing(kit, definition).ByKey(), Token);
         var looked = await runner.RunAsync(Graphing(kit, definition, "look"), Token);
 
         Assert.True(result.Passed, result.Error);
@@ -3102,6 +7732,412 @@ public sealed class ReasonStepRunnerTests
         Assert.DoesNotContain(GraphOp.Map, agents.Asked[1].Graph!.Operations!);
         Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': ", kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, result.Graph!["mapTokens"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// A step whose graph cannot be read for it at all - here its process cannot be named among the graph's syncs under
+    /// way, their directory refusing the write - goes on without a graph and says why in the refusal's own words, naming
+    /// that directory: never the sentence for a graphify step that left no output, which the graph's records, there and
+    /// reading, would make untrue. Red where the refusal is taken for a graph that is not there.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseGraphCannotBeHeld_GoesOnWithoutIt_SayingWhyInTheRefusalsWords()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenToWrite) && arguments?[0] is string path && path.StartsWith(kit.Layout.GraphSyncsDirectory, StringComparison.Ordinal))
+            {
+                throw new IOException("the disk is full");
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        // No graph at all: no part of it pushed, no tool, no figures - never the sentence a missing graph is served.
+        var asked = agents.Asked.Single();
+        Assert.Null(asked.Codebase);
+        Assert.Null(asked.Map);
+        Assert.Null(asked.Graph);
+        Assert.Null(result.Graph);
+        Assert.Contains(
+            $"the codebase graph of run 'o1' was not served to 'think': the codebase graph of run 'o1' could not name this process among its syncs under way in '{kit.Layout.GraphSyncsDirectory}': the disk is full. The step goes on without it.",
+            kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A base that cannot be read at all for a step's map - the file of its manifest the disk would not give - is said in
+    /// its refusal's words, never taken for a base whose records do not read, and the step goes on without a map; a view
+    /// that cannot be read at the step's end is said the same way, its working set made of no view. Red where either is
+    /// taken in silence.
+    /// </summary>
+    [Fact]
+    public async Task AMapsBaseAndAStepsEndingView_ThatCannotBeRead_AreSaidInTheirRefusalsWords()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var opened = 0;
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            // The step's view is read; each read of the base's manifest after it - the map's base, the view at the step's
+            // end - is refused by the disk.
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] as string == kit.Layout.GraphManifestFile && Interlocked.Increment(ref opened) > 1)
+            {
+                throw new IOException("the disk is unreadable");
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
+        var unread = $"'{kit.Layout.GraphManifestFile}', {OrchestrationStore.GraphManifestKind}, could not be read: the disk is unreadable.";
+        Assert.Null(agents.Asked.Single().Map);
+        Assert.False(string.IsNullOrEmpty(agents.Asked.Single().Codebase));
+        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {unread} The step goes on without it; the next step tries again.", told, StringComparison.Ordinal);
+        Assert.Contains($"the view of the codebase graph of 'think' was not read at its end: {unread} Its working set is made of no view: every node it holds is gone.", told, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A store of the kit's runs over its file system, whose disk would not give any of <paramref name="paths"/> to be read:
+    /// the store a test gives a reader, so what it reads of those records through it fails, and nothing else.
+    /// </summary>
+    internal static OrchestrationStore Refusing(OrchestrationKit kit, params string[] paths) => Refusing(kit, 0, paths);
+
+    /// <summary>
+    /// A store of the kit's runs over its file system, whose disk gives each of <paramref name="paths"/> to be read
+    /// <paramref name="given"/> times and refuses it after: the store a test gives a reader, so its later reads of those
+    /// records through it fail, and nothing else.
+    /// </summary>
+    internal static OrchestrationStore Refusing(OrchestrationKit kit, int given, params string[] paths)
+    {
+        var reads = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead)
+                && arguments?[0] is string path
+                && paths.Contains(path, StringComparer.Ordinal)
+                && reads.AddOrUpdate(path, 1, (_, read) => read + 1) > given)
+            {
+                throw new IOException("the disk is unreadable");
+            }
+        };
+
+        return new OrchestrationStore(files, kit.Harness.Output);
+    }
+
+    /// <summary>
+    /// A step whose run's state the disk would not give - its <c>flow.json</c> unreadable - is served its graph by what the
+    /// engine handed it of the run alone, never reading the run's state back (<see cref="FlowStepRun.Held"/>): where the run
+    /// holds no record of its graphify step, the step is told so, as any step of such a run is, and nothing is said of a
+    /// state it never read. Red where the step reads the run's state for its graph.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseRunsStateCannotBeRead_IsServedByWhatTheEngineHandedIt_NeverReadingItBack()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph, store: Refusing(kit, kit.Layout.FlowFile)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var asked = agents.Asked.Single();
+        Assert.Equal("(step 'codebase' left no output: it has not run)", asked.Codebase);
+        Assert.DoesNotContain(kit.Layout.FlowFile, kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's map, whose terms are taken from the run's inputs, is made of what the engine handed the step of the run
+    /// (<see cref="FlowStepRun.Held"/>) - never of the run's state read back - so a <c>flow.json</c> the disk would not give
+    /// loses neither the map nor the graph, and nothing is said of it. Red where the map's making reads the run's state.
+    /// </summary>
+    [Fact]
+    public async Task AMapWhoseRunsStateCannotBeRead_IsMadeOfWhatTheEngineHandedTheStep_NothingLost()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph, store: Refusing(kit, kit.Layout.FlowFile)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var asked = agents.Asked.Single();
+        Assert.False(string.IsNullOrEmpty(asked.Map));
+        Assert.False(string.IsNullOrEmpty(asked.Codebase));
+        Assert.DoesNotContain(kit.Layout.FlowFile, kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's map already made is read as it was made, whatever the run's state: what only its making needs - the run's
+    /// task terms, read from <c>flow.json</c> - is read only where it is made, so a <c>flow.json</c> the disk would not give
+    /// never loses a map there is. Red where the run's state is read before the map is looked for.
+    /// </summary>
+    [Fact]
+    public async Task AMapAlreadyMade_IsReadAsItWasMade_ThoughTheRunsStateCannotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+
+        _ = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+        var made = agents.Asked.Single().Map;
+        Assert.False(string.IsNullOrEmpty(made));
+
+        var again = new Agents();
+        var result = await Runner(kit, again, graphService: kit.Harness.CodebaseGraph, store: Refusing(kit, kit.Layout.FlowFile)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal(made, again.Asked.Single().Map);
+        Assert.DoesNotContain("the repository map of run 'o1' was not made or read", kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The records a step's graph figures are gathered from at its end - its stored stream and its <c>graph.jsonl</c> - that
+    /// cannot be read at all, the disk refusing each, are each said in the refusal's own words, never taken in silence for
+    /// records that do not read, and the step's figures are gathered from what was and say they are partial, naming each.
+    /// Red where either refusal is taken in silence.
+    /// </summary>
+    [Fact]
+    public async Task AStepsGraphRecords_ThatCannotBeReadAtItsEnd_AreEachSaidInTheirRefusalsWords()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var directory = kit.Layout.InstanceDirectory("think", "a9");
+        var stream = Path.Combine(directory, StoredStream.FileName);
+        var lines = Path.Combine(directory, OrchestratorLayout.StepGraphFileName);
+
+        // The step's stream is there by its end, as a client's events leave it.
+        agents.Works = _ =>
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(stream, string.Empty);
+            return Task.CompletedTask;
+        };
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph, store: Refusing(kit, stream, lines)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.NotNull(result.Graph);
+
+        var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
+        var streamSaid = $"its stored stream could not be read: '{stream}', {OrchestrationStore.StepStreamKind}, could not be read: the disk is unreadable.";
+        var linesSaid = $"its {OrchestratorLayout.StepGraphFileName} could not be read: '{lines}', {OrchestrationStore.GraphStepLinesKind}, could not be read: the disk is unreadable.";
+        Assert.Contains($"the graph records of 'think' were not all read: {streamSaid} Its figures are partial, gathered from what was.", told, StringComparison.Ordinal);
+        Assert.Contains($"the graph records of 'think' were not all read: {linesSaid} Its figures are partial, gathered from what was.", told, StringComparison.Ordinal);
+        Assert.Equal(new System.Text.Json.Nodes.JsonArray(streamSaid, linesSaid).ToJsonString(), result.Graph!["partial"]!.ToJsonString());
+    }
+
+    /// <summary>
+    /// A step's <c>graph.jsonl</c> that does not read as one at its end - a whole line no call is - is said, as a record that
+    /// does not read, both in the step's output and on its figures, which say they are partial: never taken in silence for
+    /// a step whose graph served nothing. A step whose records read says nothing of it. Red where the record is gathered as
+    /// none in silence.
+    /// </summary>
+    [Fact]
+    public async Task AStepsGraphLines_ThatDoNotReadAtItsEnd_AreSaid_AndItsFiguresSayTheyArePartial()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var directory = kit.Layout.InstanceDirectory("think", "a9");
+        var lines = Path.Combine(directory, OrchestratorLayout.StepGraphFileName);
+
+        // The step's graph.jsonl holds a whole line no call is by its end: one that wrote edited no node.
+        agents.Works = _ =>
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(lines, "{\"kind\":\"call\",\"op\":\"find\",\"outcome\":\"Answered\",\"asked\":[],\"served\":[],\"edited\":[]}\n{\"kind\":\"call\",\"op\":\"edit\",\"outcome\":\"Wrote\",\"asked\":[],\"served\":[],\"edited\":[]}\n");
+            return Task.CompletedTask;
+        };
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var said = $"its {OrchestratorLayout.StepGraphFileName} does not read: '{lines}' is {OrchestrationStore.GraphStepLinesKind}, and does not read as one: line 2: a call that wrote edited one node and names the lines it wrote, and one that wrote nothing neither.";
+        Assert.Contains(
+            $"the graph records of 'think' were not all read: {said} Its figures are partial, gathered from what was.",
+            kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+        Assert.Equal(new System.Text.Json.Nodes.JsonArray(said).ToJsonString(), result.Graph!["partial"]!.ToJsonString());
+        Assert.Equal(0, result.Graph["calls"]!.GetValue<int>());
+    }
+
+    /// <summary>
+    /// The refusal of a lock another user on this machine holds, as the machine-wide lock gives it
+    /// (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>), with the exit code a record that does
+    /// not read refuses with too: what a test raises where the lock of the graph's journal would be refused, which no test
+    /// can make another user hold.
+    /// </summary>
+    internal static HarnessException LockOfAnotherUser()
+        => Assert.Throws<HarnessException>(() => DssHarness.Core.Platform.MachineWideMutex.Open(
+            @"Global\dss-harness-test-another-users-lock",
+            "a test's subject",
+            new DssHarness.Core.Platform.MutexOpener(_ => throw new UnauthorizedAccessException(),
+            TimeProvider.System)));
+
+    /// <summary>
+    /// A step whose graph cannot be read for it because a lock of the graph's journal belongs to another user on this
+    /// machine - refused with the exit code a record that does not read refuses with - goes on without a graph and says
+    /// why in the lock's own words: the refusal is no graph whose records do not read, so the step is never served a
+    /// sentence for a graph that is not there. Red where the refusal is told by its exit code.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseGraphsLockAnotherUserHolds_GoesOnWithoutIt_SayingWhyInTheLocksWords()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var locked = LockOfAnotherUser();
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            // Where the step's read names its process among the graph's syncs, inside the journal's section.
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenToWrite) && arguments?[0] is string path && path.StartsWith(kit.Layout.GraphSyncsDirectory, StringComparison.Ordinal))
+            {
+                throw locked;
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var asked = agents.Asked.Single();
+        Assert.Equal(HarnessExit.Refused, locked.ExitCode);
+        Assert.Null(asked.Codebase);
+        Assert.Null(asked.Map);
+        Assert.Null(asked.Graph);
+        Assert.Null(result.Graph);
+        Assert.Contains(
+            $"the codebase graph of run 'o1' was not served to 'think': {locked.Message} The step goes on without it.",
+            kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A map's base and a step's ending view whose read meets a lock another user on this machine holds - refused with the
+    /// exit code a record that does not read refuses with - are each said in the lock's own words, never taken in silence
+    /// for records that do not read: the step goes on without a map, and its working set is made of no view. Red where
+    /// either refusal is told by its exit code.
+    /// </summary>
+    [Fact]
+    public async Task AMapsBaseAndAStepsEndingView_WhoseLockAnotherUserHolds_AreSaidInTheLocksWords()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var locked = LockOfAnotherUser();
+        var opened = 0;
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            // The step's view is read; each read of the base's manifest after it - the map's base, the view at the step's
+            // end - meets the lock.
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] as string == kit.Layout.GraphManifestFile && Interlocked.Increment(ref opened) > 1)
+            {
+                throw locked;
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
+        Assert.Null(agents.Asked.Single().Map);
+        Assert.False(string.IsNullOrEmpty(agents.Asked.Single().Codebase));
+        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {locked.Message} The step goes on without it; the next step tries again.", told, StringComparison.Ordinal);
+        Assert.Contains($"the view of the codebase graph of 'think' was not read at its end: {locked.Message} Its working set is made of no view: every node it holds is gone.", told, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step whose run's graph is there and whose records do not read - the base's manifest, written over between the
+    /// engine's sync at the step's start and the step's read - is served as a graph never built, in silence, but told what
+    /// holds: the run's codebase graph does not read, in its refusal's words, where its pack would be and on its launch's
+    /// line - never that its graphify step ended done and wrote none. Red where the refusal is served the sentence for a
+    /// step that left no output, or is said as a graph that could not be served.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseGraphsRecordsDoNotRead_IsServedNoGraph_ToldItsRecordsDoNotRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        HarnessException? refused = null;
+        var opened = 0;
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            // The step's read of the base's manifest finds it written over with what does not read as one.
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] as string == kit.Layout.GraphManifestFile && Interlocked.Increment(ref opened) == 1)
+            {
+                File.WriteAllText(kit.Layout.GraphManifestFile, "{");
+                refused = Record.Exception(() => kit.Harness.OrchestrationStore.ReadGraphManifest(kit.Layout)) as HarnessException;
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.NotNull(refused);
+        Assert.True(refused.Unreadable);
+
+        var sentence = $"(the run's codebase graph does not read: {refused.Cause})";
+        var asked = agents.Asked.Single();
+        var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
+        Assert.Equal(sentence, asked.Codebase);
+        Assert.Null(asked.Map);
+        Assert.Equal(sentence, Assert.IsType<GraphPromptLine>(Assert.Single(LinesOf(kit, "think"))).Why);
+        Assert.DoesNotContain("left no output", asked.Codebase, StringComparison.Ordinal);
+        Assert.DoesNotContain("was not served to 'think'", told, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A map's base and a step's ending view whose records do not read - the base's manifest written over after the
+    /// step's view was read - are taken for a graph never built, in silence: the step goes on without a map, and its
+    /// working set is made of no view, neither said as a graph that could not be read. Red where either is said.
+    /// </summary>
+    [Fact]
+    public async Task AMapsBaseAndAStepsEndingView_WhoseRecordsDoNotRead_GiveNoMapAndNoView_InSilence()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var opened = 0;
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(kit.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            // The step's view is read; the base's manifest is then written over with what does not read as one, which the
+            // map's base and the view at the step's end each read.
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] as string == kit.Layout.GraphManifestFile && Interlocked.Increment(ref opened) == 2)
+            {
+                File.WriteAllText(kit.Layout.GraphManifestFile, "{");
+            }
+        };
+
+        var result = await Runner(kit, agents, graphService: GraphOver(kit, files)).RunAsync(Graphing(kit, Graphed(think: "    graph: map\n")), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
+        Assert.Null(agents.Asked.Single().Map);
+        Assert.False(string.IsNullOrEmpty(agents.Asked.Single().Codebase));
+        Assert.DoesNotContain("the repository map of run 'o1' was not made or read for 'think'", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("the view of the codebase graph of 'think' was not read at its end", told, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -3171,6 +8207,93 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal(hub[20..40], MethodsOf(second.Text));
         Assert.Empty(LinesOf(first.Text).Intersect(LinesOf(second.Text), StringComparer.Ordinal));
         Assert.Single(Directory.EnumerateFiles(Path.Combine(kit.Layout.InstanceDirectory("again", "a9"), OrchestratorLayout.StepPagesDirectoryName)));
+    }
+
+    /// <summary>
+    /// A step that goes on with its own work over many rounds, handed its earlier visits as the engine hands them
+    /// (<see cref="FlowStepRun.Earlier"/>), reads of them what each round adds alone - the pages their graph answers kept,
+    /// the working sets its pack is seeded from, how each ended - so every round from the third, the thread's folder of
+    /// earlier visits made, reads as much of them as the third, however many came before, each asking the graph what no
+    /// visit kept. Red where the graph's pages, its
+    /// pack's seeds or the continuation record read every earlier visit again, a round.
+    /// </summary>
+    [Fact]
+    public async Task AStepGoingOnOverRounds_ReadsOfItsEarlierVisitsWhatEachRoundAddsAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Hub.cs"), CodebaseGraphToolTests.HubFile(65)));
+        var counted = new UnderCounted(kit.Harness.FileSystem);
+        var runner = Runner(kit, agents, graphService: kit.Harness.CodebaseGraph, store: new OrchestrationStore(counted, kit.Harness.Output), fileSystem: counted);
+        var operations = DssHarness.Core.Agents.Runtime.CodebaseGraphTool.Operations(write: false, narrow: false);
+        var read = new FlowVisitsRead();
+        var visits = new List<FlowWorkedFrom>();
+        var reads = new List<int>();
+        var card = Assert.IsType<DssHarness.Core.Codebase.GraphResolve.Found>((await CodebaseGraphQueriesOf(kit.Harness.CodebaseGraph, kit.Layout)).Resolve("Center")).Card;
+
+        for (var round = 1; round <= 6; round++)
+        {
+            var instance = round == 1 ? "think" : $"think+{round.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            counted.Under = [.. visits.Select(visit => kit.Layout.InstanceDirectory(visit.Instance, visit.Agent))];
+            var before = counted.Reads;
+            var earlier = new FlowEarlierVisits(read, [.. visits]);
+            var gone = await runner.RunAsync(Graphing(kit, Graphed(), instance: instance) with { WorkedFrom = earlier.After([], newestLast: false), GoesOnWith = earlier.After([], newestLast: true), Earlier = earlier }, Token);
+            _ = await agents.Asked[^1].Graph!.Tool!.RunAsync(JsonNode.Parse($$"""{"op":"find","query":"M{{round.ToString(System.Globalization.CultureInfo.InvariantCulture)}}"}""")!.AsObject(), operations, Token);
+            reads.Add(counted.Reads - before);
+
+            Assert.True(gone.Passed, gone.Error);
+
+            // Each visit keeps a working set of its own, as a step whose pack was seeded keeps one at its end.
+            kit.Harness.OrchestrationStore.WriteWorkingSet(kit.Layout.InstanceDirectory(instance, "a9"), new DssHarness.Core.Codebase.CodebaseWorkingSet([new DssHarness.Core.Codebase.WorkingSetNode(card.Id, [DssHarness.Core.Codebase.WorkingSetUses.Read], round, card.Handle, card.Path, card.Start, card.End, card.Hash, Gone: false)]));
+            visits.Add(new FlowWorkedFrom(instance, "a9"));
+        }
+
+        // The second round makes the thread's folder of earlier visits, which the step's ground names from the third on, its
+        // places looked up as the agent's policy is made (PathCase): every round from the third reads alike.
+        Assert.Equal(0, reads[0]);
+        Assert.NotEqual(0, reads[1]);
+        Assert.All(reads.Skip(3), each => Assert.Equal(reads[2], each));
+    }
+
+    /// <summary>A file system that counts the files it lists and opens to read below the directories <see cref="Under"/> names.</summary>
+    private sealed class UnderCounted(DssHarness.Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        private readonly Lock _lock = new();
+
+        /// <summary>The directories whose reads are counted.</summary>
+        public IReadOnlyList<string> Under { get; set; } = [];
+
+        /// <summary>How many lists and opens to read were made below them.</summary>
+        public int Reads { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            Count(path);
+            return base.OpenRead(path);
+        }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        {
+            Count(path);
+            return base.EnumerateFiles(path, recursive);
+        }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden)
+        {
+            Count(path);
+            return base.EnumerateFiles(path, recursive, hidden);
+        }
+
+        private void Count(string path)
+        {
+            if (Under.Any(directory => path.StartsWith(directory, StringComparison.Ordinal)))
+            {
+                lock (_lock)
+                {
+                    Reads++;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -3335,9 +8458,15 @@ public sealed class ReasonStepRunnerTests
         kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, "a9", current => current with { ReadiedFor = new AgentReadiedFor(instance, 1) });
     }
 
-    /// <summary>The run's graph as <paramref name="view"/> holds it - the base where it names none.</summary>
+    /// <summary>
+    /// The run's graph as <paramref name="view"/> holds it - the base where it names none - read at rest, nothing syncing it
+    /// while the row asks it: its read is let go once the view is made of it.
+    /// </summary>
     private static async Task<DssHarness.Core.Codebase.CodebaseGraphQueries> CodebaseGraphQueriesOf(DssHarness.Core.Codebase.ICodebaseGraphService graph, OrchestratorLayout layout, string? view = null)
-        => new(await graph.ReadOnlyAsync(layout, view, Token) ?? throw new Xunit.Sdk.XunitException("the run's graph did not read"));
+    {
+        using var read = await graph.ReadOnlyAsync(layout, view, Token) ?? throw new Xunit.Sdk.XunitException("the run's graph did not read");
+        return new(read);
+    }
 
     /// <summary>
     /// Step <c>think</c>'s own stream as the engine stored it, for agent <c>a9</c>: one run of each launch - its session,
@@ -3610,7 +8739,10 @@ public sealed class ReasonStepRunnerTests
             [],
             now));
 
-        var after = await runner.RunAsync(diagnose with { Visit = 2 }, Token);
+        // Which the engine hands it: the run's record of its steps is read by no step of it.
+        var again = diagnose.HeldNow() with { Visit = 2 };
+        File.WriteAllText(kit.Layout.FlowFile, "{");
+        var after = await runner.RunAsync(again, Token);
 
         Assert.True(after.Passed, after.Error);
         Assert.NotNull(agents.Asked[1].Graph?.Tool);
@@ -3646,7 +8778,9 @@ public sealed class ReasonStepRunnerTests
             [],
             now));
 
-        var after = await runner.RunAsync(triage with { Visit = 2 }, Token);
+        var again = triage.HeldNow() with { Visit = 2 };
+        File.WriteAllText(kit.Layout.FlowFile, "{");
+        var after = await runner.RunAsync(again, Token);
 
         Assert.True(after.Passed, after.Error);
         Assert.NotNull(agents.Asked[1].Graph?.Tool);
@@ -3711,14 +8845,114 @@ public sealed class ReasonStepRunnerTests
 
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
 
-        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
-            .RunAsync(Graphing(kit, definition, "items.review", instance: "items[0].review", prompt: "Review it."), Token);
+        // What the engine holds of the run's steps is what it is handed: no step reads the run's record of them.
+        var review = Graphing(kit, definition, "items.review", instance: "items[0].review", prompt: "Review it.");
+        File.WriteAllText(kit.Layout.FlowFile, "{");
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(review, Token);
 
         Assert.True(result.Passed, result.Error);
 
         var pack = await PulledPackAsync(agents.Asked.Single());
         Assert.True(pack.Contains("class Alpha | src/Alpha.cs:3-5", StringComparison.Ordinal), $"the pack is not seeded from its own item's work:\n{pack}");
         Assert.DoesNotContain("src/Beta.cs", pack, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step of a used workflow's recovery that names a step of that workflow as its pack's seed is seeded from it wherever
+    /// the failure stood - in a group of the workflow, an item or an iteration: its visit stands under the failing scope,
+    /// deeper than the recovery is declared, and the step it names in the use around both.
+    /// </summary>
+    /// <param name="around">The group of the used workflow the failure stood in, by its declared name.</param>
+    /// <param name="scope">The scope the failure stood in, and the recovery's visit with it.</param>
+    [Theory]
+    [InlineData("group", "work.group")]
+    [InlineData("items", "work.items[0]")]
+    [InlineData("rounds", "work.rounds#1")]
+    public async Task AUsedRecoverysStep_IsSeededFromTheStepItNames_WhereverTheFailureStood(string around, string scope)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+
+        // The used workflow's own files, beside the definition that names them.
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "pipeline", "schemas", "plan.schema.json"), "{\"type\":\"object\"}\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "pipeline", "prompts", "plan.md"), "Plan the work.\n");
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Alpha.cs"), "namespace Demo;\n\npublic sealed class Alpha\n{\n}\n"));
+        var (definition, problems) = WorkflowResolver.Resolve(
+            Graphed(after: "  - name: work\n    dependsOn: [think]\n    use: ./pipeline/pipeline.yml\n"),
+            "flow",
+            path => path == "flow/pipeline/pipeline.yml"
+                ? """
+                    name: pipeline
+                    steps:
+                      - name: plan
+                        type: reason
+                        prompt: prompts/plan.md
+                        outputs: schemas/plan.schema.json
+                      - name: group
+                        dependsOn: [plan]
+                        steps:
+                          - name: build
+                            type: orient
+                            onFailure: recover
+                      - name: items
+                        dependsOn: [plan]
+                        forEach: plan.items
+                        steps:
+                          - name: build
+                            type: orient
+                            onFailure: recover
+                      - name: rounds
+                        dependsOn: [plan]
+                        repeat:
+                          until: gate.ok
+                          maxIterations: 2
+                        steps:
+                          - name: gate
+                            type: orient
+                            onFailure: recover
+                    recover:
+                      onSuccess: failed-step
+                      onFailure: pause
+                      steps:
+                        - name: mend
+                          type: reason
+                          graphFrom: plan
+                          prompt: prompts/plan.md
+                          outputs: schemas/plan.schema.json
+                    """
+                : null);
+
+        Assert.Empty(problems);
+
+        var card = Assert.IsType<DssHarness.Core.Codebase.GraphResolve.Found>((await CodebaseGraphQueriesOf(kit.Harness.CodebaseGraph, kit.Layout)).Resolve("Alpha")).Card;
+        kit.Harness.OrchestrationStore.WriteWorkingSet(kit.Layout.InstanceDirectory("work.plan", "a9"), new DssHarness.Core.Codebase.CodebaseWorkingSet([new DssHarness.Core.Codebase.WorkingSetNode(card.Id, [DssHarness.Core.Codebase.WorkingSetUses.Edited], 1, card.Handle, card.Path, card.Start, card.End, card.Hash, Gone: false)]));
+
+        var now = DateTimeOffset.UtcNow;
+        IReadOnlyList<FlowStepRecord> records =
+        [
+            Of("codebase", "codebase"),
+            Of("work", "work"),
+            Of("work.plan", "work.plan") with { Agent = "a9" },
+            .. scope == $"work.{around}" ? Array.Empty<FlowStepRecord>() : [Of($"work.{around}", $"work.{around}")],
+            Of(scope, $"work.{around}"),
+            Of($"{scope}.recover", "work.recover"),
+        ];
+        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, definition, "work.recover.mend", instance: $"{scope}.recover.mend", prompt: "Mend it."), Token);
+
+        Assert.True(result.Passed, result.Error);
+
+        var pack = await PulledPackAsync(agents.Asked.Single());
+        Assert.True(pack.Contains("class Alpha | src/Alpha.cs:3-5", StringComparison.Ordinal), $"the pack is not seeded from the step its recovery names:\n{pack}");
+
+        FlowStepRecord Of(string instance, string path)
+        {
+            var placed = definition.PlaceOf(path)!;
+            return new(instance, placed.Name, placed.Step.IsGroup, "Done", 1, 1, [], [], Type: placed.Step.Type, StartedAt: now, FinishedAt: now) { Place = placed.Index };
+        }
     }
 
     /// <summary>
@@ -3738,8 +8972,8 @@ public sealed class ReasonStepRunnerTests
             WorkflowFileParser.Parse("workflows/implementation/implementation.yml", File.ReadAllText(Path.Combine(workflows, "implementation", "implementation.yml"))),
             "implementation",
             relative => File.ReadAllText(Path.Combine([workflows, .. relative.Split('/')]))).Definition;
-        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && !one.Path.StartsWith(FlowScope.Recovery + ".", StringComparison.Ordinal));
-        var implement = ResumeChain.Root(definition, mend.Path, mend.Step);
+        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && one.Path.StartsWith("rounds.", StringComparison.Ordinal));
+        var implement = ResumeChain.Root(definition, mend, mend.Step);
 
         Assert.Equal(("implement", WorkflowStep.GraphFromChanges, (string?)null), (implement.Name, mend.Step.GraphFrom, implement.GraphFrom));
 
@@ -3850,6 +9084,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
         Assert.Equal("""{"count":2,"tokens":4300,"outlineTokens":210}""", result.Graph!["outlinedReads"]!.ToJsonString());
+        Assert.Null(result.Graph["partial"]);
         Assert.Null(result.Graph["deniedReads"]);
     }
 }

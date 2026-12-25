@@ -1,0 +1,145 @@
+{
+ "artifacts": [
+  {
+   "path": "libcalc.so"
+  }
+ ],
+ "backtrace": 1,
+ "backtraceGraph": {
+  "commands": [
+   "add_library",
+   "target_link_libraries"
+  ],
+  "files": [
+   "CMakeLists.txt"
+  ],
+  "nodes": [
+   {
+    "file": 0
+   },
+   {
+    "command": 0,
+    "file": 0,
+    "line": 7,
+    "parent": 0
+   },
+   {
+    "command": 1,
+    "file": 0,
+    "line": 9,
+    "parent": 0
+   }
+  ]
+ },
+ "codemodelVersion": {
+  "major": 2,
+  "minor": 10
+ },
+ "compileDependencies": [
+  {
+   "backtrace": 2,
+   "id": "base::@6890427a1f51a3e7e1df"
+  },
+  {
+   "backtrace": 2,
+   "id": "core::@6890427a1f51a3e7e1df"
+  }
+ ],
+ "compileGroups": [
+  {
+   "compileCommandFragments": [
+    {
+     "fragment": "-O3 -DNDEBUG -fPIC"
+    }
+   ],
+   "defines": [
+    {
+     "define": "calc_EXPORTS"
+    }
+   ],
+   "language": "C",
+   "sourceIndexes": [
+    0
+   ]
+  }
+ ],
+ "dependencies": [
+  {
+   "backtrace": 2,
+   "id": "base::@6890427a1f51a3e7e1df"
+  },
+  {
+   "backtrace": 2,
+   "id": "core::@6890427a1f51a3e7e1df"
+  }
+ ],
+ "id": "calc::@6890427a1f51a3e7e1df",
+ "interfaceCompileDependencies": [
+  {
+   "backtrace": 2,
+   "id": "base::@6890427a1f51a3e7e1df"
+  }
+ ],
+ "interfaceLinkLibraries": [
+  {
+   "backtrace": 2,
+   "id": "base::@6890427a1f51a3e7e1df"
+  }
+ ],
+ "link": {
+  "commandFragments": [
+   {
+    "fragment": "-shared",
+    "role": "flags"
+   },
+   {
+    "fragment": "-Wl,-rpath,{build}",
+    "role": "libraries"
+   },
+   {
+    "backtrace": 2,
+    "fragment": "libbase.so.3.2.1",
+    "role": "libraries"
+   },
+   {
+    "backtrace": 2,
+    "fragment": "libcore.a",
+    "role": "libraries"
+   }
+  ],
+  "language": "C"
+ },
+ "linkLibraries": [
+  {
+   "backtrace": 2,
+   "id": "base::@6890427a1f51a3e7e1df"
+  },
+  {
+   "backtrace": 2,
+   "id": "core::@6890427a1f51a3e7e1df"
+  }
+ ],
+ "name": "calc",
+ "nameOnDisk": "libcalc.so",
+ "paths": {
+  "build": ".",
+  "source": "."
+ },
+ "sourceGroups": [
+  {
+   "name": "Source Files",
+   "sourceIndexes": [
+    0
+   ]
+  }
+ ],
+ "sources": [
+  {
+   "backtrace": 1,
+   "compileGroupIndex": 0,
+   "path": "src/calc.c",
+   "sourceGroupIndex": 0
+  }
+ ],
+ "type": "SHARED_LIBRARY"
+}

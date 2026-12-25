@@ -209,7 +209,9 @@ public sealed class KeepAwakeTests
             throw new OperationCanceledException(cancellationToken);
         }
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>Every program ends at once, with <paramref name="result"/>.</summary>
@@ -218,7 +220,9 @@ public sealed class KeepAwakeTests
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(result);
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 }
 
@@ -253,5 +257,7 @@ internal sealed class HeldProcesses : IProcessRunner
         throw new UnreachableException();
     }
 
-    public string? FindExecutable(string command) => command;
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+    public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 }

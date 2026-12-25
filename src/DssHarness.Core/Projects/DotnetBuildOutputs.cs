@@ -3,6 +3,7 @@ using System.Xml;
 using System.Xml.Linq;
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Projects;
@@ -46,7 +47,10 @@ internal static class DotnetBuildOutputs
     /// </summary>
     /// <param name="fileSystem">Reads the files.</param>
     /// <param name="treeRoot">The tree.</param>
-    /// <param name="marker">The solution or project file, relative to the tree.</param>
+    /// <param name="marker">
+    /// The solution or project file: a name this machine's file system listed at the tree's root, read as this machine reads
+    /// a path - on Linux and macOS a backslash in it a character of its name, never a directory parted off.
+    /// </param>
     public static IReadOnlyList<string> Of(IFileSystem fileSystem, string treeRoot, string marker)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -63,7 +67,10 @@ internal static class DotnetBuildOutputs
         return [.. outputs.Distinct(StringComparer.Ordinal)];
     }
 
-    /// <summary>The project files <paramref name="marker"/> builds, each relative to the tree with forward slashes.</summary>
+    /// <summary>
+    /// The project files <paramref name="marker"/>, a name at the tree's root, builds, each relative to the tree with
+    /// forward slashes: a solution's are named from the tree's root, where it is.
+    /// </summary>
     private static IEnumerable<string> ProjectsOf(IFileSystem fileSystem, string treeRoot, string marker)
     {
         if (IsProject(marker))
@@ -78,8 +85,6 @@ internal static class DotnetBuildOutputs
             return [];
         }
 
-        var directory = Path.GetDirectoryName(marker.Replace('\\', '/')) ?? string.Empty;
-
         IEnumerable<string> named = marker.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
             ? Elements(text, "Project").Select(element => element.GetValueOrDefault("Path")).OfType<string>()
             : text.Split('\n').Select(line => SolutionProject.Match(line.Trim())).Where(match => match.Success).Select(match => match.Groups["path"].Value);
@@ -87,7 +92,7 @@ internal static class DotnetBuildOutputs
         // Each as the tree spells it, '..' resolved, so the props looked for above it are the directories it is in; one outside
         // the tree is no part of it to read.
         return named
-            .Select(path => Path.GetRelativePath(treeRoot, Path.GetFullPath(Path.Combine(treeRoot, directory, path.Replace('\\', '/')))).Replace('\\', '/'))
+            .Select(path => PathContainment.Forward(Path.GetRelativePath(treeRoot, Path.GetFullPath(Path.Combine(treeRoot, MSBuildPaths.Fixed(path))))))
             .Where(path => IsProject(path) && !path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path));
     }
 
@@ -181,7 +186,7 @@ internal static class DotnetBuildOutputs
         {
             var path = Path.Combine(treeRoot, directory, BuildProps);
 
-            if (fileSystem.FileExists(path))
+            if (fileSystem.IsFileOrUnlooked(path))
             {
                 return Read(fileSystem, path) is { } text ? Properties(text) : null;
             }
@@ -243,7 +248,7 @@ internal static class DotnetBuildOutputs
     {
         try
         {
-            using var reader = XmlReader.Create(new StringReader(text), Settings);
+            using var reader = MSBuildXml.Reader(new StringReader(text));
 
             return XDocument.Load(reader);
         }
@@ -257,9 +262,9 @@ internal static class DotnetBuildOutputs
     {
         try
         {
-            return fileSystem.FileExists(path) ? fileSystem.ReadAllText(path) : null;
+            return fileSystem.IsFileOrUnlooked(path) ? fileSystem.ReadAllText(path) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
@@ -267,7 +272,4 @@ internal static class DotnetBuildOutputs
 
     private static bool IsProject(string path)
         => ProjectExtensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>Read as MSBuild's files are: no document type, nothing fetched.</summary>
-    private static readonly XmlReaderSettings Settings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true };
 }

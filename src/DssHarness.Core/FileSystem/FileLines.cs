@@ -28,66 +28,6 @@ public static class FileLines
         return Lines(fileSystem, path);
     }
 
-    /// <summary>
-    /// The first line of <paramref name="path"/>, whole at any length, as git reads the one line of a <c>.git</c> file or a
-    /// <c>commondir</c>: read a block at a time, UTF-8 unless a byte order mark says otherwise, up to the first line feed,
-    /// which is not part of it - nor is any carriage return that ends it, before the feed or before the file's end.
-    /// </summary>
-    /// <param name="fileSystem">The file system it is read through.</param>
-    /// <param name="path">The file.</param>
-    /// <param name="cancellationToken">Stops the read.</param>
-    /// <returns>
-    /// The line; <see langword="null"/> where the file holds no character - empty, or a byte order mark alone - which is a
-    /// file of no line, told apart from one whose first line is empty.
-    /// </returns>
-    public static async Task<string?> FirstLineWholeAsync(IFileSystem fileSystem, string path, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(fileSystem);
-
-        var stream = fileSystem.OpenRead(path);
-
-        await using (stream.ConfigureAwait(false))
-        {
-            return await FirstLineWholeAsync(stream, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// The first line of what <paramref name="stream"/> holds from where it stands, read as
-    /// <see cref="FirstLineWholeAsync(IFileSystem, string, CancellationToken)"/> reads a file's: for a file its caller opens
-    /// itself - one opened without following a link, as a worktree's <c>.git</c> file is.
-    /// </summary>
-    /// <param name="stream">The bytes. It is left open: its caller owns it.</param>
-    /// <param name="cancellationToken">Stops the read.</param>
-    /// <returns>The line; <see langword="null"/> where the stream holds no character.</returns>
-    public static async Task<string?> FirstLineWholeAsync(Stream stream, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(stream);
-
-        using var reader = Reader(stream, leaveOpen: true);
-        var line = new StringBuilder();
-        var block = new char[Block];
-        var any = false;
-        int read;
-
-        while ((read = await reader.ReadAsync(block.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
-        {
-            any = true;
-
-            var feed = block.AsSpan(0, read).IndexOf('\n');
-
-            if (feed >= 0)
-            {
-                line.Append(block, 0, feed);
-                return Unended(line);
-            }
-
-            line.Append(block, 0, read);
-        }
-
-        return any ? Unended(line) : null;
-    }
-
     private static IEnumerable<FileLine> Lines(IFileSystem fileSystem, string path)
     {
         using var reader = Reader(fileSystem.OpenRead(path), leaveOpen: false);
@@ -116,20 +56,110 @@ public static class FileLines
         }
     }
 
+    /// <summary>
+    /// Whether the whole lines of the log at <paramref name="path"/> - its bytes up to the end of its last whole line, by the one
+    /// rule of which lines of a log are whole, as its reader sets the rest aside and its next writer takes it back
+    /// (<see cref="LogLines.EndOfWhole"/>) - end with <paramref name="end"/>; for an empty <paramref name="end"/>, whether it
+    /// holds no whole line. Read back from its end where its stream can be placed - the lines not whole and the bytes of
+    /// <paramref name="end"/> alone - else read through once, the bytes before the end of its latest whole line kept as they pass: what
+    /// tells whether a log's last whole line is still the one a writer left, by what that line ends with, whatever the
+    /// log's length. A log shortened while its bytes are read back - its torn line taken back by its next writer between the
+    /// look at its length and the read - answers no, as one that no longer ends so; one shortened after they were read
+    /// answers as they were, which holds, for a take-back changes no whole line.
+    /// </summary>
+    /// <param name="fileSystem">The file system it is read through.</param>
+    /// <param name="path">The log.</param>
+    /// <param name="end">The bytes its whole lines must end with; empty for none.</param>
+    /// <exception cref="FileNotFoundException">No file is there.</exception>
+    /// <exception cref="IOException">It could not be read.</exception>
+    public static bool WholeLinesEndWith(IFileSystem fileSystem, string path, ReadOnlySpan<byte> end)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        using var stream = fileSystem.OpenRead(path);
+        var last = new byte[end.Length];
+
+        if (stream.CanSeek)
+        {
+            try
+            {
+                var ended = LogLines.EndOfWhole(
+                    (at, into) =>
+                    {
+                        stream.Seek(at, SeekOrigin.Begin);
+                        stream.ReadExactly(into);
+                        return into.Length;
+                    },
+                    stream.Length,
+                    batched: false);
+
+                if (ended < last.Length || (last.Length == 0 && ended > 0))
+                {
+                    return false;
+                }
+
+                stream.Seek(ended - last.Length, SeekOrigin.Begin);
+                stream.ReadExactly(last);
+                return end.SequenceEqual(last);
+            }
+            catch (EndOfStreamException)
+            {
+                // Shorter than its length said a moment before: its next writer took its torn line back meanwhile.
+                return false;
+            }
+        }
+
+        // Read through once: the bytes up to the end of the latest whole line seen - one a line feed ended with no NUL in it,
+        // by the one rule (LogLines) - are kept, the last of them as many as end holds.
+        var block = new byte[Math.Max(Block, last.Length)];
+        var tail = new byte[last.Length];
+        var total = 0L;
+        var whole = 0L;
+        var nul = false;
+        int read;
+
+        while ((read = stream.Read(block, 0, block.Length)) > 0)
+        {
+            for (var from = 0; block.AsSpan(from, read - from).IndexOfAny((byte)'\n', (byte)0) is var at and >= 0; from += at + 1)
+            {
+                if (block[from + at] == 0)
+                {
+                    nul = true;
+                    continue;
+                }
+
+                if (!nul)
+                {
+                    tail.CopyTo(last);
+                    Kept(last, block.AsSpan(0, from + at + 1));
+                    whole = total + from + at + 1;
+                }
+
+                nul = false;
+            }
+
+            Kept(tail, block.AsSpan(0, read));
+            total += read;
+        }
+
+        return last.Length == 0 ? whole == 0 : whole >= last.Length && end.SequenceEqual(last);
+
+        // The last bytes of what kept held followed by more, as many as kept holds.
+        static void Kept(Span<byte> kept, ReadOnlySpan<byte> more)
+        {
+            if (more.Length >= kept.Length)
+            {
+                more[^kept.Length..].CopyTo(kept);
+            }
+            else
+            {
+                kept[more.Length..].CopyTo(kept);
+                more.CopyTo(kept[^more.Length..]);
+            }
+        }
+    }
+
     /// <summary>How a file's text is read: UTF-8, unless a byte order mark says otherwise.</summary>
     private static StreamReader Reader(Stream stream, bool leaveOpen)
         => new(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: -1, leaveOpen: leaveOpen);
-
-    /// <summary>A line's text without the carriage returns that end it, as git takes them off.</summary>
-    private static string Unended(StringBuilder line)
-    {
-        var end = line.Length;
-
-        while (end > 0 && line[end - 1] == '\r')
-        {
-            end--;
-        }
-
-        return line.ToString(0, end);
-    }
 }

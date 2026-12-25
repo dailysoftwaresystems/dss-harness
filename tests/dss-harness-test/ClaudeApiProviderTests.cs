@@ -425,7 +425,7 @@ public sealed class ClaudeApiProviderTests : IDisposable
     /// <summary>
     /// Each refusal of the API is the loop's, said in the API's words with the request it names: a key refused, the key's
     /// limit, a limit of the model on the key waited out as named, the context full, a model the account is not given -
-    /// a first request's 400 among them, with what to do - a history changed under a thinking block said as this tool's
+    /// a first request's 400 among them, and one that needs data retention at any request, each with what to do - a history changed under a thinking block said as this tool's
     /// defect, a format more than structured outputs compile in each way the API says it - a first request's too, never
     /// read as a model not given - the service failing for now, and every other refusal at once.
     /// </summary>
@@ -457,7 +457,11 @@ public sealed class ClaudeApiProviderTests : IDisposable
             },
             {
                 400, "invalid_request_error", "In order to access this model, your organization must have data retention enabled.", true,
-                new(ChatFailureKind.Unserved, $"the API answered 400 invalid_request_error: In order to access this model, your organization must have data retention enabled.{Request}; if the request itself is not at fault, the organization this key belongs to is not given '{Model}' - a model that needs 30-day data retention is refused this way where the organization keeps less - and another model can be put first under its tier in tierConfig, or named on the step")
+                new(ChatFailureKind.Unserved, $"the API answered 400 invalid_request_error: In order to access this model, your organization must have data retention enabled.{Request}; the organization this key belongs to is not given '{Model}', which needs 30-day data retention - turn it on for the key's workspace, or put another model first under its tier in tierConfig, or name one on the step")
+            },
+            {
+                400, "invalid_request_error", "In order to access this model, your organization or workspace must have data retention enabled.", false,
+                new(ChatFailureKind.Unserved, $"the API answered 400 invalid_request_error: In order to access this model, your organization or workspace must have data retention enabled.{Request}; the organization this key belongs to is not given '{Model}', which needs 30-day data retention - turn it on for the key's workspace, or put another model first under its tier in tierConfig, or name one on the step")
             },
             { 400, "invalid_request_error", "messages: something", false, new(ChatFailureKind.Fatal, $"the API answered 400 invalid_request_error: messages: something{Request}") },
             {
@@ -484,6 +488,46 @@ public sealed class ClaudeApiProviderTests : IDisposable
             { 422, "unprocessable_entity_error", "no", false, new(ChatFailureKind.Fatal, $"the API answered 422 unprocessable_entity_error: no{Request}") },
             { 307, "redirect", "moved", false, new(ChatFailureKind.Fatal, $"the API answered 307 redirect: moved{Request}") },
         };
+    }
+
+    /// <summary>
+    /// Everything the API says of the credit a request sent back is of the credit alone - on a conversation's first request,
+    /// where any other 400 is a model not given, as on a later one: refused, asked again without it; the one that could not
+    /// be read for now, the service failing for now, told from its other failures. Red where the credit's refusals are not
+    /// told by the way the API begins them (ClaudeApiFailures.Classed).
+    /// </summary>
+    /// <param name="message">What the API says, as its page of the errors gives it.</param>
+    [Theory]
+    [InlineData("request body (including render-shaping fields such as tool_choice/thinking) does not match the original refused request")]
+    [InlineData("has expired; retry without it")]
+    [InlineData("is not valid for model `claude-opus-5-5`")]
+    [InlineData("this token must be redeemed by continuing the partial response (append the assistant content from the refusal)")]
+    [InlineData("the appended-assistant retry form is not available for requests with output_format set; resend the original request body (without the appended assistant message) to redeem this token.")]
+    [InlineData("the appended-assistant retry form is not available for requests with a forced tool_choice; resend the original request body (without the appended assistant message) to redeem this token.")]
+    [InlineData("thinking must be omitted from the retry to redeem the token")]
+    [InlineData("cannot be combined with `fallbacks`")]
+    [InlineData("invalid or malformed")]
+    [InlineData("does not belong to this workspace")]
+    [InlineData("does not belong to this organization")]
+    [InlineData("was issued on a different platform")]
+    [InlineData("has already been redeemed; retry without it")]
+    [InlineData("cannot be redeemed from a sandbox with restricted network access; retry without it")]
+    [InlineData("Input should be a valid string")]
+    public async Task ARefusalOfTheCredit_IsOfTheCreditAlone(string message)
+    {
+        foreach (var messages in new[] { 1, 3 })
+        {
+            _endpoint
+                .Then(ApiReply.Error(400, "invalid_request_error", $"fallback_credit_token: {message}"))
+                .Then(ApiReply.Error(529, "overloaded_error", "fallback_credit_token: redemption temporarily unavailable"));
+
+            var refused = Assert.IsType<ChatPart.Failed>(Assert.Single(await Sent(Request(messages)))).Failure;
+            var unread = Assert.IsType<ChatPart.Failed>(Assert.Single(await Sent(Request(messages)))).Failure;
+
+            Assert.Equal((ChatFailureKind.CreditRefused, false), (refused.Kind, refused.CreditUnread));
+            Assert.Contains(message, refused.Message, StringComparison.Ordinal);
+            Assert.Equal((ChatFailureKind.Transient, true), (unread.Kind, unread.CreditUnread));
+        }
     }
 
     /// <summary>
@@ -561,6 +605,20 @@ public sealed class ClaudeApiProviderTests : IDisposable
         Assert.Equal("context-management-2025-06-27,fallback-credit-2026-07-01,thinking-binding-controls-2026-08-01", credited.Headers["anthropic-beta"]);
         Assert.Equal(("application/json", "text/event-stream"), (plain.Headers["Content-Type"], plain.Headers["Accept"]));
         Assert.DoesNotContain(_endpoint.Asked, sent => sent.Headers["anthropic-beta"].Contains(ClaudeApiRequest.ServerSideFallbackPrefix, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A tool is sent its schema as the registry says it, untouched - the rewrite of a schema the API holds a model to is the
+    /// structured output's alone - so run_runner's goes as one closed object, its union of two runners' forms nested at the
+    /// input they declare differently, never at the top of its input_schema, which the API refuses.
+    /// </summary>
+    [Fact]
+    public void ARunnersTool_IsSentItsSchemaUntouched_NoUnionAtItsTop()
+    {
+        var sent = JsonNode.Parse(Provider().Tools([AgentRunnerInputsTests.ClashingTool]))![0]!["input_schema"]!;
+
+        Assert.Equal(JsonNode.Parse(AgentRunnerInputsTests.ClashingTool.Schema)!.ToJsonString(), sent.ToJsonString());
+        Assert.Equal(("object", false, (JsonNode?)null), (sent["type"]!.GetValue<string>(), sent["additionalProperties"]!.GetValue<bool>(), sent["anyOf"]));
     }
 
     /// <summary>
@@ -815,7 +873,7 @@ public sealed class ClaudeApiProviderTests : IDisposable
     }
 
     /// <summary>
-    /// The answers slice 24b's live smoke met, curated beside the written ones, are read as those are, for all they hold
+    /// The answers the client's live smoke met, curated beside the written ones, are read as those are, for all they hold
     /// that the written ones do not: each event's data padded with spaces after it, a keep-alive written with a space,
     /// the members the API adds - the container, the diagnostics, the service tier, the inference's region, the speed, a
     /// null stop's details, the thinking among the output's tokens - passed over, and the counts the message's delta says
@@ -949,6 +1007,83 @@ public sealed class ClaudeApiProviderTests : IDisposable
 
         Assert.Equal(new ChatFailure(ChatFailureKind.Fatal, "the answer ended for 'future_reason', which this tool does not know"), Assert.IsType<ChatPart.Failed>((await Sent(Request()))[^1]).Failure);
         Assert.Equal(new ChatFailure(ChatFailureKind.Transient, "the answer's stream began with no model named"), Assert.IsType<ChatPart.Failed>((await Sent(Request()))[^1]).Failure);
+    }
+
+    /// <summary>
+    /// An answer the API ends for never matching the schema its request held it to is that, never an unknown ending: what it
+    /// used is said first, and none of what it wrote is a turn - a call left open among it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatNeverMatchedItsSchema_IsTheSchemaUnmet()
+    {
+        _endpoint.Then(ApiReply.Stream(ClaudeApiFixtures.Events(
+            [
+                ClaudeApiFixtures.Start(),
+                ("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_000000000000000000000003","name":"view_file","input":{}}}"""),
+                ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"""),
+                .. ClaudeApiFixtures.End("schema_enforcement_failed"),
+            ])));
+
+        var parts = await Sent(Request() with { Schema = """{"type":"object","properties":{},"additionalProperties":false}""" }, all: true);
+
+        Assert.Equal(
+            new ChatFailure(ChatFailureKind.SchemaUnmet, "the answer ended for 'schema_enforcement_failed': the model wrote nothing that matches the schema it was held to"),
+            Assert.IsType<ChatPart.Failed>(parts[^1]).Failure);
+        Assert.Equal(new AgentUsage(10, 5, 0, 0, 0, 0), Assert.IsType<ChatPart.Used>(parts[^2]).SoFar);
+        Assert.Empty(parts.OfType<ChatPart.Answered>());
+    }
+
+    /// <summary>
+    /// On a request that held the answer to a schema, the answer is the last of several texts - one before it may be an
+    /// answer the model left unfinished - while the turn keeps its text and its message whole; on one that did not, and
+    /// where the turn wrote one text, the text is the answer.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerHeldToASchema_IsTheLastTextOfTheTurn()
+    {
+        static (string, string)[] TextBlock(int index, string text) =>
+        [
+            ("content_block_start", $$$"""{"type":"content_block_start","index":{{{index}}},"content_block":{"type":"text","text":""}}"""),
+            ("content_block_delta", $$$"""{"type":"content_block_delta","index":{{{index}}},"delta":{"type":"text_delta","text":"{{{text}}}"}}"""),
+        ];
+
+        var two = ClaudeApiFixtures.Events([ClaudeApiFixtures.Start(), .. TextBlock(0, "{ unfinished"), .. TextBlock(1, "{}"), .. ClaudeApiFixtures.End("end_turn")]);
+        var one = ClaudeApiFixtures.Events([ClaudeApiFixtures.Start(), .. TextBlock(0, "{}"), .. ClaudeApiFixtures.End("end_turn")]);
+        var held = Request() with { Schema = """{"type":"object","properties":{},"additionalProperties":false}""" };
+        _endpoint.Then(ApiReply.Stream(two)).Then(ApiReply.Stream(two)).Then(ApiReply.Stream(one));
+
+        var turn = Assert.IsType<ChatPart.Answered>((await Sent(held))[^1]).Turn;
+
+        Assert.Equal(("{}", "{ unfinished{}"), (turn.Answer, turn.Text));
+        Assert.Equal(2, JsonNode.Parse(turn.Message)!["content"]!.AsArray().Count);
+        Assert.Null(Assert.IsType<ChatPart.Answered>((await Sent(Request()))[^1]).Turn.Answer);
+        Assert.Null(Assert.IsType<ChatPart.Answered>((await Sent(held))[^1]).Turn.Answer);
+    }
+
+    /// <summary>
+    /// An empty thinking - the form the API sends while a model reasons whose summary comes only once it ends - is heard and
+    /// writes nothing, and the block is stored whole with its signature, empty text and all, for the API to be sent it back.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyThinking_IsHeard_AndItsBlockIsStoredWhole()
+    {
+        _endpoint.Then(ApiReply.Stream(ClaudeApiFixtures.Events(
+            [
+                ClaudeApiFixtures.Start(),
+                ("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"""),
+                ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"""),
+                ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"""),
+                ("content_block_start", """{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"done"}}"""),
+                .. ClaudeApiFixtures.End("end_turn"),
+            ])));
+
+        var parts = await Sent(Request(), all: true);
+
+        Assert.Empty(parts.OfType<ChatPart.Thinking>());
+        Assert.Equal(4, parts.OfType<ChatPart.Heard>().Count());
+        Assert.Equal(
+            """{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"text","text":"done"}]}""",
+            Assert.IsType<ChatPart.Answered>(parts[^1]).Turn.Message);
     }
 
     private ClaudeApiProvider Provider(ClaudeApiSettings? settings = null, string api = Api) => new(_connection, api, settings ?? ClaudeApiSettings.Of(null), records: null);

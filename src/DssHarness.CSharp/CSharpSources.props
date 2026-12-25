@@ -1,0 +1,18 @@
+<Project>
+
+  <!-- The codebase graph's C# language: every file of it that names the compiler's own types, written beside the graph's
+       other languages in Core's Codebase/Languages folder and compiled into an assembly of its own (DssHarness.CSharp)
+       rather than into Core. Core leaves them out and the C# part takes them in, both by this one list, so a file is
+       never in both. Its own assembly is what lets the resolver run through the compiler of the SDK a project's build
+       runs: loaded a second time in a load context of that SDK's (Codebase/Languages/CSharpCompilers), whose
+       Microsoft.CodeAnalysis is the SDK's, while Core and every other assembly stay the process's own. -->
+  <ItemGroup>
+    <CSharpPartSource Include="$(MSBuildThisFileDirectory)../DssHarness.Core/Codebase/Languages/CSharp*.cs" />
+    <CSharpPartSource Include="$(MSBuildThisFileDirectory)../DssHarness.Core/Codebase/Languages/RazorExtractor.cs" />
+    <CSharpPartSource Include="$(MSBuildThisFileDirectory)../DssHarness.Core/Codebase/Languages/BaseChains.cs" />
+    <CSharpPartSource Include="$(MSBuildThisFileDirectory)../DssHarness.Core/Codebase/Languages/CodeSourceText.cs" />
+    <!-- What MSBuild's reading of a project names an item type by stays the core's: the graph's MSBuild reader reads it too. -->
+    <CSharpPartSource Remove="$(MSBuildThisFileDirectory)../DssHarness.Core/Codebase/Languages/CSharpItemNames.cs" />
+  </ItemGroup>
+
+</Project>

@@ -1,5 +1,7 @@
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
@@ -11,8 +13,28 @@ using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Tools;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Commands;
+
+/// <summary>What <c>init</c> is asked beyond making the tree whole.</summary>
+/// <param name="InstallTools">
+/// Whether to install what each declared leg's host is missing as well. Off unless asked for: adopting the harness's files is
+/// a change to one tree, and an install is a change to machines.
+/// </param>
+/// <param name="UpdateWorkflows">What to do with the copies of the shipped workflows this version is ahead of; <see langword="null"/> to leave and name them.</param>
+/// <param name="DryRun">Whether <c>--dry-run</c> was given.</param>
+/// <param name="RemoveRetired">Whether <c>--remove-retired</c> was given.</param>
+public sealed record InitRequest(bool InstallTools = false, ShippedUpdateRequest? UpdateWorkflows = null, bool DryRun = false, bool RemoveRetired = false)
+{
+    /// <summary>The request the command's options make.</summary>
+    /// <param name="installTools"><c>--install-tools</c>.</param>
+    /// <param name="updateWorkflows"><c>--update-workflows</c>.</param>
+    /// <param name="dryRun"><c>--dry-run</c>.</param>
+    /// <param name="removeRetired"><c>--remove-retired</c>.</param>
+    public static InitRequest Of(bool installTools, bool updateWorkflows, bool dryRun, bool removeRetired)
+        => new(installTools, updateWorkflows ? new ShippedUpdateRequest(dryRun, removeRetired) : null, dryRun, removeRetired);
+}
 
 /// <summary>Creates the harness directory, its configuration, its ignore rules, and the anchor registries.</summary>
 public sealed class InitService(
@@ -26,7 +48,9 @@ public sealed class InitService(
     IToolProvisionService toolProvisionService,
     IGitClient gitClient,
     ManagedIgnoreCheck managedIgnoreCheck,
-    IHostPlatform platform) : IUseCase
+    IHostPlatform platform,
+    IPathBudget pathBudget,
+    ShippedCopiesUpdate shippedCopies) : IUseCase
 {
     /// <summary>The command's name, as it is typed.</summary>
     public const string CommandName = "init";
@@ -71,10 +95,13 @@ public sealed class InitService(
     /// </para>
     /// <para>
     /// The root is taken from the configuration, because a configured root that nothing ignores puts whole
-    /// checkouts into <c>git status</c>.
+    /// checkouts into <c>git status</c>. So are the legs: each builds in the tree itself, under a name its processor begins,
+    /// and what one build makes there was some hundred files <c>git add -A</c> took.
     /// </para>
     /// </remarks>
-    internal static IReadOnlyList<ManagedIgnoreRule> BuildIgnoreRules(WorktreeSettings worktrees)
+    /// <param name="worktrees">The worktree settings, whose root is ignored.</param>
+    /// <param name="legs">The declared legs, whose build directories are ignored; none where none are given.</param>
+    internal static IReadOnlyList<ManagedIgnoreRule> BuildIgnoreRules(WorktreeSettings worktrees, IEnumerable<LegConfig>? legs = null)
     {
         var root = HarnessLayout.DirectoryName;
         var keep = HarnessLayout.GitKeepFileName;
@@ -83,7 +110,10 @@ public sealed class InitService(
 
         return
         [
-            new($"/{root}/{HarnessLayout.LockFileName}", [$"{root}/{HarnessLayout.LockFileName}"], Ignores: true),
+            // The files the tool keeps in its directory itself, from the layout's one list of them: the run lock and a host
+            // copy's marker - so a run leaves no file git lists, and a file the layout gains there is ignored the day it is
+            // added. What this build keeps beside either lies in the sync pieces directory, ignored below by every release's block.
+            .. HarnessLayout.StateFileNames.Select(name => new ManagedIgnoreRule($"/{root}/{name}", [$"{root}/{name}"], Ignores: true)),
 
             // Run logs, which exist to be read after a run and never to be committed. By name, so a
             // link to where they are kept is ignored as surely as the directory: see the remarks above.
@@ -102,6 +132,16 @@ public sealed class InitService(
             // stays on disk until clean --former-workers removes it, and with this rule gone would read as untracked
             // repositories in git status.
             .. HarnessLayout.FormerRootSlots.Select(slot => new ManagedIgnoreRule($"/{slot}/", [$"{slot}/{any}", $"{slot}/{folder}/{any}"], Ignores: true)),
+
+            // Where each leg builds in the tree itself, and what the tool keeps beside such a directory, by the processors the
+            // legs are of: a build's output is remade, never tracked. A leg another machine runs builds in a host's copy, whose
+            // .gitignore is this one.
+            .. (legs ?? [])
+                .Select(leg => leg.Processor)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .SelectMany(VariantKey.IgnoreRulesOf)
+                .Select(rule => new ManagedIgnoreRule(rule, [$"{rule[1..^1]}{any}/{any}"], Ignores: true)),
 
             // The credential slots, from the layout's one list of them: one directory per host, each
             // holding an address, a user and a key; the values actions read, beside the tracked action
@@ -172,14 +212,14 @@ public sealed class InitService(
         return
         [
             $"{root}/{HarnessLayout.ConfigFileName}",
-            .. HarnessLayout.PlaceholderDirectories.Select(directory => $"{root}/{directory.Replace('\\', '/')}/{HarnessLayout.GitKeepFileName}"),
+            .. HarnessLayout.PlaceholderDirectories.Select(directory => $"{root}/{PathContainment.Forward(directory)}/{HarnessLayout.GitKeepFileName}"),
             .. HarnessLayout.RootSlots((worktrees ?? new WorktreeSettings()).Root).Select(slot => $"{slot}/{HarnessLayout.GitKeepFileName}"),
             $"{HarnessLayout.RunnerActionsDirectoryRelative}/{ManagedIgnoreRule.AnyDirectoryName}/{ManagedIgnoreRule.AnyName}",
             $"{HarnessLayout.WorkflowsDirectoryRelative}/{ManagedIgnoreRule.AnyDirectoryName}/{ManagedIgnoreRule.AnyName}",
             .. actionFiles,
             .. workflowFiles ?? [],
             .. skillFiles ?? [],
-            .. registries.Where(registry => !registry.IsIgnored).Select(registry => registry.RelativePath.Replace('\\', '/')),
+            .. registries.Where(registry => !registry.IsIgnored).Select(registry => PathPatterns.Slashed(registry.RelativePath)),
         ];
     }
 
@@ -194,12 +234,14 @@ public sealed class InitService(
     private readonly IGitClient _gitClient = gitClient;
     private readonly ManagedIgnoreCheck _managedIgnoreCheck = managedIgnoreCheck;
     private readonly IHostPlatform _platform = platform;
+    private readonly IPathBudget _pathBudget = pathBudget;
+    private readonly ShippedCopiesUpdate _shippedCopies = shippedCopies;
 
     /// <summary>Initialises the tree containing <paramref name="startDirectory"/>, installing nothing.</summary>
     /// <param name="startDirectory">A directory in the tree.</param>
     /// <param name="cancellationToken">Stops the run; what was already created stays.</param>
     public Task<CommandOutcome> InitializeAsync(string startDirectory, CancellationToken cancellationToken = default)
-        => InitializeAsync(startDirectory, installTools: false, cancellationToken);
+        => InitializeAsync(startDirectory, new InitRequest(), cancellationToken);
 
     /// <summary>
     /// Initialises the tree containing <paramref name="startDirectory"/> - the worktree it is in, or
@@ -207,10 +249,7 @@ public sealed class InitService(
     /// so this also repairs a partially initialised tree.
     /// </summary>
     /// <param name="startDirectory">A directory in the tree.</param>
-    /// <param name="installTools">
-    /// Whether to install what each declared leg's host is missing as well. Off unless asked for:
-    /// adopting the harness's files is a change to one tree, and an install is a change to machines.
-    /// </param>
+    /// <param name="request">What is asked beyond that.</param>
     /// <param name="cancellationToken">Stops the run; what was already created stays.</param>
     /// <remarks>
     /// Everything git tracks is written in the tree it runs in, a worktree's included: its
@@ -222,22 +261,37 @@ public sealed class InitService(
     /// </remarks>
     public async Task<CommandOutcome> InitializeAsync(
         string startDirectory,
-        bool installTools,
+        InitRequest request,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(startDirectory);
+        ArgumentNullException.ThrowIfNull(request);
 
-        var gitStatus = await _verifyGitService
+        if (request.UpdateWorkflows is null && (request.DryRun || request.RemoveRetired))
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                $"'--{(request.DryRun ? ShippedCopiesUpdate.DryRunOption : ShippedCopiesUpdate.RemoveRetiredOption)}' goes with '--{ShippedCopiesUpdate.UpdateOption}'. Nothing was done.");
+        }
+
+        var git = await _verifyGitService
             .VerifyAsync(startDirectory, cancellationToken)
             .ConfigureAwait(false);
 
-        if (gitStatus != VerifyGitStatus.Success)
+        // Whose repository this is could not be told: nothing is written into what may be the main checkout around a broken worktree. Raised as it came, so it is said, and ends the
+        // command, as it does wherever else it is met.
+        if (git is GitVerification.Undecided undecided)
         {
-            return gitStatus == VerifyGitStatus.GitNotInstalled
-                ? CommandOutcome.Failed(HarnessExit.ToolMissing, "git is not installed or not on PATH.")
+            ExceptionDispatchInfo.Throw(undecided.Cause);
+        }
+
+        if (git.Status != VerifyGitStatus.Success)
+        {
+            return git is GitVerification.NotInstalled missing
+                ? CommandOutcome.Failed(HarnessExit.ToolMissing, missing.Said)
                 : CommandOutcome.Failed(
                     HarnessExit.Refused,
-                    $"'{startDirectory}' is not inside a git repository. Run 'git init' first.");
+                    git is GitVerification.NoTreeOfItsOwn broken ? broken.Said : $"'{startDirectory}' is not inside a git repository. Run 'git init' first.");
         }
 
         var layout = await _repositoryLocator
@@ -252,6 +306,11 @@ public sealed class InitService(
         var root = layout.RepositoryRoot;
         var worktree = layout.IsWorktree(_platform);
         var actions = new List<string>();
+
+        if (request.UpdateWorkflows is { DryRun: true } asked)
+        {
+            return await WouldUpdateAsync(layout, asked, cancellationToken).ConfigureAwait(false);
+        }
 
         EnsureDirectory(root, layout.HarnessDirectory, actions);
         EnsureConfiguration(layout, worktree, actions);
@@ -292,39 +351,60 @@ public sealed class InitService(
             RetireFormerPlaceholder(root, Path.Combine(root, slot), actions);
         }
 
-        // The implementation workflow's own files, where the configuration declares it - the one init creates does: the
-        // whole set where the repository has no definition of it yet, and where it has one, only the missing shipped files
-        // that definition names; each one there is kept, whatever it holds, so an init that stopped part way is finished
-        // by this one. A configuration that does not declare it has its own arrangement, and nothing is written for it.
-        if ((config.Workflows ?? []).Contains(WorkflowTemplates.ShippedWorkflowName, StringComparer.Ordinal))
+        // The own files of each shipped workflow the configuration declares - one init creates declares the implementation
+        // workflow: the whole set where the repository has no definition of it yet, and where it has one, only the missing
+        // shipped files that definition names; each one there is kept, whatever it holds, so an init that stopped part way
+        // is finished by this one. Nothing is written for one the configuration does not declare.
+        foreach (var name in WorkflowTemplates.ShippedWorkflows.Where(name => (config.Workflows ?? []).Contains(name, StringComparer.Ordinal)))
         {
-            ShippedWorkflowFiles workflow;
-
             try
             {
-                workflow = WorkflowTemplates.EnsureShipped(layout.WorkflowsDirectory, _fileSystem, _platform.PathComparison);
+                if (request.UpdateWorkflows is { } update)
+                {
+                    // Before what is missing is written, for that is what the definition names once it is updated.
+                    if (await _shippedCopies.UpdateAsync(layout, name, config.Workflows ?? [], update, actions, cancellationToken).ConfigureAwait(false) is { } refusal)
+                    {
+                        return CommandOutcome.Failed(HarnessExit.Refused, refusal, actions);
+                    }
+                }
+
+                var workflow = WorkflowTemplates.EnsureShipped(layout.WorkflowsDirectory, _fileSystem, _platform.PathComparison, name);
+
+                actions.AddRange(workflow.Created.Select(file => $"created {file}"));
+                actions.AddRange(workflow.Moved.Select(file => $"note    {WorkflowTemplates.MovedNote(file)}"));
+                actions.AddRange(workflow.Left.Select(file => $"note    {WorkflowTemplates.LeftNote(file)}"));
+
+                if (workflow.Kept > 0)
+                {
+                    actions.Add(
+                        $"kept    {HarnessLayout.WorkflowsDirectoryRelative}/{name}/ "
+                        + $"({ReportText.Counted(workflow.Kept, "file")} already present)");
+                }
+
+                _shippedCopies.Record(layout, name, actions);
+
+                if (_shippedCopies.Told(layout.WorkflowsDirectory, name).Said is { } behind)
+                {
+                    actions.Add($"note    {behind}");
+                }
             }
-            catch (HarnessException ex) when (ex.ExitCode is HarnessExit.Refused or HarnessExit.ConfigInvalid)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
-                // Refused with every line of what init had done by then: the refusal names what it wrote of the workflow,
-                // or the repository's own definition that says nothing init can go by.
+                // Ended with every line of what init had done by then: the end names what it wrote of the workflow, or the
+                // repository's own definition that says nothing init can go by, or the file the disk would not give, or the
+                // remote workflow the update could not reach.
                 return CommandOutcome.Failed(ex.ExitCode, ex.Message, actions);
             }
-
-            actions.AddRange(workflow.Created.Select(file => $"created {file}"));
-            actions.AddRange(workflow.Moved.Select(file => $"note    {WorkflowTemplates.MovedNote(file)}"));
-            actions.AddRange(workflow.Left.Select(file => $"note    {WorkflowTemplates.LeftNote(file)}"));
-
-            if (workflow.Kept > 0)
+            catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped))
             {
-                actions.Add(
-                    $"kept    {HarnessLayout.WorkflowsDirectoryRelative}/{WorkflowTemplates.ShippedWorkflowName}/ "
-                    + $"({ReportText.Counted(workflow.Kept, "file")} already present)");
+                var left = stopped is StoppedLeavingException { Said: { } said } ? $" ({said})" : string.Empty;
+
+                return CommandOutcome.Failed(HarnessExit.Cancelled, $"stopped at the {name} workflow{left}: what was written before it, each named above, stays, and the same command does the rest", actions);
             }
         }
 
         var gitIgnorePath = Path.Combine(root, ".gitignore");
-        var ignoreRules = BuildIgnoreRules(config.Worktrees);
+        var ignoreRules = BuildIgnoreRules(config.Worktrees, config.Legs.Values);
 
         actions.Add(_gitIgnoreManager.Update(gitIgnorePath, [.. ignoreRules.Select(rule => rule.Rule)]) switch
         {
@@ -347,6 +427,11 @@ public sealed class InitService(
             EnsureAnchorRegistry(root, registry, config.Anchors, actions);
         }
 
+        if (await TooDeepAsync(new HarnessContext(layout, config), cancellationToken).ConfigureAwait(false) is { } tooDeep)
+        {
+            actions.Add($"note    {tooDeep}");
+        }
+
         if (worktree)
         {
             actions.Add(
@@ -355,7 +440,7 @@ public sealed class InitService(
                 + "leaves as it is");
         }
 
-        var interrupted = installTools
+        var interrupted = request.InstallTools
             ? await ProvisionAsync(root, config, actions, cancellationToken).ConfigureAwait(false)
             : Unprovisioned(config, actions);
 
@@ -367,6 +452,30 @@ public sealed class InitService(
                 $"initialised {root}, and the tool check was interrupted",
                 actions)
             : CommandOutcome.Ok($"initialised {root}", actions);
+    }
+
+    /// <summary>What an update of the shipped workflows would do in a tree, and nothing done there: not even what init writes else.</summary>
+    private async Task<CommandOutcome> WouldUpdateAsync(HarnessLayout layout, ShippedUpdateRequest asked, CancellationToken cancellationToken)
+    {
+        const string Nothing = "nothing was written";
+
+        if (!_fileSystem.IsFileOrRaise(layout.ConfigFile))
+        {
+            return CommandOutcome.Failed(HarnessExit.NotInitialized, $"'{layout.ConfigFile}' is not there, so the tree has no workflow to update; {Nothing}");
+        }
+
+        var declared = _configStore.Load(layout.ConfigFile).Workflows ?? [];
+        var lines = new List<string>();
+
+        foreach (var name in WorkflowTemplates.ShippedWorkflows.Where(name => declared.Contains(name, StringComparer.Ordinal)))
+        {
+            if (await _shippedCopies.UpdateAsync(layout, name, declared, asked, lines, cancellationToken).ConfigureAwait(false) is { } refusal)
+            {
+                return CommandOutcome.Failed(HarnessExit.Refused, $"{Nothing}, for this was a dry run, and without it this would be refused: {refusal}", lines);
+            }
+        }
+
+        return CommandOutcome.Ok($"{Nothing}: a dry run", lines);
     }
 
     /// <summary>
@@ -385,25 +494,118 @@ public sealed class InitService(
         var configFile = layout.ConfigFile;
         var mainConfig = Path.Combine(layout.MainHarnessDirectory, HarnessLayout.ConfigFileName);
 
-        if (_fileSystem.FileExists(configFile))
+        if (_fileSystem.IsFileOrRaise(configFile))
         {
             actions.Add($"kept    {Describe(root, configFile)} (already present)");
             return;
         }
 
-        if (worktree && _fileSystem.FileExists(mainConfig))
+        if (worktree && _fileSystem.IsFileOrUnlooked(mainConfig))
         {
-            _fileSystem.WriteAllTextAtomic(configFile, _fileSystem.ReadAllText(mainConfig));
+            _fileSystem.WriteAllTextAtomic(configFile, _fileSystem.ReadAllText(mainConfig), CancellationToken.None);
             actions.Add($"created {Describe(root, configFile)} (copied from the main checkout's, which this worktree was running with)");
             return;
         }
 
-        var detected = _projectDetector.Detect(root);
+        var detection = _projectDetector.Detect(root, _platform.PlatformKey);
+        var detected = detection.Projects;
         _configStore.Save(configFile, DefaultConfigFactory.Create(detected, _platform.PlatformKey, _platform.Processor));
 
         actions.Add(detected.Count == 0
-            ? $"created {Describe(root, configFile)} (no project detected; declare one under \"projects\")"
+            ? $"created {Describe(root, configFile)} (no legs: none of {ProjectDetector.Looked} is at the tree's root, so no project was detected; declare one under \"projects\" and what builds it under \"legs\")"
             : $"created {Describe(root, configFile)} (detected {string.Join(", ", detected.Select(d => d.Type))}; legs for {_platform.PlatformKey} {_platform.Processor})");
+
+        // A solution in another letter case is said, never seeded: MSBuild on the legs' system would build it as a project.
+        actions.AddRange(detection.Misread.Select(misread => $"note    {misread}"));
+
+        // Which file chose the platform dotnet test is seeded for: dotnet reads one above the tree as it reads the tree's own,
+        // and a machine that has no such file there chooses otherwise.
+        foreach (var project in detected.Where(project => project.TestSettings is not null))
+        {
+            var above = !_fileSystem.IsFileOrUnlooked(Path.Combine(root, UpwardLookups.GlobalJson));
+
+            actions.Add(
+                $"note    dotnet test is seeded for {(project.TestingPlatform ? "Microsoft.Testing.Platform, which" : "VSTest, for no test.runner of Microsoft.Testing.Platform is in")} '{project.TestSettings}'"
+                + (project.TestingPlatform ? " names as test.runner" : string.Empty)
+                + (above ? "; that file is above the tree, so another machine may read another: a global.json at the tree's root decides for every one" : string.Empty));
+        }
+    }
+
+    /// <summary>
+    /// What this machine's path limit refuses of the repository where it stands: a run of a workflow it declares, else a
+    /// worktree of the shortest name; null where both fit, and where no limit holds a path.
+    /// </summary>
+    /// <remarks>
+    /// Told by what the refusal itself is told by (<see cref="FlowRunPaths.TooLongAtStart"/>, <see cref="WorktreeRoom"/>), so
+    /// init never warns of what would run, and what it says is what the refusal will. A workflow whose definition does not
+    /// read, or that uses one init would have to fetch, is passed over: <c>validate-workflow</c> says what is wrong with it.
+    /// </remarks>
+    private async Task<string?> TooDeepAsync(HarnessContext context, CancellationToken cancellationToken)
+    {
+        var settings = context.Config.Worktrees;
+
+        if (!_pathBudget.Bounds(settings.PathLimit))
+        {
+            return null;
+        }
+
+        var checkout = context.Layout.MainCheckoutRoot;
+        var files = await _gitClient.ResolveCommitAsync(checkout, "HEAD", cancellationToken).ConfigureAwait(false) is { } head
+            ? await WorktreeRoom.ForFilesAsync(_gitClient, checkout, head, cancellationToken).ConfigureAwait(false)
+            : 0;
+
+        foreach (var name in context.Config.Workflows ?? [])
+        {
+            if (DefinitionOf(context.Layout, name) is { } definition
+                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, files) is { } why)
+            {
+                return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {why}";
+            }
+        }
+
+        var shortest = WorktreeAddress.Plain("a").PathUnder(context.Layout.WorktreesDirectoryUnder(settings.Root));
+
+        PathBudgetResult Budget(int reserve) => _pathBudget.Check(
+            shortest,
+            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
+            settings.PathBudgetMargin,
+            settings.PathLimit);
+
+        var budget = Budget(settings.PathBudgetReserve);
+
+        return budget.IsWithinBudget
+            ? null
+            : "the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: "
+                + budget.Describe(shortest) + PathReserve.Mend(settings, budget, Budget);
+    }
+
+    /// <summary>The definition of the workflow <paramref name="name"/> as the repository's files hold it, its local uses resolved; null where they do not say.</summary>
+    private WorkflowDefinition? DefinitionOf(HarnessLayout layout, string name)
+    {
+        try
+        {
+            var file = $"{name}/{name[(name.LastIndexOf('/') + 1)..]}{HarnessLayout.WorkflowFileExtension}";
+
+            if (Text(file) is not { } text)
+            {
+                return null;
+            }
+
+            var (definition, problems) = WorkflowResolver.Resolve(WorkflowFileParser.Parse(file, text), name, Text);
+
+            return problems.Count == 0 ? definition : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || (ex is HarnessException refused && KnownCauses.Answerable(refused)))
+        {
+            return null;
+        }
+
+        string? Text(string path)
+        {
+            var whole = Path.Combine(layout.WorkflowsDirectory, path);
+
+            return _fileSystem.IsFileOrUnlooked(whole) ? _fileSystem.ReadAllText(whole) : null;
+        }
     }
 
     /// <summary>
@@ -424,7 +626,7 @@ public sealed class InitService(
             return;
         }
 
-        _fileSystem.WriteAllTextAtomic(registry.FullPath, AnchorRegistrySkeleton.Render(registry.Kind, settings));
+        _fileSystem.WriteAllTextAtomic(registry.FullPath, AnchorRegistrySkeleton.Render(registry.Kind, settings), CancellationToken.None);
         actions.Add($"created {shown}");
     }
 
@@ -465,7 +667,7 @@ public sealed class InitService(
                 .FindAsync(root, _fileSystem.ReadAllText(gitIgnorePath), rules, kept, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             actions.Add($"note    could not ask git which rules decide the paths the managed block keeps: {ex.Message}");
             return;
@@ -561,7 +763,7 @@ public sealed class InitService(
             return;
         }
 
-        _fileSystem.WriteAllTextAtomic(placeholder, string.Empty);
+        _fileSystem.WriteAllTextAtomic(placeholder, string.Empty, CancellationToken.None);
         actions.Add($"created {Describe(root, placeholder)}");
     }
 
@@ -577,7 +779,7 @@ public sealed class InitService(
     {
         var placeholder = Path.Combine(path, HarnessLayout.GitKeepFileName);
 
-        if (!_fileSystem.DirectoryExists(path) || _fileSystem.IsLink(path) || !_fileSystem.FileExists(placeholder))
+        if (!_fileSystem.IsDirectoryOrUnlooked(path) || _fileSystem.IsLink(path) || !_fileSystem.IsFileOrUnlooked(placeholder))
         {
             return;
         }
@@ -643,17 +845,18 @@ public sealed class InitService(
 
             return false;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
         {
             // Told apart from the failures below: nothing went wrong, somebody stopped it. Reported
             // rather than thrown so the list of what was created survives, and reported as an
             // interruption rather than as success so a script that reads the exit code is not told
-            // the tools were checked when they were not. Guarded on the run's own token, because a
+            // the tools were checked when they were not - what the stop left of the check's making said
+            // after it, never dropped with the stop. Guarded on the run's own token, because a
             // budget inside provisioning cancels its own work and is a failure like any other.
-            actions.Add("tools   could not be checked: interrupted before finishing");
+            actions.Add(StoppedLeavingException.Told("tools   could not be checked: interrupted before finishing", stopped));
             return true;
         }
-        catch (Exception ex) when (ex is HarnessException or ConfigException or Processes.ProgramStartException)
+        catch (Exception ex) when (KnownCauses.Answerable(ex) || ex is ConfigException or Processes.ProgramStartException)
         {
             actions.Add($"tools   could not be checked: {ex.Message}");
             return false;
@@ -687,6 +890,6 @@ public sealed class InitService(
 
         return relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative)
             ? path
-            : relative.Replace(Path.DirectorySeparatorChar, '/');
+            : PathContainment.Forward(relative);
     }
 }

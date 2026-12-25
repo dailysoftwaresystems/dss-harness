@@ -1,6 +1,8 @@
 using System.Text.Json;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Tests;
 
@@ -10,6 +12,134 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class MachineWideFileTests
 {
+    /// <summary>
+    /// The mutex a file every run decides by is changed under, that the system will not open the same way twice, ends every
+    /// run alike (<see cref="KnownCauses.InAFileEveryRunDecidesBy"/>) in the code of a file failure the harness met, the work
+    /// never run: the file's own update asks the open so (<c>MachineWideMutex.HoldAsync</c>'s <c>everyRunDecidesBy</c>), so the
+    /// run ends on it once (<see cref="KnownCauses.RefusalOfTheRun"/>), never each leg failed by it as one command's file
+    /// failure. Red where the update asks the open as any other lock's.
+    /// </summary>
+    [Fact]
+    public async Task AFilesMutexTheSystemWillNotOpen_EndsEveryRunAlike_TheWorkNeverRun()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("lock.json");
+        var clock = new TimerClock();
+        var worked = false;
+
+        // The open's tries alone wait on the test's clock; the wait for another process's change is told on the system's,
+        // which never comes to its first word here.
+        var refusal = await Assert.ThrowsAsync<HarnessException>(() => ClockDrive.UntilEndedAsync(
+            clock,
+            Task.Run(() => MachineWideFile.Update(
+                TestFiles.Here,
+                path,
+                MachineWideFile.Window,
+                _ => worked = true,
+                giveBack: null,
+                claim: null,
+                beside: null,
+                _ => { },
+                TimeProvider.System,
+                new MutexOpener(_ => throw new IOException("No space left on device."), clock),
+                TestContext.Current.CancellationToken)),
+            Waits.SaidEvery,
+            mostSteps: 10,
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.FileFailed, true, false), (refusal.ExitCode, refusal.EndsEveryRun, worked));
+        Assert.Same(refusal, KnownCauses.RefusalOfTheRun(refusal));
+    }
+
+    /// <summary>
+    /// The lines an update gives to say once the file is let go are each said in turn whatever came before, and what could
+    /// not be said is raised together once, in one step - every line's failure kept, the first first - in work linear in how
+    /// many lines there are, never each raised again beside all before it (MachineWideFile.Update, EachPart.Met). Red where
+    /// what could not be said is gathered a line at a time.
+    /// </summary>
+    [Fact]
+    public void TheLinesAnUpdateSaysAfterwards_ThatCannotBeSaid_AreRaisedTogetherOnce_InWorkLinearInHowMany()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("said.json");
+
+        LinearWork.Holds(
+            size =>
+            {
+                var lines = Enumerable.Range(0, size).Select(index => new IOException($"line {index} could not be said")).ToList();
+
+                return () => Assert.ThrowsAny<Exception>(() => MachineWideFile.Update(
+                    TestFiles.Here,
+                    path,
+                    MachineWideFile.Window,
+                    said =>
+                    {
+                        foreach (var line in lines)
+                        {
+                            said(() => throw line);
+                        }
+
+                        return 0;
+                    },
+                    giveBack: null));
+            },
+            100,
+            "the lines said once the file is let go");
+
+        var three = Enumerable.Range(0, 3).Select(index => new IOException($"line {index} could not be said")).ToList();
+        var raised = Assert.ThrowsAny<Exception>(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, said => { three.ForEach(line => said(() => throw line)); return 0; }, giveBack: null));
+
+        Assert.Equal<Exception>(three, KnownCauses.EachKept(raised));
+    }
+
+    /// <summary>
+    /// A change that fails says what the changes inside it handed it once this thread holds no change, as one that succeeds
+    /// does: an inner change's line that cannot be said - a closed pipe - has what it took given back, and that give-back,
+    /// itself a change of a file, is a change of its own, its line said then. Said while the outer change was still this
+    /// thread's, the give-back handed its line to the very list being said, which ended in "collection was modified" in place
+    /// of the failure and every line after it.
+    /// </summary>
+    [Fact]
+    public void AnInnerChangesLineThatCannotBeSaid_AfterTheOuterChangeFails_IsGivenBackAsAChangeOfItsOwn()
+    {
+        using var temp = new TempDirectory();
+        var failure = new IOException("There is not enough space on the disk.");
+        var gaveBack = new List<string>();
+
+        var raised = Assert.ThrowsAny<Exception>(() => MachineWideFile.Update<int>(
+            TestFiles.Here,
+            temp.Combine("outer.json"),
+            MachineWideFile.Window,
+            _ =>
+            {
+                MachineWideFile.Update(
+                    TestFiles.Here,
+                    temp.Combine("inner.json"),
+                    MachineWideFile.Window,
+                    say =>
+                    {
+                        say(() => throw new IOException("The pipe is being closed."));
+                        return 7;
+                    },
+                    answer => MachineWideFile.Update(
+                        TestFiles.Here,
+                        temp.Combine("given-back.json"),
+                        MachineWideFile.Window,
+                        say =>
+                        {
+                            say(() => gaveBack.Add($"gave back {answer}"));
+                            return 0;
+                        },
+                        null));
+
+                throw failure;
+            },
+            null));
+
+        Assert.IsNotType<InvalidOperationException>(raised);
+        Assert.Equal(["gave back 7"], gaveBack);
+    }
+
     /// <summary>No file there is nothing to read, which is an answer and no failure.</summary>
     [Fact]
     public void AFileThatIsNotThere_IsReadAsNothing_AndIsNoFailure()
@@ -104,7 +234,7 @@ public sealed class MachineWideFileTests
 
     /// <summary>
     /// The read that refuses is the same read: it refuses exactly what the other could not read, in its caller's words
-    /// made from that failure, and gives what the other gives everywhere else.
+    /// made from that failure with what to do about it after them, and gives what the other gives everywhere else.
     /// </summary>
     [Fact]
     public void TheReadThatRefuses_RefusesWhatTheOtherCouldNotRead_InItsCallersWords()
@@ -113,21 +243,43 @@ public sealed class MachineWideFileTests
         var fileSystem = new HarnessFactory().FileSystem;
         var path = temp.Combine("kept.json");
 
-        Assert.Null(MachineWideFile.Read<Kept>(fileSystem, path, ex => "never asked"));
+        Assert.Null(MachineWideFile.Read<Kept>(fileSystem, path, ex => "never asked", "Remove it."));
 
         File.WriteAllText(path, """{ "name": "first", "count": 3 }""");
 
-        Assert.Equal(new Kept("first", 3), MachineWideFile.Read<Kept>(fileSystem, path, ex => "never asked"));
+        Assert.Equal(new Kept("first", 3), MachineWideFile.Read<Kept>(fileSystem, path, ex => "never asked", "Remove it."));
 
         File.WriteAllText(path, "null");
 
-        var refusal = Assert.Throws<HarnessException>(() => MachineWideFile.Read<Kept>(fileSystem, path, ex => $"The kept file cannot be read: {ex.Message}."));
+        var refusal = Assert.Throws<HarnessException>(() => MachineWideFile.Read<Kept>(fileSystem, path, ex => $"The kept file cannot be read: {ex.Message}.", "Remove it."));
 
         Assert.False(MachineWideFile.TryRead<Kept>(fileSystem, path, out _, out var unread));
         Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
-        Assert.Equal("The kept file cannot be read: it holds null.", refusal.Message);
+        Assert.Equal("The kept file cannot be read: it holds null. Remove it.", refusal.Message);
         Assert.IsType<JsonException>(refusal.InnerException);
         Assert.Equal(unread.Message, refusal.InnerException.Message);
+    }
+
+    /// <summary>
+    /// A machine-wide file the disk would not give, or would not write - a run lock denied to this user, a full disk - ends
+    /// in the code of a file failure the harness met (16), in its caller's words: never a refusal of what was asked (13),
+    /// which a file that is not this build's JSON stays - and never told to remove it, which only one that does not read
+    /// as this build's JSON is: nothing says one the disk would not give is damaged.
+    /// </summary>
+    [Fact]
+    public void AFileTheDiskWouldNotGiveOrWrite_EndsInTheCodeOfAFileFailure_InItsCallersWords()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("kept.json");
+        File.WriteAllText(path, """{ "name": "first", "count": 3 }""");
+
+        var unread = Assert.Throws<HarnessException>(() => MachineWideFile.Read<Kept>(new Held(new HarnessFactory().FileSystem, path), path, ex => $"The kept file cannot be read: {ex.Message}", "Remove it."));
+        var unwritten = Assert.Throws<HarnessException>(() => MachineWideFile.Written("The kept file", "Nothing may run until it can be.", () => throw new IOException("There is not enough space on the disk.")));
+
+        Assert.Equal((HarnessExit.FileFailed, $"The kept file cannot be read: {Held.Why}"), (unread.ExitCode, unread.Message));
+        Assert.Equal(
+            (HarnessExit.FileFailed, "The kept file could not be written: There is not enough space on the disk. Nothing may run until it can be."),
+            (unwritten.ExitCode, unwritten.Message));
     }
 
     /// <summary>
@@ -141,25 +293,22 @@ public sealed class MachineWideFileTests
         using var temp = new TempDirectory();
         var path = temp.Combine("held.json");
         using var holding = new ManualResetEventSlim();
-        Exception? held = null;
 
-        var holder = new Thread(() => held = Record.Exception(() => MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
             Thread.Sleep(TimeSpan.FromSeconds(12));
             return 0;
-        })));
+        }));
 
-        holder.Start();
         Assert.True(holding.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "the holder never took the file");
 
         var waited = System.Diagnostics.Stopwatch.StartNew();
-        var changed = MachineWideFile.Update(path, MachineWideFile.Window, () => true);
+        var changed = MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () => true);
 
         Assert.True(changed);
         Assert.True(waited.Elapsed > TimeSpan.FromSeconds(10), $"the update waited {waited.Elapsed}, so the holder had let go before the old bound");
         Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
-        Assert.Null(held);
     }
 
     /// <summary>
@@ -173,20 +322,19 @@ public sealed class MachineWideFileTests
         using var holding = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
 
-        var holder = new Thread(() => MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
             release.Wait(TimeSpan.FromMinutes(1));
             return 0;
         }));
 
-        holder.Start();
         Assert.True(holding.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "the holder never took the file");
 
         try
         {
             var changed = false;
-            var refused = Assert.Throws<HarnessException>(() => MachineWideFile.Update(path, TimeSpan.FromMilliseconds(300), () => changed = true));
+            var refused = Assert.Throws<HarnessException>(() => MachineWideFile.Update(TestFiles.Here, path, TimeSpan.FromMilliseconds(300), () => changed = true));
 
             Assert.Equal(
                 (HarnessExit.Refused, $"Another {DssHarness.Core.Hosts.ToolPackage.Id} process has been updating '{path}' for 0 seconds, so nothing was changed."),

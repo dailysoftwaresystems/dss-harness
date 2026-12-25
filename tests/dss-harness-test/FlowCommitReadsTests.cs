@@ -68,7 +68,7 @@ public sealed class FlowCommitReadsTests
             .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"list": ["x", "y"]}""")))
             .On("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = ++checks == 2 }));
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["prep", "items[0].fold"], FoldsOf(runner, "items[0].checkpoint"));
@@ -115,7 +115,7 @@ public sealed class FlowCommitReadsTests
             .On("lint", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the lint failed"))
             .On("gate", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "1 test failed"));
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(
@@ -154,7 +154,7 @@ public sealed class FlowCommitReadsTests
             ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "red")
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("gate (test) in the main tree: done", MessageOf(runner, "save"));
@@ -194,7 +194,7 @@ public sealed class FlowCommitReadsTests
             """);
         var runner = new FakeRunner();
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("one (test) in the main tree: done", MessageOf(runner, "first"));
@@ -229,7 +229,7 @@ public sealed class FlowCommitReadsTests
             """);
         var runner = new FakeRunner().On("first", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "a hook refused"));
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("one (test) in the main tree: done\ntwo (test) in the main tree: done", MessageOf(runner, "second"));
@@ -263,9 +263,10 @@ public sealed class FlowCommitReadsTests
                 dependsOn: [after, slow]
             """);
         var clock = new ManualClock();
-        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runner = new FakeRunner()
-            .Holding("slow", released.Task)
+        var runner = new FakeRunner();
+        var released = new StepStarts.Gate(runner.Starts);
+        _ = runner
+            .Holding("slow", released)
             .On("after", _ =>
             {
                 clock.Advance(TimeSpan.FromSeconds(1));
@@ -273,7 +274,7 @@ public sealed class FlowCommitReadsTests
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock).RunAsync(Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("one (test) in the main tree: done", MessageOf(runner, "first"));
@@ -312,7 +313,7 @@ public sealed class FlowCommitReadsTests
             """);
         var runner = new FakeRunner();
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["close"], FoldsOf(runner, "commit"));
@@ -370,7 +371,7 @@ public sealed class FlowCommitReadsTests
              "red": [{"leg": "win", "verdict": "failed", "phase": "test", "detail": "1 failed", "tail": []}], "runDirectory": null}
             """)));
 
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
 
@@ -379,7 +380,7 @@ public sealed class FlowCommitReadsTests
         Assert.StartsWith("ran: gate (test) in the main tree: red - win failed | not: audit (independent) in the main tree: skipped", checkpoint, StringComparison.Ordinal);
         Assert.Contains(" | red: gate (test) in the main tree: win failed at test | to come: ", checkpoint, StringComparison.Ordinal);
         Assert.EndsWith("\nreview (independent)\nlate (build)", checkpoint, StringComparison.Ordinal);
-        Assert.DoesNotContain(runner.Runs, run => run.Instance == "audit");
+        Assert.DoesNotContain(runner.Runs, run => run.Spelling == "audit");
 
         Assert.Equal(
             "carried: review (independent) in the main tree: done | run: gate (test) in the main tree: red - win failed\nreview (independent) in the main tree: done"
@@ -416,7 +417,7 @@ public sealed class FlowCommitReadsTests
                 {"passed": true, "exitCode": 0, "verdicts": [{"leg": "leg{{run.Index}}", "verdict": "passed"}], "red": [], "runDirectory": null}
                 """)));
 
-        _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal("items[0].gate (build) in the main tree: passed - leg0 passed", MessageOf(runner, "items[0].checkpoint"));
         Assert.Equal("items[1].gate (build) in the main tree: passed - leg1 passed", MessageOf(runner, "items[1].checkpoint"));
@@ -464,7 +465,7 @@ public sealed class FlowCommitReadsTests
                 """)));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        _ = await coordinator.RunAsync(Token);
+        _ = await coordinator.EndsAsync(Token);
 
         Assert.Equal("fix#1.gate (build) in the main tree: passed\nfix#1.audit (run) in the main tree: passed / none", MessageOf(runner, "fix#1.save"));
         Assert.Equal("fix#2.gate (build) in the main tree: passed / fix#2.audit (run) in the main tree: skipped - its when read false", MessageOf(runner, "fix#2.save"));
@@ -513,23 +514,27 @@ public sealed class FlowCommitReadsTests
             {"passed": true, "exitCode": 0, "verdicts": [], "red": [], "runDirectory": null}
             """)));
 
-        _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(Token);
+        _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(Token);
 
         Assert.Equal("late (test)", MessageOf(runner, "save"));
     }
 
     private static WorkflowDefinition Parse(string text) => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
+    /// <summary>The folds the commit <paramref name="instance"/> spells reads upstream of it, each by its spelling, as the run's instances say it.</summary>
     private static IReadOnlyList<string> FoldsOf(FakeRunner runner, string instance)
-        => [.. ((JsonArray)runner.Runs.Single(run => run.Instance == instance).Read!["folds"].ToNode()!).Select(item => item!.GetValue<string>())];
+    {
+        var commit = runner.Runs.Single(run => run.Spelling == instance);
+        return [.. ((JsonArray)commit.Read!["folds"].ToNode()!).Select(item => commit.Ids.Spelt(item!.GetValue<string>()))];
+    }
 
-    private static string MessageOf(FakeRunner runner, string instance) => runner.Runs.Single(run => run.Instance == instance).Step.Message!;
+    private static string MessageOf(FakeRunner runner, string instance) => runner.Runs.Single(run => run.Spelling == instance).Step.Message!;
 
     /// <summary>A runner that answers each step as its test scripted it, done where it scripted nothing, and keeps every run asked.</summary>
-    private sealed class FakeRunner : IFlowStepRunner
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, FlowStepResult>> _scripts = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, Task> _holds = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, StepStarts.Gate> _holds = new(StringComparer.Ordinal);
 
         /// <summary>Every run asked, in the order asked.</summary>
         public List<FlowStepRun> Runs { get; } = [];
@@ -540,15 +545,20 @@ public sealed class FlowCommitReadsTests
             return this;
         }
 
-        /// <summary>Holds each run of <paramref name="step"/> open until <paramref name="until"/> completes.</summary>
-        public FakeRunner Holding(string step, Task until)
+        /// <summary>Holds each run of <paramref name="step"/> open until the test opens <paramref name="until"/>.</summary>
+        public FakeRunner Holding(string step, StepStarts.Gate until)
         {
             _holds[step] = until;
             return this;
         }
 
+        /// <inheritdoc/>
+        public StepStarts Starts { get; } = new();
+
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
             lock (Runs)
             {
                 Runs.Add(run);
@@ -556,7 +566,7 @@ public sealed class FlowCommitReadsTests
 
             if (_holds.TryGetValue(run.Step.Name, out var hold))
             {
-                await hold.WaitAsync(cancellationToken);
+                await hold.Hand(cancellationToken);
             }
 
             return _scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success))(run);

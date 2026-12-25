@@ -11,12 +11,13 @@ name: Test
 # than under emulation: .NET is not supported under QEMU, so an emulated leg could fail,
 # or pass, for reasons that have nothing to do with the code.
 #
-# The suite is split into shards where one runner would take too long over it: a shard is a
-# set of whole test classes. The deal job deals every runner's shards once for the run,
-# before any shard starts, each class to the shard lightest so far by the seconds it took
-# when that runner last ran it, and every shard runs the classes it was dealt; a class dealt
-# to none, or to two, of a runner's shards fails the run. The times job, once the shards have
-# run, keeps what each class took for the next run's deal.
+# The suite is split into shards: a shard is a set of test classes, and of methods of the classes
+# too heavy for one. The deal job deals every runner's shards once for the run, before any shard
+# starts, by the seconds each class and method took when that runner last ran it, and every shard
+# runs what it was dealt; a method dealt to none, or to two, of a runner's shards fails the run.
+# The times job, once the shards have run, keeps what each took for the next run's deal, and fails
+# where a test the suite lists was not reported by one shard, once - or one it lists as explicit,
+# which no shard runs, was.
 #
 # Every action is pinned to a full commit SHA; see docs/releasing.md.
 
@@ -56,72 +57,114 @@ jobs:
 
       - name: Restore test times
         # What each test class took when each runner last ran it, a file a runner, as the times job of
-        # the run that saved them last kept them. None the first time, and the deal then weighs a class
-        # by the tests it holds.
+        # the run that saved them last kept them. None the first time, nor once GitHub has let every entry
+        # go, as it does with one no run read for a week: the deal then reads the times the repository
+        # holds (.github/test-times).
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-class-times-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-class-times-
+          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-shard-times-
 
       - name: Deal
         # The classes are dealt out heaviest first, each to the shard lightest so far, so a runner's
-        # shards together run every class once. A class weighs the seconds its tests took when that
-        # runner last ran them: how many tests a class holds says nothing of how long they run - a
+        # shards together run every class once. A class runs its tests one after another, so one heavier
+        # than a fourth of an even shard - a runner runs some four classes at once - is cut into pieces no heavier: its methods, in the
+        # order the suite lists them, each piece dealt as a class is, so no class makes its shard longer
+        # than the rest - and no shard takes a second piece of a class while another has none, for one shard would
+        # run the two one after the other. A method is never cut, with all its cases.
+        # A class that runs alone in its process, none beside it, holds its shard four times as long, and
+        # weighs so: those are named in .github/tests-alone.txt. A class weighs the seconds its tests took when that
+        # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
+        # of times gives it: how many tests a class holds says nothing of how long they run - a
         # class of rebases or of flows runs a minute a test where another runs a millisecond, and dealt
         # by counts the heavy ones met in one shard, which ran past the step's limit while another of
         # the same runner ended in twenty minutes. A class the runner never timed weighs its tests and
         # one more for itself, at the seconds a test of the classes it timed took on average; where it
-        # timed none, counts alone. The suite's two listings - its classes, and its tests by name - name
-        # the same classes, or a class would go undealt; and each runner's shards hold every class once,
-        # each shard one at least, or the deal fails rather than leave a class to run twice or never.
+        # timed none, counts alone. The repository's file is an aid and no more: a line of it that is no
+        # seconds and a class is passed over, one of a class that is gone weighs nothing, and with no such
+        # file, or none of it read, the deal is by counts. A method of a class that is cut weighs its own
+        # seconds where the times name it, and its share of its class's by its cases where they do not. What is dealt is what
+        # the built suite lists, never what the times name, but for the tests it lists as explicit, which run only
+        # where a person asks for them and here for none: the suite's two listings - its classes, and
+        # its tests by name - name the same classes, or a class would go undealt; and each runner's shards
+        # hold every method of every class once, each shard one at least, or the deal fails rather than leave a test to run
+        # twice or never.
         id: deal
         shell: bash
         env:
-          # Shards per runner, from how long one run of the whole suite takes there: Linux holds
-          # it in one shard; Windows x86_64 in two; Windows arm64 in three, since that runner's
-          # speed wanders threefold between runs; macOS arm64 in three, and macOS x86_64, by far
-          # the slowest, in eight. GitHub runs only so many macOS jobs at once and queues the
-          # rest, so a macOS shard added shortens each shard more than it does the leg.
+          # Shards per runner, from what the last whole run took there: some 35 minutes a shard are
+          # aimed at, setup and build among them, and 45 at most anywhere, for a runner's machines are not alike: in one
+          # run some took a third longer than the middle one over everything they ran, and some stood still for minutes. GitHub runs only so many of the organisation's jobs
+          # at once, and far fewer on macOS - 50 on the Enterprise plan, 5 on the plans below it - and
+          # queues the rest: at most 44 are asked for here, both macOS runners together, which leaves the organisation's other
+          # repositories theirs. See docs/releasing.md.
           #
-          # A class is atomic to a shard. One class whose every test runs for minutes on the slow
-          # runners, as the implementation flow's do, still weighs what many of the suite's other
-          # classes do together, and no shard can be lighter than it; so the flow's tests are held
-          # in batteries, each a class of its own (ImplementationFlowTests+Planning and its
-          # siblings), which the deal spreads; when one grows until its shard nears the Test
-          # step's limit, the answer is more shards here, or that battery split again - never a
-          # longer limit.
+          # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
+          # the Test step's limit, the answer is more shards here, or that method made several - never
+          # a longer limit.
+          #
+          # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
+          # runs on arm64. GitHub removes macos-15-intel in November 2027: see docs/releasing.md.
           RUNNERS: |
-            ubuntu-latest 1           # Linux x86_64
-            ubuntu-24.04-arm 1        # Linux arm64
-            windows-latest 2          # Windows x86_64
-            windows-11-vs2026-arm 3   # Windows arm64
-            macos-26-intel 8          # macOS x86_64
-            macos-latest 3            # macOS arm64
+            ubuntu-latest 4           # Linux x86_64
+            ubuntu-24.04-arm 5        # Linux arm64
+            windows-latest 5          # Windows x86_64
+            windows-11-vs2026-arm 9   # Windows arm64
+            macos-15-intel 30         # macOS x86_64
+            macos-latest 14           # macOS arm64
         run: |
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test
           deal="$RUNNER_TEMP/test-deal"
           mkdir -p "$deal/times" "$deal/shards"
 
-          # The classes, and how many tests each holds: a test's name is its class's, a dot, its
-          # method's, and a theory's arguments in brackets. Listing runs no test, which the suite's
-          # runner reports as exit 8.
+          # The suite's classes. Listing runs no test, which the suite's runner reports as exit 8.
           "$suite" --xunit-list classes --ignore-exit-code 8 | tr -d '\r' \
-            | grep -E '^[A-Za-z_][A-Za-z0-9_.+`]*$' | LC_ALL=C sort > "$deal/classes.txt"
+            | grep -E '^[A-Za-z_][A-Za-z0-9_.+`]*$' | LC_ALL=C sort > "$deal/listed.txt"
 
-          "$suite" --list-tests --ignore-exit-code 8 | tr -d '\r' \
-            | awk '/^  [A-Za-z_]/ && !/^  duration:/ {
-                name = substr($0, 3); at = index(name, "(")
-                if (at) name = substr(name, 1, at - 1)
-                sub(/\.[^.]*$/, "", name); held[name]++
+          # Its tests, a line each: JSON, for only there does the suite say which are explicit, each test's
+          # id, class, method and that one after another. A quote within a name is escaped, so none is taken
+          # for another. The methods stay in the order they are listed, each with how many tests of it run;
+          # apart from them, each with how many are explicit.
+          : > "$deal/explicit.txt"
+          "$suite" -automated -list full -preEnumerateTheories | tr -d '\r' | sed 's/"ID":"/\n&/g' \
+            | EXPLICIT="$deal/explicit.txt" LC_ALL=C awk '
+              !/^"ID":"/ { next }
+              !match($0, /^"ID":"[^"]*","Class":"[^"\\]+","Method":"[^"\\]+","Explicit":(true|false)/) {
+                print "::error::The suite lists a test in a form the deal does not read: " substr($0, 1, 300) > "/dev/stderr"
+                unread = 1
+                exit
               }
-              END { for (name in held) print held[name], name }' > "$deal/tests.txt"
+              {
+                split(substr($0, 1, RLENGTH), part, "\"")
+                name = part[8] "." part[12]
+                if (part[15] == ":true") { explicit[name]++; next }
+                if (!(name in cases)) methods[++n] = name
+                cases[name]++
+              }
+              END {
+                if (unread) exit 1
+                for (i = 1; i <= n; i++) print cases[methods[i]], methods[i]
+                for (name in explicit) print explicit[name], name > ENVIRON["EXPLICIT"]
+              }' > "$deal/methods.txt"
 
-          if ! cut -d ' ' -f 2 "$deal/tests.txt" | LC_ALL=C sort | cmp -s - "$deal/classes.txt"; then
-            echo "::error::The suite's classes and the classes its tests name differ, so the deal would leave a class out: $(cut -d ' ' -f 2 "$deal/tests.txt" | LC_ALL=C sort | LC_ALL=C comm -3 - "$deal/classes.txt" | tr -d '\t' | tr '\n' ' ')"
+          LC_ALL=C awk '{ sub(/\.[^.]*$/, "", $2); held[$2] += $1 } END { for (name in held) print held[name], name }' \
+            "$deal/methods.txt" > "$deal/tests.txt"
+
+          named=$(cat "$deal/methods.txt" "$deal/explicit.txt" | cut -d ' ' -f 2 | sed 's/\.[^.]*$//' | LC_ALL=C sort -u)
+
+          if ! cmp -s - "$deal/listed.txt" <<< "$named"; then
+            echo "::error::The suite's classes and the classes its tests name differ, so the deal would leave a class out: $(LC_ALL=C comm -3 - "$deal/listed.txt" <<< "$named" | tr -d '\t' | tr '\n' ' ')"
             exit 1
           fi
+
+          # The classes dealt: one whose tests are all explicit has none to run.
+          cut -d ' ' -f 2 "$deal/tests.txt" | LC_ALL=C sort > "$deal/classes.txt"
+
+          # The classes nothing runs beside, each with how many times its seconds it weighs, here and where the
+          # times job says which classes are near what is cut; TestMatrixTests holds the file to the suite.
+          { grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-alone.txt || true; } | sed 's/^/4 /' > "$deal/alone.txt"
 
           matrix=
           while read -r os shards _; do
@@ -131,55 +174,89 @@ jobs:
               '' | 0* | *[!0-9]*) echo "::error::Runner $os is given '$shards' shards; a runner takes one or more."; exit 1 ;;
             esac
 
-            # The times the runner's classes took, as the times job last kept them; none for a runner
-            # never timed. Every file reaches awk as an operand, which it opens as named and fails on
+            # The times the runner's classes took, as the times job last kept them; as the repository
+            # holds them where it kept none; and none for a runner timed in neither. Every file reaches awk as an operand, which it opens as named and fails on
             # where it cannot, and every number through its environment: never through -v, which reads
             # the escapes in a value.
-            if [ -f "$RUNNER_TEMP/test-times/$os.txt" ]; then
+            if [ -s "$RUNNER_TEMP/test-times/$os.txt" ]; then
               cp "$RUNNER_TEMP/test-times/$os.txt" "$deal/times/$os.txt"
+              by="the times the last run kept"
+            elif grep -sE '^[0-9]+(\.[0-9]+)? [A-Za-z_][A-Za-z0-9_.+`]*$' ".github/test-times/$os.txt" > "$deal/times/$os.txt"; then
+              by="the times the repository holds"
             else
               : > "$deal/times/$os.txt"
+              by="the tests each class holds"
             fi
 
             mkdir -p "$deal/shards/$os"
 
-            awk '
+            # What is dealt, a line a piece: its weight, and what it runs - a class whole as "Class.*",
+            # a piece of one as its methods. A class name holds no dot after its own, so "Class.*" is
+            # that class alone and never one nested in it.
+            SHARDS="$shards" LC_ALL=C awk '
               FILENAME == ARGV[1] { held[$2] = $1; next }
               FILENAME == ARGV[2] { took[$2] = $1; next }
-              { classes[++n] = $0 }
+              FILENAME == ARGV[3] { classes[++n] = $0; next }
+              FILENAME == ARGV[4] { times[$2] = $1; next }
+              {
+                class = $2; sub(/\.[^.]*$/, "", class)
+                methods[class, ++many[class]] = $2
+                cases[$2] = $1
+              }
               END {
                 for (i = 1; i <= n; i++) if (classes[i] in took) { seconds += took[classes[i]]; counted += held[classes[i]] + 1 }
                 rate = seconds > 0 ? seconds / counted : 1
                 for (i = 1; i <= n; i++) {
                   class = classes[i]
-                  printf "%.3f %s\n", (class in took ? took[class] : (held[class] + 1) * rate), class
+                  if (!(class in times)) times[class] = 1
+                  weight[class] = times[class] * (class in took ? took[class] : (held[class] + 1) * rate)
+                  whole += weight[class]
                 }
-              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" \
+                most = whole / ENVIRON["SHARDS"] / 4
+                for (i = 1; i <= n; i++) {
+                  class = classes[i]
+                  if (weight[class] <= most || many[class] < 2) { printf "%.3f %s.*\n", weight[class], class; continue }
+                  piece = ""; load = 0
+                  for (m = 1; m <= many[class]; m++) {
+                    method = methods[class, m]
+                    own = method in took ? times[class] * took[method] : weight[class] * cases[method] / held[class]
+                    if (piece != "" && load + own > most) { printf "%.3f%s\n", load, piece; piece = ""; load = 0 }
+                    piece = piece " " method; load += own
+                  }
+                  printf "%.3f%s\n", load, piece
+                }
+              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/methods.txt" \
               | LC_ALL=C sort -k1,1nr -k2,2 \
-              | SHARDS="$shards" DEALT="$deal/shards/$os" awk '
+              | SHARDS="$shards" DEALT="$deal/shards/$os" LC_ALL=C awk '
                   BEGIN { n = ENVIRON["SHARDS"] + 0 }
                   {
+                    class = $2; sub(/\.[^.]*$/, "", class)
                     least = 1
-                    for (s = 2; s <= n; s++) if (load[s] < load[least]) least = s
+                    for (s = 2; s <= n; s++) if (held[class, s] + 0 < held[class, least] + 0 || (held[class, s] + 0 == held[class, least] + 0 && load[s] < load[least])) least = s
                     load[least] += $1
-                    print $2 > (ENVIRON["DEALT"] "/" least ".txt")
+                    held[class, least]++
+                    for (f = 2; f <= NF; f++) print $f > (ENVIRON["DEALT"] "/" least ".txt")
                   }'
 
             for shard in $(seq "$shards"); do
               if [ ! -s "$deal/shards/$os/$shard.txt" ]; then
-                echo "::error::Shard $shard of $shards of $os holds no test class: the suite lists $(wc -l < "$deal/classes.txt" | tr -d ' ')."
+                echo "::error::Shard $shard of $shards of $os holds no test: the suite lists $(wc -l < "$deal/classes.txt" | tr -d ' ') classes."
                 exit 1
               fi
 
               matrix="$matrix${matrix:+,}{\"os\":\"$os\",\"shard\":$shard,\"shards\":$shards}"
             done
 
-            if ! cat "$deal/shards/$os"/*.txt | LC_ALL=C sort | cmp -s - "$deal/classes.txt"; then
-              echo "::error::The shards of $os do not hold every test class once."
+            # Every method once: a class dealt whole stands for each it lists.
+            if ! cat "$deal/shards/$os"/*.txt | LC_ALL=C awk '
+                FILENAME == ARGV[1] { class = $2; sub(/\.[^.]*$/, "", class); all[class] = all[class] $2 "\n"; next }
+                sub(/\.\*$/, "") { printf "%s", all[$0]; next }
+                { print }' "$deal/methods.txt" - | LC_ALL=C sort | cmp -s - <(cut -d ' ' -f 2 "$deal/methods.txt" | LC_ALL=C sort); then
+              echo "::error::The shards of $os do not hold every test once."
               exit 1
             fi
 
-            echo "$os: $(for shard in $(seq "$shards"); do wc -l < "$deal/shards/$os/$shard.txt" | tr -d ' '; done | paste -sd ' ' -) of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes."
+            echo "$os: $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes, $(cat "$deal/shards/$os"/*.txt | grep -v '\.\*$' | sed 's/\.[^.]*$//' | LC_ALL=C sort -u | wc -l | tr -d ' ') of them cut by their methods, in $shards shards, dealt by $by."
           done <<< "$RUNNERS"
 
           echo "matrix={\"include\":[$matrix]}" >> "$GITHUB_OUTPUT"
@@ -268,6 +345,41 @@ jobs:
             sudo apparmor_parser -r "$profile"
           fi
 
+      - name: Test runners
+        # The end-to-end tests of shards really run every runner whose tests the harness splits, and on this one runner a
+        # test that lacks its own fails (see the variable the Test step sets) rather than being skipped green on them all.
+        # The image carries Node.js, npm and PHP, and a PHPUnit too old to be split; Dart comes with Flutter, which
+        # readies itself the first time it runs, here rather than within a test. What is not Ubuntu's own is held to the
+        # checksum its publisher gives. The tests fetch the packages of the projects they run over.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PHPUNIT: phpunit-13.4.8.phar
+          PHPUNIT_SHA256: 260c6fb64aa6172a42f3b72e382441b8d80ed19d2e976bb7da0bed92c9deaaf0
+          FLUTTER: flutter_linux_3.47.2-stable.tar.xz
+          FLUTTER_SHA256: 447878859d01ca9bfdb99a85f245af07ed8a15fedcd9d189c4749e8e92d1f185
+        run: |
+          set -eo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes libgtest-dev libcatch2-dev
+
+          runners="$RUNNER_TEMP/test-runners"
+          mkdir -p "$runners/bin"
+
+          curl --fail --silent --show-error --location --output "$runners/bin/phpunit.phar" "https://phar.phpunit.de/$PHPUNIT"
+          echo "$PHPUNIT_SHA256  $runners/bin/phpunit.phar" | sha256sum --check
+          chmod +x "$runners/bin/phpunit.phar"
+
+          curl --fail --silent --show-error --location --output "$runners/$FLUTTER" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/$FLUTTER"
+          echo "$FLUTTER_SHA256  $runners/$FLUTTER" | sha256sum --check
+          tar -xf "$runners/$FLUTTER" -C "$runners"
+          rm "$runners/$FLUTTER"
+          "$runners/flutter/bin/flutter" --version
+
+          echo "$runners/bin" >> "$GITHUB_PATH"
+          echo "$runners/flutter/bin" >> "$GITHUB_PATH"
+
       - name: The deal
         # The run's deal, which every shard of it runs by: an earlier attempt's, where this one runs a
         # failed shard again. Kept outside the checkout, which some tests read.
@@ -289,33 +401,42 @@ jobs:
         # with the suite and wanders with the runner; more shards, not a longer limit, are the
         # answer when a shard nears it.
         #
-        # A shard runs the whole test classes the deal job dealt it, and no other.
+        # A shard runs what the deal job dealt it, and no other: whole test classes, and methods of those
+        # the deal cut. Both are named as methods, for the suite takes one kind of filter in a run, and
+        # through a file, for Windows takes no command line longer than 32,767 characters.
         timeout-minutes: 75
         shell: bash
         env:
           # A runner is meant to hold cmake, ninja and a compiler: a test that really builds fails here where one is
           # lacking, and is skipped only on a developer's machine that has none.
           DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"
+          # And the one runner the Test runners step installs them on is meant to hold the test runners.
+          DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           RUNS_ON: ${{ matrix.os }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
         run: |
-          # No -u: bash 3.2, macOS's own, reads an empty "$@" as unset.
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test${{ runner.os == 'Windows' && '.exe' || '' }}
           deal="$RUNNER_TEMP/test-deal"
 
-          set --
-          while IFS= read -r class; do
-            set -- "$@" "$class"
-          done < "$deal/shards/$RUNS_ON/$SHARD.txt"
+          filters="$RUNNER_TEMP/filters.rsp"
+          sed 's/^/--filter-method /' "$deal/shards/$RUNS_ON/$SHARD.txt" > "$filters"
 
-          echo "Shard $SHARD of $SHARDS: $# of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes."
+          echo "Shard $SHARD of $SHARDS: $(grep -c '\.\*$' "$filters" || true) whole test classes of $(wc -l < "$deal/classes.txt" | tr -d ' '), and $(grep -vc '\.\*$' "$filters" || true) methods of others."
+          # What it took of the machine at its most, said as it ends where the runner has the means: a
+          # machine that runs out of memory is lost, and its log with it.
+          measured=()
+          case "$RUNNER_OS" in
+            macOS) measured=(/usr/bin/time -l) ;;
+            Linux) [ ! -x /usr/bin/time ] || measured=(/usr/bin/time -v) ;;
+          esac
+
           # Bounded by the suite itself short of the step's limit, a shard past its time ends aborted with what it ran
           # reported - its slowest tests among it - and the times job times its classes from that report.
-          "$suite" --xunit-diagnostics on --long-running 120 --show-slowest-tests 20 --timeout 70m \
+          "${measured[@]}" "$suite" --xunit-diagnostics on --long-running 120 --show-slowest-tests 20 --timeout 70m \
             --report-xunit-junit --report-xunit-junit-filename "$RUNS_ON-$SHARD.xml" --results-directory "$RUNNER_TEMP/test-report" \
-            --filter-class "$@"
+            "@$filters"
 
       - name: Hand on the report
         # What each class of this shard took, for the times job, named by its runner and shard. A shard
@@ -330,12 +451,15 @@ jobs:
           overwrite: true
 
   times:
-    # What each class took, kept for the next run's deal once the shards have run, failed or not: one
+    # What each class took, and each method of one heavy enough to be cut, kept for the next run's deal once the shards have run, failed or not: one
     # file a runner, written over the times this run was dealt by - each class a shard of this run
     # timed as its report says, the rest as the deal read them - and saved as one entry, which the
-    # next run's deal restores whole. A class the suite's own bound cut short weighs as though the
-    # tests it never ran took what its others did; a shard that handed on no report leaves its classes
-    # the times they had. A file that is there and cannot be read fails the job.
+    # next run's deal restores whole. A class is the sum of its methods: each by what this run took
+    # of it and what it had, half and half, one no shard reported - its shard handed on no report, or the suite's own bound cut it
+    # off - by the time it had, and one never timed by what the class's others took a test. A class that had a time and none of
+    # its methods one is half of that and half of their sum, so where its methods are kept for the first time their sum is not
+    # yet its own: the next run, which has them, makes it so. A file that is there and cannot be read fails the job. And what no shard can
+    # say of itself: that together they ran every test the suite lists, once, but for the explicit.
     name: test times
     needs: [deal, test]
     if: always() && needs.deal.result == 'success'
@@ -367,33 +491,111 @@ jobs:
           for dealt in "$deal/shards"/*/; do
             os=$(basename "$dealt")
 
-            # Each report is one line of XML: each test case's class and seconds, summed by class. The files reach
-            # awk as operands, as the deal's do, and the reports last, on its input.
+            # Each report is one line of XML: each test case's method and seconds, summed by method. A method that
+            # ran fewer cases than it lists is taken for as long as all of them would have.
+            # Half of what a test took now and half of the time it had: the machines of one runner are not alike, and a
+            # time taken from one run alone would be its machine's as much as the test's. A class's methods are kept
+            # where it weighs half as much as one the deal cuts, or more, weighed as the deal weighs it: no lighter
+            # one is near it. The files reach awk as operands, as the deal's do, and the reports last, on its input.
             for shard in "$dealt"*.txt; do
               report="$RUNNER_TEMP/test-report/$os-$(basename "$shard" .txt).xml"
               [ ! -f "$report" ] || tr '<' '\n' < "$report"
-            done | awk '
-              FILENAME == ARGV[1] { listed[$0] = 1; next }
-              FILENAME == ARGV[2] { held[$2] = $1; next }
+            done | SHARDS="$(ls "$dealt"*.txt | wc -l | tr -d ' ')" awk '
+              FILENAME == ARGV[1] { times[$2] = $1; next }
+              FILENAME == ARGV[2] { held[$2] = $1; of[$2] = $2; sub(/\.[^.]*$/, "", of[$2]); classes[of[$2]] = 1; next }
               FILENAME == ARGV[3] { took[$2] = $1; next }
               /^testcase / {
                 if (!match($0, / time="[^"]*"/)) next
                 seconds = substr($0, RSTART + 7, RLENGTH - 8)
-                if (!match($0, / classname="[^"]*"/)) next
-                class = substr($0, RSTART + 12, RLENGTH - 13)
-                fresh[class] += seconds
-                ran[class]++
+                if (!match($0, / name="[^"(]*/)) next
+                method = substr($0, RSTART + 7, RLENGTH - 7)
+                if (!(method in held)) next
+                fresh[method] += seconds
+                ran[method]++
+                reported[of[method]] = 1
               }
               END {
-                for (class in fresh) took[class] = held[class] > ran[class] ? fresh[class] * held[class] / ran[class] : fresh[class]
-                for (class in took) if (class in listed) printf "%.3f %s\n", took[class], class
-              }' "$deal/classes.txt" "$deal/tests.txt" "$deal/times/$os.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
+                for (method in fresh) {
+                  now = held[method] > ran[method] ? fresh[method] * held[method] / ran[method] : fresh[method]
+                  if (method in took) { took[method] = (took[method] + now) / 2; halved[of[method]] = 1 } else took[method] = now
+                }
+                for (method in held) if (method in took) { known[of[method]] += took[method]; tests[of[method]] += held[method] }
+                for (method in held) if (!(method in took)) untold[of[method]] += held[method]
+                for (class in reported) {
+                  now = known[class] * (1 + untold[class] / tests[class])
+                  took[class] = class in took && !(class in halved) ? (took[class] + now) / 2 : now
+                }
+                for (class in classes) { if (!(class in times)) times[class] = 1; whole += times[class] * took[class] }
+                near = whole / ENVIRON["SHARDS"] / 8
+                for (class in classes) if (class in took) printf "%.3f %s\n", took[class], class
+                for (method in held) if (method in took && times[of[method]] * took[of[method]] >= near) printf "%.3f %s\n", took[method], method
+              }' "$deal/alone.txt" "$deal/methods.txt" "$deal/times/$os.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
 
-            echo "$os: $(wc -l < "$RUNNER_TEMP/test-times/$os.txt" | tr -d ' ') of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes timed."
+            echo "$os: $(cut -d ' ' -f 2 "$RUNNER_TEMP/test-times/$os.txt" | LC_ALL=C sort | LC_ALL=C comm -12 - "$deal/classes.txt" | wc -l | tr -d ' ') of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes timed."
           done
+
+      - name: Hand on the times
+        # The same files, for whoever makes the repository's own anew from them: see docs/releasing.md.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-times
+          path: ${{ runner.temp }}/test-times
+          if-no-files-found: error
+          overwrite: true
 
       - name: Save test times
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-class-times-${{ github.run_id }}-${{ github.run_attempt }}
+          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Every test ran once
+        # What the suite lists, held to what the shards reported, on each runner: each method by one shard
+        # alone, with a case for each the suite lists of it - and more only where it lists the method alone, a theory
+        # whose cases it finds as it runs. One it lists as explicit is held to the other side: no shard was asked for
+        # it, so none reports it. A test no shard reported, as one a filter matched nothing for,
+        # fails here though every shard was green. Last, so the times of what did run are kept either way.
+        shell: bash
+        run: |
+          set -eo pipefail
+          deal="$RUNNER_TEMP/test-deal"
+          missed=0
+
+          for dealt in "$deal/shards"/*/; do
+            os=$(basename "$dealt")
+
+            for shard in "$dealt"*.txt; do
+              number=$(basename "$shard" .txt)
+              report="$RUNNER_TEMP/test-report/$os-$number.xml"
+              # On a line of its own: a report ends in none.
+              printf '\nshard %s\n' "$number"
+              [ ! -f "$report" ] || tr '<' '\n' < "$report"
+            done | LC_ALL=C awk '
+              FILENAME == ARGV[1] { listed[$2] = $1; next }
+              FILENAME == ARGV[2] { explicit[$2] = $1; next }
+              /^shard / { shard = $2; next }
+              /^testcase / {
+                if (!match($0, / name="[^"(]*/)) next
+                method = substr($0, RSTART + 7, RLENGTH - 7)
+                ran[method]++
+                if (!((method, shard) in seen)) { seen[method, shard] = 1; shards[method] = shards[method] " " shard; by[method]++ }
+              }
+              END {
+                for (method in listed) {
+                  if (ran[method] < listed[method]) print method ": " ran[method] + 0 " of its " listed[method] " tests reported"
+                  else if (ran[method] > listed[method] && (listed[method] > 1 || method in explicit)) print method ": " ran[method] " tests reported, of the " listed[method] " it lists"
+                  if (by[method] > 1) print method ": reported by shards" shards[method]
+                }
+                for (method in ran) if (!(method in listed)) print method ": reported, and " (method in explicit ? "explicit, so no shard was to run it" : "not listed")
+              }' "$deal/methods.txt" "$deal/explicit.txt" - | LC_ALL=C sort > "$RUNNER_TEMP/missed.txt"
+
+            if [ -s "$RUNNER_TEMP/missed.txt" ]; then
+              missed=1
+              echo "::error::$os: $(wc -l < "$RUNNER_TEMP/missed.txt" | tr -d ' ') test methods did not run once, as dealt; the first: $(head -n 1 "$RUNNER_TEMP/missed.txt")"
+              cat "$RUNNER_TEMP/missed.txt"
+            else
+              echo "$os: every test the suite lists was reported once, and none of the $(awk '{ held += $1 } END { print held + 0 }' "$deal/explicit.txt") explicit ones."
+            fi
+          done
+
+          exit "$missed"

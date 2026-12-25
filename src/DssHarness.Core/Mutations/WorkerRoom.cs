@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Mutations;
 
@@ -131,13 +133,16 @@ public static class WorkerRoom
     /// Why the workers past those of <paramref name="needs"/> are not run - the path limit the build of the next would
     /// pass, as a line says it - where the sweep wanted more of them; <see langword="null"/> where it did not.
     /// </param>
-    /// <param name="room">The room where the workers are kept, or <see langword="null"/> where it could not be measured.</param>
-    /// <param name="unmeasured">Why it could not be measured, where it could not.</param>
+    /// <param name="room">
+    /// The room where the workers are kept, as it was read - measured, or why it could not be; <see langword="null"/> only
+    /// where no worker is within the path limit, so none needs any.
+    /// </param>
     /// <param name="source">What said how much a worker's build comes to, as a line says it, or <see langword="null"/> where nothing does.</param>
     /// <exception cref="ArgumentException">
     /// <paramref name="beyond"/> is given where no worker is beyond the limit, or is not where one is.
     /// </exception>
-    public static WorkerPlan Plan(IReadOnlyList<long> needs, int wanted, string? beyond, DiskSpace? room, string? unmeasured, string? source)
+    /// <exception cref="ArgumentNullException"><paramref name="room"/> was not read where a worker is within the path limit.</exception>
+    public static WorkerPlan Plan(IReadOnlyList<long> needs, int wanted, string? beyond, RoomReading.Told? room, string? source)
     {
         ArgumentNullException.ThrowIfNull(needs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
@@ -158,15 +163,17 @@ public static class WorkerRoom
         // How many of those wanted the path limit alone leaves, said where the room keeps none of them out.
         var limited = within < wanted ? $"{within} of {wanted} workers: {beyond}" : null;
 
-        if (room is null)
+        ArgumentNullException.ThrowIfNull(room);
+
+        if (!room.IsMeasured(out var disk, out var why))
         {
-            return WorkerPlan.Running(within, limited, $"the room for its workers could not be measured: {unmeasured ?? "no reason was given"}");
+            return WorkerPlan.Running(within, limited, $"the room for its workers could not be measured: {why}");
         }
 
         var taken = 0L;
         var fitting = 0;
 
-        while (fitting < within && taken + needs[fitting] <= room.FreeBytes)
+        while (fitting < within && taken + needs[fitting] <= disk.FreeBytes)
         {
             taken += needs[fitting];
             fitting++;
@@ -178,12 +185,12 @@ public static class WorkerRoom
         }
 
         var reckoned = source is null ? null : $"each worker's build {source}";
-        var past = within < wanted ? $"; and {beyond}" : string.Empty;
+        var past = within < wanted ? beyond : null;
 
         return fitting == 0
-            ? WorkerPlan.None(room.Against(DiskSpace.Needs("its first worker", needs[0], reckoned), beside: past))
+            ? WorkerPlan.None(ReportText.ClauseAfter(disk.Against(DiskSpace.Needs("its first worker", needs[0], reckoned)), past))
             : WorkerPlan.Running(
                 fitting,
-                $"{fitting} of {wanted} workers: " + room.Against(DiskSpace.Needs($"running {fitting + 1}", taken + needs[fitting], reckoned), beside: past));
+                $"{fitting} of {wanted} workers: " + ReportText.ClauseAfter(disk.Against(DiskSpace.Needs($"running {fitting + 1}", taken + needs[fitting], reckoned)), past));
     }
 }

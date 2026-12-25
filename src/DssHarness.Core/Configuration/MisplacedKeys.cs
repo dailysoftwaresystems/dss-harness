@@ -40,7 +40,7 @@ internal static class MisplacedKeys
         {
             // Read as the serializer reads it - at any depth, its comments and trailing commas let by - so a file it
             // accepts is one this can look through.
-            document = JsonDocument.Parse(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            document = Json.JsonDepth.ParseDocument(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         }
         catch (JsonException)
         {
@@ -57,12 +57,24 @@ internal static class MisplacedKeys
             keys.AddRange(RetiredClientKeys(document.RootElement));
             keys.AddRange(RetiredAgentBounds(document.RootElement));
             keys.AddRange(StepKeysOnPhases(document.RootElement));
+            keys.AddRange(SetUpStrings(document.RootElement));
             return keys;
         }
     }
 
     /// <summary>The time a call of a command could name at most, a key of the plan before 2026-11-19 under <c>agentPolicy</c>.</summary>
     internal const string MaxCommandTimeoutSeconds = "maxCommandTimeoutSeconds";
+
+    /// <summary>
+    /// The time a command an agent ran took where its call named none, a key of <c>agentPolicy</c> up to 0.7.2: no agent
+    /// runs a command since.
+    /// </summary>
+    internal const string CommandTimeoutSeconds = "commandTimeoutSeconds";
+
+    /// <summary>What a retired key of a command's time is refused with, after its name: no agent runs a command, and what bounds a leg tool's run.</summary>
+    internal const string NoCommandRuns =
+        "is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its legs' own bounds, "
+        + "the step's stallSeconds, timeoutMinutes and budget";
 
     /// <summary>The continuation record's bounds, a section of the plan before 2026-11-19 under <c>agentContext</c>.</summary>
     internal const string Continuation = "continuation";
@@ -73,13 +85,13 @@ internal static class MisplacedKeys
     /// </summary>
     private static IEnumerable<string> RetiredAgentBounds(JsonElement root)
     {
-        if (Property(root, "agentPolicy") is { ValueKind: JsonValueKind.Object } policy && Property(policy, MaxCommandTimeoutSeconds) is not null)
+        // A command's times, each said: one never hides the other.
+        if (Property(root, "agentPolicy") is { ValueKind: JsonValueKind.Object } policy)
         {
-            yield return $"agentPolicy.{MaxCommandTimeoutSeconds} is no longer read: a call's timeout_seconds names any time a "
-                + $"command's timer holds ({Agents.AgentCommandSettings.MostTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s at most), "
-                + "and a command whose call names none runs for agentPolicy.commandTimeoutSeconds where it is given, else until "
-                + "it ends - stopped where it prints nothing for the step's stallSeconds, and by the step's own bounds, its "
-                + "timeoutMinutes and its budget";
+            foreach (var key in new[] { CommandTimeoutSeconds, MaxCommandTimeoutSeconds }.Where(key => Property(policy, key) is not null))
+            {
+                yield return $"agentPolicy.{key} {NoCommandRuns}";
+            }
         }
 
         if (Property(root, "agentContext") is { ValueKind: JsonValueKind.Object } context && Property(context, Continuation) is not null)
@@ -146,8 +158,8 @@ internal static class MisplacedKeys
                 ? []
                 : new[]
                 {
-                    $"{Exec} is no longer read, and no command ever ran what it named. Declare each named command line "
-                    + "under setUp - \"setUp\": { \"<name>\": { \"up\": \"<command line>\", \"down\": \"<command line>\" } } - "
+                    $"{Exec} is no longer read, and no command ever ran what it named. Declare each named command "
+                    + "under setUp - \"setUp\": { \"<name>\": { \"up\": [\"<program>\", \"<argument>\"], \"down\": [\"<program>\", \"<argument>\"] } } - "
                     + $"and run it with '{ToolPackage.Command} up <name>' and '{ToolPackage.Command} down <name>'.",
                 })
             .Concat(HostSections(root)
@@ -161,6 +173,40 @@ internal static class MisplacedKeys
                 .Select(section => $"{section.Name} test {TestConfigs} is not read, and never was: nothing built or "
                     + "tested the configs it named. Each leg builds and tests the one build config its 'config' names; "
                     + "declare a leg for each config to test, and delete the key.")));
+
+    /// <summary>
+    /// Every set-up command written as one string, the form read up to 0.7.2 - for every platform, or a platform's entry
+    /// of a map - each refused naming the list of words it was read as (<see cref="Processes.CommandLineText.Retired"/>):
+    /// looked for here, before the serializer, so the refusal names the set-up and the way it runs, which the serializer's
+    /// reader of the value cannot see.
+    /// </summary>
+    private static IEnumerable<string> SetUpStrings(JsonElement root)
+    {
+        if (Property(root, "setUp") is not { ValueKind: JsonValueKind.Object } setUps)
+        {
+            yield break;
+        }
+
+        foreach (var setUp in setUps.EnumerateObject().Where(entry => entry.Value.ValueKind == JsonValueKind.Object))
+        {
+            foreach (var key in new[] { SetUpConfig.UpKey, SetUpConfig.DownKey })
+            {
+                var subject = $"setUp '{setUp.Name}' {key}";
+
+                if (Property(setUp.Value, key) is { ValueKind: JsonValueKind.String } written)
+                {
+                    yield return Processes.CommandLineText.Retired(subject, written.GetString()!, lines: false);
+                }
+                else if (Property(setUp.Value, key) is { ValueKind: JsonValueKind.Object } map)
+                {
+                    foreach (var platform in map.EnumerateObject().Where(entry => entry.Value.ValueKind == JsonValueKind.String))
+                    {
+                        yield return Processes.CommandLineText.Retired($"{subject} for '{platform.Name}'", platform.Value.GetString()!, lines: false);
+                    }
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// A section of named commands that no command ever ran: refused even given empty, since a file that still says it

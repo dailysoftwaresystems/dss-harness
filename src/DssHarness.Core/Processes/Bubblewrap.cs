@@ -3,7 +3,7 @@ namespace DssHarness.Core.Processes;
 /// <summary>
 /// Linux's mechanism: the system's bubblewrap (<c>bwrap</c>), which the contained step becomes in the child's place, so
 /// the child starts inside it and never outside for an instant. The whole machine is bound read-only, a device directory
-/// and a <c>/proc</c> of its own laid over it, the system's temporary directory replaced by the launch's own where it has
+/// and a <c>/proc</c> of its own laid over it, the system's temporary directory replaced by the child's own where it has
 /// one, and the profile's rules laid over that in order - the last mount at a place wins: each place read as it stands
 /// under that temporary directory (<c>--ro-bind-try</c>), each write rule (<c>--bind-try</c> where written,
 /// <c>--ro-bind-try</c> where written by nobody) and each anchor among them bound onto itself as the rule above it leaves
@@ -18,9 +18,9 @@ namespace DssHarness.Core.Processes;
 /// </para>
 /// <para>
 /// A user namespace of its own with no further one allowed inside (<c>--unshare-user --disable-userns</c>), so no command
-/// makes a namespace in which to lay mounts of its own; a program's outer layer (<see cref="IsolationProfile.Outer"/>)
-/// allows none either, for nothing is started inside it - the program it holds runs no command of the agent's, and each
-/// command runs in a layer of its own started outside it. A process namespace of its own with its own <c>/proc</c>
+/// makes a namespace in which to lay mounts of its own; a Claude Code launch's own layer allows none either, for nothing
+/// is started inside it - Claude Code runs no command of the agent's, and each command runs in a layer of its own started
+/// outside it. A process namespace of its own with its own <c>/proc</c>
 /// (<c>--unshare-pid</c>), so no command reaches a process outside - its environment, its files through
 /// <c>/proc/&lt;id&gt;/root</c> - where no mount stands. Bubblewrap is not asked to end with its parent: the parent it
 /// would watch is the thread of the tool that started the contained step, whose end would kill a long launch at random;
@@ -49,7 +49,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>The variable WSL names its interoperation socket by, taken from every child inside.</summary>
     public const string WslInteropVariable = "WSL_INTEROP";
 
-    /// <summary>The system's temporary directory, which a child with a temporary directory of its launch's own sees as that one.</summary>
+    /// <summary>The system's temporary directory, which a child with a temporary directory of its own sees as that one.</summary>
     public const string SystemTemp = "/tmp";
 
     /// <summary>What a record says the mechanism leaves reached where the kernel has no Landlock scope.</summary>
@@ -76,26 +76,30 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>A rule is a mount alone: one whose place is not there is skipped, and a mount made over such a path puts a file of bubblewrap's own there, so an absent file is held by no rule.</summary>
     public bool HoldsAnAbsentFile => false;
 
-    /// <summary>The launch's own temporary directory is bound in the system's one's place.</summary>
-    public bool OwnTemp => false;
-
-    /// <summary>The isolated shell becomes bubblewrap in a command's place.</summary>
-    public bool TakesHandedCommands => true;
+    /// <summary>The first process of the namespace bubblewrap makes, itself: it reaps what the program started, and goes once none is left, after the one waited for has.</summary>
+    public string? EndsAfter => "bwrap";
 
     /// <summary>
-    /// None: nothing is started inside a layer of bubblewrap's - a program's outer layer holds the program alone, its
-    /// commands each started in a layer of their own outside it - so none is tried.
+    /// The bound bubblewrap holds its command line to (<c>MAX_ARGS</c> of bubblewrap.c's <c>parse_args_recurse</c>, 9000 in 0.8.0 and
+    /// in its main branch, read 2026-12-22): every argument after its own name, the program's after <c>--</c> among them, and one
+    /// more than 9000 ends it before anything runs.
     /// </summary>
-    public string? Unnested => null;
+    public int? MostArguments => 9000;
+
+    /// <summary>The system's temporary directory, in whose place the child's own stands.</summary>
+    public string? Replaced => SystemTemp;
+
+    /// <summary>The child's own temporary directory is bound in the system's one's place.</summary>
+    public bool OwnTemp => false;
 
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        // Every layer allows no further namespace, a program's outer layer among them: nothing is started inside one.
+        // Every layer allows no further namespace, a Claude Code launch's among them: nothing is started inside one.
         List<string> line = ["--unshare-user", "--disable-userns", "--unshare-pid"];
         line.AddRange(
         [
@@ -120,12 +124,57 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
         }
 
         var hiddenDirectories = new List<string>();
+        var held = new List<string>();
 
-        foreach (var hidden in profile.Hidden.Concat(Masked))
+        // A mount made anew: an empty tmpfs, then every name listed there bound or made again at that one name, and what a
+        // hidden place leaves read, before it is made read-only. The places left out of it are the names it is not given.
+        foreach (var mount in profile.Hollowed)
         {
+            hiddenDirectories.Add(mount.Point);
+            line.AddRange(["--tmpfs", mount.Point]);
+
+            foreach (var entry in mount.Entries)
+            {
+                line.AddRange(entry.As switch
+                {
+                    HollowedAs.Way => ["--dir", entry.Path],
+                    HollowedAs.Read => ["--ro-bind-try", entry.Path, entry.Path],
+                    HollowedAs.Link => ["--symlink", entry.Target!, entry.Path],
+                    _ => throw new ArgumentOutOfRangeException(nameof(profile), entry.As, "a way a name of a mount is made that no command line says"),
+                });
+            }
+
+            foreach (var reopened in profile.Reopened.Where(reopened => IsolationProfile.Covers(mount.Point, reopened)))
+            {
+                line.AddRange(["--ro-bind-try", reopened, reopened]);
+            }
+
+            foreach (var socket in profile.Sockets.Where(socket => IsolationProfile.Covers(mount.Point, socket)))
+            {
+                line.AddRange(["--bind-try", socket, socket]);
+            }
+
+            line.AddRange(["--remount-ro", mount.Point]);
+            held.AddRange(mount.LeftOut);
+        }
+
+        // Every other hidden place by its own rule, one on a mount made anew that it was not left out of among them - the outer
+        // first, and none at or beneath a place that is empty by then: nothing stands there, and nothing can be made there.
+        var emptied = profile.Hollowed.SelectMany(mount => mount.LeftOut).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var hidden in profile.Hidden.OrderBy(hidden => IsolationProfile.Depth(hidden.Path)).Concat(Masked.OrderBy(masked => IsolationProfile.Depth(masked.Path))))
+        {
+            if (IsolationProfile.AtAndAbove(hidden.Path).Any(emptied.Contains))
+            {
+                continue;
+            }
+
+            emptied.Add(hidden.Path);
+
             if (!hidden.Directory)
             {
                 line.AddRange(["--ro-bind", "/dev/null", hidden.Path]);
+                held.Add(hidden.Path);
                 continue;
             }
 
@@ -144,9 +193,10 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             }
 
             line.AddRange(["--remount-ro", hidden.Path]);
+            held.Add(hidden.Path);
         }
 
-        // Every other socket it reaches - in the system's temporary directory, which is the launch's own inside - bound last.
+        // Every other socket it reaches - in the system's temporary directory, which is the child's own inside - bound last.
         foreach (var socket in profile.Sockets.Where(socket => !hiddenDirectories.Any(directory => IsolationProfile.Covers(directory, socket))))
         {
             line.AddRange(["--bind-try", socket, socket]);
@@ -161,11 +211,11 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
 
         line.AddRange(["--", program, .. arguments]);
 
-        return (Program, line);
+        return new IsolatedCommand(Program, line, held);
     }
 
     /// <summary>
-    /// The binds laid, parent first: each write rule, the launch's temporary directory where it stands, and each anchor
+    /// The binds laid, parent first: each write rule, the child's temporary directory where it stands, and each anchor
     /// that is none bound onto itself as the rule above it leaves it - written where the nearest rule above it is written,
     /// read-only where it is not - so it is a mount point inside, which no child renames or removes, and every rule beneath
     /// it is laid after it: a bind takes the machine's own view of its place, which would cover a rule laid before it.

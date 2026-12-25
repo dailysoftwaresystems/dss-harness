@@ -35,7 +35,7 @@ internal static class ValidateWorkflowCommand
                 .CheckAsync(context.Directory, context.ParseResult.GetValue(WorkflowArgument), cancellationToken)
                 .ConfigureAwait(false);
 
-            return WorkflowValidationReports.Render(report, context.Json);
+            return WorkflowValidationReports.Render(report, context.Json, context.Get<ShippedCopiesUpdate>().Told(report));
         }, new JsonAnswer(JsonOption, (flags, exitCode, summary, _, _) => WorkflowValidationReports.Stopped(exitCode, summary)));
 
         return command;

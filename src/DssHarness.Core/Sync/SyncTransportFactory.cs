@@ -25,8 +25,11 @@ public sealed class SyncTransportFactory(
     IGitClient gitClient,
     IHostCommandRunner hostCommandRunner,
     Platform.IHostPlatform platform,
+    Platform.IWindowsPlaces windows,
     IHarnessOutput output,
-    ICopyClaims claims) : ISyncTransportFactory
+    ICopyClaims claims,
+    Execution.RunLock runLock,
+    SshWakeWindow? wakeWindow = null) : ISyncTransportFactory
 {
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IManifestBuilder _manifestBuilder = manifestBuilder;
@@ -42,7 +45,7 @@ public sealed class SyncTransportFactory(
 
         if (host.Host.Kind == HostKind.Local)
         {
-            return new LocalSyncTransport(_fileSystem, _manifestBuilder, _gitClient, _platform, claims);
+            return new LocalSyncTransport(_fileSystem, _manifestBuilder, _gitClient, _platform, windows, claims, runLock);
         }
 
         var session = host.Session ?? throw new HarnessException(
@@ -56,6 +59,7 @@ public sealed class SyncTransportFactory(
             _output,
             host.KeepAwake,
             host.KeepAwakeEnvironment,
-            host.ProgramDirectories.All);
+            host.ProgramDirectories.All,
+            wakeWindow: wakeWindow);
     }
 }

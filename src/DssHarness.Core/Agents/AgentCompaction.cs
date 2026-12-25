@@ -7,7 +7,10 @@ namespace DssHarness.Core.Agents;
 /// <summary>
 /// The bounds of the engine's compaction, each with its default (<c>agentContext.compaction</c>).
 /// </summary>
-/// <param name="ReducedChars">The most characters of the compaction record's reduced part.</param>
+/// <param name="ReducedChars">
+/// The most characters of the compaction record's reduced part, as far as giving the oldest messages by reference makes it
+/// fit - every step reading them by their ids.
+/// </param>
 /// <param name="CallInputChars">The most characters of a call's input in a reduced line.</param>
 public sealed record AgentCompactionBounds(int ReducedChars = AgentCompactionBounds.DefaultReducedChars, int CallInputChars = AgentCompactionBounds.DefaultCallInputChars)
 {
@@ -58,9 +61,11 @@ public sealed record AgentCompacted(string Record, int KeptWordForWord, int Redu
 /// last iterations word for word by the continuation record's rule, every earlier message of the agent its text whole
 /// with its thinking left out, every earlier call one line, every earlier result left out, and every message the
 /// engine sent since the first whole - where that is more than the reduced part's bound, the oldest of the agent's
-/// messages given by reference instead, each by the id <c>read_result</c> gives it whole by from the stored stream
-/// (<see cref="StoredStream.MessageId"/>), never cut. It begins a new conversation, on every client: the record is the
-/// first message of one, and the old is kept whole and never sent again.
+/// messages given by reference instead, each by the id <c>read_result</c> gives it whole by
+/// (<see cref="StoredStream.MessageId"/>), kept whole among the results of the step the record begins a conversation of as
+/// the compaction names it (<see cref="Runtime.KeptResults.KeepMessage"/>), never cut - every step is offered <c>read_result</c>, which reads its own
+/// conversation's records - so no record passes its bound for the step it is given to. It begins a new
+/// conversation, on every client: the record is the first message of one, and the old is kept whole and never sent again.
 /// </summary>
 public static class AgentCompaction
 {
@@ -82,23 +87,51 @@ public static class AgentCompaction
     /// </summary>
     /// <param name="attempt">The attempt's events (<see cref="AgentAttempt.Of"/>): every run of it, from its first prompt on.</param>
     /// <param name="bounds">The compaction's bounds.</param>
-    public static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds)
-        => Reduce(attempt, bounds, AgentCompactionBounds.LastIterations);
+    /// <param name="ground">The ground of the step the record begins a conversation of: what tells it where a call's whole result is (<see cref="Runtime.KeptPlaces"/>).</param>
+    /// <param name="kept">The results of the conversation the record begins, where each message it gives by reference is kept whole (<see cref="Runtime.KeptResults.KeepMessage"/>).</param>
+    public static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept)
+        => Reduce(attempt, bounds, ground, kept, AgentCompactionBounds.LastIterations);
 
     /// <summary>
     /// The compaction of an attempt, its last <paramref name="last"/> iterations word for word: the one reduction
-    /// <see cref="Reduce(IReadOnlyList{AgentEvent}, AgentCompactionBounds)"/> gives, and the tests' way to hold the
-    /// iterations kept apart from the rest.
+    /// <see cref="Reduce(IReadOnlyList{AgentEvent}, AgentCompactionBounds, Policy.AgentPolicyGround, Runtime.KeptResults)"/> gives, and the tests'
+    /// way to hold the iterations kept apart from the rest.
     /// </summary>
-    internal static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, int last)
+    internal static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last)
     {
         ArgumentNullException.ThrowIfNull(attempt);
-        ArgumentNullException.ThrowIfNull(bounds);
 
         // The first prompt as it was sent - the run context and the task whole; the calls' answers, joined to the
         // messages that made them; and the attempt's items in the stream's order, the engine's messages among the
         // agent's iterations, each turn numbered across the attempt's runs.
-        var read = AgentAttempt.Items(attempt);
+        return Reduce(
+            AgentAttempt.Items(attempt),
+            attempt.OfType<SessionStarted>().LastOrDefault(started => started.SessionId is { Length: > 0 })?.SessionId,
+            bounds,
+            ground,
+            kept,
+            last);
+    }
+
+    /// <summary>
+    /// The compaction of an attempt already read as items (<see cref="AgentAttempt.Items"/>), its last
+    /// <paramref name="last"/> iterations word for word: the one rule both forms keep. Its work is what the record it makes
+    /// holds - the items and answers it carries - so a reading that keeps an attempt's items as its events come (a
+    /// side-task's conversation) compacts it without reading its events again.
+    /// </summary>
+    /// <param name="read">The attempt's items.</param>
+    /// <param name="left">The last session the attempt names a stored conversation by; null where it names none.</param>
+    /// <param name="bounds">The compaction's bounds.</param>
+    /// <param name="ground">The ground of the step the record begins a conversation of.</param>
+    /// <param name="kept">The results of the conversation the record begins, where each message it gives by reference is kept whole.</param>
+    /// <param name="last">How many of the last iterations it keeps word for word.</param>
+    internal static AgentCompacted Reduce(AgentAttemptItems read, string? left, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last = AgentCompactionBounds.LastIterations)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(bounds);
+        ArgumentNullException.ThrowIfNull(ground);
+        ArgumentNullException.ThrowIfNull(kept);
+
         var first = read.First;
         var items = read.Items;
         var answers = read.Answers;
@@ -107,30 +140,48 @@ public static class AgentCompaction
 
         // The last iterations word for word; the items before them are the reduced.
         var agents = items.Where(item => item.Agent is not null).ToList();
-        var kept = Math.Min(Math.Max(0, last), agents.Count);
-        var reducedItems = items.Take(FirstOfTheLast(items, agents, kept)).ToList();
-        var wordForWord = AgentContinuation.WordForWord(attempt, kept);
+        var lastKept = Math.Min(Math.Max(0, last), agents.Count);
+        var reducedItems = items.Take(FirstOfTheLast(items, agents, lastKept)).ToList();
+        var places = Runtime.KeptPlaces.OfCalls(ground);
+        var wordForWord = AgentContinuation.WordForWord(read, lastKept, places);
 
         // Where the reduced part is over its bound, the oldest messages of the agent are given by reference instead,
-        // oldest first, until it fits - each whole in the stored stream, by the id read_result gives it by - and the
-        // record says how many were. Nothing of one is cut.
+        // oldest first, until it fits - each kept whole among the conversation's results, once, by the id read_result gives
+        // it by - and the record says how many were. Nothing of one is cut. A reference changes its message's line alone, by what the
+        // message and its reference each take, so how many it takes is found in one pass over the messages, and the part
+        // is written once more at most - never again whole for each message given by reference. Every step reads it by its id:
+        // read_result is offered to every step, for its own conversation's records.
+        var (reduced, _) = Reduced(reducedItems, answers, bounds, referenced: 0, places);
         var referenced = 0;
-        string reduced;
 
-        while (true)
+        if (reduced.Length > bounds.ReducedChars)
         {
-            reduced = Reduced(reducedItems, answers, bounds, referenced);
+            long length = reduced.Length;
 
-            if (reduced.Length <= bounds.ReducedChars || referenced >= reducedItems.Count(item => item.Agent is not null))
+            foreach (var agent in reducedItems.Select(item => item.Agent).OfType<AssistantMessage>())
             {
-                break;
+                if (length <= bounds.ReducedChars)
+                {
+                    break;
+                }
+
+                Work.Step();
+                length -= agent.Text.TrimEnd().Length - Reference(agent.Text).Length;
+                referenced++;
             }
 
-            referenced++;
+            (reduced, var given) = Reduced(reducedItems, answers, bounds, referenced, places);
+
+            // Each message the walk that wrote the part gave by reference, kept where read_result reads it, its file alone:
+            // never the stream again, and never a second walk deciding which those were.
+            foreach (var text in given)
+            {
+                _ = kept.KeepMessage(text);
+            }
         }
 
         var written = new StringBuilder();
-        written.AppendLine(CultureInfo.InvariantCulture, $"{SaysWhatItIs}{(agents.Count == 0 ? 0 : agents[^1].Turn)}. Everything up to iteration {(reducedItems.Count == 0 ? 0 : reducedItems[^1].Turn)} is reduced to what you wrote and what you called; the last {kept} iterations are word for word.");
+        written.AppendLine(CultureInfo.InvariantCulture, $"{SaysWhatItIs}{(agents.Count == 0 ? 0 : agents[^1].Turn)}. Everything up to iteration {(reducedItems.Count == 0 ? 0 : reducedItems[^1].Turn)} is reduced to what you wrote and what you called; the last {lastKept} iterations are word for word.");
         written.AppendLine();
         written.AppendLine("The run context and the task, as they were sent:");
         written.AppendLine();
@@ -164,9 +215,9 @@ public static class AgentCompaction
 
         var record = written.ToString();
 
-        return new AgentCompacted(record, kept, reducedItems.Count(item => item.Agent is not null), sizeBefore, record.Length)
+        return new AgentCompacted(record, lastKept, reducedItems.Count(item => item.Agent is not null), sizeBefore, record.Length)
         {
-            Left = attempt.OfType<SessionStarted>().LastOrDefault(started => started.SessionId is { Length: > 0 })?.SessionId,
+            Left = left,
         };
     }
 
@@ -191,14 +242,23 @@ public static class AgentCompaction
         return items.Count;
     }
 
-    /// <summary>The reduced part: every earlier message of the agent its text whole (its thinking left out, and its first <paramref name="referenced"/> oldest given by reference), each call of it one line, every result left out, the engine's messages since the first whole, in the stream's order.</summary>
-    private static string Reduced(List<AgentAttemptItem> items, IReadOnlyDictionary<string, ToolCallFinished> answers, AgentCompactionBounds bounds, int referenced)
+    /// <summary>
+    /// The reduced part: every earlier message of the agent its text whole (its thinking left out, and its first
+    /// <paramref name="referenced"/> oldest given by reference), each call of it one line - the paths its input names said
+    /// after it to a step told paths (<see cref="Runtime.KeptPlaces.Paths"/>) - every result left out, the engine's
+    /// messages since the first whole, in the stream's order; and the texts of the messages it gave by reference, in its
+    /// order, for the compaction to keep where <c>read_result</c> reads them - the one walk that says which they are.
+    /// </summary>
+    private static (string Text, List<string> Referenced) Reduced(List<AgentAttemptItem> items, IReadOnlyDictionary<string, ToolCallFinished> answers, AgentCompactionBounds bounds, int referenced, Runtime.KeptPlaces places)
     {
         var written = new StringBuilder();
+        var given = new List<string>(referenced);
         var agents = 0;
 
         foreach (var item in items)
         {
+            Work.Step();
+
             if (item.Engine is { } engine)
             {
                 written.AppendLine(AgentContinuation.EngineSaid);
@@ -207,8 +267,14 @@ public static class AgentCompaction
             }
 
             var agent = item.Agent!;
-            var text = agents < referenced ? Reference(agent.Text) : agent.Text.TrimEnd();
+            var byReference = agents < referenced;
+            var text = byReference ? Reference(agent.Text) : agent.Text.TrimEnd();
             agents++;
+
+            if (byReference)
+            {
+                given.Add(agent.Text);
+            }
 
             written.AppendLine(CultureInfo.InvariantCulture, $"iteration {item.Turn}: {text}");
 
@@ -217,11 +283,11 @@ public static class AgentCompaction
                 var answered = answers.TryGetValue(call.Id, out var finished) ? finished : null;
                 var input = answered?.Input ?? string.Empty;
 
-                written.AppendLine(CultureInfo.InvariantCulture, $"  call {call.Id} ({call.Name}): {Input(input, bounds)}{How(answered)}{PathOf(input)}");
+                written.AppendLine(CultureInfo.InvariantCulture, $"  call {call.Id} ({call.Name}): {Input(input, bounds)}{How(answered)}{(places.Paths ? PathOf(input) : string.Empty)}");
             }
         }
 
-        return written.ToString();
+        return (written.ToString(), given);
     }
 
     /// <summary>A message of the agent's given by reference: how long it is, and the id <c>read_result</c> gives it whole by.</summary>

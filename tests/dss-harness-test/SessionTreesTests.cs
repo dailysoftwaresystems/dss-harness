@@ -1,6 +1,8 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -34,10 +36,13 @@ public sealed class SessionTreesTests
     }
 
     /// <summary>What locating a main checkout from its root asks of git.</summary>
-    private static readonly string[] Located = ["git rev-parse", "git worktree", "git rev-parse"];
+    private static readonly string[] Located = ["git rev-parse", "git worktree"];
+
+    /// <summary>What locating a linked worktree from its root asks of git: whether the first of its repository's worktrees is a git directory is asked only of one that is not the tree itself.</summary>
+    private static readonly string[] LocatedLinked = [.. Located, "git rev-parse"];
 
     /// <summary>What locating an agent's tree from its root asks of git, with its main checkout located and its objects known.</summary>
-    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git rev-parse", "git config", "git count-objects"];
+    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git count-objects"];
 
     /// <summary>
     /// What the making of an agent's tree asks of git: the main checkout's HEAD; the files of its commit - where
@@ -77,6 +82,70 @@ public sealed class SessionTreesTests
     }
 
     /// <summary>
+    /// Outside an engine's session a command locates a tree once for as long as it runs, and another command anew; one that
+    /// runs within it holds its own. A tree a session within the command makes again is found anew by the command too, and
+    /// nothing is held once the command has ended.
+    /// </summary>
+    [Fact]
+    public async Task ATreeIsLocatedOnceInACommand_AndAnewByTheNext_AndOnceASessionWithinItForgotIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        Task<IReadOnlyList<string>> LoadedAsync() => GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token));
+        var command = SessionTrees.BeginCommand();
+
+        Assert.Equal(Located, await LoadedAsync());
+        Assert.Empty(await LoadedAsync());
+
+        await WithinAsync();
+
+        async Task WithinAsync()
+        {
+            using var within = SessionTrees.BeginCommand();
+            Assert.Equal(Located, await LoadedAsync());
+        }
+
+        Assert.Empty(await LoadedAsync());
+
+        using (EngineSession.Begin())
+        {
+            SessionTrees.Forget(kit.Main);
+        }
+
+        Assert.Equal(Located, await LoadedAsync());
+        Assert.Empty(await LoadedAsync());
+
+        command.Dispose();
+
+        Assert.Equal(Located, await LoadedAsync());
+    }
+
+    /// <summary>
+    /// Where the system takes one letter case for another, a tree's root spelt in another case is the root the session
+    /// located, by the one rule of whether two paths are one place (<see cref="Core.FileSystem.PathCase.Compared"/>):
+    /// a load of it is answered from the session, starting no git, and a forgetting of it forgets the tree.
+    /// </summary>
+    [Fact]
+    public async Task ATreesRootSpeltInAnotherCase_IsTheRootTheSessionLocated_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(Core.FileSystem.PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var respelt = kit.Main.ToUpperInvariant();
+
+        using (EngineSession.Begin())
+        {
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+            Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(respelt, Token)));
+
+            Core.Repository.SessionTrees.Forget(respelt);
+
+            Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
+        }
+    }
+
+    /// <summary>
     /// A worktree the session located is answered from the session until it is deleted: made again under the same name, at
     /// the same path, it is located anew, as the tree it now is.
     /// </summary>
@@ -92,7 +161,7 @@ public sealed class SessionTreesTests
         Assert.True(made.Succeeded, made.Outcome.Message);
         var tree = made.Path;
 
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        Assert.Equal(LocatedLinked, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
         Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
 
         var deleted = await kit.Harness.WorktreeService.DeleteAsync(kit.Main, "wt", force: false, deleteEvidence: false, cancellationToken: Token);
@@ -101,7 +170,7 @@ public sealed class SessionTreesTests
         Assert.True(again.Succeeded, again.Outcome.Message);
         PathAssert.Same(tree, again.Path);
 
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        Assert.Equal(LocatedLinked, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
 
         var layout = (await kit.Harness.ContextLoader.LoadAsync(tree, Token)).Layout;
 
@@ -111,8 +180,8 @@ public sealed class SessionTreesTests
 
     /// <summary>
     /// What a session kept of a worktree is served only while the tree still holds its own .git: one whose .git file a
-    /// person took away is no worktree - git answers for the directory by the repository enclosing it - and is located
-    /// anew at every load, as a directory inside the main checkout is; with the file put back it is located anew once
+    /// person took away is no worktree - and git, told to look no further than the worktrees root, finds none there - and is asked of
+    /// anew at every load, each refused, never answered with the main checkout around it; with the file put back it is located anew once
     /// more, what was kept before dropped, and kept again.
     /// </summary>
     [Fact]
@@ -130,7 +199,7 @@ public sealed class SessionTreesTests
         var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
 
         Assert.Equal(WorktreeMembership.OfThisRepository, (await inspector.IdentifyAsync(main, WorktreeAddress.Plain("wt"), tree, Token)).Membership);
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        Assert.Equal(LocatedLinked, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
         Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
 
         var dotGit = Path.Combine(tree, ".git");
@@ -138,13 +207,19 @@ public sealed class SessionTreesTests
         File.Delete(dotGit);
 
         Assert.Equal(WorktreeMembership.NotAWorktree, (await inspector.IdentifyAsync(main, WorktreeAddress.Plain("wt"), tree, Token)).Membership);
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
-        PathAssert.Same(kit.Main, (await kit.Harness.ContextLoader.LoadAsync(tree, Token)).Layout.RepositoryRoot);
+        Assert.Equal(["git rev-parse"], await GitsOfAsync(counted, RefusedAsync));
+        Assert.Equal(["git rev-parse"], await GitsOfAsync(counted, RefusedAsync));
+
+        async Task RefusedAsync()
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.Harness.ContextLoader.LoadAsync(tree, Token));
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"'{tree}' is where a worktree should be", refused.Message, StringComparison.Ordinal);
+        }
 
         File.WriteAllBytes(dotGit, held);
 
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        Assert.Equal(LocatedLinked, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
         Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
         PathAssert.Same(tree, (await kit.Harness.ContextLoader.LoadAsync(tree, Token)).Layout.RepositoryRoot);
         Assert.Equal(WorktreeMembership.OfThisRepository, (await inspector.IdentifyAsync(main, WorktreeAddress.Plain("wt"), tree, Token)).Membership);
@@ -159,7 +234,7 @@ public sealed class SessionTreesTests
     {
         using var temp = new TempDirectory();
         var (kit, counted) = await PrepareAsync(temp);
-        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
         var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
 
         using var session = EngineSession.Begin();
@@ -181,7 +256,7 @@ public sealed class SessionTreesTests
 
         Directory.Move(away, dotGit);
 
-        Assert.Equal(["git config", "git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
+        Assert.Equal(["git count-objects"], await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
         Assert.Empty(await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
@@ -208,13 +283,12 @@ public sealed class SessionTreesTests
             Assert.Equal(Made(listed: bounded), await GitsOfAsync(counted, () => kit.CreateReadingAgentAsync("ag")));
 
             // Deleted unlocated: the main checkout's git directory and the tree's, the tree told as the agent's by its mark
-            // and its borrowing, its findings, its own configuration's tree located - its mark taken from its telling - the
-            // look again before its files go, and its keepalives.
+            // and its borrowing, its findings, the look again before its files go, and its keepalives - its own configuration's
+            // tree located by what the telling asked of it, git asked nothing more.
             Assert.Equal(
                 [
-                    "git rev-parse", "git rev-parse", "git config", "git count-objects",
+                    "git rev-parse", "git rev-parse", "git count-objects",
                     "git status", "git ls-files", "git rev-parse", "git rev-list",
-                    "git rev-parse", "git worktree", "git rev-parse",
                     "git status", "git rev-parse", "git rev-list",
                     "git update-ref", "git update-ref",
                 ],

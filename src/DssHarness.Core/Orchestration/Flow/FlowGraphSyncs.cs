@@ -16,8 +16,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// yet, after each fold and deletion and before its next attempt does anything; the target's view after a refresh or a
 /// rebase, where it has one; the view of a leg step's tree checked by the files its red legs' digests name, which their
 /// places' declarations are read from (<see cref="DeclarationsAsync"/>); and the view of each agent that is no longer live
-/// dropped. Each only where the run has a graph, and none fails its step - the graph is a map - but one that
-/// fails is said: a line of <c>sync.jsonl</c> that says why, and a warning that says what takes it up again.
+/// dropped. Each only where the run has a graph, and none fails its step - the graph is a map - save by memory that ran out (<see cref="KnownCauses.EndsTheWork"/>), and one that
+/// fails is said: a line of <c>sync.jsonl</c> that says why and, for a sync of a view, what the view owes - taken as changed by
+/// every answer of the tests changes affect over it until a sync of it takes it: a path by its path or whole, or a check
+/// that looks at the file there, the whole tree whole - and a warning that says what takes it up again.
 /// </summary>
 /// <param name="graph">Syncs the graph.</param>
 /// <param name="store">Reads an agent's record and the run's ledger of its folds.</param>
@@ -51,11 +53,13 @@ public sealed class FlowGraphSyncs(
     private const string ViewAgain = "the next sync of that view brings it up to date";
 
     /// <summary>
-    /// The commit a step's tree's work started from, which change-first compares the tree with: an agent's worktree's base
-    /// as its record says it - where its worktree was made, or where its last refresh or rebase brought it - and for the tree
-    /// of an agent that only reads, which holds what the main checkout committed or the commit its step names, and the main
-    /// checkout, which a step with no agent works in, the commit the run started from. Null where neither is recorded: a
-    /// worktree not made yet, a run started beside the tree's history.
+    /// The commit a step's tree started from, which the tree is compared with where what differs is asked of the tree: for
+    /// the files a pack says differ, and for change-first of a step of no work item - an item's own changes are told from no
+    /// commit (<see cref="ItemChanges"/>), for the difference holds what its agent was handed, and not what it folded before
+    /// a rebase. An agent's worktree's base as its record says it - where its worktree was made, or where its last rebase
+    /// moved it; a refresh moves none - and for the tree of an agent that only reads, which holds what the main checkout
+    /// committed or the commit its step names, and the main checkout, which a step with no agent works in, the commit the
+    /// run started from. Null where neither is recorded: a worktree not made yet, a run started beside the tree's history.
     /// </summary>
     /// <param name="agent">The record of the agent the step works in; null for a step with none.</param>
     /// <param name="startCommit">The commit the run started from, as its records keep it; null where they name none.</param>
@@ -92,22 +96,72 @@ public sealed class FlowGraphSyncs(
     }
 
     /// <summary>
+    /// The request of <paramref name="agent"/>'s view as the engine that ran <paramref name="run"/> makes it (<see cref="RequestOf"/>), for a command
+    /// that is not that engine: the shape of the workflow the run froze as it began (<see cref="OrchestrationStore.ReadDefinition"/>), never of the
+    /// workflow's file as it stands now, and the worktree the agent's record names, where it stands as that agent's
+    /// (<see cref="AgentWorktrees.StandingAsync"/>) - of a live agent alone, as the engine keeps no other's view.
+    /// </summary>
+    /// <param name="context">The repository's context, the main checkout's.</param>
+    /// <param name="store">Reads the run's workflow and the agent's record.</param>
+    /// <param name="fileSystem">Looks at the worktree's place.</param>
+    /// <param name="inspector">Asks git what stands there.</param>
+    /// <param name="run">The run, as the command read it.</param>
+    /// <param name="agent">The agent whose view it is.</param>
+    /// <param name="why">What asked for it, as the graph's sync log says it.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">
+    /// The run's workflow or the agent's record is not there or does not read, the run no longer stands, the agent is not live, or its worktree is not
+    /// placed, is gone, or is not that agent's (<see cref="HarnessExit.Refused"/>, naming which); or one could not be read, or told, at all, by its cause.
+    /// </exception>
+    internal static async Task<CodebaseGraphSync> RequestOfTheRunAsync(HarnessContext context, OrchestrationStore store, IFileSystem fileSystem, Worktrees.WorktreeInspector inspector, OrchestratorLayout run, string agent, string why, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(run);
+
+        var (definition, gone) = store.OfTheRun(run, () => store.ReadDefinition(run));
+
+        if (definition is null)
+        {
+            throw new HarnessException(HarnessExit.Refused, gone ?? $"'{run.DefinitionFile}', the workflow the run runs, is not there");
+        }
+
+        if (store.ReadAgent(run, agent) is not { State: AgentStates.Live } record)
+        {
+            throw new HarnessException(HarnessExit.Refused, $"run '{run.Name}' has no live agent '{agent}'");
+        }
+
+        var worktree = record.WorktreePath(context.Layout)
+            ?? throw new HarnessException(HarnessExit.Refused, $"the record of agent '{agent}' of run '{run.Name}' names no worktree");
+        var standing = await AgentWorktrees.StandingAsync(fileSystem, inspector, context.Layout.MainCheckoutRoot, record, worktree, cancellationToken).ConfigureAwait(false);
+
+        if (standing.Kind != AgentWorktrees.Standing.Registered)
+        {
+            throw new HarnessException(standing.Code, $"the worktree of agent '{agent}' of run '{run.Name}', '{worktree}', {(standing.Kind == AgentWorktrees.Standing.Gone ? "is gone" : $"cannot be read as that agent's: {standing.Why}")}");
+        }
+
+        return RequestOf(context, new FlowRunPlace(context.Layout.MainCheckoutRoot, run.Name, StartCommit: null, definition), why, new CodebaseGraphWorktree(agent, worktree));
+    }
+
+    /// <summary>
     /// The worktree whose view <paramref name="agent"/>'s steps are served and synced, as <paramref name="step"/> asks it:
     /// its own, where its record names one - the tree of an agent that only reads as well, for the step that readies it and
     /// reads it (<see cref="ViewsOwnTree"/>), so every agent with a tree of its own is served the view of the tree it reads;
     /// null for an agent that only reads on any other step, whose tree stands as its last step left it - the base is its
     /// view there - and for one whose worktree its record does not place.
     /// </summary>
+    /// <param name="fileSystem">Looks for a link on the worktree's way (<see cref="AgentWorktrees.WorkedIn"/>).</param>
     /// <param name="agent">The agent's name.</param>
     /// <param name="record">The agent's record.</param>
     /// <param name="layout">The repository's layout, which places the worktree under the worktrees root.</param>
     /// <param name="step">The step the view is asked for.</param>
-    public static CodebaseGraphWorktree? WorktreeOf(string agent, AgentRecord record, HarnessLayout layout, WorkflowStep step)
+    /// <exception cref="Results.HarnessException">The worktree is reached through a link, or whether it is could not be told (<see cref="AgentWorktrees.WorkedIn"/>).</exception>
+    public static CodebaseGraphWorktree? WorktreeOf(IFileSystem fileSystem, string agent, AgentRecord record, HarnessLayout layout, WorkflowStep step)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(step);
 
-        return record.Reads && !ViewsOwnTree(record, step) ? null : record.WorktreePath(layout) is { } worktree ? new CodebaseGraphWorktree(agent, worktree) : null;
+        return record.Reads && !ViewsOwnTree(record, step) ? null : AgentWorktrees.WorkedIn(fileSystem, record, layout) is { } worktree ? new CodebaseGraphWorktree(agent, worktree) : null;
     }
 
     /// <summary>
@@ -158,13 +212,13 @@ public sealed class FlowGraphSyncs(
         {
             (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            Said(run, given.Run, layout: null, run.WorksIn ?? CodebaseGraphService.BaseView, $"{run.Instance}:start", ex, "synced", ViewAgain);
+            Said(run, given.Run, layout: null, run.WorksIn ?? CodebaseGraphService.BaseView, $"{run.Spelling}:start", ex, "synced", ViewAgain, owed: []);
             return;
         }
 
-        await SyncAsync(run, place, context, run.WorksIn, $"{run.Instance}:start", Whole, cancellationToken).ConfigureAwait(false);
+        await SyncAsync(run, place, context, run.WorksIn, $"{run.Spelling}:start", Whole, owes: [], cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -196,13 +250,13 @@ public sealed class FlowGraphSyncs(
         {
             (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            Said(run, given.Run, layout: null, agent, $"{run.Instance}:start", ex, "synced", ViewAgain);
+            Said(run, given.Run, layout: null, agent, $"{run.Spelling}:start", ex, "synced", ViewAgain, owed: []);
             return;
         }
 
-        await SyncAsync(run, place, context, agent, $"{run.Instance}:start", Whole, cancellationToken, readied: true).ConfigureAwait(false);
+        await SyncAsync(run, place, context, agent, $"{run.Spelling}:start", Whole, owes: [], cancellationToken, readied: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -221,10 +275,10 @@ public sealed class FlowGraphSyncs(
         ArgumentNullException.ThrowIfNull(context);
 
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
-        var why = $"{run.Instance}:{run.Step.Type}";
+        var why = $"{run.Spelling}:{run.Step.Type}";
 
         // A run with no graph owes it nothing: its first sync lists the main tree whole.
-        if (!fileSystem.FileExists(layout.GraphManifestFile))
+        if (!fileSystem.IsFileOrUnlooked(layout.GraphManifestFile))
         {
             return;
         }
@@ -235,9 +289,10 @@ public sealed class FlowGraphSyncs(
         {
             owed = FoldLedger.Ungraphed(store.ReadFolds(layout));
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "synced", FoldAgain);
+            // What the folds owe cannot be told: the base owes its whole tree until a whole sync of it goes through.
+            Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "synced", FoldAgain, owed: []);
             return;
         }
 
@@ -248,21 +303,23 @@ public sealed class FlowGraphSyncs(
 
         var paths = FoldLedger.Changed(owed);
 
-        // A graph whose manifest does not read takes no path: the folds stay owed, and it is said with why.
+        // A graph whose manifest does not read takes no path: the folds stay owed, and it is said with why - told by its
+        // refusal's own mark (HarnessException.Unreadable), so any other refusal of the sync, a lock of the graph's journal
+        // another user holds among them, is said as a sync that failed, which the next fold takes up.
         async Task<bool> TakesAsync(CodebaseGraphSync request, CancellationToken token)
         {
             try
             {
                 return await graph.SyncPathsAsync(request, paths, token).ConfigureAwait(false) is not null;
             }
-            catch (HarnessException ex) when (ex.ExitCode == HarnessExit.Refused)
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.Unreadable)
             {
-                Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "synced", WholeAgain);
+                Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "synced", WholeAgain, paths);
                 return false;
             }
         }
 
-        if (paths.Count > 0 && !await SyncAsync(run, place, context, agent: null, why, TakesAsync, cancellationToken, FoldAgain).ConfigureAwait(false))
+        if (paths.Count > 0 && !await SyncAsync(run, place, context, agent: null, why, TakesAsync, paths, cancellationToken, FoldAgain).ConfigureAwait(false))
         {
             return;
         }
@@ -271,9 +328,9 @@ public sealed class FlowGraphSyncs(
         {
             ledger.Graphed(layout, [.. owed.Select(entry => entry.Id)]);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "recorded as synced", FoldAgain);
+            Said(run, place.Run, layout, CodebaseGraphService.BaseView, why, ex, "recorded as synced", FoldAgain, owed: null);
         }
     }
 
@@ -292,8 +349,8 @@ public sealed class FlowGraphSyncs(
         ArgumentNullException.ThrowIfNull(place);
         ArgumentNullException.ThrowIfNull(context);
 
-        return fileSystem.FileExists(OrchestratorLayout.Of(context.Layout, place.Run).GraphViewFile(agent))
-            ? SyncAsync(run, place, context, agent, $"{run.Instance}:{run.Step.Type}", Whole, cancellationToken)
+        return fileSystem.IsFileOrUnlooked(OrchestratorLayout.Of(context.Layout, place.Run).GraphViewFile(agent))
+            ? SyncAsync(run, place, context, agent, $"{run.Spelling}:{run.Step.Type}", Whole, owes: [], cancellationToken)
             : Task.CompletedTask;
     }
 
@@ -332,14 +389,15 @@ public sealed class FlowGraphSyncs(
     /// with its kind, its qualified name and its handle in the view; none where the line is held by no declaration, a file's
     /// or a namespace's own lines. Null where the run keeps no graph of that tree - none at all, or no view of the agent's
     /// worktree yet, which only a step that reads its view makes - or the agent is no longer live; and where the check
-    /// failed, said as every sync of the engine's own that fails is, the step going on with its places joined to none.
+    /// failed, said as every sync of the engine's own that fails is, the step going on with its places joined to none. The
+    /// answer holds the graph by the check's answer until its taker disposes it, every place asked.
     /// </summary>
     /// <param name="run">The leg step's run.</param>
     /// <param name="place">The run's place.</param>
     /// <param name="context">The repository's context.</param>
     /// <param name="files">The files of the tree the digests' places name, relative to it with forward separators.</param>
     /// <param name="cancellationToken">Stops the check.</param>
-    public async Task<Func<string, int, EnclosingDeclaration?>?> DeclarationsAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, IReadOnlyList<string> files, CancellationToken cancellationToken)
+    public async Task<GraphDeclarations?> DeclarationsAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, IReadOnlyList<string> files, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(place);
@@ -352,25 +410,28 @@ public sealed class FlowGraphSyncs(
         async Task<bool> CheckAsync(CodebaseGraphSync request, CancellationToken token)
         {
             // An agent's worktree its run made no view of has no graph yet: a check would sync the whole view first.
-            if (request.Worktree is { } worktree && !fileSystem.FileExists(layout.GraphViewFile(worktree.Agent)))
+            if (request.Worktree is { } worktree && !fileSystem.IsFileOrUnlooked(layout.GraphViewFile(worktree.Agent)))
             {
                 return false;
             }
 
+            // The one check the sync makes: its answer holds the graph until the declarations made of it are let go.
             checkedView = new CodebaseGraphQueries((await graph.CheckAsync(request, files, token).ConfigureAwait(false)).Read);
             return true;
         }
 
-        await SyncAsync(run, place, context, run.WorksIn, $"{run.Instance}:{run.Step.Type}", CheckAsync, cancellationToken, Undeclared).ConfigureAwait(false);
+        await SyncAsync(run, place, context, run.WorksIn, $"{run.Spelling}:{run.Step.Type}", CheckAsync, files, cancellationToken, Undeclared).ConfigureAwait(false);
 
         if (checkedView is not { } view)
         {
             return null;
         }
 
-        return (file, line) => view.AtLine(file, line) is { } card && CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal)
-            ? new EnclosingDeclaration(card.Kind, card.Qualified, card.Handle)
-            : null;
+        return new GraphDeclarations(
+            (file, line) => view.AtLine(file, line) is { } card && CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal)
+                ? new EnclosingDeclaration(card.Kind, card.Qualified, card.Handle)
+                : null,
+            view);
     }
 
     /// <summary>What a base sync by a fold's paths of a graph whose manifest does not read is taken up by.</summary>
@@ -383,17 +444,17 @@ public sealed class FlowGraphSyncs(
     private async Task DropGoneAsync(FlowStepRun run, FlowRunPlace place, OrchestratorLayout layout, CancellationToken cancellationToken)
     {
         const string Again = "the engine's next sync of the run's graph drops it again";
-        var why = $"{run.Instance}:{run.Step.Type}";
+        var why = $"{run.Spelling}:{run.Step.Type}";
         IReadOnlyList<string> views;
 
         try
         {
             views = store.GraphViews(layout);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
             // No view is named by a listing that did not read: it is said, with no line of any view's.
-            Said(run, place.Run, layout: null, "of an agent no longer live", why, ex, "dropped", Again);
+            Said(run, place.Run, layout: null, "of an agent no longer live", why, ex, "dropped", Again, owed: null);
             return;
         }
 
@@ -406,9 +467,9 @@ public sealed class FlowGraphSyncs(
                     await graph.DropViewAsync(layout, agent, cancellationToken).ConfigureAwait(false);
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
             {
-                Said(run, place.Run, layout, agent, why, ex, "dropped", Again);
+                Said(run, place.Run, layout, agent, why, ex, "dropped", Again, owed: null);
             }
         }
     }
@@ -416,7 +477,8 @@ public sealed class FlowGraphSyncs(
     /// <summary>
     /// One sync of the view of <paramref name="agent"/>'s worktree - the base where it names none, or its agent reads only
     /// on a step that does not view the reader's own tree (<see cref="ViewsOwnTree"/>) - where the run has a graph and the
-    /// agent is live, after the views of agents no longer live are dropped; one that fails is said, and never fails the step.
+    /// agent is live, after the views of agents no longer live are dropped; one that fails is said, and never fails the step,
+    /// and leaves the view owing what it was to take (<paramref name="owes"/>).
     /// </summary>
     /// <param name="run">The step's run.</param>
     /// <param name="place">The run's place.</param>
@@ -424,6 +486,11 @@ public sealed class FlowGraphSyncs(
     /// <param name="agent">The agent whose view is synced; null for the base.</param>
     /// <param name="why">What asked for it, as the graph's sync log says it.</param>
     /// <param name="sync">Makes the sync of the request built.</param>
+    /// <param name="owes">
+    /// What the view owes where the sync fails, as the line that says so names it (<see cref="CodeGraphSyncLine.Owed"/>): none
+    /// of its paths for a whole sync, which owes the whole tree; the paths a sync by paths was given, or the files a check
+    /// was.
+    /// </param>
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <param name="again">What a sync that failed is taken up by, as its warning says.</param>
     /// <param name="readied">
@@ -442,13 +509,14 @@ public sealed class FlowGraphSyncs(
         string? agent,
         string why,
         Func<CodebaseGraphSync, CancellationToken, Task<bool>> sync,
+        IReadOnlyList<string> owes,
         CancellationToken cancellationToken,
         string again = ViewAgain,
         bool readied = false)
     {
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
 
-        if (!fileSystem.FileExists(layout.GraphManifestFile))
+        if (!fileSystem.IsFileOrUnlooked(layout.GraphManifestFile))
         {
             return false;
         }
@@ -471,7 +539,7 @@ public sealed class FlowGraphSyncs(
                     case { State: AgentStates.Live } record when ViewsOwnTree(record, run.Step) != readied:
                         return false;
 
-                    case { State: AgentStates.Live } record when WorktreeOf(agent, record, context.Layout, run.Step) is { } worktree:
+                    case { State: AgentStates.Live } record when WorktreeOf(fileSystem, agent, record, context.Layout, run.Step) is { } worktree:
                         request = request with { Worktree = worktree };
                         break;
 
@@ -486,32 +554,50 @@ public sealed class FlowGraphSyncs(
 
             return await sync(request, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            Said(run, place.Run, layout, view, why, ex, "synced", again);
+            Said(run, place.Run, layout, view, why, ex, "synced", again, owes);
             return false;
         }
     }
 
     /// <summary>
     /// What a sync or a drop of the engine's own that failed leaves: a line of <c>sync.jsonl</c> that says why - where the
-    /// run's place was found - and a warning that says what takes it up again; its step goes on. A line that cannot be
-    /// written is said in the warning alone.
+    /// run's place was found - and, for a sync of a view, what the view owes (<paramref name="owed"/>: none of its paths for
+    /// its whole tree, the paths it was to take otherwise; null where it owes nothing - a drop, or a fold the graph took whose
+    /// ledger was not marked), which every answer of the tests changes affect over it takes as changed until a sync of it takes
+    /// it - a path by a sync by paths that took it or by a whole one, or a check that looked at the file there, the whole
+    /// tree by a whole one (<see cref="CodeGraphSyncLine.TakesAPlace"/>) - as after an agent's write
+    /// (<see cref="CodeGraphSyncLine.OwedOf"/>); and a warning that says what takes
+    /// it up again, and what is owed meanwhile; its step goes on. A line that cannot be written is said in the
+    /// warning alone, which then says no answer takes what the view owes as changed.
     /// </summary>
-    private void Said(FlowStepRun run, string runName, OrchestratorLayout? layout, string view, string why, Exception ex, string done, string again)
+    private void Said(FlowStepRun run, string runName, OrchestratorLayout? layout, string view, string why, Exception ex, string done, string again, IReadOnlyList<string>? owed)
     {
+        // What the view owes is taken as changed only where the line that names it is written. The step goes on past the failure,
+        // so what failed is said alone, never what its refusal says became of a command (HarnessException.CauseOf).
+        var held = false;
+        var failed = HarnessException.CauseOf(ex);
+
         if (layout is not null)
         {
             try
             {
-                store.AppendGraphSync(layout, new CodeGraphSyncLine(time.GetUtcNow(), view, why, 0, 0, 0, 0, 0, 0) { Failed = ex.Message });
+                store.AppendGraphSync(layout, new CodeGraphSyncLine(time.GetUtcNow(), view, why, 0, 0, 0, 0, 0, 0) { Failed = failed, Owed = owed });
+                held = true;
             }
-            catch (Exception unwritten) when (unwritten is not OperationCanceledException)
+            catch (Exception unwritten) when (!KnownCauses.Stop(unwritten) && !KnownCauses.OutOfMemory(unwritten) && unwritten is not UntoldPathException)
             {
-                output.Warn(run.Step.Type ?? "graph", $"the codebase graph's sync log of run '{runName}' was not written: {unwritten.Message.TrimEnd('.')}.");
+                output.Warn(run.Step.Type ?? "graph", $"the codebase graph's sync log of run '{runName}' was not written: {ReportText.Sentence(HarnessException.CauseOf(unwritten))}");
             }
         }
 
-        output.Warn(run.Step.Type ?? "graph", $"the codebase graph's view '{view}' of run '{runName}' was not {done} ({why}): {ex.Message.TrimEnd('.')}. The step goes on; {again}.");
+        var doubt = owed is null ? string.Empty
+            : held ? (owed.Count == 0
+                ? " Until a whole sync of it goes through, every answer of the tests changes affect over it runs every test."
+                : $" Every answer of the tests changes affect over it takes each place it was to take as changed until {CodeGraphSyncLine.TakesAPlace}.")
+            : " No line of the graph's sync log says what it owes, so no answer of the tests changes affect takes that as changed.";
+
+        output.Warn(run.Step.Type ?? "graph", $"the codebase graph's view '{view}' of run '{runName}' was not {done} ({why}): {ReportText.Sentence(failed)} The step goes on; {again}.{doubt}");
     }
 }

@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Codebase;
@@ -8,7 +10,7 @@ using DssHarness.Core.Codebase;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The mechanism of the saving, in the suite, with no model (part 08, "What the saving is"; part 02, section 7): over nine
+/// The mechanism of the saving, in the suite, with no model: over nine
 /// fixture repositories kept with the tests - one C#, one C, one Dart, and one each of HTML, CSS and TypeScript, of Vue, of
 /// Angular, of Razor and Blazor, of JSON, YAML and XML read by C#, of Python - a list of tasks each names the declarations its reference
 /// answer needs, and a list of site tasks each the data a reference answer decides by and every place that decides it; for each
@@ -19,9 +21,9 @@ namespace DssHarness.Tests;
 /// at its line saying so, or the line of a literal or a text hit. The test pins, for each task and site task, the ratio and
 /// that the recall is whole, so a change that makes answers larger, packs less of what a task needs, loses a declaration from
 /// them, or drops a place from a sites answer - a use, a literal's place, a key's join, a selector's reach, an override - goes
-/// red.
+/// red, saying every share as it is now and what each that moved was served (<see cref="AssertPinned"/>).
 /// </summary>
-public sealed class CodebaseGraphServingTests
+public sealed partial class CodebaseGraphServingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -49,7 +51,7 @@ public sealed class CodebaseGraphServingTests
     [Fact]
     public async Task EveryTaskOfTheThreeFixtureRepositories_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Task, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in new[] { "csharp", "c", "dart" })
         {
@@ -71,6 +73,7 @@ public sealed class CodebaseGraphServingTests
                 // an agent to read them. Bytes are counted as the text reads on either platform, its line endings
                 // normalized, so a checkout's own way of writing them moves no pin.
                 var served = Bytes(pack.Text);
+                var text = new StringBuilder(pack.Text);
 
                 foreach (var card in needed)
                 {
@@ -79,6 +82,7 @@ public sealed class CodebaseGraphServingTests
                         CodebaseGraphTool.Operations(write: false, narrow: false),
                         Token);
                     served += Bytes(answer.Text);
+                    text.Append('\n').Append(answer.Text);
                 }
 
                 // The bytes of the whole files that hold what the task needs.
@@ -91,24 +95,26 @@ public sealed class CodebaseGraphServingTests
 
                 Assert.True(bodies * 2 < whole, $"{language} '{task.Task}': the bodies served {bodies} of {whole} whole bytes");
                 Assert.True(EstimatedTokens.Of(pack.Text) <= CodebaseContextPack.DefaultTokens, $"{language} '{task.Task}': the pack is {EstimatedTokens.Of(pack.Text)} estimated tokens, past its cap of {CodebaseContextPack.DefaultTokens}");
-                ratios.Add((language, task.Task, Math.Round(served * 100.0 / whole, 1)));
+                ratios.Add(new Share(language, task.Task, Math.Round(served * 100.0 / whole, 1), text.ToString()));
             }
         }
 
-        Assert.Equal(
+        // A type's line says how many reach it since a type is reached by what makes it and what calls its members (15 bytes a type): the shares
+        // that rose rose by it, each by less than two in a hundred of what it was.
+        AssertPinned(
             [
-                ("csharp", "Sum the areas of every shape in an order and report the largest of them", 161.6),
-                ("csharp", "Describe each shape for the report table", 168.7),
+                ("csharp", "Sum the areas of every shape in an order and report the largest of them", 146.1),
+                ("csharp", "Describe each shape for the report table", 159.2),
                 ("c", "Compute the total and the largest of the shapes' areas", 155.0),
-                ("c", "Describe each circle for the report table", 145.4),
-                ("dart", "Find the largest of the shapes by its area", 208.2),
-                ("dart", "Build the report table of the shapes with each described", 280.2),
+                ("c", "Describe each circle for the report table", 131.6),
+                ("dart", "Find the largest of the shapes by its area", 210.0),
+                ("dart", "Build the report table of the shapes with each described", 262.8),
             ],
             ratios);
 
         // The median task's share: the middle of the six, ordered.
         var ordered = ratios.Select(one => one.Ratio).Order().ToArray();
-        Assert.Equal(161.6, ordered[(ordered.Length - 1) / 2]);
+        Assert.Equal(155.0, ordered[(ordered.Length - 1) / 2]);
     }
 
     /// <summary>
@@ -121,7 +127,7 @@ public sealed class CodebaseGraphServingTests
     [Fact]
     public async Task EveryTaskOfTheMarkupAndDataFixtureRepositories_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Task, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in MarkupAndData)
         {
@@ -139,38 +145,53 @@ public sealed class CodebaseGraphServingTests
                 Assert.True(missed.Count == 0, $"{language} '{task.Task}': the pack held {needed.Count - missed.Count} of {needed.Count} needed declarations ({string.Join(", ", missed)})");
 
                 var served = Bytes(pack.Text);
+                var text = new StringBuilder(pack.Text);
 
                 foreach (var card in needed)
                 {
-                    served += Bytes((await tool.RunAsync(
+                    var body = (await tool.RunAsync(
                         new JsonObject { ["op"] = "body", ["symbols"] = new JsonArray([card.Handle]) },
                         CodebaseGraphTool.Operations(write: false, narrow: false),
-                        Token)).Text);
+                        Token)).Text;
+                    served += Bytes(body);
+                    text.Append('\n').Append(body);
                 }
 
                 var whole = needed.Select(card => card.Path).Distinct(StringComparer.Ordinal).Sum(path => Bytes(files[path]));
 
                 Assert.True((served - Bytes(pack.Text)) * 2 < whole, $"{language} '{task.Task}': the bodies served {served - Bytes(pack.Text)} of {whole} whole bytes");
                 Assert.True(EstimatedTokens.Of(pack.Text) <= CodebaseContextPack.DefaultTokens, $"{language} '{task.Task}': the pack is {EstimatedTokens.Of(pack.Text)} estimated tokens, past its cap of {CodebaseContextPack.DefaultTokens}");
-                ratios.Add((language, task.Task, Math.Round(served * 100.0 / whole, 1)));
+                ratios.Add(new Share(language, task.Task, Math.Round(served * 100.0 / whole, 1), text.ToString()));
             }
         }
 
-        Assert.Equal(
+        // A type's line says how many reach it since a type is reached by what makes it and what calls its members (15 bytes a type): the shares
+        // that rose rose by it, each by less than two in a hundred of what it was.
+        AssertPinned(
             [
-                ("web", "Print a cart's receipt with its total in money", 133.1),
-                ("web", "Add lines to a cart and count them", 275.8),
+                ("web", "Print a cart's receipt with its total in money", 133.4),
+                ("web", "Add lines to a cart and count them", 276.5),
                 ("vue", "Show a cart's lines with a button that adds one and its total", 152.6),
-                ("vue", "Change what a line of the cart shows", 757.6),
-                ("angular", "Show a cart's lines with a button that adds one and its total", 210.1),
-                ("angular", "Change what a line of the cart shows", 644.1),
-                ("razor-blazor", "Add a Line from a Blazor cart's button", 188.8),
-                ("razor-blazor", "Render a cart's receipt total", 242.1),
-                ("config", "Read the payment timeout and the retries from the configuration", 129.1),
-                ("config", "Find the most items an order may hold", 132.9),
-                ("config", "Tell whether shipping is free for a cart", 165.5),
-                ("python", "Find the largest of the shapes by its area", 183.9),
-                ("python", "Build the report table of the shapes with each described", 271.5),
+                ("vue", "Change what a line of the cart shows", 761.3),
+                ("angular", "Show a cart's lines with a button that adds one and its total", 211.7),
+                ("angular", "Change what a line of the cart shows", 649.5),
+                // Razor and Blazor views are served as the type over their lines. The first task's pack: `type partial class
+                // _Total` where the base served `section _Total`, 11 bytes more. The second's pack served, at the base, both
+                // lines of each of its two views - `type partial class Receipt` and `section Receipt`, `type partial class _Total`
+                // and `section _Total` - the same lines under one handle, 23 nodes for 21; the type is served alone now, the
+                // section's counts on its line: 191 bytes of the two section lines less 27 of ` | 0 caller(s), 1 callee(s)` on
+                // the _Total type's - 164 less, 2,751 against 2,587, the two bodies the same (a probe of the base and the head).
+                // Then C# is bound by its compiler, in these two and in the configuration's three: a record's Deconstruct is a
+                // member of its own, a card counts the callers its compiler binds, a type whose initializers use a member is said
+                // to call it and packed with it, and a component's code beside its markup, which its own build's generated part
+                // is not read for here, is marked dynamic.
+                ("razor-blazor", "Add a Line from a Blazor cart's button", 186.4),
+                ("razor-blazor", "Render a cart's receipt total", 247.8),
+                ("config", "Read the payment timeout and the retries from the configuration", 125.2),
+                ("config", "Find the most items an order may hold", 133.8),
+                ("config", "Tell whether shipping is free for a cart", 162.5),
+                ("python", "Find the largest of the shapes by its area", 185.3),
+                ("python", "Build the report table of the shapes with each described", 273.0),
             ],
             ratios);
     }
@@ -182,13 +203,15 @@ public sealed class CodebaseGraphServingTests
     /// place held by the card of the node at its line saying that way, or by its literal's or its hit's line, never by a card
     /// that only spans it - and the bytes it serves are a pinned share of the whole files those places stand in. A change that
     /// drops a use, a literal's place, a key's join, a selector's reach or an override from the answer turns it red. The share is
-    /// of the whole answer, the lines that end it among them: every limit of each language whose files the answer read, those a
-    /// file shows the sign of in full with how many, every other by its short name on one line a language.
+    /// of the whole answer, the lines that end it among them: every limit of each language a file the answer shows a place in
+    /// was read by, those a file it shows the sign of in full with how many, every other by its short name on one line a
+    /// language, and no other language's - the README every fixture tree holds, which no answer shows a place in, among them:
+    /// each section's kind that a language reads is said once, in order, and nothing else is.
     /// </summary>
     [Fact]
     public async Task EverySiteTask_IsAnsweredWithEveryPlaceThatDecides_AtFullRecall_ForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Data, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in new[] { "csharp", "c", "dart" }.Concat(MarkupAndData))
         {
@@ -213,48 +236,115 @@ public sealed class CodebaseGraphServingTests
                 var missed = site.Sites.Where(place => !Covers(lines, queries, place)).Select(place => $"{place.Place} {place.How}").ToList();
 
                 Assert.True(missed.Count == 0, $"{language} '{site.Data}': the sites answer held {site.Sites.Length - missed.Count} of {site.Sites.Length} places ({string.Join(", ", missed)}):\n{answer}");
-                ratios.Add((language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1)));
+
+                // The limits the answer ends with are the languages its places stand in, each once in order, and no other's.
+                var shown = lines.Where(line => SectionOf().Match(line) is { Success: true }).Select(line => SectionOf().Match(line).Groups["kind"].Value);
+                var said = lines.Where(line => line.StartsWith(CodebaseGraphTool.Limits, StringComparison.Ordinal)).SelectMany(line => line[CodebaseGraphTool.Limits.Length..].Split("; ")).Select(one => one[..one.IndexOf(' ', StringComparison.Ordinal)]);
+
+                Assert.Equal(shown.Where(kind => CodeGraphExtractors.OfThisBuild.Find(kind) is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), said.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+                ratios.Add(new Share(language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1), answer.ToString()));
             }
         }
 
-        Assert.Equal(
+        // Measured on the run this change was built for. Of C# and C the answers are shorter by the README's line, which no
+        // answer shows a place in (170 bytes a fixture tree's markdown adds), and 'Items' also by the two limits said in full
+        // for a file it does not show (410) and their two names (36); of the other languages the limits each names changed in
+        // the same change - Python's grew by 129 bytes of names and lost the README's 105 - and a limit is said in full of the
+        // files shown alone. Then the limits each language's line names grew again: the scripts' runner-loads, JSON's and
+        // YAML's unread data, Python's bound-tests; and again by the scripts' computed-reads and XML's unseen-usings. And C#'s
+        // answers say two limits in full that a candidate's sign shows, for what their files' calls on a value of a type no
+        // file declares now reach - an override, an extension of object - is candidates. Then no name alone is a link: what a
+        // value of no type its reader can tell is called on is a doubt, and a key no read binds to a type is joined to none -
+        // C#'s Describe is served without the declarations of its name such a value reached, the config's threshold without
+        // the property its name alone was joined to. Then C#'s line names one limit more: the values the graph does not follow.
+        // Then the scripts' lines name one more, the conditions of a package (30 bytes an answer, in each repository of scripts),
+        // and C# is bound by its compiler: its line names what that leaves unread - files unbound, bound in part, in error, and
+        // declarations with no place (88 bytes) - and says no limit in full where nothing it bound shows one, so Largest is
+        // served at half; and what a type's initializers and its members' bodies use is the type's and theirs, so an answer
+        // holds a type that uses the datum (Items, TimeoutSeconds, Retries) and each card its callers' true count.
+        // Then the limits are one line of their names, their words said by the help alone: every share fell.
+        // Then the harness's own files are passed over with no line of it, and every share fell again.
+        AssertPinned(
             [
-                ("csharp", "Largest", 27.9),
-                ("csharp", "Describe", 30.5),
-                ("csharp", "Items", 25.4),
-                ("c", "largest_area", 10.3),
-                ("c", "area_circle", 27.8),
-                ("dart", "largest", 33.4),
-                ("dart", "describe", 26.3),
-                ("web", "money", 47.2),
-                ("web", "total", 45.8),
-                ("web", ".btn-primary", 46.9),
-                ("web", "\"Your receipt\"", 34.6),
-                ("vue", "total", 76.8),
-                ("vue", "add", 87.1),
-                ("vue", ".btn-primary", 104.8),
-                ("vue", "lineText", 73.2),
-                ("angular", "total", 73.5),
-                ("angular", "app-line", 78.2),
-                ("angular", ".btn-primary", 102.9),
-                ("angular", "lineText", 74.4),
-                ("razor-blazor", "Total", 103.2),
-                ("razor-blazor", "AddTea", 95.2),
-                ("razor-blazor", "Add", 118.9),
-                ("razor-blazor", ".btn-primary", 101.4),
-                ("config", "TimeoutSeconds", 66.7),
-                ("config", "Retries", 61.0),
-                ("config", "MaxItems", 51.9),
-                ("config", "freeOverCents", 59.9),
-                ("config", "rules", 49.3),
-                ("python", "largest", 38.4),
-                ("python", "describe", 33.5),
-                ("python", "Shape.name", 36.3),
+                ("csharp", "Largest", 14.8),
+                ("csharp", "Describe", 16.4),
+                ("csharp", "Items", 15.5),
+                ("c", "largest_area", 8.7),
+                ("c", "area_circle", 26.1),
+                ("dart", "largest", 24.9),
+                ("dart", "describe", 16.8),
+                ("web", "money", 27.1),
+                ("web", "total", 25.7),
+                ("web", ".btn-primary", 31.0),
+                ("web", "\"Your receipt\"", 14.5),
+                ("vue", "total", 27.7),
+                ("vue", "add", 38.0),
+                ("vue", ".btn-primary", 56.8),
+                ("vue", "lineText", 24.6),
+                ("angular", "total", 31.7),
+                ("angular", "app-line", 36.9),
+                ("angular", ".btn-primary", 62.0),
+                ("angular", "lineText", 32.5),
+                ("razor-blazor", "Total", 62.8),
+                ("razor-blazor", "AddTea", 51.7),
+                ("razor-blazor", "Add", 77.9),
+                ("razor-blazor", ".btn-primary", 60.2),
+                ("config", "TimeoutSeconds", 51.7),
+                ("config", "Retries", 46.6),
+                ("config", "MaxItems", 31.6),
+                ("config", "freeOverCents", 33.9),
+                ("config", "rules", 29.0),
+                ("python", "largest", 24.7),
+                ("python", "describe", 19.8),
+                ("python", "Shape.name", 22.5),
             ],
             ratios);
     }
 
-    /// <summary>The fixture repositories of part 02's markup, frameworks and configuration files, and Python's of its own lane, beside the three plan 1 measured.</summary>
+    /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory, the count of places in brackets.</summary>
+    [GeneratedRegex(@"^(?<kind>\S+) in .+ \(\d+\):$")]
+    private static partial Regex SectionOf();
+
+    /// <summary>One share a task or a site task is served: its fixture's language, the task, its ratio, and the text served.</summary>
+    private sealed record Share(string Language, string Task, double Ratio, string Served);
+
+    /// <summary>
+    /// Asserts the shares <paramref name="served"/> are the <paramref name="pinned"/> ones, in order. Where any moved, the
+    /// message says every share as it is now, written as the pins are, and the text served for each that moved, so the
+    /// move is judged by what was served - more found, or something served that should not be - before the pins are
+    /// written again.
+    /// </summary>
+    private static void AssertPinned(IReadOnlyList<(string Language, string Task, double Ratio)> pinned, IReadOnlyList<Share> served)
+    {
+        if (served.Select(share => (share.Language, share.Task, share.Ratio)).SequenceEqual(pinned))
+        {
+            return;
+        }
+
+        var message = new StringBuilder("the shares served moved; every share as it is now:\n");
+
+        foreach (var share in served)
+        {
+            message.Append(CultureInfo.InvariantCulture, $"(\"{Escaped(share.Language)}\", \"{Escaped(share.Task)}\", {share.Ratio}),\n");
+        }
+
+        for (var at = 0; at < served.Count; at++)
+        {
+            var share = served[at];
+            var was = at < pinned.Count && pinned[at].Language == share.Language && pinned[at].Task == share.Task ? pinned[at].Ratio.ToString(CultureInfo.InvariantCulture) : "no pin";
+
+            if (at >= pinned.Count || (share.Language, share.Task, share.Ratio) != pinned[at])
+            {
+                message.Append(CultureInfo.InvariantCulture, $"\n{share.Language} '{share.Task}' moved from {was} to {share.Ratio}; served:\n{share.Served}\n");
+            }
+        }
+
+        Assert.Fail(message.ToString());
+
+        static string Escaped(string text) => text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+    }
+
+    /// <summary>The fixture repositories of markup, frameworks and configuration files, and Python's, beside the three of C#, C and Dart.</summary>
     private static readonly string[] MarkupAndData = ["web", "vue", "angular", "razor-blazor", "config", "python"];
 
     /// <summary>
@@ -328,6 +418,14 @@ public sealed class CodebaseGraphServingTests
 
             files[relative] = text;
             tree.Write(relative, text);
+        }
+
+        // C# is compiled by the project a repository's is (CodebaseGraphTree.RepositoryAsync), whatever stands beside it - views
+        // and components of Razor, the configuration it reads: no build compiles a file of none, which the graph then links
+        // nothing of.
+        if (files.Keys.Any(path => path.EndsWith(".cs", StringComparison.Ordinal)))
+        {
+            tree.Project(CodebaseGraphTree.RepositoryProject, CodebaseGraphTree.RepositoryBuild);
         }
 
         await tree.CommitAsync();

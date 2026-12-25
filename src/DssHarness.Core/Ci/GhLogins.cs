@@ -216,7 +216,7 @@ public sealed class GhLogins
 
             return token.Length > 0 ? new Login(token, null) : new Login(null, $"gh answered no token: the machine's gh login for {host} is signed out");
         }
-        catch (HarnessException ex)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new Login(null, ex.Message);
         }

@@ -9,7 +9,7 @@ namespace DssHarness.Tests;
 /// The recovery in memory, over fake step runners: a failure no handler takes given to <c>recover</c> where the
 /// <c>onFailure</c> that decides says so, the hand-over stopping at a loop's member and at a top-level step; the step
 /// that gave it the failure running again from where it stopped; a failure of the recovery's own work; the recovery
-/// sustaining itself; and its bound asked with a recommended fix, <c>direct</c> handing its text to the next visit.
+/// sustaining itself; and its bound asked with a recommended fix, <c>fix</c> handing its text to the next visit.
 /// </summary>
 public sealed class FlowRecoverTests
 {
@@ -18,12 +18,15 @@ public sealed class FlowRecoverTests
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
     /// <summary>A runner that answers each step as its test scripted it.</summary>
-    private sealed class FakeRunner : IFlowStepRunner
+    private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {
         private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _scripts = new(StringComparer.Ordinal);
 
         /// <summary>Every instance asked, in the order the coordinator started it.</summary>
         public List<string> Started { get; } = [];
+
+        /// <inheritdoc/>
+        System.Collections.IList IKeepsStarts.Started => Started;
 
         /// <summary>Answers <paramref name="step"/> with one result, every time it is asked.</summary>
         public FakeRunner On(string step, FlowStepResult result)
@@ -48,9 +51,14 @@ public sealed class FlowRecoverTests
         }
 
         /// <inheritdoc/>
+        public StepStarts Starts { get; } = new();
+
+        /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Started.Add(run.Instance);
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            Started.Add(run.Spelling);
 
             return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
         }
@@ -110,7 +118,7 @@ public sealed class FlowRecoverTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(60), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Empty(coordinator.OpenQuestions);
@@ -149,7 +157,7 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["build", "recover.mend", "build+2", "after"], runner.Started);
         Assert.Equal(FlowInstanceState.Failed, coordinator.Instances["build"].State);
@@ -157,6 +165,165 @@ public sealed class FlowRecoverTests
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover"].State);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["after"].State);
         Assert.Equal(FlowRunStatus.Done, end.Status);
+    }
+
+    /// <summary>
+    /// A refresh of the recovery's source is raised as the visit sends the run back to the failed step, and takes what the
+    /// visit put right into the tree that step works in before it runs again: its own agent - one turn, never another open
+    /// agent's. Where the failed step works in the main tree none is raised.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshOfTheSource_TakesTheFixIntoTheTreeOfTheStepThatRunsAgain_AndNothingWhereItWorksInTheMainTree()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 3
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: check
+                type: build
+                in: two
+                dependsOn: [two]
+                onFailure: recover
+              - name: gate
+                type: build
+                dependsOn: [check]
+                onFailure: recover
+            """);
+        var failed = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)");
+        var targets = new List<(string Instance, string? Target, string? WorksIn)>();
+        var runner = new FakeRunner()
+            .On("check", (FlowStepRun run) => run.Visit == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("gate", (FlowStepRun run) => run.Visit == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("take-in", (FlowStepRun run) =>
+            {
+                targets.Add((run.Spelling, run.Target, run.WorksIn));
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+
+        // The check's agent took the fix in before the check ran again; the gate's visit raised no take-in.
+        Assert.Equal(
+            ["check", "recover.mend", "recover.take-in", "check+2", "gate", "recover+2.mend", "gate+2"],
+            runner.Started.Where(instance => instance is not ("one" or "two")));
+        Assert.Equal([("recover.take-in", "a2", null)], targets);
+        Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["recover.take-in"].Targets);
+        Assert.Same(coordinator.Instances["check"], coordinator.Instances["recover.take-in"].RaisedBy);
+        Assert.DoesNotContain("recover+2.take-in", coordinator.Instances.Keys);
+    }
+
+    /// <summary>
+    /// A step that failed over what the configuration alone can say - each leg that failed it lacks its project's outputs, or
+    /// the compiler its toolchain names - is taken to no recovery: a person is asked, the engine recommending the answer
+    /// itself. One of them failing for anything else goes to the recovery.
+    /// </summary>
+    [Theory]
+    [InlineData(BuildLacks.Undeclared, BuildLacks.Compiler, true)]
+    [InlineData(BuildLacks.Undeclared, BuildLacks.Missing, false)]
+    [InlineData(BuildLacks.Undeclared, null, false)]
+    public async Task WhatTheConfigurationLacks_IsAskedOfAPerson_NeverTakenToTheRecovery(BuildLacks one, BuildLacks? other, bool asks)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: diagnose
+                  type: orient
+            steps:
+              - name: build
+                type: build
+                onFailure: recover
+            """);
+        var failed = new FlowStepResult
+        {
+            Asked = null,
+            Passed = false,
+            Exit = LegExit.Unwitnessed,
+            Legs = [new FlowLeg("here", LegVerdict.Unwitnessed) { Lacks = one }, new FlowLeg("there", LegVerdict.Unwitnessed) { Lacks = other }],
+        };
+        var runner = new FakeRunner()
+            .On("build", at => at == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("diagnose", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        if (!asks)
+        {
+            Assert.Equal((FlowRunStatus.Done, true), (end.Status, runner.Started.Contains("recover.diagnose")));
+            return;
+        }
+
+        var asked = Assert.Single(coordinator.OpenQuestions);
+        Assert.Equal(("failure", OutcomeCause.Configuration), (asked.Kind, coordinator.Instances["build"].Cause));
+        Assert.Equal(
+            new FlowRecommendation("given", "retry", Why: "the leg's line says what config.json is to say: put it right, commit it, and the step runs again", By: "engine"),
+            asked.Recommendation);
+        Assert.Equal(["build"], runner.Started);
+
+        Assert.True(coordinator.TryAnswer(asked.Id, "retry", out _));
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
+    }
+
+    /// <summary>A leg red for another compiler than its toolchain declares is the configuration's alone; beside a leg red for the code, or lacking a file its build was to make, it is not.</summary>
+    [Theory]
+    [InlineData(LegVerdict.Passed, null, false)]
+    [InlineData(LegVerdict.Failed, null, true)]
+    [InlineData(LegVerdict.Unwitnessed, BuildLacks.Missing, true)]
+    public async Task ALegRedForItsCompilerAlone_IsTakenToNoRecovery(LegVerdict verdict, BuildLacks? lacks, bool recovers)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: diagnose
+                  type: orient
+            steps:
+              - name: build
+                type: build
+                onFailure: recover
+            """);
+        var failed = new FlowStepResult
+        {
+            Asked = null,
+            Passed = false,
+            Exit = HarnessExit.CommandFailed,
+            Legs = [new FlowLeg("here", LegVerdict.Failed) { OtherCompiler = true }, new FlowLeg("there", verdict) { Lacks = lacks }],
+        };
+        var runner = new FakeRunner()
+            .On("build", at => at == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("diagnose", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal((recovers, recovers ? 0 : 1), (runner.Started.Contains("recover.diagnose"), coordinator.OpenQuestions.Count(asked => asked.Kind == "failure")));
     }
 
     /// <summary>The recovery reads the step whose failure it took as source: its code, its error, and the fix a person gave.</summary>
@@ -183,18 +350,18 @@ public sealed class FlowRecoverTests
             .On("diagnose", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var first = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var first = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The recovery's visit 1 is spent with its diagnose never raised - its when read false, for no person had
-        // given a fix - and the step failed again: at its bound the run asks, and a direct answer hands the person's
+        // given a fix - and the step failed again: at its bound the run asks, and a fix hands the person's
         // fix to the next visit.
         Assert.Equal(FlowRunStatus.Paused, first.Status);
         Assert.Equal(["build", "build+2"], runner.Started);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "recoveryBound");
-        Assert.Equal("more, direct, abort", string.Join(", ", asked.Options));
+        Assert.Equal("fix, more, abort", string.Join(", ", asked.Options));
 
-        Assert.True(coordinator.TryAnswer(asked.Id, "direct", "write the schema by hand", out _));
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        Assert.True(coordinator.TryAnswer(asked.Id, "fix", "write the schema by hand", out _));
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // The second visit's diagnose reads the person's fix as source.direction, and only for that is it raised.
         Assert.Equal(["build", "build+2", "recover+2.diagnose", "build+3"], runner.Started);
@@ -235,25 +402,25 @@ public sealed class FlowRecoverTests
         var runner = new FakeRunner().On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        _ = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.EndsAsync(cancel);
         var first = One(coordinator.OpenQuestions, question => question.Kind == "pause");
         Assert.Equal("visit 1 of build, told []", first.Problem);
         Assert.True(coordinator.TryAnswer(first.Id, "ok", out _));
 
-        _ = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.EndsAsync(cancel);
         var bound = One(coordinator.OpenQuestions, question => question.Kind == "recoveryBound");
-        Assert.True(coordinator.TryAnswer(bound.Id, "direct", "use the cache", out _));
+        Assert.True(coordinator.TryAnswer(bound.Id, "fix", "use the cache", out _));
 
-        _ = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.EndsAsync(cancel);
         var second = One(coordinator.OpenQuestions, question => question.Kind == "pause");
         Assert.Equal("visit 2 of build+2, told [use the cache]", second.Problem);
         Assert.True(coordinator.TryAnswer(second.Id, "ok", out _));
 
-        _ = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.EndsAsync(cancel);
         var again = One(coordinator.OpenQuestions, question => question.Kind == "recoveryBound");
         Assert.True(coordinator.TryAnswer(again.Id, "more", out _));
 
-        _ = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        _ = await coordinator.EndsAsync(cancel);
         var third = One(coordinator.OpenQuestions, question => question.Kind == "pause");
         Assert.Equal("visit 3 of build+3, told []", third.Problem);
     }
@@ -282,7 +449,7 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["build", "recover.mend", "build+2", "recover+2.mend", "build+3"], runner.Started);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["build+3"].State);
@@ -311,11 +478,11 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the remedy stayed red"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "failure");
-        Assert.Equal("recover", asked.Instance);
+        Assert.Equal("recover", asked.AskedBy(coordinator));
     }
 
     /// <summary>
@@ -347,13 +514,13 @@ public sealed class FlowRecoverTests
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "failure");
         Assert.True(coordinator.TryAnswer(asked.Id, "retry", out _));
 
-        end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["build", "recover.mend", "recover+2.mend", "build+2"], runner.Started);
@@ -383,7 +550,7 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the remedy stayed red"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Failed, end.Status);
         Assert.Equal(["build", "recover.mend"], runner.Started);
@@ -419,7 +586,7 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         // build failed, fix answered it once, build+2 failed again: fix is at its bound, and the recovery takes the
         // failure without a question.
@@ -453,13 +620,13 @@ public sealed class FlowRecoverTests
             """);
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a", "b"]}""")))
-            .On("work", (FlowStepRun run) => run.Instance == "items[0].work"
+            .On("work", (FlowStepRun run) => run.Spelling == "items[0].work"
                 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success))
             .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["plan", "items[0].work", "items[1].work", "items[0].recover.mend", "items[0].work+2"], runner.Started);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["items"].State);
@@ -498,19 +665,19 @@ public sealed class FlowRecoverTests
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
             .On("work", (FlowStepRun run) =>
             {
-                handed.Add((run.Instance, run.DeclarationPath));
-                return run.Instance == "items[0].work"
+                handed.Add((run.Spelling, run.Declared!.Path));
+                return run.Spelling == "items[0].work"
                     ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
                     : FlowStepResult.Ended(passed: true, HarnessExit.Success);
             })
             .On("mend", (FlowStepRun run) =>
             {
-                handed.Add((run.Instance, run.DeclarationPath));
+                handed.Add((run.Spelling, run.Declared!.Path));
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal([("items[0].work", "items.work"), ("items[0].recover.mend", "recover.mend"), ("items[0].work+2", "items.work")], handed);
@@ -535,14 +702,14 @@ public sealed class FlowRecoverTests
         var runner = new FakeRunner().On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "failure");
-        Assert.Equal("build", asked.Instance);
+        Assert.Equal("build", asked.AskedBy(coordinator));
     }
 
-    /// <summary>At the recovery's bound the run asks with the advisor's recommendation carried as every question's is; skip skips the step where it is skippable.</summary>
+    /// <summary>At the recovery's bound the run asks with the advisor's recommendation carried as every question's is; skip skips the step where it is skippable, a skip a person's answer to its failure made.</summary>
     [Fact]
     public async Task AtTheRecoverysBoundTheRunAsks_AndSkipSkipsASkippableStep()
     {
@@ -569,20 +736,68 @@ public sealed class FlowRecoverTests
             .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
-        var first = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var first = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, first.Status);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "recoveryBound");
-        Assert.Contains("'build' failed, and the recovery took it 1 time without putting it right (20", asked.Problem, StringComparison.Ordinal);
-        Assert.Equal("more, direct, skip, abort", string.Join(", ", asked.Options));
+        Assert.Contains("'build' failed, and the recovery took it once without putting it right (20", asked.Problem, StringComparison.Ordinal);
+        Assert.Equal("more, skip, abort", string.Join(", ", asked.Options));
 
         Assert.True(coordinator.TryAnswer(asked.Id, "skip", out _));
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(FlowInstanceState.Skipped, coordinator.Instances["build+2"].State);
         Assert.Equal("skipped by the answer to its bound", coordinator.Instances["build+2"].SkippedBecause);
+        Assert.True(coordinator.Instances["build+2"].SkippedOverItsFailure);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["after"].State);
+    }
+
+    /// <summary>
+    /// A skip at the recovery's bound re-decides an ending where it stands: the visit had ended failed and stood on the
+    /// question, at work up to that failure and no further, so it keeps its place in the run's order of endings
+    /// (<c>FlowCoordinator.StandsEnded</c>) - where a group stopped taking failures (<c>FlowCoordinator.TakingUntil</c>) never
+    /// moves with the answer, and a resume reads which group took a failure handed past it as the hand-over did. Red where
+    /// the skip gives the visit a new place, after every ending that came while the question waited.
+    /// </summary>
+    [Fact]
+    public async Task ASkipAtTheRecoverysBound_KeepsTheFailedVisitsPlaceInTheRunsOrderOfEndings()
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: build
+                type: orient
+                onFailure: recover
+                skippable: true
+              - name: after
+                type: orient
+                dependsOn: [build]
+            """);
+        var runner = new FakeRunner()
+            .On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"))
+            .On("mend", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
+        var failed = coordinator.Instances["build+2"];
+        Assert.Equal(FlowInstanceState.Failed, failed.State);
+        var place = failed.EndedIn;
+        Assert.True(place > 0, $"'build+2' ended at {place}");
+
+        Assert.True(coordinator.TryAnswer(One(coordinator.OpenQuestions, question => question.Kind == "recoveryBound").Id, "skip", out var refused), refused);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal((FlowInstanceState.Skipped, true, place), (failed.State, failed.SkippedOverItsFailure, failed.EndedIn));
+        Assert.True(coordinator.Instances["after"].AttemptBegan > place, $"'after' began at {coordinator.Instances["after"].AttemptBegan}, before 'build+2' ended at {place}");
     }
 
     /// <summary>
@@ -628,7 +843,7 @@ public sealed class FlowRecoverTests
         coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal("done; 1 failure was handled: fold, by reconcile", end.Summary);
@@ -674,14 +889,14 @@ public sealed class FlowRecoverTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
         var cancel = TestContext.Current.CancellationToken;
 
-        var paused = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var paused = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Paused, paused.Status);
         var asked = One(coordinator.OpenQuestions, question => question.Kind == "openAgents");
-        Assert.Equal("recover", asked.Instance);
-        Assert.True(coordinator.TryAnswer(asked.Id, "stay", out _));
+        Assert.Equal("recover", asked.AskedBy(coordinator));
+        Assert.True(coordinator.TryAnswer(asked.Id, "no", out _));
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        var end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Empty(coordinator.OpenQuestions);

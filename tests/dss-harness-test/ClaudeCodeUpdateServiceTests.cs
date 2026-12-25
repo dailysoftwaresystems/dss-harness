@@ -23,7 +23,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [InlineData(true)]
     public async Task WhatAStopOfAProgramTheUpdateAsksCouldNotReachOrEnd_IsSaidUnderTheCommandAsking(bool stopped)
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         var harness = new HarnessFactory();
         var asker = ClaudeCodeAsker.Run();
 
@@ -52,7 +52,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     {
         var (said, _) = await UnreachedSaid.HandedAsync(
             stopped,
-            (stop, token, say) => new ClaudeCodeInstall(new HarnessFactory().FileSystem, UnreachingRunner.For(stop, _ => HostResults.Ok("2.1.296 (Claude Code)\n")))
+            (stop, token, say) => new ClaudeCodeInstall(new HarnessFactory().FileSystem, UnreachingRunner.For(stop, _ => HostResults.Ok("2.1.340 (Claude Code)\n")))
                 .VersionAsync("claude", say, cancellationToken: token));
 
         Assert.Equal([UnreachedSaid.Handed("'claude --version'")], said);
@@ -60,17 +60,17 @@ public sealed class ClaudeCodeUpdateServiceTests
 
     /// <summary>
     /// A ready installation is said by the version its program answered - read from the line Claude Code really prints,
-    /// <c>2.1.296 (Claude Code)</c>, and never compared as that text - and nothing is changed.
+    /// <c>2.1.340 (Claude Code)</c>, and never compared as that text - and nothing is changed.
     /// </summary>
     [Fact]
     public async Task AReadyInstallation_IsSaidInOneLine_AndNothingIsChanged()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"claude 2.1.296, installed with npm: '{kit.Program}'", answer.Message);
+        Assert.Equal($"claude 2.1.340, installed with npm: '{kit.Program}'", answer.Message);
         Assert.Empty(answer.Details);
         Assert.Equal(
             [$"{kit.Node} {kit.PrefixScript}", $"{kit.Node} {kit.RootScript} root -g", $"{kit.Program} --version"],
@@ -90,7 +90,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [InlineData("lock")]
     public async Task AReadyInstallation_IsReady_WhateverStandsInTheWayOfAChange(string standing)
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296", disableUpdates: standing == "DISABLE_UPDATES");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340", disableUpdates: standing == "DISABLE_UPDATES");
         kit.Table = new ScriptedTable([[new(4242, 1, "claude", null, kit.Program, kit.Program)]]);
         using var held = standing == "lock" ? new ProgramUpdate(kit.Runner, kit.Platform).TryHold(kit.Root) : null;
 
@@ -102,7 +102,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"claude 2.1.296, installed with npm: '{kit.Program}'", answer.Message);
+        Assert.Equal($"claude 2.1.340, installed with npm: '{kit.Program}'", answer.Message);
         Assert.Equal(0, kit.Table.Reads);
     }
 
@@ -183,12 +183,12 @@ public sealed class ClaudeCodeUpdateServiceTests
     {
         using var kit = new Kit(package: null);
         kit.Table = new ScriptedTable([[new(4242, 1, "claude", null, "claude", @"C:\Users\someone\.local\bin\claude.exe")]]);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"npm has no Claude Code installed: installed 2.1.287 with '{ClaudeCodeUpdateService.InstallCommand()}'", answer.Message);
+        Assert.Equal($"npm has no Claude Code installed: installed {ClaudeCodeUpdateService.Needed} with '{ClaudeCodeUpdateService.InstallCommand()}'", answer.Message);
         Assert.Contains($"{kit.Node} {kit.RootScript} install -g @anthropic-ai/claude-code@{ClaudeCodeUpdateService.Needed}", kit.Runner.Ran);
         Assert.Equal(0, kit.Table.Reads);
     }
@@ -198,12 +198,12 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AClientEntryThatSaysNothingOfUpdate_InstallsAndUpdates()
     {
         using var kit = new Kit(package: null);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: new AgentClientConfig(), ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"npm has no Claude Code installed: installed 2.1.287 with '{ClaudeCodeUpdateService.InstallCommand()}'", answer.Message);
+        Assert.Equal($"npm has no Claude Code installed: installed {ClaudeCodeUpdateService.Needed} with '{ClaudeCodeUpdateService.InstallCommand()}'", answer.Message);
     }
 
     /// <summary>What the client's update key comes to: on where no entry or no key says, and as the key says otherwise.</summary>
@@ -220,12 +220,12 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AClaudeCodeOlderThanNeeded_IsBroughtUpToDate_AndSaysSoInOneLine()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"claude 2.1.201 is older than this tool needs ({ClaudeCodeUpdateService.Needed}): updated with '{ClaudeCodeUpdateService.InstallCommand()}'; it now says 2.1.287", answer.Message);
+        Assert.Equal($"claude 2.1.201 is older than this tool needs ({ClaudeCodeUpdateService.Needed}): updated with '{ClaudeCodeUpdateService.InstallCommand()}'; it now says {ClaudeCodeUpdateService.Needed}", answer.Message);
     }
 
     /// <summary>
@@ -236,12 +236,12 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task WhatOnlyReads_FindsClaudeCode_AndNeverChangesIt()
     {
-        using (var ready = new Kit(package: "2.1.296", program: "2.1.296"))
+        using (var ready = new Kit(package: "2.1.340", program: "2.1.340"))
         {
             var answer = await ready.Service().FoundAsync(ready.Layout, [], client: null, ClaudeCodeAsker.Run(" (the run's reporter)"), Token);
 
             Assert.True(answer.Ready);
-            Assert.Equal($"claude 2.1.296, installed with npm: '{ready.Program}'", answer.Message);
+            Assert.Equal($"claude 2.1.340, installed with npm: '{ready.Program}'", answer.Message);
         }
 
         foreach (var (package, held) in new (string?, string)[] { ("2.1.201", "npm holds claude 2.1.201"), (null, "npm holds no Claude Code") })
@@ -278,7 +278,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task NoQuestionNorTheChange_IsGivenATimeOfItsOwn()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -309,7 +309,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             }
 
             await Task.Delay(lasts, clock, cancellationToken);
-            kit.WritePackage("2.1.287", "2.1.287");
+            kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
             return new ProcessResult(0, "added 1 package in 22m\n", string.Empty, lasts, TimedOut: false);
         };
@@ -350,11 +350,11 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task EveryClaudeStarted_HasItsOwnUpdaterTurnedOff()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
         await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
         var named = kit.Temp.WriteFile("mine.exe", "a program");
         kit.Temp.WriteFile(".harness-config/workflows/.env/named.env", $"CLAUDE_EXECUTABLE={named}\n");
-        kit.Runner.Versions[$"{named} --version"] = Says("2.1.296");
+        kit.Runner.Versions[$"{named} --version"] = Says("2.1.340");
         await kit.Service().ReadyAsync(kit.Layout, [Named()], client: null, ClaudeCodeAsker.Run(), Token);
 
         var started = kit.Runner.Requests.Where(request => request.Arguments is ["--version"]).ToList();
@@ -367,7 +367,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task OnceTheChangeHasBegun_NothingStopsIt()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -436,7 +436,7 @@ public sealed class ClaudeCodeUpdateServiceTests
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
         var native = kit.Temp.WriteFile(".local/bin/claude.exe", "a program");
         kit.Table = new ScriptedTable([[new(4242, 1, "claude", null, $"\"{native}\"", native)]]);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -533,12 +533,47 @@ public sealed class ClaudeCodeUpdateServiceTests
                     new(200, 1, "node", null, $"\"{kit.Node}\" \"{server}\" {server}", kit.Node),
                 ],
             ]);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
         Assert.Equal([ClaudeCodeInstall.PackageDirectory(kit.Root), kit.Node, server], kit.Files.Followed);
+    }
+
+    /// <summary>
+    /// A process that could be a session, whose text does not say, cannot be told apart from one where a path of it leads
+    /// past a place the walk could not see past - and no more can any where the package's own directory does: each is
+    /// counted, naming that place, never taken for one that runs elsewhere. One whose paths are all told is not.
+    /// </summary>
+    [Fact]
+    public async Task AProcessWhosePathIsUntold_CountsAsASession_NamingThePlace()
+    {
+        using var temp = new TempDirectory();
+        var root = temp.Combine("npm");
+        var node = temp.WriteFile(Path.Combine("bin", "node.exe"), "a program");
+        var locked = temp.Combine("locked");
+        var cli = Path.Combine(locked, "cli.js");
+        var server = temp.Combine("work", "server.js");
+        SampledProcess untoldNode = new(8080, 1, "node", null, $"\"{node}\" \"{cli}\"", node);
+        SampledProcess toldNode = new(9090, 1, "node", null, $"\"{node}\" \"{server}\"", node);
+        var processes = new[] { untoldNode, toldNode };
+
+        var pathUntold = new UntoldPast(new PhysicalFileSystem(new FixedPermissions()), locked);
+        var sessions = await new ClaudeCodeInstall(pathUntold, new ScriptedRunner())
+            .SessionsAsync(processes, root, StringComparison.OrdinalIgnoreCase, OperatingSystem.IsWindows(), cancellationToken: Token);
+
+        Assert.Same(untoldNode, Assert.Single(processes, sessions.Counts));
+        Assert.Equal($"pid 8080 (node, which cannot be told apart from a session: {pathUntold.Message(cli).TrimEnd('.')})", sessions.Said(untoldNode));
+
+        var packageUntold = new UntoldPast(new PhysicalFileSystem(new FixedPermissions()), root);
+        var all = await new ClaudeCodeInstall(packageUntold, new ScriptedRunner())
+            .SessionsAsync(processes, root, StringComparison.OrdinalIgnoreCase, OperatingSystem.IsWindows(), cancellationToken: Token);
+        var said = $"which cannot be told apart from a session: {packageUntold.Message(ClaudeCodeInstall.PackageDirectory(root)).TrimEnd('.')}";
+
+        Assert.Equal(
+            [$"pid 8080 (node, {said})", $"pid 9090 (node, {said})"],
+            processes.Where(all.Counts).Select(all.Said));
     }
 
     /// <summary>
@@ -551,7 +586,7 @@ public sealed class ClaudeCodeUpdateServiceTests
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
         var broken = Path.Combine(kit.Temp.Path, "a\0b.js");
         kit.Table = new ScriptedTable([[new(7272, 1, "node", null, $"\"{kit.Node}\" {broken}", kit.Node)]]);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -575,7 +610,7 @@ public sealed class ClaudeCodeUpdateServiceTests
         var told = $"{DssHarness.Core.Orchestration.Flow.FlowService.RunCommand}: has waited 5m00s for {ClaudeCodeInstall.FollowingSubject}";
         kit.Table = new ScriptedTable([[new(6161, 1, "node", null, $"\"{kit.Node}\" \"{stale}\"", kit.Node)]]);
         kit.Files.Stalls = stale;
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed);
 
         try
         {
@@ -583,12 +618,12 @@ public sealed class ClaudeCodeUpdateServiceTests
 
             // The clock is moved only once the following stands stalled and the wait on it is armed; the path is let go
             // only once the wait has been told.
-            Assert.True(kit.Files.Reached.Wait(TimeSpan.FromSeconds(30), Token), "The stalling path was never followed.");
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), Token);
+            Assert.True(kit.Files.Reached.Wait(TestBound.Hang, Token), "The stalling path was never followed.");
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
             clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
             Assert.True(SpinWait.SpinUntil(() => harness.StandardOutput.ToString().Contains(told, StringComparison.Ordinal), TimeSpan.FromSeconds(30)), "The wait was never told.");
             kit.Files.Released.Set();
-            var answer = await asked.WaitAsync(TimeSpan.FromSeconds(30), Token);
+            var answer = await asked.WaitAsync(TestBound.Hang, Token);
 
             Assert.True(answer.Ready, answer.Message);
             Assert.Contains(kit.Runner.Ran, line => line.Contains(" install ", StringComparison.Ordinal));
@@ -646,7 +681,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task APackageWithNoBinClaude_IsRefusedAsNoneThisToolCanStart()
     {
         using var kit = new Kit(package: null);
-        kit.WritePackage("2.1.296", "2.1.296", bin: false);
+        kit.WritePackage("2.1.340", "2.1.340", bin: false);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -663,7 +698,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task APackageJsonThatDoesNotRead_IsRefusedWithWhatStoppedIt()
     {
         using var kit = new Kit(package: null);
-        const string broken = "{ \"version\": \"2.1.296\", ";
+        const string broken = "{ \"version\": \"2.1.340\", ";
         kit.Temp.WriteFile(Path.GetRelativePath(kit.Temp.Path, kit.Manifest).Replace('\\', '/'), broken);
         var stopped = Assert.ThrowsAny<JsonException>(() => JsonDocument.Parse(broken)).Message.TrimEnd('.');
 
@@ -701,7 +736,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task AProgramThatWouldNotAnswerItsVersion_IsRefused()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         kit.Runner.Versions.Clear();
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
@@ -719,7 +754,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task AProgramWhoseVersionFailed_IsRefusedWithItsExitAndItsWords()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         kit.Runner.Versions[$"{kit.Program} --version"] = new ProcessResult(3, string.Empty, "error: the platform's binary is missing\n", TimeSpan.Zero, TimedOut: false);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
@@ -754,7 +789,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AnInstallThatLeftNoBinClaude_IsRefusedAsNoneThisToolCanStart()
     {
         using var kit = new Kit(package: null);
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.287", bin: false);
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, ClaudeCodeUpdateService.Needed, bin: false);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
@@ -774,13 +809,13 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AnInstallWhoseProgramDoesNotAnswer_IsRefusedAsThat()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", answered: null);
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, answered: null);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.Equal(HarnessExit.ToolMissing, answer.ExitCode);
         Assert.Equal(
-            $"npm ran, and the Claude Code it holds does not answer: its package says 2.1.287, and its program '{kit.Program}' "
+            $"npm ran, and the Claude Code it holds does not answer: its package says {ClaudeCodeUpdateService.Needed}, and its program '{kit.Program}' "
             + $"would not answer its --version (it printed nothing). The command that ran: '{ClaudeCodeUpdateService.InstallCommand()}'. "
             + "A Node.js older than 22, which the package asks for, and an installation whose step after the install did not run (npm install --ignore-scripts) are the causes.",
             answer.Message);
@@ -791,13 +826,13 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AnInstallWhoseProgramIsStillOlder_IsRefusedNamingBoth()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", "2.1.201");
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, "2.1.201");
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.Equal(HarnessExit.ToolMissing, answer.ExitCode);
         Assert.Equal(
-            $"npm ran, and Claude Code is still older than this tool needs: its package says 2.1.287, its program '{kit.Program}' "
+            $"npm ran, and Claude Code is still older than this tool needs: its package says {ClaudeCodeUpdateService.Needed}, its program '{kit.Program}' "
             + $"says 2.1.201, and this tool needs {ClaudeCodeUpdateService.Needed}. The command that ran: '{ClaudeCodeUpdateService.InstallCommand()}'. "
             + "A Node.js older than 22, which the package asks for, and an installation whose step after the install did not run (npm install --ignore-scripts) are the causes.",
             answer.Message);
@@ -806,14 +841,14 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task AProgramWhoseVersionDisagreesWithItsPackage_IsRefused()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.300");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.344");
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.False(answer.Ready);
         Assert.Equal(HarnessExit.ToolMissing, answer.ExitCode);
         Assert.Equal(
-            $"'{kit.Program}' says it is claude 2.1.300 and its package says 2.1.296, and the two do not agree. "
+            $"'{kit.Program}' says it is claude 2.1.344 and its package says 2.1.340, and the two do not agree. "
             + $"Install it again: {ClaudeCodeUpdateService.InstallCommand()}; an installation whose step after the install did not run "
             + "(npm install --ignore-scripts) is the usual cause.",
             answer.Message);
@@ -822,7 +857,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task NpmThatWouldNotSayItsRoot_IsRefused()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         kit.Runner.Root = null;
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
@@ -839,7 +874,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task NpmFailingToSayItsRoot_IsRefusedWithItsExitAndItsWords()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         kit.Runner.RootAnswers.Enqueue(new ProcessResult(1, string.Empty, "npm ERR! Cannot find module 'semver'\n", TimeSpan.Zero, TimedOut: false));
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
@@ -883,7 +918,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     public async Task AFailedInstallThatLeftHalfAnInstallation_SaysSo()
     {
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
-        kit.Runner.OnInstall = () => kit.WritePackage("2.1.287", answered: null);
+        kit.Runner.OnInstall = () => kit.WritePackage(ClaudeCodeUpdateService.Needed, answered: null);
         kit.Runner.Install = new ProcessResult(1, string.Empty, "npm ERR! code ENOTEMPTY\n", TimeSpan.FromSeconds(3), TimedOut: false);
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [], client: null, ClaudeCodeAsker.Run(), Token);
@@ -894,7 +929,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             answer.Message);
         Assert.Equal(
             [
-                $"npm holds claude 2.1.287 since, and its program '{kit.Program}' would not answer its --version (it printed nothing): the change left half an installation.",
+                $"npm holds claude {ClaudeCodeUpdateService.Needed} since, and its program '{kit.Program}' would not answer its --version (it printed nothing): the change left half an installation.",
                 "npm ERR! code ENOTEMPTY",
             ],
             answer.Details);
@@ -959,7 +994,7 @@ public sealed class ClaudeCodeUpdateServiceTests
     [Fact]
     public async Task AProgramTheSlotNamesButWillNotGive_IsRefused_AndNpmIsNeverAsked()
     {
-        using var kit = new Kit(package: "2.1.296", program: "2.1.296");
+        using var kit = new Kit(package: "2.1.340", program: "2.1.340");
         kit.Temp.WriteFile(".harness-config/workflows/.env/named.env", "CLAUDE_EXECUTABLE=mine.exe\n");
         var file = Path.Combine(kit.Temp.Path, ".harness-config", "workflows", ".env", "named.env");
         kit.Permissions.OthersCanWrite = true;
@@ -999,12 +1034,12 @@ public sealed class ClaudeCodeUpdateServiceTests
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
         var named = kit.Temp.WriteFile("mine.exe", "a program");
         kit.Temp.WriteFile(".harness-config/workflows/.env/named.env", $"CLAUDE_EXECUTABLE={named}\n");
-        kit.Runner.Versions[$"{named} --version"] = Says("2.1.296");
+        kit.Runner.Versions[$"{named} --version"] = Says("2.1.340");
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, [Named()], client: null, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"claude 2.1.296, named by the slot: '{named}'", answer.Message);
+        Assert.Equal($"claude 2.1.340, named by the slot: '{named}'", answer.Message);
         Assert.Equal([$"{named} --version"], kit.Runner.Ran);
     }
 
@@ -1019,14 +1054,14 @@ public sealed class ClaudeCodeUpdateServiceTests
         var named = kit.Temp.WriteFile("mine.exe", "a program");
         var ignored = kit.Temp.WriteFile("other.exe", "another program");
         kit.Temp.WriteFile(".harness-config/workflows/.env/named.env", $"MY_CLAUDE={named}\nCLAUDE_EXECUTABLE={ignored}\n");
-        kit.Runner.Versions[$"{named} --version"] = Says("2.1.296");
+        kit.Runner.Versions[$"{named} --version"] = Says("2.1.340");
         var client = new AgentClientConfig { Executable = "MY_CLAUDE" };
         AppointedKey[] appointed = [new("MY_CLAUDE", "agentClients.claude-code", "the program's path", "executable", Secret: false)];
 
         var answer = await kit.Service().ReadyAsync(kit.Layout, appointed, client, ClaudeCodeAsker.Run(), Token);
 
         Assert.True(answer.Ready);
-        Assert.Equal($"claude 2.1.296, named by the slot: '{named}'", answer.Message);
+        Assert.Equal($"claude 2.1.340, named by the slot: '{named}'", answer.Message);
         Assert.Equal([$"{named} --version"], kit.Runner.Ran);
 
         kit.Runner.Versions[$"{named} --version"] = Says("2.1.100");
@@ -1223,7 +1258,9 @@ public sealed class ClaudeCodeUpdateServiceTests
 
         public Dictionary<string, ProcessResult> Versions { get; } = [];
 
-        public string? FindExecutable(string command) => null;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.Nowhere);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -1295,7 +1332,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             if (string.Equals(path, Stalls, StringComparison.Ordinal))
             {
                 Reached.Set();
-                Released.Wait();
+                Assert.True(Released.Wait(TestBound.Hang), "the stalling path was never let go");
             }
 
             return base.ResolveLinks(path);
@@ -1314,9 +1351,17 @@ public sealed class ClaudeCodeUpdateServiceTests
         {
         }
 
+        public bool KeepsExecutable => false;
+
+        public bool IsRecordedExecutable(string path) => false;
+
         public bool IsExecutable(string path) => File.Exists(path);
 
         public void SetExecutable(string path, bool executable)
+        {
+        }
+
+        public void SetReadOnly(string path)
         {
         }
 

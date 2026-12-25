@@ -78,10 +78,10 @@ internal sealed class InotifyHub
         // Outside the lock: who holds this user's instances and watches is read from every process's entries.
         throw refused switch
         {
-            (InotifyErrors.InstancesTaken, null) => InputsUnwatchedException.InstancesTaken(_use()),
-            (InotifyErrors.WatchesRanOut, not null) => InputsUnwatchedException.WatchesRanOut(_use(), targets.Count),
-            (var error, null) => InputsUnwatchedException.BySystem($"inotify_init1: {InotifyErrors.Said(error)}"),
-            (var error, { } directory) => InputsUnwatchedException.BySystem($"'{ReportText.Printable(directory)}': {InotifyErrors.Said(error)}"),
+            (UnixErrors.TooManyOpen, null) => InputsUnwatchedException.InstancesTaken(_use()),
+            (UnixErrors.NoRoom, not null) => InputsUnwatchedException.WatchesRanOut(_use(), targets.Count),
+            (var error, null) => InputsUnwatchedException.BySystem($"inotify_init1: {UnixErrors.Said(error)}"),
+            (var error, { } directory) => InputsUnwatchedException.BySystem($"'{ReportText.Printable(directory)}': {UnixErrors.Said(error)}"),
         };
     }
 
@@ -111,7 +111,7 @@ internal sealed class InotifyHub
             {
                 // One mask for every directory, whatever is wanted of it: the kernel keeps one for a directory however
                 // many spans name it. What a span wants only names of is told it alone.
-                var descriptor = _calls.AddWatch(_instance, target.Directory, InotifyBits.Watched, out var error);
+                var descriptor = _calls.AddWatch(_instance, target.Root, target.Directory, InotifyBits.Watched, out var error);
 
                 if (descriptor < 0)
                 {
@@ -180,7 +180,7 @@ internal sealed class InotifyHub
         {
             var read = _calls.Read(instance, buffer, out var error);
 
-            if (read < 0 && error == InotifyErrors.Interrupted)
+            if (read < 0 && error == UnixErrors.Interrupted)
             {
                 continue;
             }
@@ -188,7 +188,7 @@ internal sealed class InotifyHub
             if (read <= 0)
             {
                 Broken(instance, read < 0
-                    ? $"reading this process's inotify instance failed: {InotifyErrors.Said(error)}"
+                    ? $"reading this process's inotify instance failed: {UnixErrors.Said(error)}"
                     : "this process's inotify instance gave nothing to read");
                 return;
             }

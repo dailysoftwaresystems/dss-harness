@@ -1,0 +1,79 @@
+<?xml version="1.0"?>
+<testSuite xmlns="https://xml.phpunit.de/testSuite">
+ <tests>
+  <testClass name="P\Shop\tests\Unit\ArchTest" file="D:\a\app\app\vendor\pestphp\pest\src\Factories\TestCaseFactory.php(175) : eval()'d code">
+   <testMethod id="P\Shop\tests\Unit\ArchTest::__pest_evaluable_the_cart_is_final" name="__pest_evaluable_the_cart_is_final"/>
+  </testClass>
+  <testClass name="Tests\Unit\CartClassTest" file="D:\a\app\app\shop\tests\Unit\CartClassTest.php">
+   <testMethod id="Tests\Unit\CartClassTest::testAdds#one" name="testAdds"/>
+   <testMethod id="Tests\Unit\CartClassTest::testAdds#a|b (c)" name="testAdds"/>
+   <testMethod id="Tests\Unit\CartClassTest::testWaits" name="testWaits"/>
+  </testClass>
+  <testClass name="P\Shop\tests\Unit\DatasetsTest" file="D:\a\app\app\vendor\pestphp\pest\src\Factories\TestCaseFactory.php(175) : eval()'d code">
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_an_amount#0" name="__pest_evaluable_it_holds_an_amount"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_pair#0" name="__pest_evaluable_it_holds_a_pair"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_named_set#0" name="__pest_evaluable_it_holds_a_named_set"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_given_set#('x')" name="__pest_evaluable_it_holds_a_given_set"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_given_set#('y')" name="__pest_evaluable_it_holds_a_given_set"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_repeats#(1)" name="__pest_evaluable_it_repeats"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_repeats#(2)" name="__pest_evaluable_it_repeats"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_depends_on_another" name="__pest_evaluable_it_depends_on_another"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_is_of_a_dataset_by_its_chain#(3)" name="__pest_evaluable_it_is_of_a_dataset_by_its_chain"/>
+   <testMethod id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_is_of_a_dataset_by_its_chain#(4)" name="__pest_evaluable_it_is_of_a_dataset_by_its_chain"/>
+  </testClass>
+  <testClass name="P\Shop\tests\Unit\ExampleTest" file="D:\a\app\app\vendor\pestphp\pest\src\Factories\TestCaseFactory.php(175) : eval()'d code">
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_adds" name="__pest_evaluable_it_adds"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_removes" name="__pest_evaluable_it_removes"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_fails" name="__pest_evaluable_it_fails"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_skips" name="__pest_evaluable_it_skips"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_is_a_todo" name="__pest_evaluable_it_is_a_todo"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_waits" name="__pest_evaluable_it_waits"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_adds_a_b__c__d_e_f__g__h__i_j__k__l__m__n_" name="__pest_evaluable_it_adds_a_b__c__d_e_f__g__h__i_j__k__l__m__n_"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_is_the_same_by_test__" name="__pest_evaluable_is_the_same_by_test__"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable__cart__&#x2192;_it_holds" name="__pest_evaluable__cart__&#x2192;_it_holds"/>
+   <testMethod id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable__cart__&#x2192;__deeply__&#x2192;_it_holds_too" name="__pest_evaluable__cart__&#x2192;__deeply__&#x2192;_it_holds_too"/>
+  </testClass>
+  <testClass name="P\Shop\tests\Feature\CartTest" file="D:\a\app\app\vendor\pestphp\pest\src\Factories\TestCaseFactory.php(175) : eval()'d code">
+   <testMethod id="P\Shop\tests\Feature\CartTest::__pest_evaluable_it_adds_in_a_feature" name="__pest_evaluable_it_adds_in_a_feature"/>
+   <testMethod id="P\Shop\tests\Feature\CartTest::__pest_evaluable_it_multiplies" name="__pest_evaluable_it_multiplies"/>
+  </testClass>
+ </tests>
+ <groups>
+  <group name="arch">
+   <test id="P\Shop\tests\Unit\ArchTest::__pest_evaluable_the_cart_is_final"/>
+  </group>
+  <group name="cart">
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable__cart__&#x2192;_it_holds"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable__cart__&#x2192;__deeply__&#x2192;_it_holds_too"/>
+  </group>
+  <group name="datasets">
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_is_of_a_dataset_by_its_chain#(3)"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_is_of_a_dataset_by_its_chain#(4)"/>
+  </group>
+  <group name="default">
+   <test id="Tests\Unit\CartClassTest::testAdds#one"/>
+   <test id="Tests\Unit\CartClassTest::testAdds#a|b (c)"/>
+   <test id="Tests\Unit\CartClassTest::testWaits"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_an_amount#0"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_pair#0"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_named_set#0"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_given_set#('x')"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_holds_a_given_set#('y')"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_repeats#(1)"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_repeats#(2)"/>
+   <test id="P\Shop\tests\Unit\DatasetsTest::__pest_evaluable_it_depends_on_another"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_adds"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_removes"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_fails"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_skips"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_is_a_todo"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_adds_a_b__c__d_e_f__g__h__i_j__k__l__m__n_"/>
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_is_the_same_by_test__"/>
+   <test id="P\Shop\tests\Feature\CartTest::__pest_evaluable_it_adds_in_a_feature"/>
+   <test id="P\Shop\tests\Feature\CartTest::__pest_evaluable_it_multiplies"/>
+  </group>
+  <group name="slow">
+   <test id="P\Shop\tests\Unit\ExampleTest::__pest_evaluable_it_waits"/>
+  </group>
+ </groups>
+</testSuite>

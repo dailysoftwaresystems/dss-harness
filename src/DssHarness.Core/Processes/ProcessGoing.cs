@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Processes;
 
@@ -73,9 +74,6 @@ internal static class ProcessGoing
 
     /// <summary>Where <c>pbi_start_tvusec</c> lies in the information.</summary>
     private const int MacStartMicroseconds = 128;
-
-    /// <summary>ESRCH: no process carries the id.</summary>
-    private const int NoSuchProcess = 3;
 
     /// <summary>The microseconds in a second, which macOS's record of a start counts beside its seconds (<see cref="MacStarted"/>).</summary>
     internal const ulong MicrosecondsInASecond = 1_000_000;
@@ -215,9 +213,14 @@ internal static class ProcessGoing
     /// <c>stat</c> line, on Linux - the files the threads share close only with the last of them - or none is left at all.
     /// </summary>
     private static bool EveryThread(int processId, Func<string, bool> thread)
-    {
-        var tasks = $"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/task";
+        => EveryThread($"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/task", File.ReadAllText, thread);
 
+    /// <summary><see cref="EveryThread(int, Func{string, bool})"/> of the threads listed in <paramref name="tasks"/>, each read by <paramref name="read"/>.</summary>
+    /// <param name="tasks">The directory holding one directory for each thread.</param>
+    /// <param name="read">Reads a thread's <c>stat</c>.</param>
+    /// <param name="thread">What is asked of each line.</param>
+    internal static bool EveryThread(string tasks, Func<string, string> read, Func<string, bool> thread)
+    {
         try
         {
             foreach (var task in Directory.EnumerateDirectories(tasks))
@@ -226,12 +229,17 @@ internal static class ProcessGoing
 
                 try
                 {
-                    stat = File.ReadAllText(Path.Combine(task, "stat"));
+                    stat = read(Path.Combine(task, "stat"));
                 }
                 catch (IOException)
                 {
                     // The thread has gone since it was listed: its entry is not there, or no process answers for it.
                     continue;
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    // Aborted or denied, the read says nothing of the thread: none is called gone, or in its exit, for it.
+                    return false;
                 }
 
                 if (!thread(stat))
@@ -302,7 +310,7 @@ internal static class ProcessGoing
 
         if (read != bytes.Length)
         {
-            return read == 0 && Marshal.GetLastPInvokeError() == NoSuchProcess ? new MacReading(false, 0, 0, 0, 0) : null;
+            return read == 0 && Marshal.GetLastPInvokeError() == UnixErrors.NoSuchProcess ? new MacReading(false, 0, 0, 0, 0) : null;
         }
 
         return BitConverter.ToInt32(bytes, 0) == processId

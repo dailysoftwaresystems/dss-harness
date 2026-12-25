@@ -10,11 +10,13 @@ namespace DssHarness.Core.Hosts;
 /// because a refusal that says a tool is not installed sends somebody to install one that is already
 /// there, and the remedies differ.
 /// </summary>
+/// <remarks>
+/// Every value is one a look answers: a program no look was made for has no location at all, and one whose look was never
+/// answered is <see cref="Unreadable"/>. An answer that carries none is refused (<see cref="ProgramLocation.Found"/>), never
+/// read as the first value.
+/// </remarks>
 public enum ProgramFound
 {
-    /// <summary>The host was never asked about it.</summary>
-    Unknown,
-
     /// <summary>
     /// The PATH of a command run without a login shell names it, so its bare name starts it - or,
     /// for a program named by its path, that file is there.
@@ -76,6 +78,10 @@ public sealed record ProgramCopies(IReadOnlyList<string> Copies, string? Unsearc
 /// command line there can carry, a directory it could not name, or a shell that gave it no way to
 /// look. <see langword="null"/> when the host did not answer.
 /// </param>
+/// <remarks>
+/// Read back only as a host answers it, by the protocol's reading (<see cref="HostAgentProtocol.JsonOptions"/>), which holds
+/// <paramref name="Program"/> and <paramref name="Found"/> required by its own rule - so marks none here.
+/// </remarks>
 public sealed record ProgramLocation(string Program, ProgramFound Found, string? Path = null, string? Reason = null)
 {
     /// <summary>
@@ -89,6 +95,13 @@ public sealed record ProgramLocation(string Program, ProgramFound Found, string?
     /// shown to meet it. Its reason says why.
     /// </summary>
     public bool HeldToFloor => Found is ProgramFound.BelowFloor or ProgramFound.FloorShadowed or ProgramFound.FloorUnknown;
+
+    /// <summary>
+    /// Whether the look found a copy a leg there would start (<see cref="Present"/>), or one a declared tool's minimum
+    /// version held (<see cref="HeldToFloor"/>): where it did not, the look started nothing, and a reader says why through
+    /// <see cref="Unstarted(string, Func{string, string}?)"/>.
+    /// </summary>
+    public bool There => Present || HeldToFloor;
 
     /// <summary>
     /// What the copy a leg starts said of its version, held to a declared tool's minimum version, where one asked it;
@@ -116,6 +129,38 @@ public sealed record ProgramLocation(string Program, ProgramFound Found, string?
 
     /// <summary>That whether it is there could not be established, and why: the sentence a refusal about one program says it in.</summary>
     public string Unestablished() => $"whether '{Program}' is there could not be established: {WhyUnestablished()}";
+
+    /// <summary>
+    /// Why no copy of it is started, for a reader that found none to start: <paramref name="none"/>, the reader's own words,
+    /// only where the look established that nothing is there (<see cref="ProgramFound.Nowhere"/>); and otherwise - the look
+    /// could not be made, was never answered, or never asked - that whether one is there could not be established, why
+    /// said (<see cref="Unestablished"/>, or the reader's own sentence of it, <paramref name="unestablished"/>, handed
+    /// <see cref="WhyUnestablished"/>). The one reading of it: no reader says a program missing that nobody could look for.
+    /// </summary>
+    /// <param name="none">What the reader says where nothing is there.</param>
+    /// <param name="unestablished">The reader's sentence of an unestablished look, given why; <see cref="Unestablished"/> where none is given.</param>
+    public string Unstarted(string none, Func<string, string>? unestablished = null)
+    {
+        ArgumentNullException.ThrowIfNull(none);
+
+        // The shape-taking form by its type: a sentence handed here would otherwise choose this very form again.
+        return Unstarted<string>(none, unestablished ?? (_ => Unestablished()));
+    }
+
+    /// <summary>
+    /// What a reader that found none to start answers (<see cref="Unstarted(string, Func{string, string}?)"/>), in a shape of
+    /// its own: <paramref name="none"/> only where the look established that nothing is there, and otherwise
+    /// <paramref name="unestablished"/>, handed why (<see cref="WhyUnestablished"/>).
+    /// </summary>
+    /// <typeparam name="T">What the reader answers.</typeparam>
+    /// <param name="none">What the reader answers where nothing is there.</param>
+    /// <param name="unestablished">What the reader answers where whether one is there could not be established, given why.</param>
+    public T Unstarted<T>(T none, Func<string, T> unestablished)
+    {
+        ArgumentNullException.ThrowIfNull(unestablished);
+
+        return Found == ProgramFound.Nowhere ? none : unestablished(WhyUnestablished());
+    }
 }
 
 /// <summary>
@@ -217,7 +262,11 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
 
     /// <summary>Why a name no command line sent there can carry is not looked for.</summary>
     private static string Unspeakable(string program)
-        => $"'{program}' holds characters a command line sent there cannot carry, so it could not be looked for";
+        => $"'{program}' is no word a command line sent there carries as it is written, so it could not be looked for";
+
+    /// <summary>Why a name that starts with <c>-</c> is not looked for.</summary>
+    private static string OptionLike(string program)
+        => $"'{program}' starts with '-', which every lookup there would read as an option of its own, so it could not be looked for";
 
     /// <summary>
     /// What one <c>ls</c> of <paramref name="candidates"/> says: each one it printed, in the order given, or why what it
@@ -240,8 +289,7 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
             return new Listing([], Answered: false, "the host did not answer when they were listed");
         }
 
-        var lines = listing.StandardOutput
-            .Split('\n')
+        var lines = LineSplitter.LinesOf(listing.StandardOutput)
             .Select(line => line.Trim())
             .Where(line => line.Length > 0)
             .ToList();
@@ -260,8 +308,7 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
 
     /// <summary>Each line of <paramref name="output"/> that names a path, trimmed, in order.</summary>
     private static IEnumerable<string> Paths(string output)
-        => output
-            .Split('\n')
+        => LineSplitter.LinesOf(output)
             .Select(line => line.Trim())
             .Where(line => line.Contains('/', StringComparison.Ordinal) || line.Contains('\\', StringComparison.Ordinal));
 
@@ -277,6 +324,13 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
         if (!RemoteCommandLine.IsLiteral(program, connection.Shell))
         {
             return new ProgramLocation(program, ProgramFound.Unreadable, Reason: Unspeakable(program));
+        }
+
+        // command -v, tcsh's where and where.exe each read a name that starts with '-' as an option of their own, and would
+        // answer for something else.
+        if (program.StartsWith('-'))
+        {
+            return new ProgramLocation(program, ProgramFound.Unreadable, Reason: OptionLike(program));
         }
 
         var onPath = await OnPathAsync(connection, program, cancellationToken).ConfigureAwait(false);
@@ -473,7 +527,7 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
             reasons.Add($"{Quoted(unspeakable)} could not be looked in, because {SpaceUnspeakable}");
         }
 
-        return (candidates, reasons.Count == 0 ? null : string.Join("; ", reasons));
+        return (candidates, reasons.Count == 0 ? null : ReportText.Apart(reasons));
     }
 
     private static string Quoted(IEnumerable<string> directories) => string.Join(", ", directories.Select(directory => $"'{directory}'"));

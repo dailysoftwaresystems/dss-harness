@@ -179,6 +179,161 @@ public sealed class TextPagesTests
     }
 
     /// <summary>
+    /// The pages of the harness's own append-only record laid on from its last page as it stood before an append - a page
+    /// that begins inside a line wider than a page among them - over the bytes from there alone, are the pages laid of the
+    /// record from its start: every mark, the lines, the bytes laid on and the last page's digest. Red where the pages laid
+    /// on keep the last page's mark again, or begin it anew.
+    /// </summary>
+    [Fact]
+    public async Task ThePagesOfAnAppendOnlyRecordLaidOnFromItsLastPage_AreThePagesLaidOfItFromItsStart()
+    {
+        using var temp = new TempDirectory();
+        var file = AgentCallRecords.ResultFile(temp.Path, KeptResults.ContinuationId);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, string.Concat(Enumerable.Range(1, 500).Select(line => Marked('a', line) + "\n")) + new string('w', (KeptResults.Room * 2) + 7));
+
+        var before = await KeptResults.RecordLaidAsync(Disk, temp.Path, laid: null, TimeProvider.System, Token);
+        File.AppendAllText(file, "\n\n" + string.Concat(Enumerable.Range(1, 700).Select(line => Marked('b', line) + "\n")) + "the end");
+        var on = await KeptResults.RecordLaidAsync(Disk, temp.Path, new TextPagesBeside(before, Last: true), TimeProvider.System, Token);
+        var whole = await KeptResults.RecordLaidAsync(Disk, temp.Path, laid: null, TimeProvider.System, Token);
+
+        // The page the record ended on before began inside the wide line, which the append ended.
+        Assert.True(before.Marks[^1].FirstColumn > 0);
+        Assert.Equal(whole.Marks, on.Marks);
+        Assert.Equal((whole.Lines, whole.Digest, whole.Appended), (on.Lines, on.Digest, on.Appended));
+        Assert.Equal(new FileInfo(file).Length, on.Appended);
+    }
+
+    /// <summary>
+    /// A log of pages beside a file viewed - one an agent wrote beside a file of its tree, holding pages of the file's own
+    /// bytes for the view's key, laid unnumbered - is never read: only the continuation record, whose one writer keeps its
+    /// pages beside it, is laid from such a log, and every other text by its own bytes, so a view is paged as its lines are
+    /// numbered. Red where a text's pages are taken from whatever log stands beside its file.
+    /// </summary>
+    [Fact]
+    public async Task ALogOfPagesPlantedBesideAFileViewed_IsNeverRead_TheFileLaidByItsOwnBytes()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("x.cs");
+        var key = PageKey.Of(AgentTools.ViewFile, new System.Text.Json.Nodes.JsonObject { ["path"] = file });
+        var asked = $"{AgentTools.ViewFile} x.cs";
+        File.WriteAllText(file, string.Concat(Enumerable.Range(1, 3000).Select(line => Marked('a', line) + "\n")));
+
+        // The log an agent writes beside the file it views: pages of the file's own bytes, laid unnumbered for the view's key.
+        var planted = await TextPages.LayAppendedAsync(Disk.OpenRead, file, laid: null, key, asked, KeptResults.Room, Token);
+        TextPagesFreshness.KeepBeside(Disk, planted, after: null, _ => throw new InvalidOperationException("the log is made anew"), Token);
+        var numbered = await TextPages.LayAsync(Disk, file, key, asked, KeptResults.Room, numbered: true, Token);
+
+        var (laid, _) = await KeptResults.Of(Disk, temp.Path).LaidAsync(file, new KeptResults.PagesLay(key, asked, Numbered: true), Disk.OpenRead, blocked: false, keptBeside: false, Token);
+
+        Assert.True(File.Exists(TextPagesFreshness.FileOf(file)));
+        Assert.NotEqual(planted.Marks, numbered.Marks);
+        Assert.Equal(numbered.Marks, laid.Marks);
+        Assert.Null(laid.Appended);
+    }
+
+    /// <summary>
+    /// The log of an append-only record's pages gains a line for each write, the marks of that write's pages alone, and is
+    /// read as its last line that holds left them: a line an end of the process tore at its end - the record's write after
+    /// the line before on the disk, its own line half written - is set aside, the pages standing as the line before left them
+    /// and laid on from their last page over what the record gained since - by a conversation reading it, the record never
+    /// read whole - the torn line cut as the next line is appended;
+    /// a whole line in its middle that does not read, or one laid on more bytes than the record holds, drops itself and every
+    /// line after it, and the record's writer makes the log anew. Red where a torn line or a damaged one takes every page kept with it, a conversation lays the record whole
+    /// again, or the writer appends after a line dropped.
+    /// </summary>
+    [Fact]
+    public async Task ThePagesLogOfAnAppendOnlyRecord_StandsAsItsLastLineThatHoldsLeftIt_AndIsLaidOnFromThere()
+    {
+        using var temp = new TempDirectory();
+        var file = AgentCallRecords.ResultFile(temp.Path, KeptResults.ContinuationId);
+        var log = TextPagesFreshness.FileOf(file);
+        var key = PageKey.OfCall(KeptResults.ContinuationId);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, string.Concat(Enumerable.Range(1, 3000).Select(line => Marked('a', line) + "\n")));
+
+        var first = await KeptResults.RecordLaidAsync(Disk, temp.Path, laid: null, TimeProvider.System, Token);
+        File.AppendAllText(file, string.Concat(Enumerable.Range(1, 300).Select(line => Marked('b', line) + "\n")));
+        var second = await KeptResults.RecordLaidAsync(Disk, temp.Path, new TextPagesBeside(first, Last: true), TimeProvider.System, Token);
+
+        // Each write's line marks its own pages alone: the second from the page the first ended on.
+        Assert.Equal(new[] { 0, first.Marks.Count - 1 }, File.ReadAllLines(log).Select(line => System.Text.Json.Nodes.JsonNode.Parse(line)!["from"]!.GetValue<int>()).ToArray());
+
+        // The record gains a part, and the end of the process tears the line of its pages.
+        File.AppendAllText(file, string.Concat(Enumerable.Range(1, 300).Select(line => Marked('c', line) + "\n")));
+        File.AppendAllText(log, "{\"schema\":2,\"key");
+        var length = new FileInfo(file).Length;
+
+        var torn = (await TextPagesFreshness.KeptBesideAsync(Disk, file, key, length, Token))!;
+
+        Assert.Equal((second.Appended, true), (torn.Pages.Appended, torn.Last));
+        Assert.Equal(second.Marks, torn.Pages.Marks);
+
+        // A conversation reading the record lays its pages on from there alone, never the record whole.
+        var counted = new CountedFiles(Disk);
+        Assert.NotNull(await KeptResults.Of(counted, temp.Path).ReadAsync(KeptResults.ContinuationId, 1, Token));
+        Assert.InRange(counted.ReadFrom(Path.GetFileName(file)), 1, length - 1);
+
+        // Laid on from there, the torn line cut and the new one after it: the pages laid of the record from its start.
+        var third = await KeptResults.RecordLaidAsync(Disk, temp.Path, torn, TimeProvider.System, Token);
+        var lines = File.ReadAllLines(log);
+        var kept = (await TextPagesFreshness.KeptBesideAsync(Disk, file, key, length, Token))!;
+
+        Assert.Equal(3, lines.Length);
+        Assert.Equal((length, true), (kept.Pages.Appended, kept.Last));
+        Assert.Equal(third.Marks, kept.Pages.Marks);
+
+        // The record cut back to where the second write left it, as a part an end of the process tore is: the third line, laid
+        // on more bytes than the record holds, is dropped.
+        var bytes = File.ReadAllBytes(file);
+        File.WriteAllBytes(file, bytes[..(int)second.Appended!.Value]);
+        var cut = (await TextPagesFreshness.KeptBesideAsync(Disk, file, key, second.Appended.Value, Token))!;
+
+        Assert.Equal((second.Appended, false), (cut.Pages.Appended, cut.Last));
+        Assert.Equal(second.Marks, cut.Pages.Marks);
+        File.WriteAllBytes(file, bytes);
+
+        // A whole line in the middle that does not read: the pages stand as the first line left them, the log not its last's.
+        File.WriteAllLines(log, new[] { lines[0], "not a line of pages", lines[2] });
+        var damaged = (await TextPagesFreshness.KeptBesideAsync(Disk, file, key, length, Token))!;
+
+        Assert.Equal((first.Appended, false), (damaged.Pages.Appended, damaged.Last));
+
+        var anew = await KeptResults.RecordLaidAsync(Disk, temp.Path, damaged, TimeProvider.System, Token);
+
+        Assert.Equal(0, System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(File.ReadAllLines(log)))!["from"]!.GetValue<int>());
+
+        var whole = await KeptResults.RecordLaidAsync(Disk, temp.Path, laid: null, TimeProvider.System, Token);
+
+        Assert.Equal(whole.Marks, third.Marks);
+        Assert.Equal(whole.Marks, anew.Marks);
+    }
+
+    /// <summary>
+    /// An append-only record whose last page changed since its writer kept its pages beside it - as long as it was, a
+    /// character of it a line's end now - is laid anew by the conversation that reads it: the pages kept stand by the
+    /// record's length and its last page's digest, which no longer reads to theirs. Red where pages kept stand by the
+    /// record's length alone.
+    /// </summary>
+    [Fact]
+    public async Task AnAppendOnlyRecordWhoseLastPageChangedSinceItsPagesWereKept_IsLaidAnewByAConversationReadingIt()
+    {
+        using var temp = new TempDirectory();
+        var file = AgentCallRecords.ResultFile(temp.Path, KeptResults.ContinuationId);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, string.Concat(Enumerable.Range(1, 400).Select(line => Marked('a', line) + "\n")) + "the last line of the record");
+
+        var kept = await KeptResults.RecordLaidAsync(Disk, temp.Path, laid: null, TimeProvider.System, Token);
+        var bytes = File.ReadAllBytes(file);
+        bytes[^5] = (byte)'\n';
+        File.WriteAllBytes(file, bytes);
+
+        var page = await KeptResults.Of(Disk, temp.Path).ReadAsync(KeptResults.ContinuationId, 1, Token);
+
+        Assert.Equal(kept.Lines + 1, page!.Total);
+    }
+
+    /// <summary>
     /// A line wider than a page is cut where an answer laid in memory of the same lines cuts it, never inside a surrogate
     /// pair: a piece whose last character would be the first half of a pair ends one before it, the next piece beginning
     /// with the pair whole; each page's mark is at the byte its first character is, each half of a pair two bytes of UTF-8.
@@ -683,4 +838,42 @@ public sealed class TextPagesTests
                 span[at] = (char)('a' + ((from + at) % 26));
             }
         });
+
+    /// <summary>
+    /// A result whose file may not be looked at - denied, and its folder with it - is said not to read, naming the file, as one whose
+    /// read is denied is: never that none is kept, nor in the look's own words. Red where the look is taken for none, or its denial
+    /// raised as it came (KeptResults.Stands).
+    /// </summary>
+    [Fact]
+    public async Task AKeptResultThatMayNotBeLookedAt_IsSaidNotToRead_NeverToBeNone()
+    {
+        using var temp = new TempDirectory();
+        var results = KeptResults.Of(new Unlooked(Disk, AgentCallRecords.ResultFile(temp.Path, "call_1")), temp.Path);
+
+        var refused = await Assert.ThrowsAsync<InvalidDataException>(() => results.ReadAsync("call_1", 1, TestContext.Current.CancellationToken));
+
+        Assert.Equal(new TextUnread(AgentCallRecords.ResultFile(temp.Path, "call_1"), Line: null, "does not read: the system denied reading it"), TextUnread.Of(refused));
+    }
+
+    /// <summary>
+    /// An answer of an earlier conversation's call whose whole file may not be looked at now is kept as its stream holds it, as one
+    /// whose file is gone is, and ends nothing. Red where that look's denial is raised (KeptResults.KeepAnswer).
+    /// </summary>
+    [Fact]
+    public async Task AnEarlierAnswerWhoseFileMayNotBeLookedAt_IsKeptAsItsStreamHoldsIt()
+    {
+        using var temp = new TempDirectory();
+        var whole = temp.WriteFile("whole.txt", "the whole of it\n");
+        var results = KeptResults.Of(new Unlooked(Disk, whole), temp.Path);
+
+        results.KeepAnswer("call_1", "its first page", whole);
+
+        Assert.Equal("its first page", await File.ReadAllTextAsync(AgentCallRecords.ResultFile(temp.Path, "call_1"), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>A file system on which <paramref name="closed"/> may not be looked at.</summary>
+    private sealed class Unlooked(IFileSystem inner, string closed) : PassThroughFileSystem(inner)
+    {
+        public override FileStanding? StandingOf(string path) => path == closed ? throw new UnauthorizedAccessException("it is closed to this user") : base.StandingOf(path);
+    }
 }

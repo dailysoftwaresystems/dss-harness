@@ -27,9 +27,52 @@ public interface IHostPlatform
     string Processor { get; }
 
     /// <summary>
-    /// The current user's home directory, which a host path starting with <c>~</c> is relative to.
+    /// The current user's home directory, which a host path starting with <c>~</c> is relative to: on Linux and macOS the
+    /// one the process was given (<c>HOME</c> first); on Windows the profile folder <c>SHGetKnownFolderPath</c> names by
+    /// <c>FOLDERID_Profile</c>, the very call <see cref="AccountHome"/> makes there, so on Windows the two are one home.
     /// </summary>
     string HomeDirectory { get; }
+
+    /// <summary>
+    /// The home of the account this process runs as, as the system keeps it for the account: on Linux and macOS its passwd
+    /// entry's, which no variable of the process moves, where <see cref="HomeDirectory"/> is the one the process was given;
+    /// on Windows the profile folder <c>SHGetKnownFolderPath</c> names by <c>FOLDERID_Profile</c>, by the very call
+    /// <see cref="HomeDirectory"/> makes there, so on Windows the two are one home. <see langword="null"/> where the system
+    /// keeps none for the account, names none, or names one that is not there - nothing is kept below a home that is not
+    /// there, nor the home made. What every process of the account agrees on: the lock of every mirror's place and the
+    /// record of what each launch's work writes are kept below it (<see cref="UserState.AccountIsolationDirectory"/>).
+    /// </summary>
+    string? AccountHome { get; }
+
+    /// <summary>
+    /// The roaming application data folder Windows itself keeps, which a program may ask the system for rather than read
+    /// APPDATA: the one <c>SHGetKnownFolderPath</c> names by <c>FOLDERID_RoamingAppData</c>, which no variable of the process
+    /// moves - the one GnuPG may read whatever APPDATA names. <see langword="null"/> on every other system, and where Windows
+    /// names none. What a place the user keeps credentials in below APPDATA's is hidden in it as well, for which of the two a
+    /// reader takes no one can say.
+    /// </summary>
+    string? RoamingApplicationData { get; }
+
+    /// <summary>
+    /// The registry value <paramref name="name"/> of the key <paramref name="key"/> below <paramref name="root"/> - the
+    /// user's hive, or the machine's in the view 64-bit programs read or the one 32-bit programs read, for a key the system
+    /// keeps apart for each - as a program reading its text reads it (<see cref="WindowsRegistryValue"/>): where a program may take
+    /// a place it reads from the registry, which no variable of the process moves. <see langword="null"/> where the key or
+    /// the value is not there, and on every system but Windows, which alone keeps a registry; where it cannot be read, why
+    /// (<see cref="WindowsRegistryValue.Unread"/>) - never none, as a program may read it later.
+    /// </summary>
+    /// <param name="root">The hive, and the view it is read in.</param>
+    /// <param name="key">The key below the hive.</param>
+    /// <param name="name">The value's name.</param>
+    WindowsRegistryValue? RegistryValue(RegistryRoot root, string key, string name);
+
+    /// <summary>
+    /// The system's ANSI code page, by the system's own conversions: what a program taking a value through it - a
+    /// variable through the C runtime's narrow environment, a registry value through the registry's ANSI functions -
+    /// holds, and how the system reads bytes as UTF-8 for a program naming its files so. <see langword="null"/> on every
+    /// system but Windows, which alone keeps one.
+    /// </summary>
+    AnsiCodePage? AnsiCodePage { get; }
 
     /// <summary>
     /// Whether this process itself runs elevated - as root or as an administrator - which is the
@@ -40,7 +83,13 @@ public interface IHostPlatform
     /// </summary>
     bool IsPrivilegedProcess { get; }
 
-    /// <summary>How file system paths compare on this platform (case insensitive on Windows).</summary>
+    /// <summary>
+    /// How file system paths compare on this platform where no file system is asked: whether two paths are one place, by
+    /// the one rule of it (<see cref="FileSystem.PathCase.Compared"/>) - in any letter case on Windows, macOS and any system
+    /// whose rule the tool does not know, letter by letter on Linux alone. The machine answers that rule; a double answers
+    /// for the system it stands in for. A check that permits asks the file system of its place instead, each directory that
+    /// looks up a name of it and the place itself (<see cref="FileSystem.PathCase.Permitting"/>).
+    /// </summary>
     StringComparison PathComparison { get; }
 
     /// <summary>
@@ -50,9 +99,6 @@ public interface IHostPlatform
     /// in files a build never touched, so callers budget against it before creating trees.
     /// </summary>
     int? MaxPathLength { get; }
-
-    /// <summary>Appends the platform's executable suffix when one is required.</summary>
-    string ExecutableName(string command);
 
     /// <summary>
     /// What tells this machine from every other, whatever it is called now: the identifier its system keeps for it -
@@ -66,6 +112,15 @@ public interface IHostPlatform
     /// its own for as long as it runs.
     /// </remarks>
     MachineIdentity MachineId { get; }
+
+    /// <summary>
+    /// The names and addresses this machine's system is configured with now (<see cref="MachineNames.OfThisMachine"/>): the
+    /// name it gives itself, its fully qualified name in its configured DNS domain, and every address of its interfaces,
+    /// none asked of a resolver - read each time asked, for a
+    /// machine's name follows the network it joins; a reader telling many hosts asks once. What tells a host a word spells
+    /// from this machine (<see cref="MachineNames.Tell(string)"/>).
+    /// </summary>
+    MachineNames OwnNames { get; }
 }
 
 /// <summary>What tells a machine from every other, and, where that is only the machine's name, why.</summary>

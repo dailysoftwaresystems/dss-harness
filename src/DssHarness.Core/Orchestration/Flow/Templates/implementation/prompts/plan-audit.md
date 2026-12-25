@@ -27,8 +27,6 @@ An empty list means nothing stood in the way and nobody was asked.
 
 CI. The matrix ran: {ci.matrixRan}; where it did not, CI verified nothing. Red legs: {ci.red}
 
-Red legs of the baseline: {baseline.red}
-
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
 ## The plan
@@ -54,8 +52,27 @@ out:
 
 {orient.tests}
 
+This run's affectedFrom is `{input.affectedFrom}`:
+
+{text.affected}
+
 Each unit of an item's tests must mean the same tests on every leg, and name only tests that are there or that the item
-writes; an item that names none says in noTests why its change affects no test, and that reason must hold.
+writes; an item that names none says in noTests why its change affects no test, and that reason must hold. Each unit in
+newTests must be one nothing in the tree answers to yet - one that is there would be left out of the baseline - and
+each that is not there yet must be in it, or the baseline looks for tests that are not there. Where a plan update is
+under way, below, newTests is no finding: what it was right to name may be written since, an item the change does not
+touch keeps its own word for word, and an item given after the baseline may leave it out.
+
+## The issues this repository keeps for later
+
+{orient.issueTools}
+
+## What the recovery is fixing
+
+Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
+what became of it, its title and where.
+
+{text.fixes}
 
 ## The universe this repository declares
 
@@ -109,9 +126,9 @@ The work of this run: {update.work}
 
 ## What to return
 
-Go, or the findings; what you checked; and, for each class you audited, what your closure part found - the sites you
-searched out that the plan's site list lacks, and the cells of its universe it leaves out. Go means the plan can be
-built as it stands; each of these is a finding that holds it back: a site the plan missed, an axis said not to apply
+The findings; what you could not check; and, for each class you audited, what your closure part found - the sites you
+searched out that the plan's site list lacks, and the cells of its universe it leaves out. An empty list of findings
+has the plan built as it stands; each of these is a finding that holds it back: a site the plan missed, an axis said not to apply
 that the decision ranges over, an axis whose values leave out a cell, an item that patches one site of several, a short
 site list, a home that is one of the sites and not the place that decides, and an item that changes a decision and
 declares no class.

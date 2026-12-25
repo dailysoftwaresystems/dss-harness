@@ -1,0 +1,82 @@
+{
+ "artifacts": [
+  {
+   "path": "lib/libplainly.so"
+  }
+ ],
+ "backtrace": 1,
+ "backtraceGraph": {
+  "commands": [
+   "add_library"
+  ],
+  "files": [
+   "CMakeLists.txt"
+  ],
+  "nodes": [
+   {
+    "file": 0
+   },
+   {
+    "command": 0,
+    "file": 0,
+    "line": 10,
+    "parent": 0
+   }
+  ]
+ },
+ "codemodelVersion": {
+  "major": 2,
+  "minor": 10
+ },
+ "compileGroups": [
+  {
+   "compileCommandFragments": [
+    {
+     "fragment": "-O3 -DNDEBUG -fPIC"
+    }
+   ],
+   "defines": [
+    {
+     "define": "plain_EXPORTS"
+    }
+   ],
+   "language": "C",
+   "sourceIndexes": [
+    0
+   ]
+  }
+ ],
+ "id": "plain::@6890427a1f51a3e7e1df",
+ "link": {
+  "commandFragments": [
+   {
+    "fragment": "-shared",
+    "role": "flags"
+   }
+  ],
+  "language": "C"
+ },
+ "name": "plain",
+ "nameOnDisk": "libplainly.so",
+ "paths": {
+  "build": ".",
+  "source": "."
+ },
+ "sourceGroups": [
+  {
+   "name": "Source Files",
+   "sourceIndexes": [
+    0
+   ]
+  }
+ ],
+ "sources": [
+  {
+   "backtrace": 1,
+   "compileGroupIndex": 0,
+   "path": "src/plain.c",
+   "sourceGroupIndex": 0
+  }
+ ],
+ "type": "SHARED_LIBRARY"
+}

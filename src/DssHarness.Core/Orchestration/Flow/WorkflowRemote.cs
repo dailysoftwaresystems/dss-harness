@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Git;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -27,13 +28,14 @@ public sealed record WorkflowRemoteSource(string Host, string Owner, string Repo
         : $"{Host}/{Owner}/{Repo}/{File}@{Ref}";
 
     /// <summary>
-    /// Whether <paramref name="ref"/> is a full commit SHA, which is its own commit and resolves nowhere: 40 hex
-    /// characters, lower case as git and the forge spell one - a source spelled in upper case is lowered as it is read
+    /// Whether <paramref name="ref"/> is a full commit SHA, which is its own commit and resolves nowhere: a SHA-1's whole
+    /// object name, as git's one owner of it tells one (<see cref="GitObjectId.IsWhole"/>, <see cref="GitObjectId.Sha1Length"/>
+    /// hex characters), lower case as git and the forge spell one - a source spelled in upper case is lowered as it is read
     /// (<see cref="WorkflowRemote.Source"/>), so one commit has one cache entry and one name.
     /// </summary>
     /// <param name="ref">A ref as written after <c>@</c>, or a commit as the cache and a run record it.</param>
     public static bool IsCommit(string @ref)
-        => @ref.Length == 40 && @ref.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+        => @ref.Length == GitObjectId.Sha1Length && GitObjectId.IsWhole(@ref);
 }
 
 /// <summary>
@@ -119,33 +121,15 @@ public static class WorkflowRemote
 
     /// <summary>
     /// Why <paramref name="ref"/> is no name git takes for a tag or a branch, by git's own rules for a ref's name
-    /// (<c>git check-ref-format</c>): no part empty or beginning with <c>.</c> or ending with <c>.lock</c>, no <c>..</c>,
-    /// no <c>@{</c>, not <c>@</c> alone, no end in <c>.</c> or <c>/</c>, and none of the control characters, the space,
-    /// <c>~ ^ : ? * [ \</c>; null where it is one - a full commit SHA among them. The ref is put into the forge's
-    /// addresses as it is spelled, so one these rules refuse is refused before anything is asked.
+    /// (<see cref="Core.Git.GitRefName.Problem"/>), said whole; null where it is one - a full commit SHA among them. The ref is
+    /// put into the forge's addresses as it is spelled, so one these rules refuse is refused before anything is asked.
     /// </summary>
     /// <param name="ref">A ref as written after <c>@</c>.</param>
     public static string? RefProblem(string @ref)
     {
         ArgumentNullException.ThrowIfNull(@ref);
 
-        var problem = @ref switch
-        {
-            "" => "it is empty",
-            "@" => "it is '@' alone",
-            _ when @ref.StartsWith('/') || @ref.EndsWith('/') => "it begins or ends with '/'",
-            _ when @ref.EndsWith('.') => "it ends with '.'",
-            _ when @ref.Contains("..", StringComparison.Ordinal) => "it holds '..'",
-            _ when @ref.Contains("@{", StringComparison.Ordinal) => "it holds '@{'",
-            _ when @ref.Any(character => character < ' ' || character == '\u007f') => "it holds a control character",
-            _ when @ref.IndexOfAny([' ', '~', '^', ':', '?', '*', '[', '\\']) is var at and >= 0 => $"it holds '{@ref[at]}'",
-            _ when @ref.Split('/').Any(part => part.Length == 0) => "one of its parts is empty",
-            _ when @ref.Split('/').Any(part => part.StartsWith('.')) => "one of its parts begins with '.'",
-            _ when @ref.Split('/').Any(part => part.EndsWith(".lock", StringComparison.Ordinal)) => "one of its parts ends with '.lock'",
-            _ => null,
-        };
-
-        return problem is null ? null : $"'{@ref}' is no ref git takes: {problem}";
+        return Core.Git.GitRefName.Problem(@ref) is { } problem ? $"'{@ref}' is no ref git takes: {problem}" : null;
     }
 
     /// <summary>

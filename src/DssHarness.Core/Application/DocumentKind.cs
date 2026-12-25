@@ -17,4 +17,10 @@ public enum DocumentKind
 
     /// <summary>The command answers with its own document, its stopped form supplied by the front end that began the session.</summary>
     Own,
+
+    /// <summary>
+    /// Standard output is a channel the command's body alone writes, by a protocol of its own (<c>query-codebase-graph --serve</c>):
+    /// every other line goes to standard error, and a stop answers nothing there.
+    /// </summary>
+    Channel,
 }

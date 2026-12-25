@@ -1,0 +1,628 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DssHarness.Core.Agents;
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
+
+namespace DssHarness.Core.Codebase;
+
+/// <summary>
+/// The one owner of what a language's resolver needs done to a project before it can read it - the resolver's preparation: a
+/// C# project restored, and the next languages' installs and configures alike. Each language is an entry
+/// (<see cref="IResolverPreparationEntry"/>) that says what shows a project is ready, and the toolchain's own command that
+/// prepares it, asking no source the repository's own configuration does not name - the machine's own packages alone where
+/// it names none; this owner runs that command through the process seam, in a
+/// child that loses the tool's secret-shaped names and takes the entry's own settings (<see cref="ResolverChildren"/>), once a
+/// project however often it is asked while what its readiness stands on holds (<see cref="IResolverPreparationEntry.StandingAsync"/>),
+/// and says what it ran, where, and - where it failed or could not be started - its error, which the resolver's reading of
+/// the project carries as its doubt; where what that command needs cannot be told (<see cref="ResolverCommand.Untold"/>), it
+/// runs nothing and says the command it would run, where, and why it was not run, that doubt alike. A project already ready
+/// runs nothing. The graph's service runs it, for each project its
+/// resolver judges it reads again (<see cref="CodeGraphJudgement.Projects"/>), before the resolver binds (<see cref="CodeGraphResolvers.BindAsync"/>),
+/// and again under the bind's hold of its place (<see cref="CodeGraphResolveRequest.JudgedAsync"/>), where a project another
+/// process prepared between is asked again (<see cref="PrepareAsync"/>).
+/// It is the sync's: it keeps each resolver's judgement of the tree (<see cref="JudgedAsync"/>), made once whether the sync asks it
+/// whether its reading moved, binds it, or both - each project's staleness and each command line its records hold worked out
+/// once a sync.
+/// </summary>
+/// <param name="runner">Starts each toolchain's command.</param>
+/// <param name="own">The names of the tool's environment, which a child would otherwise inherit; the process's own where none are given.</param>
+public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<string>? own = null)
+{
+    /// <summary>
+    /// What was prepared, by the entry's language and the project, with what its readiness stood on once it was
+    /// (<see cref="IResolverPreparationEntry.StandingAsync"/>): one run a project while that holds.
+    /// </summary>
+    private readonly Dictionary<(string Language, string Project), (ResolverPrepared? Answer, string Standing)> _prepared = [];
+
+    /// <summary>Each resolver's judgement of a tree this sync, by its language, with what of the tree it was judged of.</summary>
+    private readonly Dictionary<string, (JudgedTree Of, CodeGraphJudgement Judgement)> _judged = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// <paramref name="resolver"/>'s judgement of <paramref name="tree"/> this sync (<see cref="ICodeGraphResolver.JudgeAsync"/>):
+    /// the one it made of the tree as it stands where it judged it already, else made now and kept - so whether its reading
+    /// moved (<see cref="CodeGraphResolvers.MovedAsync"/>)
+    /// and its bind (<see cref="TakeAsync"/>) read one judgement. A tree is as it was judged where the place its resolver keeps what
+    /// it asks - the tree's alone (<see cref="CodeGraphTree.Place"/>) - and each file's entry are the ones judged: compared by
+    /// the change alone where both trees are told their change since the same entries (<see cref="CodeGraphTree.Since"/>),
+    /// in work linear in the changes; else in work linear in its files (<see cref="JudgedTree"/>).
+    /// </summary>
+    /// <param name="resolver">The resolver.</param>
+    /// <param name="tree">The tree.</param>
+    /// <param name="cancellationToken">Stops the resolver's toolchain.</param>
+    public async Task<CodeGraphJudgement> JudgedAsync(ICodeGraphResolver resolver, CodeGraphTree tree, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        ArgumentNullException.ThrowIfNull(tree);
+
+        if (_judged.TryGetValue(resolver.Language, out var kept) && kept.Of.Alike(tree))
+        {
+            return kept.Judgement;
+        }
+
+        var judgement = await JudgeAsync(resolver, tree, cancellationToken).ConfigureAwait(false);
+        _judged[resolver.Language] = (JudgedTree.Of(tree), judgement);
+        return judgement;
+    }
+
+    /// <summary>
+    /// Each judgement this sync made whole though its tree was told its change (<see cref="CodeGraphJudgement.Whole"/>), with
+    /// its resolver's language, in the order they were made, each handed once: the service says each, once, as it is taken.
+    /// </summary>
+    public IReadOnlyList<(string Language, string Why)> TakeWholes()
+    {
+        var taken = _wholes.ToList();
+        _wholes.Clear();
+        return taken;
+    }
+
+    /// <summary>Each judgement made whole though its tree was told its change, not yet taken (<see cref="TakeWholes"/>).</summary>
+    private readonly List<(string Language, string Why)> _wholes = [];
+
+    /// <summary><paramref name="resolver"/>'s judgement of <paramref name="tree"/> made now, kept among those to say where it is whole (<see cref="TakeWholes"/>).</summary>
+    private async Task<CodeGraphJudgement> JudgeAsync(ICodeGraphResolver resolver, CodeGraphTree tree, CancellationToken cancellationToken)
+    {
+        var judgement = await resolver.JudgeAsync(tree, cancellationToken).ConfigureAwait(false);
+
+        if (judgement.Whole is { } why)
+        {
+            _wholes.Add((resolver.Language, why));
+        }
+
+        return judgement;
+    }
+
+    /// <summary>
+    /// <paramref name="resolver"/>'s judgement of <paramref name="tree"/> this sync, as <see cref="JudgedAsync"/> gives it, for its
+    /// bind, which writes what it judged by: it is kept no longer, so a bind asked again of the tree is judged again.
+    /// </summary>
+    /// <param name="resolver">The resolver.</param>
+    /// <param name="tree">The tree.</param>
+    /// <param name="cancellationToken">Stops the resolver's toolchain.</param>
+    public async Task<CodeGraphJudgement> TakeAsync(ICodeGraphResolver resolver, CodeGraphTree tree, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        ArgumentNullException.ThrowIfNull(tree);
+
+        // A judgement taken is kept no longer, so none made now is kept - its tree never copied.
+        return _judged.Remove(resolver.Language, out var kept) && kept.Of.Alike(tree)
+            ? kept.Judgement
+            : await JudgeAsync(resolver, tree, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Prepares <paramref name="project"/> by <paramref name="entry"/>: nothing where it is ready, else the entry's command run
+    /// once, from the project's folder - or, where what that command needs cannot be told, nothing run - its answer kept with
+    /// what the project's readiness stands on then (<see cref="IResolverPreparationEntry.StandingAsync"/>), so a project asked
+    /// again is not prepared again while that holds; one whose files moved since - another process's preparation of it among
+    /// them, which no hold of this sync's keeps out - is asked again as a project first asked is, and kept anew: prepared again
+    /// where it is not ready; where it is, what this sync ran of it that did not fail is still what it ran, and any other
+    /// answer, whose doubt the project being ready no longer stands for, is none. A read of what it stands on each time it is
+    /// asked, linear in those files.
+    /// </summary>
+    /// <param name="entry">The language's entry.</param>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="root">The tree's root, the folder above which nothing of the repository's own configuration is read.</param>
+    /// <param name="cancellationToken">Stops the command.</param>
+    /// <returns>
+    /// What ran, where, and its error where it failed; the command it would run, where, and why it was not run, where what it
+    /// needs cannot be told; null where the project was ready and nothing ran.
+    /// </returns>
+    public async Task<ResolverPrepared?> PrepareAsync(IResolverPreparationEntry entry, string project, string root, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentException.ThrowIfNullOrEmpty(project);
+        ArgumentException.ThrowIfNullOrEmpty(root);
+
+        Work.Step();
+
+        var kept = _prepared.TryGetValue((entry.Language, project), out var done);
+
+        if (kept && string.Equals(done.Standing, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false), StringComparison.Ordinal))
+        {
+            return done.Answer;
+        }
+
+        return await PreparedAsync(entry, project, root, kept ? done.Answer : null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Prepares <paramref name="project"/> by <paramref name="entry"/> as a project first asked is, its answer kept with what its
+    /// readiness stands on now: where it is ready, <paramref name="ran"/> where that is a command this sync ran of it that did not
+    /// fail, else none.
+    /// </summary>
+    private async Task<ResolverPrepared?> PreparedAsync(IResolverPreparationEntry entry, string project, string root, ResolverPrepared? ran, CancellationToken cancellationToken)
+    {
+        if (await entry.IsReadyAsync(project, cancellationToken).ConfigureAwait(false))
+        {
+            var still = ran is ResolverPrepared.Ran { Doubt: null } ? ran : null;
+            _prepared[(entry.Language, project)] = (still, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
+            return still;
+        }
+
+        var command = await entry.PrepareAsync(project, root, cancellationToken).ConfigureAwait(false);
+        var directory = Path.GetDirectoryName(project)!;
+
+        // What its command needs that cannot be told is said as the project's doubt, nothing run.
+        if (command is ResolverCommand.Untold untold)
+        {
+            var unrun = new ResolverPrepared.Unrun(entry.Language, project, untold.Shown, directory, untold.Why);
+            _prepared[(entry.Language, project)] = (unrun, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
+            return unrun;
+        }
+
+        var told = (ResolverCommand.Told)command;
+        var environment = ResolverChildren.Environment(own, entry.Environment);
+        var (_, failed) = await ResolverChildren.RunAsync(
+            runner,
+            new ProcessRequest { FileName = told.Program, Arguments = told.Arguments, WorkingDirectory = directory, Environment = environment },
+            cancellationToken).ConfigureAwait(false);
+
+        var prepared = new ResolverPrepared.Ran(
+            entry.Language,
+            project,
+            told.Shown,
+            directory,
+            failed,
+            [.. environment.Where(name => name.Value is null).Select(name => name.Key).Order(StringComparer.Ordinal)]);
+        _prepared[(entry.Language, project)] = (prepared, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
+        return prepared;
+    }
+}
+
+/// <summary>
+/// The tree a resolver's judgement was made of (<see cref="ResolverPreparation.JudgedAsync"/>): the place its resolver keeps what
+/// it asks, the tree's alone, and - where the tree was told its change since the entries it follows
+/// (<see cref="CodeGraphTree.Since"/>) - those very entries, never copied, and the entry of each path the change names as it
+/// was, by its path: what it holds told by its change alone. Else each file's entry as it was, by its path - copied, as the
+/// sync's own entries move on.
+/// </summary>
+internal sealed class JudgedTree
+{
+    /// <summary>The place its resolver keeps what it asks of its projects (<see cref="CodeGraphTree.Place"/>).</summary>
+    private readonly string _place;
+
+    /// <summary>The entries its change is of; null where it was judged whole.</summary>
+    private readonly IReadOnlyDictionary<string, CodeGraphFileEntry>? _since;
+
+    /// <summary>The entry of each path its change named as it was judged, null where it held none; none where it was judged whole.</summary>
+    private readonly IReadOnlyDictionary<string, CodeGraphFileEntry?> _changed;
+
+    /// <summary>Each file's entry as it was judged whole, by its path; null where it was judged by its change.</summary>
+    private readonly IReadOnlyDictionary<string, CodeGraphFileEntry>? _whole;
+
+    private JudgedTree(string place, IReadOnlyDictionary<string, CodeGraphFileEntry>? since, IReadOnlyDictionary<string, CodeGraphFileEntry?> changed, IReadOnlyDictionary<string, CodeGraphFileEntry>? whole)
+        => (_place, _since, _changed, _whole) = (place, since, changed, whole);
+
+    /// <summary>
+    /// The tree <paramref name="tree"/> is now, as a judgement of it is made of: by its change since the entries it follows
+    /// where it is told both, a step each path the change names; else every file's entry, copied, a step each - the work it
+    /// is, so a judgement kept whole where its tree was told its change is counted as a walk of every file.
+    /// </summary>
+    /// <param name="tree">The tree.</param>
+    public static JudgedTree Of(CodeGraphTree tree)
+        => tree is { Since: { } since, Changed: { } changed }
+            ? new(tree.Place, since, Work.Each(changed).ToDictionary(path => path, path => tree.Entries.GetValueOrDefault(path), StringComparer.Ordinal), null)
+            : new(tree.Place, null, new Dictionary<string, CodeGraphFileEntry?>(StringComparer.Ordinal), new Dictionary<string, CodeGraphFileEntry>(Work.Each(tree.Entries), StringComparer.Ordinal));
+
+    /// <summary>
+    /// Whether <paramref name="tree"/> is as this was: its place the one judged, and each file's entry - where this was told its
+    /// change, of a tree told its change since the very same entries, each path either change names holding what it held as
+    /// judged, every other path the entry both hold of those entries, a step each path; else of every file, a step each.
+    /// </summary>
+    /// <param name="tree">The tree.</param>
+    public bool Alike(CodeGraphTree tree)
+    {
+        if (tree.Place != _place)
+        {
+            return false;
+        }
+
+        if (_whole is not null)
+        {
+            if (tree.Entries.Count != _whole.Count)
+            {
+                return false;
+            }
+
+            foreach (var (path, entry) in tree.Entries)
+            {
+                Work.Step();
+
+                if (!_whole.TryGetValue(path, out var was) || was != entry)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (!ReferenceEquals(tree.Since, _since) || _since is null || tree.Changed is not { } changed)
+        {
+            return false;
+        }
+
+        foreach (var (path, was) in _changed)
+        {
+            Work.Step();
+
+            if (tree.Entries.GetValueOrDefault(path) != was)
+            {
+                return false;
+            }
+        }
+
+        foreach (var path in changed)
+        {
+            Work.Step();
+
+            if (!_changed.ContainsKey(path) && tree.Entries.GetValueOrDefault(path) != _since.GetValueOrDefault(path))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
+/// <summary>
+/// What a language's resolver needs done to a project before it reads it (<see cref="ResolverPreparation"/>): what shows the
+/// project is ready, and the toolchain's own command that makes it so, asking no source the repository's own configuration
+/// does not name.
+/// </summary>
+public interface IResolverPreparationEntry
+{
+    /// <summary>The language whose resolver it prepares for.</summary>
+    string Language { get; }
+
+    /// <summary>The settings the toolchain's command runs with, beside the tool's own environment without its secret-shaped names: the language's own, set by its entry alone.</summary>
+    IReadOnlyDictionary<string, string> Environment { get; }
+
+    /// <summary>Whether the project at <paramref name="project"/> is ready for its resolver, as its toolchain says where it keeps what preparing it writes.</summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="cancellationToken">Stops what it asks its toolchain.</param>
+    Task<bool> IsReadyAsync(string project, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What the readiness of the project at <paramref name="project"/> stands on, read now without its toolchain: the content of
+    /// each file its readiness weighs that the entry can name - the project file, and what its preparation writes, as its
+    /// readiness was last asked - and whether each file its readiness asks only to be there is, so an answer kept of the
+    /// project (<see cref="ResolverPreparation.PrepareAsync"/>) is given back only where none of them moved since, and one that
+    /// another process's preparation moved, or a file it laid out that was taken away since, is asked again.
+    /// </summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    Task<string> StandingAsync(string project, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The toolchain's own command that prepares <paramref name="project"/>, asking no source the repository's own configuration
+    /// below <paramref name="root"/> does not name (<see cref="ResolverCommand.Told"/>); or, where what that command needs
+    /// cannot be told, why, with the command as far as it is told, shown alone (<see cref="ResolverCommand.Untold"/>) - which
+    /// is the project's doubt, nothing run.
+    /// </summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="cancellationToken">Stops what it asks.</param>
+    Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// How an entry prepares a project (<see cref="IResolverPreparationEntry.PrepareAsync"/>): the toolchain's command to run
+/// (<see cref="Told"/>), or why none is run (<see cref="Untold"/>) - never both, so no caller can run a command whose needs
+/// could not be told.
+/// </summary>
+public abstract record ResolverCommand
+{
+    private ResolverCommand()
+    {
+    }
+
+    /// <summary>The command as a record and a doubt show it: its words joined.</summary>
+    public abstract string Shown { get; }
+
+    /// <summary>The words of <paramref name="program"/> and <paramref name="arguments"/>, joined as a command is shown.</summary>
+    private static string Joined(string program, IReadOnlyList<string> arguments) => string.Join(' ', [program, .. arguments]);
+
+    /// <summary>The toolchain's command that prepares the project: run once, from its folder.</summary>
+    /// <param name="Program">The program.</param>
+    /// <param name="Arguments">Its arguments, each one word.</param>
+    public sealed record Told(string Program, IReadOnlyList<string> Arguments) : ResolverCommand
+    {
+        /// <inheritdoc/>
+        public override string Shown => Joined(Program, Arguments);
+    }
+
+    /// <summary>
+    /// No command is run: what the toolchain's command needs cannot be told. It keeps that command as far as it is told as
+    /// words to show alone, so nothing of it can be run.
+    /// </summary>
+    public sealed record Untold : ResolverCommand
+    {
+        /// <summary>The command <paramref name="program"/> <paramref name="told"/>, as far as it is told, not run for <paramref name="why"/>.</summary>
+        /// <param name="program">The program it would run.</param>
+        /// <param name="told">Its arguments as far as they are told.</param>
+        /// <param name="why">Why it is not run: what it needs that cannot be told.</param>
+        public Untold(string program, IReadOnlyList<string> told, string why)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(program);
+            ArgumentNullException.ThrowIfNull(told);
+            ArgumentException.ThrowIfNullOrWhiteSpace(why);
+
+            Shown = Joined(program, told);
+            Why = why;
+        }
+
+        /// <inheritdoc/>
+        public override string Shown { get; }
+
+        /// <summary>Why it is not run: what it needs that cannot be told.</summary>
+        public string Why { get; }
+    }
+}
+
+/// <summary>
+/// What the resolver's preparation did for a project, one of two cases and never both, as its command is
+/// (<see cref="ResolverCommand"/>): it ran its command (<see cref="Ran"/>) - where, its error where it failed, the names its
+/// child ran without - or ran none, what that command needs not told (<see cref="Unrun"/>) - the command as far as it is told,
+/// where it would run, and why it was not. Kept in a project's record (the record of a C# project)
+/// in the one shape both are written in (<see cref="ResolverPreparedJson"/>).
+/// </summary>
+[JsonConverter(typeof(ResolverPreparedJson))]
+public abstract record ResolverPrepared
+{
+    private ResolverPrepared(string language, string project, string command, string directory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(language);
+        ArgumentException.ThrowIfNullOrEmpty(project);
+        ArgumentException.ThrowIfNullOrEmpty(command);
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+
+        Language = language;
+        Project = project;
+        Command = command;
+        Directory = directory;
+    }
+
+    /// <summary>The language whose entry prepared it.</summary>
+    public string Language { get; }
+
+    /// <summary>The project file's full path.</summary>
+    public string Project { get; }
+
+    /// <summary>The command, its words joined: what ran, or what would have, as far as it is told.</summary>
+    public string Command { get; }
+
+    /// <summary>The folder it ran in, or would have.</summary>
+    public string Directory { get; }
+
+    /// <summary>The doubt a preparation that did not prepare is; null where it ran and did not fail.</summary>
+    public abstract string? Doubt { get; }
+
+    /// <summary>The command ran, from the project's folder.</summary>
+    public sealed record Ran : ResolverPrepared
+    {
+        /// <summary>The command <paramref name="command"/> of <paramref name="language"/>'s entry, run for <paramref name="project"/> in <paramref name="directory"/>.</summary>
+        /// <param name="language">The language whose entry ran.</param>
+        /// <param name="project">The project file's full path.</param>
+        /// <param name="command">The command, its words joined.</param>
+        /// <param name="directory">The folder it ran in.</param>
+        /// <param name="failed">What it said where it failed; null where it did not.</param>
+        /// <param name="withheld">The names of the tool's environment its child ran without, in order.</param>
+        public Ran(string language, string project, string command, string directory, string? failed, IReadOnlyList<string> withheld)
+            : base(language, project, command, directory)
+        {
+            ArgumentNullException.ThrowIfNull(withheld);
+
+            Failed = failed;
+            Withheld = withheld;
+        }
+
+        /// <summary>What it said where it failed; null where it did not.</summary>
+        public string? Failed { get; }
+
+        /// <summary>The names of the tool's environment its child ran without, the secret-shaped ones (<see cref="ResolverChildren.Environment"/>), in order: their names alone, never a value.</summary>
+        public IReadOnlyList<string> Withheld { get; }
+
+        /// <summary>
+        /// Of one that failed, the command, where it ran, and its error - and, where its child ran without names of the tool's
+        /// environment, those names alone, which a feed's credentials may be read from, and that where its failure is one of
+        /// those the project's own build, run with them, may prepare it: nothing tells what the failure is but its error. Null
+        /// where it did not fail.
+        /// </summary>
+        public override string? Doubt => Failed is { } failed
+            ? $"'{Command}' in '{Directory}' failed: {failed}" + (Withheld is { Count: > 0 } withheld ? $" - it ran without the names this tool keeps from what it starts: {ReportText.Listed(withheld, "and")}, which a feed's credentials may be read from; where its failure is one of those, the project's own build, run with them, may prepare it" : string.Empty)
+            : null;
+    }
+
+    /// <summary>No command ran: what it needs could not be told (<see cref="ResolverCommand.Untold"/>).</summary>
+    public sealed record Unrun : ResolverPrepared
+    {
+        /// <summary>The command <paramref name="command"/> of <paramref name="language"/>'s entry, as far as it is told, not run for <paramref name="project"/> in <paramref name="directory"/> for <paramref name="why"/>.</summary>
+        /// <param name="language">The language whose entry would run it.</param>
+        /// <param name="project">The project file's full path.</param>
+        /// <param name="command">The command as far as it is told, its words joined.</param>
+        /// <param name="directory">The folder it would run in.</param>
+        /// <param name="why">Why it was not run: what it needs that could not be told.</param>
+        public Unrun(string language, string project, string command, string directory, string why)
+            : base(language, project, command, directory)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(why);
+            Why = why;
+        }
+
+        /// <summary>Why it was not run: what it needs that could not be told.</summary>
+        public string Why { get; }
+
+        /// <summary>The command, where it would run, and why it was not.</summary>
+        public override string Doubt => $"'{Command}' in '{Directory}' was not run: {Why}";
+    }
+}
+
+/// <summary>
+/// Reads and writes a <see cref="ResolverPrepared"/> in the one shape both its cases are kept in (<see cref="Stored"/>): its
+/// language, project, command and folder and the names its child ran without - none where it was not run; of one that
+/// ran, what it said where it failed; of one not run, why. A record of any other shape is none no release wrote - one
+/// holding a member no writer of it writes, as a build before this shape wrote its doubt, or missing one every writer
+/// writes - and is refused as a record that does not read, made again as the store makes one it cannot read. One that
+/// holds why it was not run and what a run leaves - what it said, or names it ran without - holds both cases, and one
+/// missing what its case needs is none: each is refused alike.
+/// </summary>
+internal sealed class ResolverPreparedJson : JsonConverter<ResolverPrepared>
+{
+    /// <inheritdoc/>
+    public override ResolverPrepared Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var stored = JsonSerializer.Deserialize<Stored>(ref reader, options) ?? throw new JsonException("a preparation is null");
+
+        if (stored.Unrun is not null && (stored.Failed is not null || stored.Withheld.Count > 0))
+        {
+            throw new JsonException("a preparation holds why its command was not run and what a run of it left");
+        }
+
+        // What a case refuses being made - a member it needs empty - is a record that does not read, as the store reads one.
+        try
+        {
+            return stored.Unrun is { } unrun
+                ? new ResolverPrepared.Unrun(stored.Language, stored.Project, stored.Command, stored.Directory, unrun)
+                : new ResolverPrepared.Ran(stored.Language, stored.Project, stored.Command, stored.Directory, stored.Failed, stored.Withheld);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new JsonException($"a preparation does not read as one: {ex.Message}", ex);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, ResolverPrepared value, JsonSerializerOptions options)
+        => JsonSerializer.Serialize(
+            writer,
+            value switch
+            {
+                ResolverPrepared.Ran ran => new Stored(ran.Language, ran.Project, ran.Command, ran.Directory, ran.Failed) { Withheld = ran.Withheld },
+                ResolverPrepared.Unrun unrun => new Stored(unrun.Language, unrun.Project, unrun.Command, unrun.Directory, null) { Withheld = [], Unrun = unrun.Why },
+                _ => throw new ArgumentOutOfRangeException(nameof(value), value, "a preparation is one of its two cases"),
+            },
+            options);
+
+    /// <summary>
+    /// The shape a preparation is kept in, whichever case: what its writer writes, every member but why it was not run - none
+    /// where it ran - and what it said where it failed - none where it did not - always.
+    /// </summary>
+    /// <param name="Language">The language whose entry prepared it.</param>
+    /// <param name="Project">The project file's full path.</param>
+    /// <param name="Command">The command, its words joined.</param>
+    /// <param name="Directory">The folder it ran in, or would have.</param>
+    /// <param name="Failed">What it said where it failed; null where it did not, or was not run.</param>
+    private sealed record Stored(string Language, string Project, string Command, string Directory, string? Failed)
+    {
+        /// <summary>The names its child ran without; none where it was not run.</summary>
+        public required IReadOnlyList<string> Withheld { get; init; }
+
+        /// <summary>Why it was not run; null where it ran.</summary>
+        public string? Unrun { get; init; }
+    }
+}
+
+/// <summary>
+/// The one rule a resolver's child runs by and is read by: started with the tool's environment, every secret-shaped name taken
+/// away (<see cref="AgentChildEnvironment.WithoutSecrets"/>), and the language's own settings, which its provider gives; and
+/// what it said where it failed.
+/// </summary>
+public static class ResolverChildren
+{
+    /// <summary>The environment of a child: the tool's own, every secret-shaped name taken away, with the language's own settings.</summary>
+    /// <param name="own">The names of the tool's environment; the process's own where none are given.</param>
+    /// <param name="settings">The language's own settings, which its provider gives.</param>
+    public static Dictionary<string, string?> Environment(IEnumerable<string>? own, IReadOnlyDictionary<string, string> settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        var environment = AgentChildEnvironment.WithoutSecrets(own ?? AgentChildEnvironment.Own().Keys);
+
+        foreach (var (name, value) in settings)
+        {
+            environment[name] = value;
+        }
+
+        return environment;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="request"/>: its result, and what it said where it failed - or, where its program could not be
+    /// started at all, the program and why, with no result. The one way a resolver's child is run, so a toolchain that is not
+    /// there is the project's why, never the end of the sync.
+    /// </summary>
+    /// <param name="runner">Starts the child.</param>
+    /// <param name="request">The child.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    public static async Task<(ProcessResult? Result, string? Failed)> RunAsync(IProcessRunner runner, ProcessRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(runner);
+        ArgumentNullException.ThrowIfNull(request);
+
+        try
+        {
+            var result = await runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            return (result, result.Succeeded ? null : Said(result));
+        }
+        catch (ProgramStartException ex)
+        {
+            return (null, $"'{ex.FileName}' could not be started: {ex.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>
+    /// What a failed run said: that it did not end in time, where it timed out; else its error lines; else what it wrote to its
+    /// error stream, each line but a blank one or a web address it points to - so a <c>dotnet</c> whose global.json names an SDK
+    /// not installed says that, never the address it ends on -; else the last line it wrote that is no such address; else its
+    /// exit code.
+    /// </summary>
+    /// <param name="result">The run.</param>
+    public static string Said(ProcessResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        if (result.TimedOut)
+        {
+            return "it did not end in time";
+        }
+
+        var lines = (result.StandardOutput + "\n" + result.StandardError).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var errors = lines.Where(line => line.Contains(": error ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("error ", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.Ordinal).ToList();
+        var written = result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => !IsAddress(line)).ToList();
+        var said = lines.Where(line => !IsAddress(line)).ToList();
+
+        return errors.Count > 0 ? ReportText.Apart(errors)
+            : written.Count > 0 ? ReportText.Apart(written)
+            : said.Count > 0 ? said[^1]
+            : string.Create(CultureInfo.InvariantCulture, $"it exited with {result.ExitCode}");
+    }
+
+    /// <summary>Whether <paramref name="line"/> is a web address alone - one a child's message points to for more, which says nothing of its failure.</summary>
+    private static bool IsAddress(string line)
+        => Uri.TryCreate(line, UriKind.Absolute, out var address) && (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp);
+}

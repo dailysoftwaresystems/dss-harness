@@ -8,7 +8,8 @@ public sealed class CtestTests
 {
     /// <summary>
     /// ctest found no test where a line of its own says so - the one it prints given any option, or the one it prints
-    /// given none - read whole, whatever ends the line or pads it, and whichever name or path starts it; not where the
+    /// given none - read whole, whatever ends the line or pads it, and whichever name or path starts it, though not a script
+    /// named after it; not where the
     /// line is only quoted inside another, nor beside the summary of tests that ran, which ctest prints only where it
     /// ran some, nor in another runner's output, nor in none.
     /// </summary>
@@ -19,8 +20,11 @@ public sealed class CtestTests
     [InlineData("ctest", "  No tests were found!!!   ", true)]
     [InlineData("ctest3", "No test configuration file found!", true)]
     [InlineData("C:/Program Files/CMake/bin/ctest.exe", "No tests were found!!!", true)]
+    [InlineData("ctest.sh", "No tests were found!!!", false)]
     [InlineData("ctest", "the test printed 'No tests were found!!!' and failed", false)]
     [InlineData("ctest", "No tests were found!!!\n50% tests passed, 1 tests failed out of 2", false)]
+    [InlineData("ctest", "No tests were found!!!\n100% tests passed, 0 tests failed out of 2", false)]
+    [InlineData("ctest", "No tests were found!!!\n100% tests passed out of 2", false)]
     [InlineData("ctest", "", false)]
     [InlineData("dart", "No tests were found!!!", false)]
     public void FoundNone_ReadsCtestsOwnLine(string runner, string output, bool foundNone)

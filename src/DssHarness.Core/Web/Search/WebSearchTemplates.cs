@@ -4,6 +4,7 @@ using System.Text.Json;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Web.Search;
 
@@ -243,7 +244,7 @@ public sealed class WebItemTemplate
                     }
                     catch (JsonPathException ex)
                     {
-                        throw new FormatException($"'{{{piece.Text}}}' is no JSONPath query of the item ('@') or the answer ('$'): {ex.Message}", ex);
+                        throw new FormatException($"'{{{piece.Text}}}' is no JSONPath query of the item ('@') or the answer ('$'): {ReportText.Sentence(ex.Message)}", ex);
                     }
 
                     break;

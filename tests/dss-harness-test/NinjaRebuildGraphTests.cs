@@ -134,6 +134,33 @@ public sealed class NinjaRebuildGraphTests
     }
 
     /// <summary>
+    /// A name that can be no file's, wherever one is named, is none that a change to rebuilds anything, and nothing makes it;
+    /// what is named beside it is as it would be without it.
+    /// </summary>
+    [Fact]
+    public void ANameThatCanBeNoFiles_IsNone()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var build = temp.Combine("build");
+
+        temp.WriteFile(Path.Combine("build", NinjaDependencyCheck.ManifestFileName), "rule cc\n  command = cc $in\nbuild a.o: cc no\0ne.c b.c\n");
+
+        var graph = new NinjaRebuildGraph(
+            build,
+            NinjaManifest.Read(fileSystem, build, new HostPlatform().Current),
+            NinjaRebuildGraph.ReadRecords(["a.o: #deps 2, deps mtime 1 (VALID)", "    no\0ne.h", "    c.h"]),
+            fileSystem,
+            StringComparer.Ordinal);
+        var edge = graph.EdgeFor("a.o")!;
+
+        Assert.Equal([Path.Combine(build, "b.c"), Path.Combine(build, "c.h")], graph.ReadBy(edge).Order(StringComparer.Ordinal));
+        Assert.False(graph.DependsOn(edge, "no\0ne.h"));
+        Assert.Null(graph.Producer("no\0ne.o"));
+        Assert.Same(edge, graph.Producer("a.o"));
+    }
+
+    /// <summary>
     /// A target's closure is every build line building it and what they read, however far back - its phony name, its
     /// link, its objects, each library linked in and that library's own objects - and never a line only ordered before it.
     /// </summary>
@@ -248,7 +275,7 @@ public sealed class NinjaRebuildGraphTests
         ]);
         var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
 
-        return new NinjaRebuildGraph(build, NinjaManifest.Read(fileSystem, build), records, fileSystem, paths ?? PathCase.In(fileSystem, build));
+        return new NinjaRebuildGraph(build, NinjaManifest.Read(fileSystem, build, new HostPlatform().Current), records, fileSystem, paths ?? PathCase.In(fileSystem, build));
     }
 
     /// <summary>
@@ -292,7 +319,7 @@ public sealed class NinjaRebuildGraphTests
         File.WriteAllText(Path.Combine(temp.Path, $"n{Nested}.ninja"), "build deep.o: gen deep.c\n");
 
         var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
-        var manifest = NinjaManifest.Read(fileSystem, temp.Path);
+        var manifest = NinjaManifest.Read(fileSystem, temp.Path, new HostPlatform().Current);
         var graph = new NinjaRebuildGraph(temp.Path, manifest, new Dictionary<string, DepsRecord>(), fileSystem, PathCase.In(fileSystem, temp.Path));
         var final = manifest.EdgeFor("final.o")!;
 
@@ -307,7 +334,9 @@ public sealed class NinjaRebuildGraphTests
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new ProcessResult(0, output, string.Empty, TimeSpan.Zero, TimedOut: false));
 
-        public string? FindExecutable(string command) => command;
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
     /// <summary>A path as a ninja build line spells it.</summary>

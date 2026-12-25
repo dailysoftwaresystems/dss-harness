@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Mutations;
 
@@ -187,7 +188,7 @@ public sealed class ArmQueue
             var verdict = _retired.Count == _workers
                 ? ReachedVerdict.Of(
                     LegVerdict.Stopped,
-                    "no worker was left to drive it: " + string.Join("; ", _retired.Select(pair => $"worker {pair.Key} was retired, {pair.Value}")))
+                    "no worker was left to drive it: " + ReportText.Apart(_retired.Select(pair => $"worker {pair.Key} was retired, {pair.Value}")))
                 : cancellationToken.IsCancellationRequested
                     ? ReachedVerdict.Of(LegVerdict.Stopped, "the sweep was stopped before a worker drove it")
                     : ReachedVerdict.Of(LegVerdict.Poisoned, "no worker drove it, and nothing stopped the sweep; this is a defect in the harness");

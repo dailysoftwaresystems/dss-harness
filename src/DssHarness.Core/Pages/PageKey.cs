@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Pages;
 
@@ -31,7 +30,7 @@ public static class PageKey
 
         var members = asked.Where(member => member.Value is not null).OrderBy(member => member.Key, StringComparer.Ordinal);
         var said = operation + "\n" + string.Join("\n", members.Select(member => $"{member.Key}={member.Value!.ToJsonString()}"));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(said))).ToLowerInvariant();
+        return FileContentHash.OfText(said);
     }
 
     /// <summary>
@@ -43,6 +42,6 @@ public static class PageKey
     {
         ArgumentNullException.ThrowIfNull(id);
 
-        return CallPrefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))).ToLowerInvariant();
+        return CallPrefix + FileContentHash.OfText(id);
     }
 }

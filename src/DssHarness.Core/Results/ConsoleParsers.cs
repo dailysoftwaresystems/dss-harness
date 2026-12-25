@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Results;
@@ -76,6 +77,79 @@ internal static class ConsoleText
         return seconds;
     }
 
+    private static readonly Regex Counted = LinearRegex.Compile(@"(?<count>\d+) (?<what>passed|failed|skipped|todo|expected fail)\b|(?<total>\d+) total\b|\((?<whole>\d+)\)");
+
+    /// <summary>
+    /// Tells <paramref name="tally"/> what a summary's line of tests counts, as jest and vitest write one: <c>Tests:  1
+    /// failed, 2 passed, 3 total</c>, <c>Tests  2 failed | 1 passed (3)</c>, <c>Tests  no tests</c>, a test still to be
+    /// written skipped, and one that failed as it was expected to passed. Nothing
+    /// where <paramref name="line"/> does not begin with <paramref name="head"/>.
+    /// </summary>
+    /// <param name="line">The line.</param>
+    /// <param name="head">What the runner begins its line of tests with.</param>
+    /// <param name="tally">Told each count.</param>
+    public static void SumsOf(string line, string head, TestTally tally)
+    {
+        if (!line.AsSpan().TrimStart().StartsWith(head, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (line.EndsWith(" no tests", StringComparison.Ordinal))
+        {
+            tally.SumsTotal(0);
+        }
+
+        foreach (var said in Counted.Matches(line).Cast<Match>())
+        {
+            if (said.Groups["what"] is { Success: true } what)
+            {
+                tally.Sums(
+                    what.Value switch { "passed" or "expected fail" => TestOutcome.Passed, "failed" => TestOutcome.Failed, _ => TestOutcome.Skipped },
+                    CountOf(said.Groups["count"]));
+            }
+            else
+            {
+                tally.SumsTotal(CountOf(said.Groups["total"] is { Success: true } total ? total : said.Groups["whole"]));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a summary's line of test files, written as its line of tests is (<see cref="SumsOf"/>), counts more files than
+    /// it says came to anything: one never ended, its worker having died or the run having stopped before it.
+    /// </summary>
+    /// <param name="line">The line.</param>
+    /// <param name="head">What the runner begins its line of files with.</param>
+    public static bool LeavesAFileOut(string line, string head)
+    {
+        if (!line.AsSpan().TrimStart().StartsWith(head, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var (came, total) = (0L, 0L);
+
+        foreach (var said in Counted.Matches(line).Cast<Match>())
+        {
+            if (said.Groups["what"].Success)
+            {
+                came += CountOf(said.Groups["count"]);
+            }
+            else
+            {
+                total = CountOf(said.Groups["total"] is { Success: true } whole ? whole : said.Groups["whole"]);
+            }
+        }
+
+        return came < total;
+    }
+
+    /// <summary>The count <paramref name="group"/> captured, digits alone; the most an int holds where it captured more, so no sum of counts passes what a count holds.</summary>
+    /// <param name="group">The group.</param>
+    public static long CountOf(Group group)
+        => int.TryParse(group.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : int.MaxValue;
+
     /// <summary>
     /// A test's class and method from its fully-qualified name - <c>Ns.Class.Method(args)</c>, <c>Suite.Name/0</c> - and its
     /// own name, the method with its arguments; all null where the name holds no <c>.</c> before its arguments.
@@ -107,13 +181,22 @@ internal sealed class DotNetTestParser : IBuiltInParser
 {
     private static readonly Regex VsFailed = LinearRegex.Compile(@"^  Failed (?<id>.+) \[(?<duration>[^\[\]]+)\]$");
 
-    private static readonly Regex VsOther = LinearRegex.Compile(@"^  (?:Passed|Skipped) .+ \[[^\[\]]+\]$");
+    private static readonly Regex VsOther = LinearRegex.Compile(@"^  (?:(?<passed>Passed)|Skipped) .+ \[[^\[\]]+\]$");
 
     private static readonly Regex VsPart = LinearRegex.Compile(@"^  (?<part>Error Message|Stack Trace|Standard Output Messages|Standard Error Messages|Debug Trace|Additional Information):$");
 
+    /// <summary>What says that an assembly's tests are to run, once for each run of it, before any of its tests is said.</summary>
+    private static readonly Regex Announced = LinearRegex.Compile(@"^Test run for (?:.*[/\\])?(?<assembly>[^/\\]+?\.(?:dll|exe)) ?\(.+\)$");
+
+    /// <summary>The assembly whose tests a summary of one line is of.</summary>
+    private static readonly Regex OfAssembly = LinearRegex.Compile(@", Duration: .+ - (?<assembly>[^/\\]+?\.(?:dll|exe))(?: \([^()]*\))?$");
+
+    /// <summary>The part of a failure VSTest prints after its message.</summary>
+    private const string StackPart = "  Stack Trace:";
+
     private static readonly Regex MtpFailed = LinearRegex.Compile(@"^failed (?<id>.+) \((?<duration>[^()]+)\)$");
 
-    private static readonly Regex MtpOther = LinearRegex.Compile(@"^(?:passed|skipped) .+ \([^()]+\)$");
+    private static readonly Regex MtpOther = LinearRegex.Compile(@"^(?:(?<passed>passed)|skipped) .+ \([^()]+\)$");
 
     private static readonly Regex MtpWrapper = LinearRegex.Compile(@"^(?:[\w.]+\.)?XunitException: (?<message>.*)$");
 
@@ -123,11 +206,41 @@ internal sealed class DotNetTestParser : IBuiltInParser
 
     private static readonly Regex Aborted = LinearRegex.Compile(@"^The active test run was aborted\. Reason: (?<reason>.+)$");
 
-    private static readonly Regex Summary = LinearRegex.Compile(@"^(?:(?:Failed|Passed|Skipped)! +- Failed: +\d+, Passed: +\d+, Skipped: +\d+, Total: +\d+, Duration: .+|Test Run (?:Failed|Successful|Aborted)\.|Test run summary: .+)$");
+    private static readonly Regex Summary = LinearRegex.Compile(@"^(?:(?:Failed|Passed|Skipped)! +- Failed: +(?<failed>\d+), Passed: +(?<passed>\d+), Skipped: +(?<skipped>\d+), Total: +(?<total>\d+), Duration: .+|Test Run (?:Failed|Successful)\.|(?<cut>Test Run (?:Aborted(?: with error .+)?|Canceled)\.|Test run summary: Aborted.*)|Test run summary: .+)$");
 
-    private static readonly Regex SummaryCount = LinearRegex.Compile(@"^\s*(?:Total tests|Passed|Failed|Skipped|Not Executed|total|failed|succeeded|skipped|error|duration): .+$|^ Total time: .+$");
+    /// <summary>What Microsoft's testing platform's summary says of the applications that failed with no test of theirs failing, or that never answered.</summary>
+    private static readonly Regex Errored = LinearRegex.Compile(@"^\s*error: +(?<count>[1-9]\d*)$");
+
+    /// <summary>How an application of Microsoft's testing platform exited, said where it was not well, and where it never answered.</summary>
+    private static readonly Regex Exited = LinearRegex.Compile(@"^Exit code: (?<code>-?\d+|<null>)$");
+
+    /// <summary>What Microsoft's testing platform heads the exits it says again under a run's summary with.</summary>
+    private static readonly Regex Again = LinearRegex.Compile(@"^(?:Handshake failures|Errored assemblies):$");
+
+    /// <summary>What Microsoft's testing platform says as an application starts.</summary>
+    private const string Starts = "Running tests from ";
+
+    /// <summary>What the head of its platform's summary begins with, which is of every application of the run.</summary>
+    private const string OfAll = "Test run summary: ";
+
+    /// <summary>What VSTest says of an assembly none of whose tests it ran, in place of a summary.</summary>
+    private static readonly Regex NoneRan = LinearRegex.Compile(@"^No test (?:matches the given testcase filter|is available in) .+$");
+
+    /// <summary>What an application's end, said to be no end of its tests, is told as.</summary>
+    private const string CutShort = "dotnet test says a run of its was cut short";
+
+    private static readonly Regex SummaryCount = LinearRegex.Compile(@"^\s*(?:Total tests|Passed|Failed|Skipped|Not Executed|total|failed|succeeded|skipped|flaky|retried|error|duration): .+$|^ Total time: .+$");
+
+    /// <summary>One count of a run's summary printed over several lines, in either platform's words; the runs of tests that were run again stand beside its total.</summary>
+    private static readonly Regex Summed = LinearRegex.Compile(@"^\s*(?:(?<total>Total tests|total)|(?<passed>Passed|succeeded)|(?<failed>Failed|failed)|(?<skipped>Skipped|skipped)): +(?<count>\d+)(?: \(\+\d+ retried\))?$");
 
     public string Name => "dotnet-test";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "dotnet test",
+        "dotnet test has printed none so far, and prints each only at a verbosity that says so",
+        "dotnet test says how many tests an application ran only as it ends",
+        "dotnet test prints no line as a test starts");
 
     public IResultReading Begin() => new Reading();
 
@@ -144,6 +257,30 @@ internal sealed class DotNetTestParser : IBuiltInParser
         private int _from;
         private int _to;
 
+        /// <summary>Whether the last summary's head was Microsoft's testing platform's, of every application of its run.</summary>
+        private bool _ofAll;
+
+        /// <summary>How many applications said, since the last such summary, an exit that is no test's failing and no cut: that none ran, that fewer did than were asked for, that the tests covered too little; and whether one that never answered exited well.</summary>
+        private long _excused;
+        private bool _unanswered;
+
+        /// <summary>Whether the exits that follow are those the summary says again.</summary>
+        private bool _again;
+
+        /// <summary>
+        /// Whether a summary that may be of a run the last test VSTest printed ran came since that test: a stack that comes
+        /// then is that test's, whose message, printed as it is, held the summary.
+        /// </summary>
+        private bool _summaryAfter;
+
+        /// <summary>The lines that announced each assembly whose summary has not come, by its name; and the line of the last test that failed.</summary>
+        private readonly Dictionary<string, Queue<int>> _announced = new(StringComparer.Ordinal);
+        private int _failedAt;
+
+        /// <summary>What VSTest printed of each outcome, a test at a time, and what its applications, which run at once, summed.</summary>
+        private readonly long[] _printed = new long[3];
+        private readonly long[] _said = new long[3];
+
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
@@ -158,9 +295,44 @@ internal sealed class DotNetTestParser : IBuiltInParser
                 Close(sink);
             }
 
+            if (text == StackPart)
+            {
+                // Its test's message ended at a line of nothing, or at the summary of a run that message holds.
+                if (_summaryAfter)
+                {
+                    sink.Mixes("dotnet", line);
+                }
+
+                _summary = false;
+                return LineTaken.Left;
+            }
+
+            if (_summary && text.Length == 0)
+            {
+                // The testing platform sets its count of errors apart from the others by one.
+                return LineTaken.Left;
+            }
+
             if (_summary && SummaryCount.IsMatch(text))
             {
+                // The count holds the applications that ran every test they were to, and said so by their exits.
+                if (Errored.Match(text) is { Success: true } errored && (_unanswered || ConsoleText.CountOf(errored.Groups["count"]) > _excused))
+                {
+                    sink.Tally.CutShort(CutShort);
+                }
+
+                if (Summed.Match(text) is { Success: true } summed)
+                {
+                    Sum(sink, summed, group => group.Success ? summed.Groups["count"] : null);
+                }
+
                 return LineTaken.Took;
+            }
+
+            if (_summary && _ofAll && text.StartsWith("  ", StringComparison.Ordinal))
+            {
+                // Each application, where there are several, between the head and the counts.
+                return LineTaken.Left;
             }
 
             _summary = false;
@@ -168,18 +340,43 @@ internal sealed class DotNetTestParser : IBuiltInParser
             if (VsFailed.Match(text) is { Success: true } vs)
             {
                 Open(line, vs, mtp: false);
+                (_summaryAfter, _failedAt) = (false, line.Number);
+                sink.Tally.Ended(vs.Groups["id"].Value, TestOutcome.Failed);
+                _printed[(int)TestOutcome.Failed]++;
                 return LineTaken.Took;
             }
 
             if (MtpFailed.Match(text) is { Success: true } mtp)
             {
                 Open(line, mtp, mtp: true);
+                sink.Tally.Ended(mtp.Groups["id"].Value, TestOutcome.Failed);
                 return LineTaken.Took;
             }
 
-            if (VsOther.IsMatch(text) || MtpOther.IsMatch(text))
+            var vsOther = VsOther.Match(text);
+
+            if ((vsOther.Success ? vsOther : MtpOther.Match(text)) is { Success: true } other)
             {
-                _skipped = MtpOther.IsMatch(text);
+                var passed = other.Groups["passed"].Success;
+
+                _skipped = !vsOther.Success;
+
+                if (passed)
+                {
+                    // Only a run that prints each test prints one that passed.
+                    sink.Tally.PrintsEach();
+                }
+
+                var came = passed ? TestOutcome.Passed : TestOutcome.Skipped;
+
+                sink.Tally.Ended(text, came);
+
+                if (vsOther.Success)
+                {
+                    _printed[(int)came]++;
+                    _summaryAfter = false;
+                }
+
                 return LineTaken.Took;
             }
 
@@ -188,15 +385,59 @@ internal sealed class DotNetTestParser : IBuiltInParser
                 return LineTaken.Took;
             }
 
+            if (Exited.Match(text) is { Success: true } exited)
+            {
+                TellExit(exited.Groups["code"].Value, sink.Tally);
+                return LineTaken.Left;
+            }
+
+            if (Announced.Match(text) is { Success: true } announced)
+            {
+                var assembly = announced.Groups["assembly"].Value;
+
+                if (!_announced.TryGetValue(assembly, out var lines))
+                {
+                    _announced[assembly] = lines = new Queue<int>();
+                }
+
+                lines.Enqueue(line.Number);
+                return LineTaken.Left;
+            }
+
+            if (NoneRan.IsMatch(text))
+            {
+                sink.Tally.SumsTotal(0);
+                return LineTaken.Left;
+            }
+
+            if (Again.IsMatch(text) || text.StartsWith(Starts, StringComparison.Ordinal))
+            {
+                _again = Again.IsMatch(text);
+                return LineTaken.Left;
+            }
+
             if (Aborted.Match(text) is { Success: true } aborted)
             {
+                sink.Tally.CutShort(CutShort);
                 sink.Add(new TestFailure("dotnet", "test run", Message: aborted.Groups["reason"].Value, Outcome: "crashed", Log: (line.Number, line.Last)));
                 return LineTaken.Took;
             }
 
-            if (Summary.IsMatch(text))
+            if (Summary.Match(text) is { Success: true } summary)
             {
                 _summary = true;
+                _ofAll = text.StartsWith(OfAll, StringComparison.Ordinal);
+
+                if (summary.Groups["cut"].Success)
+                {
+                    sink.Tally.CutShort(CutShort);
+                }
+                else
+                {
+                    TellSummary(sink, line);
+                }
+
+                Sum(sink, summary, group => group.Success ? group : null);
                 return LineTaken.Took;
             }
 
@@ -207,7 +448,86 @@ internal sealed class DotNetTestParser : IBuiltInParser
         {
             Close(sink);
             _summary = false;
+
+            // VSTest's applications run at once, and one that printed more than all of them summed is in no sum.
+            if (_printed.Zip(_said).Any(each => each.First > each.Second))
+            {
+                sink.Tally.Unsummed();
+            }
+
             return LineTaken.Took;
+        }
+
+        /// <summary>
+        /// Tells whose the summary at <paramref name="line"/> is. One of an assembly that was announced, and not summed
+        /// since, is the run's own; where assemblies are announced and that one is not, a test printed it. One that names no
+        /// assembly, in a log that announces none, or announced only after the last test failed is the run's own unless that
+        /// test's stack comes after it (<see cref="StackPart"/>).
+        /// </summary>
+        private void TellSummary(ResultSink sink, NumberedLine line)
+        {
+            _summaryAfter = true;
+
+            if (_announced.Count == 0 || OfAssembly.Match(line.Text) is not { Success: true } of)
+            {
+                return;
+            }
+
+            if (_announced.TryGetValue(of.Groups["assembly"].Value, out var lines) && lines.TryDequeue(out var at))
+            {
+                _summaryAfter = at > _failedAt;
+            }
+            else
+            {
+                sink.Mixes("dotnet", line);
+            }
+        }
+
+        /// <summary>
+        /// Tells what an application's exit says of its tests: 2 that one failed; 8, 9 and 14 that all it was to run ran, and
+        /// none did, or fewer than were asked for, or that they covered too little; 0, said only of one that never answered,
+        /// nothing by itself, for the summary counts it; any other that it did not run them to their end.
+        /// </summary>
+        private void TellExit(string code, TestTally tally)
+        {
+            switch (code)
+            {
+                case "2":
+                    break;
+                case "8" or "9" or "14":
+                    _excused += _again ? 0 : 1;
+                    break;
+                case "0":
+                    _unanswered |= !_again;
+                    break;
+                default:
+                    tally.CutShort(CutShort);
+                    break;
+            }
+        }
+
+        /// <summary>Tells what <paramref name="said"/>, a line of an application's summary, counts: each group's number, as <paramref name="count"/> finds it.</summary>
+        private void Sum(ResultSink sink, Match said, Func<Group, Group?> count)
+        {
+            if (count(said.Groups["total"]) is { } total)
+            {
+                sink.Tally.SumsTotal(ConsoleText.CountOf(total));
+
+                if (_ofAll)
+                {
+                    // The next run's exits are its own: these were said before their summary.
+                    (_excused, _unanswered) = (0, false);
+                }
+            }
+
+            foreach (var (name, outcome) in new[] { ("passed", TestOutcome.Passed), ("failed", TestOutcome.Failed), ("skipped", TestOutcome.Skipped) })
+            {
+                if (count(said.Groups[name]) is { } counted)
+                {
+                    sink.Tally.Sums(outcome, ConsoleText.CountOf(counted));
+                    _said[(int)outcome] += _ofAll ? 0 : ConsoleText.CountOf(counted);
+                }
+            }
         }
 
         /// <summary>What the open failure made of the next line; null where the failure ended before it.</summary>
@@ -327,21 +647,49 @@ internal sealed class DotNetTestParser : IBuiltInParser
 /// and nothing closed has crashed - its program died in it - and is one failure: the last report said while it ran,
 /// whichever sanitizer and whether or not it printed a line to halt with, becomes its crash in place of the report's own
 /// record, and where none was said, the test is said crashed. The summary repeats the failed tests, and says one only
-/// where its own block did not.
+/// where its own block did not. A test's end is read at the end of the line its own output left unended, <c>x[       OK ]
+/// Suite.Name (0 ms)</c>, where it names the test that is open.
 /// </summary>
 internal sealed class GTestParser : IBuiltInParser
 {
     private static readonly Regex Run = LinearRegex.Compile(@"^\[ RUN      \] (?<id>\S+)$");
 
-    private static readonly Regex Passed = LinearRegex.Compile(@"^\[ +(?:OK|SKIPPED) +\] (?<id>\S+)(?: \(\d+ ms\))?$");
+    private const string PassedForm = @"\[ +(?:OK|(?<skipped>SKIPPED)) +\] (?<id>\S+)(?: \((?<ms>\d+) ms\))?$";
 
-    private static readonly Regex Failed = LinearRegex.Compile(@"^\[  FAILED  \] (?<id>[^\s,]+)(?:, where (?<where>.+?))?(?: \((?<ms>\d+) ms\))?$");
+    private const string FailedForm = @"\[  FAILED  \] (?<id>[^\s,]+)(?:, where (?<where>.+?))?(?: \((?<ms>\d+) ms\))?$";
+
+    private static readonly Regex Passed = LinearRegex.Compile("^" + PassedForm);
+
+    private static readonly Regex Failed = LinearRegex.Compile("^" + FailedForm);
+
+    /// <summary>An end GoogleTest printed on the line the test's own output left unended.</summary>
+    private static readonly Regex PassedAfter = LinearRegex.Compile("^.+" + PassedForm);
+
+    private static readonly Regex FailedAfter = LinearRegex.Compile("^.+" + FailedForm);
 
     private static readonly Regex Bar = LinearRegex.Compile(@"^\[(?:==========|----------|  PASSED  |  SKIPPED |  FAILED  )\] .*$|^ ?\d+ FAILED TESTS?$");
 
     private static readonly Regex Place = LinearRegex.Compile(@"^(?:(?<file>.+?):(?<line>\d+): Failure|(?<msvcfile>.+?)\((?<msvcline>\d+)\): error: (?<message>.*))$");
 
+    /// <summary>How many tests a program says it runs, as it starts.</summary>
+    private static readonly Regex Running = LinearRegex.Compile(@"^\[==========\] (?<said>Running (?<count>\d+) tests?) from .+$");
+
+    /// <summary>What a program says as it ends: how many tests ran, and, under it, how many of them passed and were skipped, in every mode; how many failed in none that both have.</summary>
+    private static readonly Regex Ran = LinearRegex.Compile(@"^\[==========\] (?<count>\d+) tests? from .+ ran\..*$");
+
+    private static readonly Regex RanAs = LinearRegex.Compile(@"^\[  (?:PASSED |(?<skipped>SKIPPED)) \] (?<count>\d+) tests?(?:\.|, listed below:)$");
+
+    private const string CutShort = "a GoogleTest program died in a test, with no word of its end";
+
     public string Name => "gtest";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "GoogleTest",
+        "GoogleTest has printed none so far, and in its brief mode prints only the tests that fail",
+        "GoogleTest says how many tests a program runs as that program starts",
+        Current: null,
+        OneProgram: true,
+        Quiet: "GoogleTest in its brief mode prints no line as a test starts");
 
     public IResultReading Begin() => new Reading();
 
@@ -357,51 +705,93 @@ internal sealed class GTestParser : IBuiltInParser
         private int _from;
         private int _to;
 
+        /// <summary>Whether the last line that says it was of a program that ended: a failed test named after it is its summary's.</summary>
+        private bool _ran;
+
+        /// <summary>The tests that were open as a line of a run came, whose end has not come since: each ran that run, or its program died in it.</summary>
+        private readonly HashSet<string> _left = new(StringComparer.Ordinal);
+
+        /// <summary>Whether the open test is of the name of one of those, begun anew: its end is its own, and says nothing of the other's.</summary>
+        private bool _anew;
+
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
+
+            if (_left.Count > 0 && EndOf(text) is { } end && !(_anew && end == _id))
+            {
+                _left.Remove(end);
+            }
 
             // CTest's own line after a test GoogleTest never said the end of: the binary's output ended there, so the test
             // crashed, its output the lines before - none of CTest's a line of its message.
             if (_id is not null && CTestParser.Says(text))
             {
+                sink.Tally.Died();
                 Close(sink, "crashed", null);
                 return LineTaken.Left;
             }
 
             if (Run.Match(text) is { Success: true } run)
             {
-                Close(sink, "crashed", null);
+                if (_id is not null)
+                {
+                    Mixes(sink, line);
+                    Close(sink, "crashed", null);
+                }
+
+                _ran = false;
                 _id = run.Groups["id"].Value;
+                _anew = _left.Contains(_id);
                 _test = new OpenTest("gtest", _id, ConsoleText.PartsOf(_id).Class, ConsoleText.PartsOf(_id).Method);
                 sink.Test = _test;
+                sink.Tally.PrintsEach();
+                sink.Tally.Began(_id, _id, line);
                 _from = line.Number;
                 _to = line.Last;
                 return LineTaken.Took;
             }
 
-            if (Failed.Match(text) is { Success: true } failed)
+            if (EndIn(text, Failed, FailedAfter) is { Success: true } failed)
             {
                 var id = failed.Groups["id"].Value;
 
-                if (_id == id && failed.Groups["ms"].Success)
+                if (_id == id)
                 {
                     _to = line.Last;
-                    Close(sink, "failed", ParsedText.Whole(failed.Groups["ms"]) is { } ms ? ms / 1000.0 : 0);
+                    sink.Tally.Ended(id, TestOutcome.Failed);
+                    Close(sink, "failed", !failed.Groups["ms"].Success ? null : ParsedText.Whole(failed.Groups["ms"]) is { } ms ? ms / 1000.0 : 0);
                 }
-                else if (!_said.Contains(id) && _id != id)
+                else if (_id is null && !_said.Contains(id))
                 {
                     sink.Add(new TestFailure("gtest", id, Class: ConsoleText.PartsOf(id).Class, Method: ConsoleText.PartsOf(id).Method, Log: (line.Number, line.Last)));
                     _said.Add(id);
+
+                    // Its own end, where nothing said it began, says how long it took, unless told to say no time; the
+                    // summary's line of it never does.
+                    if (failed.Groups["ms"].Success || !_ran)
+                    {
+                        sink.Tally.Ended(id, TestOutcome.Failed);
+                    }
                 }
 
                 return LineTaken.Took;
             }
 
-            if (Passed.Match(text) is { Success: true } passed)
+            if (EndIn(text, Passed, PassedAfter) is { Success: true } passed)
             {
-                if (_id == passed.Groups["id"].Value)
+                var came = passed.Groups["skipped"].Success ? TestOutcome.Skipped : TestOutcome.Passed;
+
+                if (_id is null && passed.Groups["ms"].Success)
                 {
+                    // Its start was on a line other output left unended: its own end, which says how long it took, as the
+                    // summary's line of a skipped test does not, is all that says it ran.
+                    sink.Tally.PrintsEach();
+                    sink.Tally.Ended(passed.Groups["id"].Value, came);
+                }
+                else if (_id is not null && _id == passed.Groups["id"].Value)
+                {
+                    sink.Tally.Ended(_id, came);
                     _id = null;
                     _placed = false;
                     _message.Clear();
@@ -413,6 +803,30 @@ internal sealed class GTestParser : IBuiltInParser
 
             if (Bar.IsMatch(text))
             {
+                if (_id is not null && (Running.IsMatch(text) || Ran.IsMatch(text)))
+                {
+                    Mixes(sink, line);
+                }
+
+                if (Running.Match(text) is { Success: true } running)
+                {
+                    _ran = false;
+                    sink.Tally.NamesEach();
+                    sink.Tally.Announces(ConsoleText.CountOf(running.Groups["count"]), running.Groups["said"].Value);
+                }
+                else if (Ran.Match(text) is { Success: true } ran)
+                {
+                    // All of them failed until the lines under it take those that passed, and those skipped, off.
+                    _ran = true;
+                    sink.Tally.SumsTotal(ConsoleText.CountOf(ran.Groups["count"]));
+                    sink.Tally.Sums(TestOutcome.Failed, ConsoleText.CountOf(ran.Groups["count"]));
+                }
+                else if (_ran && RanAs.Match(text) is { Success: true } came)
+                {
+                    sink.Tally.Sums(came.Groups["skipped"].Success ? TestOutcome.Skipped : TestOutcome.Passed, ConsoleText.CountOf(came.Groups["count"]));
+                    sink.Tally.Sums(TestOutcome.Failed, -ConsoleText.CountOf(came.Groups["count"]));
+                }
+
                 return LineTaken.Took;
             }
 
@@ -447,7 +861,34 @@ internal sealed class GTestParser : IBuiltInParser
         public LineTaken End(ResultSink sink)
         {
             Close(sink, "crashed", null);
+
+            if (_left.Count > 0)
+            {
+                sink.Tally.CutShort(CutShort);
+                _left.Clear();
+            }
+
             return LineTaken.Took;
+        }
+
+        /// <summary>A line of a run came while a test is open, which is remembered until its end comes: one that never does died.</summary>
+        private void Mixes(ResultSink sink, NumberedLine line)
+        {
+            _left.Add(_id!);
+            sink.Mixes("gtest", line);
+        }
+
+        /// <summary>The test whose end <paramref name="text"/> says, with how long it took, as no summary does: alone, or after what the test left on its line; null where it says none.</summary>
+        private static string? EndOf(string text)
+            => !text.EndsWith(" ms)", StringComparison.Ordinal) ? null
+                : ((Regex[])[Passed, Failed, PassedAfter, FailedAfter]).Select(form => form.Match(text)).FirstOrDefault(end => end.Success)?.Groups["id"].Value;
+
+        /// <summary>The end of a test <paramref name="text"/> says: the line's own, or - on the line the open test's output left unended - the open test's at its end.</summary>
+        private Match EndIn(string text, Regex alone, Regex after)
+        {
+            var said = alone.Match(text);
+
+            return !said.Success && _id is { } id && after.Match(text) is { Success: true } glued && glued.Groups["id"].Value == id ? glued : said;
         }
 
         /// <summary>
@@ -506,26 +947,49 @@ internal sealed class GTestParser : IBuiltInParser
 /// CTest's console: each test's status line, <c>3/5 Test #3: name ....***Failed  0.01 sec</c> - <c>Failed</c> a failure,
 /// <c>Timeout</c> one timed out, <c>Not Run</c> one errored, a signal or an abort (<c>***Exception: SegFault</c>,
 /// <c>***SIGABRT***Exception:</c>, <c>Subprocess aborted***Exception:</c> as the CTest of a subprocess's death arranges
-/// it, <c>SEGFAULT</c>, <c>Child aborted</c>) one crashed - and its failed list, <c>3 - name
-/// (SEGFAULT)</c>. A failed test is said by its own output where that output said why (a gtest's failures, a sanitizer's
+/// it, <c>SEGFAULT</c>, <c>Child aborted</c>) one crashed; <c>Not Run (Disabled)</c> and <c>Skipped</c> are no failures -
+/// and its failed list, <c>3 - name (SEGFAULT)</c>, whose form the list of those that did not run has too. A failed test
+/// is said by its own output where that output said why (a gtest's failures, a sanitizer's
 /// report, printed under it by <c>--output-on-failure</c>), and by its status line where nothing did - its log range
 /// running from the status line through that output, so the output is one read away; the failed list and
 /// <c>Errors while running CTest</c> say only what was said, and a test only they name is said from them. The lines
 /// under a failed test's status line are said as that test's own output (<see cref="ResultSink.Printed"/>).
 /// </summary>
+/// <remarks>
+/// <para>
+/// Under <c>--repeat</c> CTest runs one test several times, each run its own <c>Start</c> and status line, and prints
+/// <c>k/M</c> on one of them alone: each test is told by its number, once, by the last status said of it.
+/// </para>
+/// <para>
+/// A failed test that ran a CTest of its own has that one's lines in its output, printed as this one's are. They are told
+/// apart by what CTest says of itself: from the inner one's <c>Test project</c> line to its <c>Total Test time</c> the lines
+/// are its own, and a status line in a failed test's output is this CTest's only where it holds this one's total and the
+/// place after the last.
+/// </para>
+/// </remarks>
 internal sealed class CTestParser : IBuiltInParser
 {
-    private static readonly Regex Status = LinearRegex.Compile(@"^\s*\d+/\d+ +Test +#\d+: (?<name>.+?) \.*(?:\*\*\*| +)?(?<status>[A-Za-z][^*]*?)(?:\*\*\*)?(?:[^\s*]*:)? +(?<seconds>\d+(?:\.\d+)?) sec$");
+    private static readonly Regex Status = LinearRegex.Compile(@"^\s*(?:(?<place>(?<ended>\d+)/(?<total>\d+)) +)?Test +#(?<number>\d+): (?<name>.+?) \.*(?:\*\*\*| +)?(?<status>[A-Za-z][^*]*?)(?:\*\*\*)?(?:[^\s*]*:)? +(?<seconds>\d+(?:\.\d+)?) sec$");
 
-    private static readonly Regex Start = LinearRegex.Compile(@"^\s*Start +\d+: .+$");
+    private static readonly Regex Start = LinearRegex.Compile(@"^\s*Start +(?<number>\d+): (?<name>.+)$");
 
     private static readonly Regex Listed = LinearRegex.Compile(@"^\s+\d+ - (?<name>.+) \((?<status>[^()]+)\)$");
 
-    private static readonly Regex Summary = LinearRegex.Compile(@"^(?:\d+% tests passed, \d+ tests? failed out of \d+|Total Test time \(real\) = .+|The following tests FAILED:|Output from these tests are in: .+|Use ""--rerun-failed --output-on-failure"" to re-run the failed cases verbosely\.|Test project .+)$");
+    private static readonly Regex Summary = LinearRegex.Compile($@"^(?:(?<passed>{Ctest.SummaryPattern})|(?<time>Total Test time \(real\) = .+)|The following tests FAILED:|Output from these tests are in: .+|Use ""--rerun-failed --output-on-failure"" to re-run the failed cases verbosely\.|(?<project>Test project .+))$");
+
+    /// <summary>What CTest says where a directory holds no test.</summary>
+    private const string NoTests = "No tests were found!!!";
 
     private static readonly Regex Errors = LinearRegex.Compile(@"^Errors while running CTest$");
 
     public string Name => "ctest";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "ctest",
+        "ctest has printed no test yet",
+        "ctest says how many tests it runs with the first that ends",
+        Current: null,
+        OneProgram: true);
 
     public IResultReading Begin() => new Reading();
 
@@ -542,7 +1006,9 @@ internal sealed class CTestParser : IBuiltInParser
     {
         var said = status.Trim();
 
-        return said.StartsWith("Passed", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Disabled", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Skipped", StringComparison.OrdinalIgnoreCase) ? null
+        // A disabled test's status line says it was not run, as one's whose program is missing does, and why in brackets.
+        return said.StartsWith("Passed", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Disabled", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Skipped", StringComparison.OrdinalIgnoreCase)
+            || said.StartsWith("Not Run (Disabled)", StringComparison.OrdinalIgnoreCase) ? null
             : said.StartsWith("Timeout", StringComparison.OrdinalIgnoreCase) ? "timedOut"
             : said.StartsWith("Not Run", StringComparison.OrdinalIgnoreCase) ? "errored"
             : said.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) ? "failed"
@@ -551,14 +1017,34 @@ internal sealed class CTestParser : IBuiltInParser
 
     private sealed class Reading : IResultReading
     {
-        private readonly List<(string Name, string Outcome, string Status, double? Seconds, int At, int Through)> _failed = [];
-        private (string Name, string Outcome, string Status, double? Seconds, int At)? _open;
+        /// <summary>What another CTest's lines, printed in a failed test's output with no end said of them, leave untold.</summary>
+        private const string Unended = "a failed test's output holds the lines of a ctest it ran, and not their end";
+
+        private readonly List<FailedTest> _failed = [];
+        private FailedTest? _open;
         private readonly HashSet<string> _known = new(StringComparer.Ordinal);
         private int? _errors;
+
+        /// <summary>What each test that ended came to, by its number - none while it runs again - with the failure its last run was.</summary>
+        private readonly Dictionary<string, (TestOutcome? Outcome, FailedTest? Failed)> _came = new(StringComparer.Ordinal);
+
+        /// <summary>How many tests this CTest runs, once it has said, and how many have ended as it counts them.</summary>
+        private long? _total;
+        private long _ended;
+
+        /// <summary>The CTest whose lines the open failed test's output is in, and whether that output held one's.</summary>
+        private Inner? _inner;
+        private bool _held;
 
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
+            var status = Status.Match(text);
+
+            if (IsAnothers(text, status, sink.Tally))
+            {
+                return LineTaken.Took;
+            }
 
             if (Says(text))
             {
@@ -567,24 +1053,33 @@ internal sealed class CTestParser : IBuiltInParser
                 sink.Test = null;
             }
 
-            if (Status.Match(text) is { Success: true } status)
+            if (status.Success)
             {
                 Shut(line.Number - 1);
-
-                var name = status.Groups["name"].Value;
-                _known.Add(name);
-
-                if (OutcomeOf(status.Groups["status"].Value) is { } outcome)
-                {
-                    _open = (name, outcome, status.Groups["status"].Value.Trim(), double.TryParse(status.Groups["seconds"].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds) ? seconds : null, line.Number);
-                }
-
+                Tell(status, line, sink.Tally);
                 return LineTaken.Took;
             }
 
-            if (Start.IsMatch(text) || Summary.IsMatch(text))
+            if (Start.Match(text) is { Success: true } start)
+            {
+                var number = start.Groups["number"].Value;
+
+                Shut(line.Number - 1);
+                sink.Tally.PrintsEach();
+                RunsAgain(number, sink.Tally);
+                sink.Tally.Began(number, start.Groups["name"].Value, line);
+                return LineTaken.Took;
+            }
+
+            if (Summary.Match(text) is { Success: true } summary)
             {
                 Shut(line.Number - 1);
+
+                if (summary.Groups["project"].Success && sink.Tally.Any)
+                {
+                    Next(sink.Tally);
+                }
+
                 return LineTaken.Took;
             }
 
@@ -594,9 +1089,9 @@ internal sealed class CTestParser : IBuiltInParser
 
                 var name = listed.Groups["name"].Value;
 
-                if (_known.Add(name))
+                if (_known.Add(name) && OutcomeOf(listed.Groups["status"].Value) is { } outcome)
                 {
-                    _failed.Add((name, OutcomeOf(listed.Groups["status"].Value) ?? "failed", listed.Groups["status"].Value, null, line.Number, line.Last));
+                    _failed.Add(new FailedTest(name, outcome, listed.Groups["status"].Value, null, line.Number) { Through = line.Last });
                 }
 
                 return LineTaken.Took;
@@ -609,9 +1104,17 @@ internal sealed class CTestParser : IBuiltInParser
                 return LineTaken.Took;
             }
 
-            if (text == "No tests were found!!!")
+            if (text == NoTests)
             {
                 sink.Add(new Diagnostic("ctest", "error", null, text, Log: (line.Number, line.Last)));
+
+                if (_total is null && _ended == 0 && !sink.Tally.AnyOpen)
+                {
+                    // Every test of its directory ended, for it has none.
+                    sink.Tally.PrintsEach();
+                    sink.Tally.AllEnded();
+                }
+
                 return LineTaken.Took;
             }
 
@@ -625,20 +1128,20 @@ internal sealed class CTestParser : IBuiltInParser
             // A failed test is said by its status line only where nothing printed under it - its own output, up to the next
             // line CTest printed - said why it failed: its log range runs from its status line through that output, so
             // the output is one read away.
-            foreach (var (name, outcome, status, seconds, at, through) in _failed)
+            foreach (var failed in _failed)
             {
                 // Whose output the lines under its status line are, whatever order the tests ended in.
-                sink.Printed(name, at + 1, through);
+                sink.Printed(failed.Name, failed.At + 1, failed.Through);
 
-                if (!sink.SaidWithin(at + 1, through))
+                if (!failed.Superseded && !sink.SaidWithin(failed.At + 1, failed.Through))
                 {
                     sink.Add(new TestFailure(
                         "ctest",
-                        name,
-                        Message: outcome == "failed" && status == "Failed" ? null : status,
-                        Duration: seconds,
-                        Outcome: outcome,
-                        Log: (at, through)));
+                        failed.Name,
+                        Message: failed.Outcome == "failed" && failed.Status == "Failed" ? null : failed.Status,
+                        Duration: failed.Seconds,
+                        Outcome: failed.Outcome,
+                        Log: (failed.At, failed.Through)));
                 }
             }
 
@@ -649,9 +1152,177 @@ internal sealed class CTestParser : IBuiltInParser
 
             _failed.Clear();
             _known.Clear();
+            _came.Clear();
             _open = null;
             _errors = null;
             return LineTaken.Took;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="text"/> is a line of another CTest, which a failed test whose output is open ran - never
+        /// one of this CTest's, though it is printed as this one's are - or a status line that says another total than
+        /// this one said.
+        /// </summary>
+        /// <param name="text">The line.</param>
+        /// <param name="status">What <see cref="Status"/> made of it.</param>
+        /// <param name="tally">Told what such lines leave in doubt while their end is not read.</param>
+        private bool IsAnothers(string text, Match status, TestTally tally)
+        {
+            if (_open is null)
+            {
+                return status.Success && status.Groups["place"].Success && !IsOfTotal(status);
+            }
+
+            if (status.Success)
+            {
+                if (_inner is null)
+                {
+                    return !IsNext(status, tally);
+                }
+
+                if (_inner.Takes(status) || !IsNext(status, tally))
+                {
+                    return true;
+                }
+
+                // The other was cut short: this one's place says how many ended, and never which began meanwhile.
+                _inner = null;
+                tally.Doubts(null, Unended);
+                return false;
+            }
+
+            if (Start.IsMatch(text))
+            {
+                return _inner is not null;
+            }
+
+            if (Summary.Match(text) is { Success: true } summary)
+            {
+                if (summary.Groups["project"].Success)
+                {
+                    _inner = new Inner();
+                    _held = true;
+                    tally.Doubts(Unended, Unended);
+                    return true;
+                }
+
+                if (summary.Groups["passed"].Success)
+                {
+                    // One said where the other's tests have not all ended is this one's: the other was cut short.
+                    return _inner is { Whole: true };
+                }
+
+                if (summary.Groups["time"].Success && _inner is not null)
+                {
+                    _inner = null;
+                    tally.Doubts(null, null);
+                    return true;
+                }
+
+                return _held;
+            }
+
+            if (text == NoTests && _inner is not null)
+            {
+                _inner = null;
+                tally.Doubts(null, null);
+                return true;
+            }
+
+            return _held && (Listed.IsMatch(text) || Errors.IsMatch(text));
+        }
+
+        /// <summary>
+        /// Whether the status line <paramref name="status"/>, in a failed test's output, is the one this CTest prints next:
+        /// its total, once it has said it, at the place after the last - or, printed with no place as a repeated run's is,
+        /// of a test that is running.
+        /// </summary>
+        private bool IsNext(Match status, TestTally tally)
+            => status.Groups["place"].Success
+                ? IsOfTotal(status) && ConsoleText.CountOf(status.Groups["ended"]) == _ended + 1
+                : tally.Holds(status.Groups["number"].Value);
+
+        /// <summary>Whether <paramref name="status"/> says the total this CTest did, where it has said one: it never changes.</summary>
+        private bool IsOfTotal(Match status) => _total is not { } total || ConsoleText.CountOf(status.Groups["total"]) == total;
+
+        /// <summary>Tells the status line <paramref name="status"/>: the test it ends, and how many there are.</summary>
+        private void Tell(Match status, NumberedLine line, TestTally tally)
+        {
+            var (number, name, said) = (status.Groups["number"].Value, status.Groups["name"].Value, status.Groups["status"].Value);
+            var outcome = OutcomeOf(said);
+
+            _known.Add(name);
+            tally.PrintsEach();
+            RunsAgain(number, tally);
+
+            // Its last run says what the test came to.
+            if (_came.TryGetValue(number, out var before) && before.Failed is { } earlier)
+            {
+                earlier.Superseded = true;
+            }
+
+            if (status.Groups["place"].Success)
+            {
+                var place = status.Groups["place"].Value;
+
+                if (_total is null)
+                {
+                    _total = ConsoleText.CountOf(status.Groups["total"]);
+                    tally.Announces(_total.Value, place);
+                }
+                else
+                {
+                    tally.Says(place);
+                }
+
+                _ended = ConsoleText.CountOf(status.Groups["ended"]);
+            }
+            else
+            {
+                _ended++;
+            }
+
+            if (outcome is not null)
+            {
+                _open = new FailedTest(name, outcome, said.Trim(), double.TryParse(status.Groups["seconds"].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds) ? seconds : null, line.Number);
+            }
+
+            var came = outcome is not null ? TestOutcome.Failed
+                : said.StartsWith("Passed", StringComparison.OrdinalIgnoreCase) ? TestOutcome.Passed
+                : TestOutcome.Skipped;
+
+            _came[number] = (came, _open);
+            tally.Ended(number, came);
+        }
+
+        /// <summary>The test <paramref name="number"/> tells runs again, where it had ended: it is among those that ended no longer.</summary>
+        private void RunsAgain(string number, TestTally tally)
+        {
+            if (_came.TryGetValue(number, out var before) && before.Outcome is { } outcome)
+            {
+                tally.TakesBack(outcome);
+                _came[number] = (null, before.Failed);
+                _ended--;
+            }
+        }
+
+        /// <summary>Another CTest begins where this one's lines are over: its tests are numbered from 1 again, and its total is one more.</summary>
+        private void Next(TestTally tally)
+        {
+            // One that found no test says no total, and ended whole.
+            if (tally.AnyOpen || _ended != (_total ?? 0))
+            {
+                tally.Died();
+            }
+            else
+            {
+                tally.AllEnded();
+            }
+
+            tally.Awaits();
+            _came.Clear();
+            _total = null;
+            _ended = 0;
         }
 
         /// <summary>The open failed test's output ends at <paramref name="through"/>: it waits, with that range, for the end.</summary>
@@ -659,10 +1330,61 @@ internal sealed class CTestParser : IBuiltInParser
         {
             if (_open is { } open)
             {
-                _failed.Add((open.Name, open.Outcome, open.Status, open.Seconds, open.At, Math.Max(through, open.At)));
+                open.Through = Math.Max(through, open.At);
+                _failed.Add(open);
             }
 
             _open = null;
+            _inner = null;
+            _held = false;
+        }
+
+        /// <summary>A failed run of a test: how it ended, and the lines from its status line through the output under it.</summary>
+        private sealed class FailedTest(string name, string outcome, string status, double? seconds, int at)
+        {
+            public string Name { get; } = name;
+
+            public string Outcome { get; } = outcome;
+
+            public string Status { get; } = status;
+
+            public double? Seconds { get; } = seconds;
+
+            public int At { get; } = at;
+
+            public int Through { get; set; } = at;
+
+            /// <summary>Whether a later run of its test ended, which says what the test came to.</summary>
+            public bool Superseded { get; set; }
+        }
+
+        /// <summary>Another CTest whose lines a failed test printed: how many tests it said it runs, and how many of them ended.</summary>
+        private sealed class Inner
+        {
+            private long? _total;
+            private long _ended;
+
+            /// <summary>Whether every test it said it runs ended.</summary>
+            public bool Whole => _total is not null && _ended == _total;
+
+            /// <summary>Whether <paramref name="status"/> is the line it prints next, which it then has printed.</summary>
+            public bool Takes(Match status)
+            {
+                if (!status.Groups["place"].Success)
+                {
+                    return true;
+                }
+
+                var (total, ended) = (ConsoleText.CountOf(status.Groups["total"]), ConsoleText.CountOf(status.Groups["ended"]));
+
+                if ((_total is { } known && known != total) || ended < _ended || ended > _ended + 1)
+                {
+                    return false;
+                }
+
+                (_total, _ended) = (total, ended);
+                return true;
+            }
         }
     }
 }
@@ -678,11 +1400,49 @@ internal sealed class CTestParser : IBuiltInParser
 /// </summary>
 internal sealed class DartTestParser : IBuiltInParser
 {
-    private static readonly Regex Progress = LinearRegex.Compile(@"^\d+:\d+ \+\d+(?: ~\d+)?(?: -\d+)?: (?<rest>.*)$");
+    /// <summary>A progress line; its clock, which its <c>failures-only</c> form leaves out.</summary>
+    private static readonly Regex Progress = LinearRegex.Compile(@"^(?<clock>\d+:\d+ )?\+(?<passed>\d+)(?: ~(?<skipped>\d+))?(?: -(?<failed>\d+))?: (?<rest>.*)$");
+
+    /// <summary>What a progress line says in place of a test once no test runs any longer, with how many of them passed only as they were run again.</summary>
+    private static readonly Regex Over = LinearRegex.Compile(@"^(?:All (?:other )?tests passed!|Some tests failed\.|All tests skipped\.|No tests ran\.)(?: \(\d+ flaky\))?$");
+
+    /// <summary>What dart says, with no count before it, where it found no test to run.</summary>
+    private const string NoTests = "No tests ran.";
+
+    /// <summary>What the compact form says in place of a test, before its last line, of the tests it skipped.</summary>
+    private static readonly Regex Skipped = LinearRegex.Compile(@"^\d+ skipped tests?\.$");
+
+    /// <summary>What a progress line says in place of a test while a test file loads; the compact form cuts the name of a long one.</summary>
+    private static readonly Regex Loading = LinearRegex.Compile(@"^(?:\[[^\]]+\] )?(?:loading |\.\.\.).+\.dart$");
+
+    /// <summary>A test's failure, which is one of several runs of it where dart runs it again as it fails.</summary>
+    private static readonly Regex Failure = LinearRegex.Compile(@"^(?<name>.+) \[E\](?: \(attempt (?<run>\d+) of (?<of>\d+)\))?$");
+
+    /// <summary>What opens a failure in its <c>github</c> form: a group named by the test, closed by <see cref="GroupEnd"/>, holding what the test printed, its error and its stack.</summary>
+    private static readonly Regex Group = LinearRegex.Compile(@"^::group::❌ (?<name>.+) \(failed(?: after (?:\d+ attempts|test completion))?\)$");
+
+    /// <summary>What closes a group of its <c>github</c> form.</summary>
+    private const string GroupEnd = "::endgroup::";
+
+    /// <summary>What its <c>github</c> form ends a run with, which alone says its counts.</summary>
+    private static readonly Regex Ended = LinearRegex.Compile($"^{DartTest.GithubSummaryPattern}$");
+
+    /// <summary>What the name of a test ends with that was still running as its <c>dart test</c> ended: it is in no count.</summary>
+    private const string Incomplete = " - did not complete";
+
+    /// <summary>What a <c>dart test</c>'s first progress line begins with.</summary>
+    private const string First = "00:00 +0: ";
 
     private static readonly Regex Listed = LinearRegex.Compile(@"^  (?<name>\S.*)$");
 
     public string Name => "dart-test";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "dart test",
+        "dart test has printed no progress yet",
+        "dart test says no total as it runs",
+        Current: null,
+        Beside: "dart test names one test at a time of those it runs");
 
     public IResultReading Begin() => new Reading();
 
@@ -696,9 +1456,51 @@ internal sealed class DartTestParser : IBuiltInParser
         private int _from;
         private int _to;
 
+        /// <summary>Whether the failure being read is a group of the <c>github</c> form, whose lines end where it is closed.</summary>
+        private bool _grouped;
+
+        /// <summary>Whether a progress line said its clock: a line without one is then a test's own.</summary>
+        private bool _clocked;
+
+        /// <summary>What the <c>dart test</c>s before this one came to, and what this one's last count line says; and whether it said that its tests are over.</summary>
+        private (long Passed, long Failed, long Skipped) _before;
+        private (long Passed, long Failed, long Skipped) _last;
+        private bool _over;
+
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
-            var text = line.Text;
+            // Its compact form writes each line over the last, with spaces over what is left of a longer one: the one a
+            // person sees is the last, and each counts.
+            var over = line.Text.LastIndexOf('\r');
+            var text = over < 0 ? line.Text : line.Text[(over + 1)..].TrimEnd(' ');
+
+            for (var from = 0; from <= line.Text.Length;)
+            {
+                var to = line.Text.IndexOf('\r', from) is >= 0 and var at ? at : line.Text.Length;
+
+                Tell(sink, over < 0 ? line.Text : line.Text[from..to].TrimEnd(' '), line);
+                from = to + 1;
+            }
+
+            if (_grouped)
+            {
+                _to = line.Last;
+
+                if (text == GroupEnd)
+                {
+                    Close(sink);
+                }
+                else if (StackForms.DartFrameOf(text) is { } frame)
+                {
+                    _frames.Add(frame);
+                }
+                else if (text.Trim().Length > 0 && _frames.Count == 0)
+                {
+                    _message.Add(text);
+                }
+
+                return LineTaken.Took;
+            }
 
             if (_name is not null)
             {
@@ -720,13 +1522,24 @@ internal sealed class DartTestParser : IBuiltInParser
                 Close(sink);
             }
 
-            if (Progress.Match(text) is { Success: true } progress)
+            if (Group.Match(text) is { Success: true } group)
+            {
+                (_name, _from, _to, _grouped, _listing) = (group.Groups["name"].Value, line.Number, line.Last, true, false);
+                return LineTaken.Took;
+            }
+
+            if (Ended.IsMatch(text))
+            {
+                return LineTaken.Took;
+            }
+
+            if (ProgressOf(text) is { } progress)
             {
                 var rest = progress.Groups["rest"].Value;
 
-                if (rest.EndsWith(" [E]", StringComparison.Ordinal))
+                if (Failure.Match(rest) is { Success: true } failed && !IsRunAgain(failed))
                 {
-                    _name = rest[..^4];
+                    _name = failed.Groups["name"].Value;
                     _from = line.Number;
                     _to = line.Last;
                 }
@@ -748,6 +1561,103 @@ internal sealed class DartTestParser : IBuiltInParser
 
             _listing &= text.Length == 0;
             return LineTaken.Left;
+        }
+
+        /// <summary>The progress line <paramref name="text"/> is, where it is one of this <c>dart test</c>'s form: with its clock, or, where none said one, without.</summary>
+        private Match? ProgressOf(string text)
+        {
+            if (Progress.Match(text) is not { Success: true } progress || (_clocked && !progress.Groups["clock"].Success))
+            {
+                return null;
+            }
+
+            _clocked |= progress.Groups["clock"].Success;
+            return progress;
+        }
+
+        /// <summary>Whether the failure <paramref name="failed"/> says is of a run of its test that dart runs again.</summary>
+        private static bool IsRunAgain(Match failed)
+            => failed.Groups["run"].Success && ConsoleText.CountOf(failed.Groups["run"]) < ConsoleText.CountOf(failed.Groups["of"]);
+
+        /// <summary>
+        /// Tells a progress line's counts, and the one test it names as running. A <c>dart test</c>'s counts only grow, and
+        /// nothing of it comes after it says that its tests are over but the first line of another: any other line is of a
+        /// run that a test of it printed.
+        /// </summary>
+        private void Tell(ResultSink sink, string text, NumberedLine line)
+        {
+            var tally = sink.Tally;
+            var none = text == NoTests;
+
+            if (Ended.Match(text) is { Success: true } ended)
+            {
+                long Of(string name) => ended.Groups[name] is { Success: true } group ? ConsoleText.CountOf(group) : 0;
+
+                if (_over)
+                {
+                    _before = (_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+                }
+
+                // It says apart those that passed only as they were run again, which passed.
+                (_last, _over) = ((Of("passed") + Of("flaky"), Of("failed"), Of("skipped")), true);
+                tally.SoFar(_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+                tally.AllEnded();
+                return;
+            }
+
+            var progress = ProgressOf(text) ?? Match.Empty;
+
+            if (!progress.Success && !none)
+            {
+                return;
+            }
+
+            long Count(string name) => progress.Groups[name] is { Success: true } group ? ConsoleText.CountOf(group) : 0;
+
+            var rest = progress.Groups["rest"].Value;
+            var counts = (Passed: Count("passed"), Failed: Count("failed"), Skipped: Count("skipped"));
+
+            if (_over && (none || text.StartsWith(First, StringComparison.Ordinal)))
+            {
+                // Another dart test begins where the tests of the one before are over, and counts its own from none.
+                _before = (_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+            }
+            else if (_over || counts.Passed + counts.Failed + counts.Skipped < _last.Passed + _last.Failed + _last.Skipped)
+            {
+                sink.Mixes("dart", line);
+            }
+
+            _over = none || Over.IsMatch(rest);
+            _last = counts;
+            tally.SoFar(_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+
+            if (_over)
+            {
+                tally.AllEnded();
+            }
+            else if (Loading.IsMatch(rest) || Skipped.IsMatch(rest))
+            {
+                tally.NoneRuns();
+            }
+            else if (Failure.Match(rest) is { Success: true } failed)
+            {
+                if (IsRunAgain(failed))
+                {
+                    tally.Runs(failed.Groups["name"].Value, line);
+                }
+                else if (failed.Groups["name"].Value is var name && name.EndsWith(Incomplete, StringComparison.Ordinal))
+                {
+                    tally.CutShort($"dart test says '{name[..^Incomplete.Length]}' did not complete");
+                }
+                else
+                {
+                    tally.Closes(name);
+                }
+            }
+            else
+            {
+                tally.Runs(rest, line);
+            }
         }
 
         public LineTaken End(ResultSink sink)
@@ -781,6 +1691,7 @@ internal sealed class DartTestParser : IBuiltInParser
                 _said.Add(name);
             }
 
+            _grouped = false;
             _name = null;
             _message.Clear();
             _frames.Clear();
@@ -806,7 +1717,21 @@ internal sealed class JestParser : IBuiltInParser
 
     private static readonly Regex Summary = LinearRegex.Compile(@"^(?:(?:Test Suites|Tests|Snapshots|Time): .+|Ran all test suites.*|Summary of all failing tests)$");
 
+    /// <summary>What jest says of a worker that died: which test it was in is on no line, and its file's tests are in no count.</summary>
+    private static readonly Regex Died = LinearRegex.Compile(@"^\s*(?:Error: )?(?:A jest worker process \(pid=|Jest worker ran out of memory and crashed|Jest worker encountered \d+ child process exceptions|Call retries were exceeded)");
+
+    private const string CutShort = "jest says a worker of its died, or a test file never ran to its end";
+
+    /// <summary>What jest says in place of a summary where it found no test file.</summary>
+    private const string NoTests = "No tests found, exiting with code ";
+
     public string Name => "jest";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "jest",
+        "jest counts its tests only once every file has run",
+        "jest counts its tests only once every file has run",
+        "jest prints a test file only as it ends");
 
     public IResultReading Begin() => new Reading();
 
@@ -824,6 +1749,17 @@ internal sealed class JestParser : IBuiltInParser
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
+
+            // Whichever reading the line is: it is the message of a file's failure.
+            if (Died.IsMatch(text) || (Summary.IsMatch(text) && ConsoleText.LeavesAFileOut(text, "Test Suites:")))
+            {
+                sink.Tally.CutShort(CutShort);
+            }
+
+            if (text.StartsWith(NoTests, StringComparison.Ordinal))
+            {
+                sink.Tally.SumsTotal(0);
+            }
 
             if (_name is not null || _console)
             {
@@ -858,7 +1794,13 @@ internal sealed class JestParser : IBuiltInParser
                 return LineTaken.Took;
             }
 
-            return Summary.IsMatch(text) ? LineTaken.Took : LineTaken.Left;
+            if (!Summary.IsMatch(text))
+            {
+                return LineTaken.Left;
+            }
+
+            ConsoleText.SumsOf(text, "Tests:", sink.Tally);
+            return LineTaken.Took;
         }
 
         public LineTaken End(ResultSink sink)
@@ -938,7 +1880,24 @@ internal sealed class VitestParser : IBuiltInParser
 
     private static readonly Regex Summary = LinearRegex.Compile(@"^\s+(?:Test Files|Tests|Start at|Duration)  .+$");
 
+    /// <summary>What vitest says of a worker that died: which test it was in is on no line.</summary>
+    private static readonly Regex Died = LinearRegex.Compile(@"^\s*(?:Error: )?(?:\[vitest-pool[^\]]*\]: |Worker exited unexpectedly)");
+
+    /// <summary>What vitest says of a worker that would not end, or whose calls it dropped as it ended it: only once the tests of its files had ended, or beside what it says of the worker's death.</summary>
+    private static readonly Regex Outlived = LinearRegex.Compile(@"^\s*(?:Error: )?\[vitest-pool[^\]]*\]: (?:Timeout terminating |Failed to terminate |Pending methods while closing )");
+
+    private const string CutShort = "vitest says a worker of its died, or a test file never ran to its end";
+
+    /// <summary>What vitest says in place of a summary where it found no test file.</summary>
+    private const string NoTests = "No test files found, exiting with code ";
+
     public string Name => "vitest";
+
+    TestTells IBuiltInParser.Tells { get; } = new(
+        "vitest",
+        "vitest counts its tests only once every file has run",
+        "vitest counts its tests only once every file has run",
+        "vitest prints a test file only as it ends");
 
     public IResultReading Begin() => new Reading();
 
@@ -956,6 +1915,17 @@ internal sealed class VitestParser : IBuiltInParser
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
+
+            // Whichever reading the line is: it is the message of an error no test caught.
+            if ((Died.IsMatch(text) && !Outlived.IsMatch(text)) || (Summary.IsMatch(text) && ConsoleText.LeavesAFileOut(text, "Test Files ")))
+            {
+                sink.Tally.CutShort(CutShort);
+            }
+
+            if (text.StartsWith(NoTests, StringComparison.Ordinal))
+            {
+                sink.Tally.SumsTotal(0);
+            }
 
             if (_open is not null)
             {
@@ -1004,6 +1974,7 @@ internal sealed class VitestParser : IBuiltInParser
 
             if (Separator.IsMatch(text) || Summary.IsMatch(text))
             {
+                ConsoleText.SumsOf(text, "Tests ", sink.Tally);
                 return LineTaken.Took;
             }
 

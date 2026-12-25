@@ -177,6 +177,12 @@ promoted. A run a person starts publishes its release branch as it stands, with 
 against it there: start one for a commit Deploy promoted, as when finishing a publish that
 stopped.
 
+## Release notes
+
+- Deprecated: an action step's `run` written as one plain line (one command, no quote and no shell
+  character) is read as its words split by white space, and warns on every read; it goes in a coming
+  release. Write it as a list of commands, each a list of words - the official form.
+
 ## Refusals worth knowing
 
 The pipelines fail loudly rather than reporting a green run that shipped nothing, or a
@@ -247,12 +253,55 @@ Every release stands on this check: neither Deploy nor Package Pipeline runs a s
 | Workflow | Fires on | Does |
 |---|---|---|
 | `pipeline-pr.yml` | pull request, push to `main` | Runs `test.yml`; packs, installs and runs the tool; uploads the package, kept for the repository's artifact retention period; posts the `Pipeline / ci-check result` status |
-| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards of whole test classes on the runners too slow to run it in one job, dealt once for the run by its `deal` job before any shard starts - each class to the lightest shard by the seconds it took when that runner last ran it, a class the runner never timed by the tests it holds at the seconds a timed test took on average, and by counts alone where it timed none - so every class of a runner runs in exactly one of its shards, a class the deal would leave out or deal twice fails the run, and a failed shard run again runs the classes it was dealt; the `times` job after the shards keeps each runner's times, one file a runner, in the Actions cache for the next run's deal |
+| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
 | `deploy.yml` | manual | Checks, bumps the version, promotes with the deploy app's token, starts `pipeline-pkg.yml`; runs no suite |
 | `pipeline-pkg.yml` | dispatched by `deploy.yml`, or manual | Checks, builds, packs, verifies and tags; publishes stable to nuget.org; releases on GitHub, as a prerelease for beta; resumes a run that stopped part way |
 | `cleanup-cache.yml` | pull request closed | Evicts that pull request's caches |
 
 Both pipelines verify a package through one composite action,
 `.github/actions/verify-tool-package`, so a pull request and a release check a package
-in exactly the same way. Packages are written to `build/package`, inside the `build/`
+in exactly the same way: installed from that package alone, the tool must report the version it was
+packed as, list the exit codes (`help exit-codes`) and list the C# language (`help graph-languages`),
+whose assembly (`DssHarness.CSharp`) sits beside the core's. Packages are written to `build/package`, inside the `build/`
 directory every build writes to and git ignores.
+
+### How the suite is dealt
+
+- **By seconds, heaviest first.** Each class goes to the shard of its runner that is lightest so far, by the seconds it takes
+  on that runner: half of what each run took and half of the time it had before, for a runner's machines are not alike and
+  one run's times are its machines' as much as the tests'. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
+  class timed in neither weighs its tests at what a timed test took on average, and with no times at all the tests are
+  counted. A shard lost with its report leaves the times of what it was dealt as they were.
+- **A class too heavy for one shard is dealt by its methods.** A class runs its tests one after another, so one heavier than
+  a fourth of an even shard would hold its shard back: its methods are packed into pieces no heavier, in the order the suite
+  lists them, and each piece is dealt as a class is, no shard taking a second of one class while another has none. A method is never cut, whatever its cases: one that takes longer than a
+  shard is to take is made several methods, and tests that share a costly start are kept in one.
+- **A class nothing runs beside weighs four times its seconds**, for it holds its shard's other tests back as long as it runs:
+  one of a collection that does not run in parallel, as every class that takes gigabytes is made
+  (`[Collection(MemoryMeasured.Name)]`), so no two such meet in the memory of one runner. `.github/tests-alone.txt` names them
+  for the deal, and a test holds the file to the suite.
+- **Nothing is left out.** What is dealt is what the built suite lists, so a new test is dealt though no times name it. The
+  deal fails where a method would run twice or never, and the `times` job fails, naming them, where the reports of a runner's
+  shards together do not hold every listed test once - after a shard its limit cut off, that is the list of what never ran.
+- **An explicit test is no shard's.** One written with `Explicit = true` runs only where a person asks for it by
+  `--explicit on`. The suite itself says which those are when the deal lists it, so no list of them is kept: the deal gives
+  them to no shard and weighs them as nothing, and the `times` job fails where a report holds one.
+- **Each shard says what memory it took at its most** as it ends, on Linux and macOS: a runner that runs out of memory is lost
+  to GitHub with its log, so the shards that did end are what tells how near they were.
+- **A failed shard run again runs what it was dealt.**
+- **The repository's own times** are a run's `test-times` artifact, committed:
+  `gh run download <run> --name test-times --dir .github/test-times`. A deal reads them only where the cache is empty, as
+  it is once no run read it for a week.
+- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for 45 minutes at most, its
+  build among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+- **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
+  contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
+  against none of 975 on `macos-15-intel` (see
+  [actions/runner-images#13882](https://github.com/actions/runner-images/issues/13882)). GitHub removes `macos-15-intel` on
+  29 November 2027, after days of that month on which its jobs fail
+  ([#15456](https://github.com/actions/runner-images/issues/15456)), so this runner is changed before that November.
+- **A runner is changed with its times.** Its label in `RUNNERS` names its file in `.github/test-times`, so a new label takes
+  the file of the runner it replaces, renamed; without one its first deal is by counts.
+- **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
+  on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
+  given 44 shards at most between them, which leaves the organisation's other repositories theirs.

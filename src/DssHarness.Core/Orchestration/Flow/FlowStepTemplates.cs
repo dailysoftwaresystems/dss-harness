@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -32,6 +33,7 @@ public static class FlowStepTemplates
 
         return key switch
         {
+            "filterFrom" => step.FilterFrom is null ? [] : [step.FilterFrom],
             "affected" => step.Affected is null ? [] : [step.Affected],
             "noTests" => step.NoTests is null ? [] : [step.NoTests],
             "exclude" => step.Exclude,
@@ -50,8 +52,8 @@ public static class FlowStepTemplates
 
     /// <summary>
     /// <paramref name="step"/> with every template key of its type filled by <paramref name="fill"/>, but a pause's
-    /// <c>question</c>. A member of a test's <c>exclude</c> or <c>labels</c> that fills to an empty text is not given
-    /// (part 04, "Templates in step keys"); its <c>filter</c> is a list the engine reads where the step starts, never a
+    /// <c>question</c>. A member of a test's <c>exclude</c> or <c>labels</c> that fills to an empty text is not given;
+    /// its <c>filter</c> is a list the engine reads where the step starts, never a
     /// template. <see langword="null"/> where one cannot be filled, naming the key in <paramref name="key"/> and why in
     /// <paramref name="problem"/>.
     /// </summary>
@@ -92,6 +94,7 @@ public static class FlowStepTemplates
 
             filled = templateKey switch
             {
+                "filterFrom" => filled with { FilterFrom = texts.SingleOrDefault() },
                 "affected" => filled with { Affected = texts.SingleOrDefault() },
                 "noTests" => filled with { NoTests = texts.SingleOrDefault() },
                 "exclude" => filled with { Exclude = [.. texts.Where(text => text.Length > 0)] },
@@ -125,13 +128,17 @@ public static class FlowStepTemplates
     }
 
     /// <summary>
-    /// The classes of the work item <paramref name="template"/>, a reason step's prompt, reads - <c>{item.classes}</c>, or
+    /// The classes of the work item <paramref name="template"/>, a reason step's prompt, shows - <c>{item.classes}</c>, or
     /// <c>{input.item.classes}</c> as the item pipeline's prompts spell it - read by <paramref name="read"/>, the very
     /// reader the template's fill reads its names by: so the classes handed to the step's runner under <c>classes</c>, for
-    /// its pack to be seeded from (<see cref="FlowStepGraph"/>), are the ones the prompt shows, whatever a use binds its
-    /// <c>item</c> to - a forEach item's member, a step's output outside every forEach. The template's first such read
-    /// decides; a read of one class (<c>{input.item.classes[0]}</c>) hands that class alone. Null for a template that reads
-    /// no classes, and for a read that yields none, or nothing the fill would show.
+    /// its pack to be seeded from (<see cref="FlowStepGraph"/>), are the ones the prompt shows, each once, whatever a use binds its
+    /// <c>item</c> to - a forEach item's member, a step's output outside every forEach. Each placeholder is read as the fill
+    /// reads it, and told by what it yields, never by what it reads: every one whose value a path of the classes gave
+    /// (<see cref="FlowExpression.SourceOf"/>) - the path itself, the side a <c>??</c> takes, the members a <c>union</c> joins
+    /// from one - hands it, in the order the prompt shows them, so <c>{item.classes ?? input.item.classes}</c> hands what the side the fill takes holds, and a read
+    /// of one class (<c>{input.item.classes[0]}</c>) that class alone. One that only tests them
+    /// (<c>{!empty(input.item.classes)}</c>), takes another value than theirs, or shows no class, hands none.
+    /// Null for a template none of whose placeholders shows a class.
     /// </summary>
     /// <param name="template">The prompt's text, as written before it is filled.</param>
     /// <param name="read">Reads one path of a name, as the template's fill reads it, in the scope the step runs in.</param>
@@ -140,26 +147,50 @@ public static class FlowStepTemplates
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(read);
 
-        if (WorkflowExpressions.TemplateReads(template).FirstOrDefault(reading =>
-                (reading.Root == "input" && reading.Names is ["input", "item", "classes"])
-                || (reading.Root == "item" && reading.Names is ["item", "classes"])) is not { } classes)
+        var shown = new List<JsonNode>();
+
+        foreach (var name in WorkflowExpressions.PlaceholderNames(template))
         {
-            return null;
+            try
+            {
+                var expression = FlowExpression.Parse(name);
+
+                // One that names the classes nowhere yields none of them, and is left to the fill to read.
+                if (expression.Paths().Any(ReadsClasses))
+                {
+                    shown.AddRange(Classes(expression.Evaluate(read, out var source), source));
+                }
+            }
+            catch (Exception ex) when (ex is UnresolvedReadException or ArgumentException)
+            {
+                // What the fill refuses, it refuses itself and fails the step with why: no classes are read from it here.
+            }
         }
 
-        try
+        // A class two placeholders show is one class: each once, where it was first shown.
+        return shown.Distinct(JsonWalk.BySaid).Select(one => one?.DeepClone()).ToArray() is { Length: > 0 } classes ? new JsonArray(classes) : null;
+    }
+
+    /// <summary>Whether <paramref name="path"/> reads the classes of a work item, whole or one of them.</summary>
+    private static bool ReadsClasses(FlowExpression.Path path)
+        => (string[])[path.Root, .. path.Steps.Where(step => step.IsKey).Select(step => step.Key!)] is ["input", "item", "classes"] or ["item", "classes"];
+
+    /// <summary>
+    /// The classes <paramref name="value"/> holds, by where it was read: what a path of the classes gave, or the members a
+    /// joined list holds that one gave; none where it holds none of them.
+    /// </summary>
+    /// <param name="value">What a placeholder yields.</param>
+    /// <param name="source">Where that was read; null where no path gave it as it is.</param>
+    private static IEnumerable<JsonNode> Classes(FlowValue value, FlowExpression.Source? source)
+    {
+        IEnumerable<JsonNode?> declared = (value.ToNode(), source) switch
         {
-            return FlowExpression.Parse(classes.Whole).Evaluate(read).ToNode() switch
-            {
-                JsonArray declared => [.. declared.OfType<JsonNode>().Select(node => node.DeepClone())],
-                JsonObject one => [one.DeepClone()],
-                _ => null,
-            };
-        }
-        catch (Exception ex) when (ex is UnresolvedReadException or ArgumentException)
-        {
-            // What the fill refuses, it refuses itself and fails the step with why: no classes are read from it here.
-            return null;
-        }
+            (JsonArray joined, { Members: { } members }) => joined.Where((_, at) => ReadsClasses(members[at].Path)),
+            (JsonArray list, { Path: { } path }) when ReadsClasses(path) => list,
+            (JsonObject one, { Path: { } path }) when ReadsClasses(path) => [one],
+            _ => [],
+        };
+
+        return declared.OfType<JsonNode>();
     }
 }

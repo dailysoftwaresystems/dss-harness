@@ -47,21 +47,30 @@ public sealed class ConfigKeysTests
     }
 
     /// <summary>
-    /// A set-up takes an up and a down line, both required: one without the other would bring up what nothing brings
-    /// down, or bring down what nothing brought up. Its inputs are optional, each with a default and what it is for,
-    /// neither required. Every key is explained.
+    /// A set-up takes its up and its down commands, both required: one without the other would bring up what nothing
+    /// brings down, or bring down what nothing brought up. Its inputs are optional, each with a default and what it is
+    /// for, neither required. A command written in a phase's shape takes a phase's command, workingDirectory and env, the
+    /// command alone required and said as a phase's is. Every key is explained.
     /// </summary>
     [Fact]
     public void ASetUpsKeys_AreUpAndDown_BothRequired_ItsInputs_AndWhoSharesIt_EachExplained()
     {
         var setUp = ConfigKeys.Of<SetUpConfig>();
         var input = Section(setUp, "inputs");
+        var command = ConfigKeys.Of<SetUpCommand>();
 
         Assert.Equal(["up", "down", "inputs", "shared"], KeyDescription.Names(setUp));
         Assert.Equal(["up", "down"], setUp.Where(key => key.Required).Select(key => key.Name));
         Assert.Equal(["default", "description"], KeyDescription.Names(input));
         Assert.DoesNotContain(input, key => key.Required);
-        Assert.All(setUp.Concat(input), key => Assert.False(string.IsNullOrWhiteSpace(key.Meaning), $"{key.Name} says nothing of what it does"));
+        Assert.Equal(["command", "workingDirectory", "env"], KeyDescription.Names(command));
+        Assert.Equal(["command"], command.Where(key => key.Required).Select(key => key.Name));
+        Assert.Equal(
+            Section(ConfigKeys.Of<RunnerConfig>(), "phases").Single(key => key.Name == "command").Meaning,
+            command.Single(key => key.Name == "command").Meaning);
+        Assert.All(
+            setUp.Concat(input).Concat(command),
+            key => Assert.False(string.IsNullOrWhiteSpace(key.Meaning), $"{key.Name} says nothing of what it does"));
     }
 
     /// <summary>

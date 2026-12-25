@@ -33,6 +33,18 @@ public sealed record ProcessRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Whether this is a question the runner asks of git before a start beneath a worktrees root (<see cref="Git.GitCeilings"/>): started as it is, with nothing
+    /// asked before it in turn.
+    /// </summary>
+    internal bool AskedBeforeAStart { get; init; }
+
+    /// <summary>
+    /// Whether this is a git that makes a repository in the very directory it starts in: beneath a worktrees root git cannot be told of, it is asked nothing before it
+    /// (<see cref="Git.GitCeilings"/>), for none is there to be found yet, and it goes up to none.
+    /// </summary>
+    internal bool MakesItsRepository { get; init; }
+
+    /// <summary>
     /// What is written to the child's standard input - text, or what a writer writes as it makes it - which is then closed
     /// so the child sees its end; <see langword="null"/> gives it an input that ends at once. A child is never connected
     /// to this process's own input.
@@ -51,6 +63,18 @@ public sealed record ProcessRequest
     public System.Text.Encoding? StandardOutputEncoding { get; init; }
 
     /// <summary>
+    /// Where the child's standard output goes as the bytes it wrote, or <see langword="null"/> where it is read as text: each
+    /// read written on as it arrives, none decoded and none kept, so output that is no text and as large as what the child
+    /// makes - a pack git writes - is held nowhere whole. <see cref="ProcessResult.StandardOutput"/> is then empty, and
+    /// nothing that reads the output as text is named beside it (<see cref="OnOutputLine"/>, <see cref="OutputLog"/>,
+    /// <see cref="StandardOutputEncoding"/>): refused, the child never started. The stream is the caller's, never flushed
+    /// nor closed here. A write it refuses - a full disk - is written to no more: the child's output is still read to its end,
+    /// so the child is never held on a full pipe, and what the write raised is raised once the child has gone, as a line
+    /// handler's failure is.
+    /// </summary>
+    public Stream? StandardOutputTo { get; init; }
+
+    /// <summary>
     /// Keeps standard input open after <see cref="StandardInput"/> is written, until the child exits,
     /// instead of closing it at once. A child that acts on what it read and then watches for the end of
     /// its input learns from that end that this process has gone. A child that reads to the end before
@@ -64,6 +88,12 @@ public sealed record ProcessRequest
     /// child that takes this process to have gone when the beats stop, as well as when its input ends.
     /// </summary>
     public InputBeat? StandardInputBeat { get; init; }
+
+    /// <summary>
+    /// Further lines for the child's standard input, written as they come once <see cref="StandardInput"/> is, for as long
+    /// as <see cref="HoldStandardInputOpen"/> holds it open; <see langword="null"/> for none.
+    /// </summary>
+    public ChildLines? StandardInputLines { get; init; }
 
     /// <summary>
     /// Called once the child is running, before any of its output can arrive. What a caller bounding
@@ -81,6 +111,16 @@ public sealed record ProcessRequest
     /// with this process, and nothing is recorded. A record that cannot be written is a start that failed.
     /// </summary>
     public IContainedSessionRecord? SessionRecord { get; init; }
+
+    /// <summary>
+    /// Whether what the child writes as text to its console's encoding is UTF-8, as a reader of its output here takes it to
+    /// be. On Linux and macOS it is. On Windows a program - every .NET one that does not choose its own - writes in the code
+    /// page of the console it is started in, and what that page has no character for as a question mark, which no reader can
+    /// put back: asked for, the child's own console, which no other program writes to, is made UTF-8 before it starts, by way
+    /// of the <c>contain-exec</c> step this tool starts for it - inside what isolates the child, where anything does, for
+    /// that may give it another.
+    /// </summary>
+    public bool Utf8Console { get; init; }
 
     /// <summary>
     /// Invoked for each stdout line as it arrives, in addition to capture.
@@ -120,6 +160,15 @@ public sealed record ProcessRequest
     /// a reader's thread, as a line is, so a line matched in pieces is said, never passed over.
     /// </summary>
     public Action? OnLineInPieces { get; init; }
+
+    /// <summary>
+    /// Whether a stream's last line, where the stream ended with no line feed after it, is dropped rather than handed on
+    /// (<see cref="OnOutputLine"/>, <see cref="OnErrorLine"/>): so for a child whose every line is ended by what it relays,
+    /// where a last line with none is one a lost connection cut short - a held run's relay over ssh, whose reader asks for
+    /// the run again by the count of whole lines it was handed, and is relayed the line whole then. The result's text
+    /// keeps what arrived either way.
+    /// </summary>
+    public bool DropsUnendedLastLine { get; init; }
 
     /// <summary>
     /// Where stdout is written whole as it arrives - every character, as the child wrote it - so the result's tail is

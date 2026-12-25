@@ -107,7 +107,7 @@ public sealed partial class CodebaseGraphTool
 
         var view = _queries;
 
-        if (Held(view, path) is not { } held || !view.Parsed(held) || !_mayRead(held))
+        if (Held(view, path) is not { } held || !view.Parsed(held) || !MayRead(held))
         {
             return null;
         }
@@ -125,7 +125,7 @@ public sealed partial class CodebaseGraphTool
     }
 
     /// <summary>Whether the tool may have the graph check a file again (<see cref="ReadAgainAsync"/>): false where nothing may be synced (the verb).</summary>
-    public bool ChecksAgain => reExtract is not null;
+    public bool ChecksAgain => checkAgain is not null;
 
     /// <summary>
     /// The files at <paramref name="paths"/> - relative to the tree as the view holds them - checked again by the graph,
@@ -140,7 +140,7 @@ public sealed partial class CodebaseGraphTool
     {
         ArgumentNullException.ThrowIfNull(paths);
 
-        if (reExtract is null || paths.Count == 0)
+        if (checkAgain is null || paths.Count == 0)
         {
             return false;
         }
@@ -150,7 +150,7 @@ public sealed partial class CodebaseGraphTool
             _ = await ExtractedAgainAsync([.. paths.Distinct(StringComparer.Ordinal)], cancellationToken).ConfigureAwait(false);
             return true;
         }
-        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             // The view stands as it was: its declarations are those the lines confirm.
             return false;

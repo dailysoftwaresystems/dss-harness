@@ -251,10 +251,10 @@ public sealed class FlowWorkingSetsTests
             """,
             ("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"list": ["x", "y"]}""")!.AsObject())));
         var again = runner.Runs.Where(run => run.Step.Name == "again").ToList();
-        var think = runner.Runs.Where(run => run.Step.Name == "think").Select(run => run.Instance).ToList();
+        var think = runner.Runs.Where(run => run.Step.Name == "think").Select(run => run.Spelling).ToList();
 
         Assert.Equal(2, again.Count);
-        Assert.Equal([[new FlowWorkedFrom(think[0], "a1")], [new FlowWorkedFrom(think[1], "a2")]], again.Select(run => run.WorkedFrom!.ToArray()));
+        Assert.Equal([[new FlowWorkedFrom(think[0], "a1")], [new FlowWorkedFrom(think[1], "a2")]], again.Select(run => SpeltRun.Spelt(run.WorkedFrom!, run.Ids).ToArray()));
         Assert.All(runner.Runs.Where(run => run.Step.Name == "think"), run => Assert.Empty(run.WorkedFrom!));
     }
 
@@ -270,15 +270,15 @@ public sealed class FlowWorkingSetsTests
     [InlineData("fix#1.rework", "fix#1.reworked", false)]
     public void TwoIds_AreVisitsOfOneStepOfOneWorkItem_WhereTheyDifferOnlyInMarksAfterTheInnermostItem(string one, string other, bool same)
     {
-        Assert.Equal(same, FlowInstanceId.SameStep(one, other));
-        Assert.Equal(same, FlowInstanceId.SameStep(other, one));
+        Assert.Equal(same, OrchestrationKit.Spelt.SameStep(one, other));
+        Assert.Equal(same, OrchestrationKit.Spelt.SameStep(other, one));
     }
 
     private static IReadOnlyList<FlowWorkedFrom> WorkedFrom(Runner runner, string instance)
-        => runner.Runs.Single(run => run.Instance == instance).WorkedFrom!;
+        => runner.Runs.Where(run => run.Spelling == instance).Select(run => SpeltRun.Spelt(run.WorkedFrom!, run.Ids)).Single();
 
     private static IReadOnlyList<FlowWorkedFrom> GoesOnWith(Runner runner, string instance)
-        => runner.Runs.Single(run => run.Instance == instance).GoesOnWith;
+        => runner.Runs.Where(run => run.Spelling == instance).Select(run => SpeltRun.Spelt(run.GoesOnWith, run.Ids)).Single();
 
     private static async Task<Runner> RunAsync(string text, params (string Step, Func<FlowStepRun, FlowStepResult> Script)[] scripts)
     {

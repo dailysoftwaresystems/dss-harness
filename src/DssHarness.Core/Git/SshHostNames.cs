@@ -36,34 +36,53 @@ public sealed class SshHostNames(IProcessRunner processRunner, IHarnessOutput? o
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     /// <summary>
-    /// The forge's host ssh's configuration gives <paramref name="host"/>; null where ssh is not here, did not say, or the
-    /// host would read as an option of ssh's - whoever asks then goes on without it. ssh is waited for as long as it
-    /// takes, told every <see cref="Waits.SaidEvery"/> (<see cref="Waits.ForAsync"/>).
+    /// The forge's host ssh's configuration gives <paramref name="host"/>; null where ssh is not here - known missing, or
+    /// one a look could not place whose start found none (<see cref="UnplacedStarts"/>) - did not say, or the host starts
+    /// with '-', as no host does, which a command ssh's configuration runs with it would read as an option - whoever asks
+    /// then goes on without it. ssh is given <c>--</c> before the host, as every ssh call here is, and waited
+    /// for as long as it takes, told every <see cref="Waits.SaidEvery"/> (<see cref="Waits.ForAsync"/>).
     /// </summary>
     /// <param name="host">The host, as the address names it.</param>
+    /// <param name="startsIn">
+    /// Where git starts the ssh that dials it - the checkout it pushes from - where ssh is started too: a PATH entry that
+    /// is no whole path is read from there, so the ssh asked is the one git's push runs.
+    /// </param>
     /// <param name="cancellationToken">Stops ssh, and the wait.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> ended the wait.</exception>
-    public async Task<string?> HostNameAsync(string host, CancellationToken cancellationToken)
+    public async Task<string?> HostNameAsync(string host, string startsIn, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(startsIn);
 
-        if (host.StartsWith('-') || processRunner.FindExecutable(HostCommandRunner.SshProgram) is null)
+        if (host.StartsWith('-') || processRunner.Locate(HostCommandRunner.SshProgram).Found == ProgramFound.Nowhere)
         {
             return null;
         }
 
-        var said = await Waits.ForAsync(
-                token => processRunner.RunAsync(
-                    new ProcessRequest
-                    {
-                        FileName = HostCommandRunner.SshProgram,
-                        Arguments = ["-G", host],
-                        StandardInput = string.Empty,
-                    },
-                    token).SayingUnreached($"'ssh -G {host}'", line => output?.Warn(Said, line)),
-                new WaitWatch($"ssh -G {host} to say the host it dials", told => output?.Info(Said, told.Line()), null, _clock),
-                cancellationToken)
+        var said = await UnplacedStarts.OrMissingAsync<WaitEnd<ProcessResult>?>(
+                processRunner,
+                HostCommandRunner.SshProgram,
+                async () => await Waits.ForAsync(
+                        token => processRunner.RunAsync(
+                            new ProcessRequest
+                            {
+                                FileName = HostCommandRunner.SshProgram,
+                                Arguments = ["-G", "--", host],
+                                StandardInput = string.Empty,
+                                WorkingDirectory = startsIn,
+                            },
+                            token).SayingUnreached($"'ssh -G {host}'", line => output?.Warn(Said, line)),
+                        new WaitWatch($"ssh -G {host} to say the host it dials", told => output?.Info(Said, told.Line()), null, _clock),
+                        cancellationToken)
+                    .ConfigureAwait(false),
+                _ => null)
             .ConfigureAwait(false);
+
+        // ssh a look could not place, whose start found none: not here, as a look that finds none says.
+        if (said is null)
+        {
+            return null;
+        }
 
         // No bound of its own is given the wait, so it ends only at its work's end or at the caller's token.
         if (said is not { Kind: WaitEndKind.Done, Value: { } answer })

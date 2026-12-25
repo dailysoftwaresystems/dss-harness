@@ -47,13 +47,14 @@ nothing of the class is done while one of its sites is left.
 5. A finding that needs a path that is not yours, or a decision nobody made: decline it, with that as the reason.
    Nobody is stopped for it; the next round's reviewer weighs it.
 6. Add or correct the test for each behaviour you change.
-7. Build and run your tests as before. Where you cannot, say why in what you ran. Keep to the paths this work owns.
+7. Build with `build_leg` and run your tests with `measure`, as before. Where you cannot, say why in what you ran.
+   Keep to the paths this work owns.
 
 ## What to return
 
 The same report as before, brought up to date, every list in full: what you did about each finding, and what you ran
 and what it showed. List every finding you declined, those of earlier rounds that
-still stand among them, each with its aspect, its place, what it said and why you hold it wrong; drop from the list a
+still stand among them, each with its aspect, its place, a few of its words and why you hold it wrong; drop from the list a
 finding you have since acted on. Leave what you cannot do empty: here, it is a declined finding.
 
 When you report, the engine tests your work, folds it, and the review reads it again.

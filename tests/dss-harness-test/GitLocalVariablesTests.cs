@@ -54,7 +54,7 @@ public sealed class GitLocalVariablesTests
     [Fact]
     public async Task AnAnswerThatDoesNotNameGitDir_IsRefused_AndAskedAgainNextTime()
     {
-        var answers = new Queue<ProcessResult>([Exited(0, "GIT_WORK_TREE\nGIT_INDEX_FILE\n"), Exited(0, "GIT_DIR\r\nGIT_COMMON_DIR\r\n")]);
+        var answers = new Queue<ProcessResult>([Exited(0, "GIT_WORK_TREE\nGIT_INDEX_FILE\n"), Exited(0, "GIT_DIR\nGIT_COMMON_DIR\n")]);
         var runner = Substitute.For<IProcessRunner>();
         runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(_ => answers.Dequeue());
         var variables = new GitLocalVariables(runner);
@@ -62,7 +62,7 @@ public sealed class GitLocalVariablesTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => variables.NamesAsync(UnreachedSaid.Nowhere, cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             "git could not name the variables it reads a repository from ('git rev-parse --local-env-vars': its answer did not name GIT_DIR), "
             + "so nothing was run: a git command started with one of them set could answer for a repository nobody named.",
@@ -92,7 +92,7 @@ public sealed class GitLocalVariablesTests
     {
         var requests = new List<ProcessRequest>();
         var runner = Substitute.For<IProcessRunner>();
-        runner.FindExecutable("gh").Returns("gh");
+        runner.Locate("gh").Returns(HostDoubles.Found("gh"));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(Exited(0, "[{\"databaseId\": 7}]"));
         string[] names = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
 

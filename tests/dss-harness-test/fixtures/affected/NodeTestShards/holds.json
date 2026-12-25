@@ -1,0 +1,11 @@
+{
+  "units": [
+    { "unit": "test/a.test.mjs", "file": "test/a.test.mjs" },
+    { "unit": "test/c-test.js", "file": "test/c-test.js" },
+    {
+      "unit": "test/helper.js", "file": "test/helper.js",
+      "unheld": "Node runs every JavaScript file below a directory named test, and this one declares no test"
+    },
+    { "unit": "test/sub/b_test.js", "file": "test/sub/b_test.js" }
+  ]
+}

@@ -94,6 +94,15 @@ internal static class IRegexp
     /// <param name="whole">Whether the whole text must match (<c>match</c>), or a part of it (<c>search</c>).</param>
     internal static string? Refusal(string pattern, bool whole) => Built.Of(pattern, whole).Refusal;
 
+    /// <summary>
+    /// Whether <paramref name="pattern"/> - an I-Regexp matched <paramref name="whole"/> or in part - is matched in time linear
+    /// in the text: by .NET's non-backtracking matcher, which every I-Regexp is (<see cref="LinearRegex"/>) or is refused.
+    /// </summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="whole">Whether the whole text must match (<c>match</c>), or a part of it (<c>search</c>).</param>
+    internal static bool Linear(string pattern, bool whole)
+        => Built.Of(pattern, whole).Regex is { } regex && (regex.Options & RegexOptions.NonBacktracking) != 0;
+
     /// <summary>The .NET pattern <paramref name="pattern"/> is, matched against a text as <see cref="Tagged"/> writes it; or <see langword="null"/> where it is no I-Regexp.</summary>
     internal static string? ToDotNet(string pattern)
     {
@@ -156,6 +165,8 @@ internal static class IRegexp
 
         for (var at = first; at < text.Length; at++)
         {
+            Work.Step();
+
             if (char.IsHighSurrogate(text[at]) && at + 1 < text.Length && char.IsLowSurrogate(text[at + 1]))
             {
                 tagged.Append(Tag(CharUnicodeInfo.GetUnicodeCategory(text, at))).Append(text, at, 2);
@@ -233,6 +244,8 @@ internal static class IRegexp
 
             while (_at < pattern.Length)
             {
+                Work.Step();
+
                 switch (pattern[_at])
                 {
                     case '|':
@@ -390,6 +403,7 @@ internal static class IRegexp
 
             while (_at < pattern.Length && char.IsAsciiLetter(pattern[_at]))
             {
+                Work.Step();
                 _at++;
             }
 
@@ -419,6 +433,8 @@ internal static class IRegexp
 
             while (true)
             {
+                Work.Step();
+
                 if (At(']') && !first)
                 {
                     _at++;

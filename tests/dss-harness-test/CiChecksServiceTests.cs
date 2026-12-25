@@ -286,8 +286,8 @@ public sealed class CiChecksServiceTests : IDisposable
         Assert.Equal(CiChecksFound.Red, reading.Found);
         Assert.Equal(
             [
-                ("test (linux)", null, null, "linux log\n", "Its run could not be read or classified: run 7 not read"),
-                ("test (macos)", null, null, null, "Its run could not be read or classified: run 7 not read log 71 gone"),
+                ("test (linux)", null, null, "linux log\n", "Its run could not be read or classified: run 7 not read."),
+                ("test (macos)", null, null, null, "Its run could not be read or classified: run 7 not read. log 71 gone."),
             ],
             reading.Red.Select(red => (red.Job, red.Workflow, red.Step, red.Log, red.Unread)));
         await legs.Received(1).ClassifyRunAsync(Arg.Any<string>(), 7, Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
@@ -331,8 +331,8 @@ public sealed class CiChecksServiceTests : IDisposable
         Assert.Equal(CiChecksFound.Red, reading.Found);
         Assert.Equal(
             [
-                ("test (linux)", 1, "app", "linux log\n", "Its run could not be read or classified: run 7 not read"),
-                ("test (macos)", 0, null, null, "Its run could not be read or classified: run 7 not read Its annotations could not be read: annotations 710 gone log 71 gone"),
+                ("test (linux)", 1, "app", "linux log\n", "Its run could not be read or classified: run 7 not read."),
+                ("test (macos)", 0, null, null, "Its run could not be read or classified: run 7 not read. Its annotations could not be read: annotations 710 gone. log 71 gone."),
                 ("coverage", 1, null, null, null),
                 ("lint", 0, null, null, null),
             ],

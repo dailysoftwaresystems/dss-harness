@@ -14,6 +14,34 @@ namespace DssHarness.Core.Runners;
 /// </param>
 public sealed record RunCheckResult(string PredefinedRunner, bool Passed, string Reason);
 
+/// <summary>One run check's asking for its runner.</summary>
+/// <param name="Runner">The runner the check names.</param>
+/// <param name="Place">
+/// What the check's own records and kept outputs go by among its entry's checks (<see cref="LegRecords.OfChecks"/>): the
+/// runner's name, or, where another check of the entry would be kept in the same place, that name with the check's own
+/// place in the entry - so no check writes over what another measured.
+/// </param>
+public sealed record RunCheckCall(string Runner, string Place)
+{
+    /// <summary>Each of <paramref name="checks"/>' asking for its runner, in their order.</summary>
+    /// <param name="checks">One entry's checks.</param>
+    public static IReadOnlyList<RunCheckCall> Of(IReadOnlyList<RunCheck> checks)
+    {
+        ArgumentNullException.ThrowIfNull(checks);
+
+        // Told apart as their directories are: two names a file system keeps as one are one.
+        var asked = checks.CountBy(check => PhaseLogs.NameFor(check.PredefinedRunner), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(named => named.Key, named => named.Value, StringComparer.OrdinalIgnoreCase);
+
+        return
+        [
+            .. checks.Select((check, index) => new RunCheckCall(
+                check.PredefinedRunner,
+                asked[PhaseLogs.NameFor(check.PredefinedRunner)] == 1 ? check.PredefinedRunner : PhaseLogs.Numbered(check.PredefinedRunner, index, checks.Count))),
+        ];
+    }
+}
+
 /// <summary>What the gate decided about one expected exception.</summary>
 /// <param name="Confirmed">Whether the entry may excuse the failure.</param>
 /// <param name="Unconditional">
@@ -63,7 +91,7 @@ public sealed class RunCheckGate(IHarnessOutput output)
     /// established. A check requiring steps fails without one.
     /// </param>
     /// <param name="steps">Every step recorded during the run.</param>
-    /// <param name="invokeRunner">Runs a predefined runner by name and reports its outcome.</param>
+    /// <param name="invokeRunner">Runs the predefined runner a check names, its records kept in the check's own place, and reports its outcome.</param>
     /// <param name="cancellationToken">Stops the confirmation.</param>
     /// <exception cref="HarnessException">A check names the runner carrying the entry.</exception>
     public async Task<RunCheckGateResult> ConfirmAsync(
@@ -71,7 +99,7 @@ public sealed class RunCheckGate(IHarnessOutput output)
         ExpectedException entry,
         FailureWindow? window,
         IReadOnlyList<RunStep> steps,
-        Func<string, CancellationToken, Task<RunOutcome>> invokeRunner,
+        Func<RunCheckCall, CancellationToken, Task<RunOutcome>> invokeRunner,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
@@ -89,7 +117,7 @@ public sealed class RunCheckGate(IHarnessOutput output)
         var declared = RunOutcome.From(entry);
         var results = new List<RunCheckResult>(entry.RunChecks.Count);
 
-        foreach (var check in entry.RunChecks)
+        foreach (var (check, call) in entry.RunChecks.Zip(RunCheckCall.Of(entry.RunChecks)))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -104,6 +132,7 @@ public sealed class RunCheckGate(IHarnessOutput output)
 
             results.Add(await RunCheckAsync(
                 check,
+                call,
                 declared,
                 window,
                 steps,
@@ -126,25 +155,26 @@ public sealed class RunCheckGate(IHarnessOutput output)
 
     private async Task<RunCheckResult> RunCheckAsync(
         RunCheck check,
+        RunCheckCall call,
         RunOutcome declared,
         FailureWindow? window,
         IReadOnlyList<RunStep> steps,
-        Func<string, CancellationToken, Task<RunOutcome>> invokeRunner,
+        Func<RunCheckCall, CancellationToken, Task<RunOutcome>> invokeRunner,
         CancellationToken cancellationToken)
     {
         RunOutcome outcome;
 
         try
         {
-            outcome = await invokeRunner(check.PredefinedRunner, cancellationToken).ConfigureAwait(false);
+            outcome = await invokeRunner(call, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex) when (KnownCauses.Stop(ex))
         {
             // Cancellation is not a failed check. The run reached no verdict, and a caller must
             // not read this as one.
             throw;
         }
-        catch (Exception exception) when (exception is HarnessException or InputsUnwatchedException)
+        catch (Exception exception) when (KnownCauses.Answerable(exception) || exception is InputsUnwatchedException)
         {
             // Inputs the check's own run could not watch are a check that was not run, as a refusal is: what it was to
             // confirm stays unconfirmed. Left to leave, it ended the run carrying the check unmeasured, saying none of its
@@ -190,7 +220,7 @@ public sealed class RunCheckGate(IHarnessOutput output)
 
         return failures.Count == 0
             ? new RunCheckResult(check.PredefinedRunner, Passed: true, Describe(check, window, steps))
-            : new RunCheckResult(check.PredefinedRunner, Passed: false, string.Join("; ", failures));
+            : new RunCheckResult(check.PredefinedRunner, Passed: false, ReportText.Apart(failures));
     }
 
     private static IEnumerable<string> StepFailures(

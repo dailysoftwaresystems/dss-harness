@@ -3,8 +3,8 @@ namespace DssHarness.Core.Git;
 /// <summary>
 /// git's own options, which stand before its subcommand: the one grammar of them, read by every reader that has to find
 /// the subcommand a git command line runs - the tool's own git, which says whether a command runs the repository's hooks
-/// and which settings it runs with (<see cref="GitHooks"/>, <see cref="GitOwnSettings"/>), and the agents' policy, which
-/// reads what an agent's git command does.
+/// and which settings it runs with (<see cref="GitHooks"/>, <see cref="GitOwnSettings"/>), and the mirrors a git command
+/// reads (<see cref="GitMirrors"/>).
 /// </summary>
 /// <remarks>
 /// An option that takes its value as the next word takes that word with it, so the word is never read as the subcommand:
@@ -14,29 +14,36 @@ namespace DssHarness.Core.Git;
 public static class GitGlobalOptions
 {
     /// <summary>
-    /// Whether <paramref name="option"/> is one of git's own options that takes its value as the next word: <c>-C</c> and
-    /// <c>-c</c>, <c>--config-env</c>, and the long ones that name a place or a list (<see cref="NamesValue"/>).
+    /// The letters of git's own short options that take a value - in the next word, or the rest of the same one: <c>-C</c>,
+    /// the directory it starts in, and <c>-c</c>, a setting. The one list of them, which every reader of git's words reads -
+    /// the subcommand's place (<see cref="SubcommandAt"/>) and the table of programs' git row
+    /// (<c>ProgramRow.ValuedLetters</c>).
+    /// </summary>
+    public static string ValuedLetters => "Cc";
+
+    /// <summary>
+    /// git's own long options that take a value - in the next word, or after <c>=</c> in the same one - by its docs:
+    /// <c>--config-env</c>, the variable a setting is read from, and those that name a place or a list:
+    /// <c>--git-dir</c>, <c>--work-tree</c>, <c>--namespace</c>, <c>--super-prefix</c>, <c>--attr-source</c>,
+    /// <c>--shallow-file</c> and <c>--list-cmds</c>. The one list of them, which every reader of git's words reads - the
+    /// subcommand's place (<see cref="SubcommandAt"/>) and the table of programs' git row, whose value is never a remote
+    /// address nor the end of its options (<c>ProgramRow.LongValued</c>).
+    /// </summary>
+    public static IReadOnlyList<string> LongValued { get; } =
+        ["--config-env", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source", "--shallow-file", "--list-cmds"];
+
+    /// <summary>
+    /// Whether <paramref name="option"/> is one of git's own options that takes its value as the next word: one of its
+    /// short options that take one alone (<see cref="ValuedLetters"/>), or one of its long ones (<see cref="LongValued"/>).
     /// </summary>
     /// <param name="option">One word before the subcommand.</param>
     public static bool TakesNextWord(string option)
-        => option is "-C" or "-c" or "--config-env" || NamesValue(option);
+    {
+        ArgumentNullException.ThrowIfNull(option);
 
-    /// <summary>
-    /// Whether <paramref name="name"/> is one of git's own long options that take a value - in the next word, or after
-    /// <c>=</c> in the same one - beside <c>--config-env</c>: <c>--git-dir</c>, <c>--work-tree</c>, <c>--namespace</c>,
-    /// <c>--super-prefix</c>, <c>--attr-source</c>, <c>--shallow-file</c> and <c>--list-cmds</c>.
-    /// </summary>
-    /// <param name="name">The option's name, without any <c>=</c> and value.</param>
-    public static bool NamesValue(string name)
-        => name is "--git-dir" or "--work-tree" or "--namespace" or "--super-prefix" or "--attr-source" or "--shallow-file" or "--list-cmds";
-
-    /// <summary>Whether <paramref name="option"/> is one of git's own options that takes no value.</summary>
-    /// <param name="option">One word before the subcommand.</param>
-    public static bool ValueLess(string option)
-        => option is "--bare" or "--no-optional-locks" or "--literal-pathspecs" or "--glob-pathspecs"
-            or "--noglob-pathspecs" or "--icase-pathspecs" or "--no-replace-objects" or "--no-lazy-fetch" or "--no-advice"
-            or "--html-path" or "--man-path" or "--info-path" or "--exec-path" or "-p" or "--paginate" or "-P" or "--no-pager"
-            or "-v" or "--version" or "-h" or "--help";
+        return (option.Length == 2 && option[0] == '-' && ValuedLetters.Contains(option[1], StringComparison.Ordinal))
+            || LongValued.Contains(option, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// Where among <paramref name="words"/> the subcommand stands: the first word from <paramref name="from"/> past git's own

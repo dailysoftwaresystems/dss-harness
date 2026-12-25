@@ -66,15 +66,24 @@ public static class WholeFiles
     /// <param name="fileSystem">The file system it is written through.</param>
     /// <param name="path">The file.</param>
     /// <param name="contents">The text.</param>
-    public static void WriteAllTextAtomic(this IFileSystem fileSystem, string path, string contents)
+    /// <param name="cancellationToken">The stop of the work the text is written for, as <see cref="IFileSystem.WriteAtomic"/> takes it.</param>
+    public static void WriteAllTextAtomic(this IFileSystem fileSystem, string path, string contents, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(contents);
 
-        fileSystem.WriteAtomic(path, stream =>
-        {
-            using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
-            writer.Write(contents);
-        });
+        fileSystem.WriteAtomic(
+            path,
+            stream => TemporaryBeside.Written(new StreamWriter(stream, Utf8NoBom, leaveOpen: true), writer => writer.Write(contents)),
+            cancellationToken);
+    }
+
+    /// <summary>The bytes <see cref="WriteAllTextAtomic"/> writes of <paramref name="contents"/>.</summary>
+    /// <param name="contents">The text.</param>
+    public static byte[] BytesOf(string contents)
+    {
+        ArgumentNullException.ThrowIfNull(contents);
+
+        return Utf8NoBom.GetBytes(contents);
     }
 }
