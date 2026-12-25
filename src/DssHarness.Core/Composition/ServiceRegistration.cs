@@ -449,7 +449,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             provider.GetRequiredService<IOwnProgram>(),
             provider.GetRequiredService<IHostPlatform>(),
-            provider.GetRequiredService<IHarnessOutput>()));
+            provider.GetRequiredService<IHarnessOutput>(),
+            provider.GetRequiredService<HoldAwakeStore>()));
 
         // A held run's journal, the keeper that serves it apart from its connection, the boot that tells a host
         // restarted under it from one whose keeper alone was stopped, and the room a run's build is in.

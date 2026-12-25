@@ -71,32 +71,32 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
 
     /// <summary>
     /// Ends the hold on the host <paramref name="connection"/> reaches, where one stands, through the DssHarness
-    /// at <paramref name="toolPath"/> there; whether that DssHarness said it had. One too old to know holds has
-    /// none to end, and says no.
+    /// at <paramref name="toolPath"/> there, whatever its version (<see cref="HostAgentProtocol.EndOfHold"/>).
     /// </summary>
+    /// <returns>Why it could not be ended, or <see langword="null"/> where the DssHarness there said it was.</returns>
     /// <param name="connection">The connection to the host.</param>
     /// <param name="toolPath">Where DssHarness is on the host.</param>
     /// <param name="cancellationToken">Stops the asking.</param>
-    public async Task<bool> EndAsync(HostConnection connection, string toolPath, CancellationToken cancellationToken)
+    public async Task<string?> EndAsync(HostConnection connection, string toolPath, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolPath);
 
         try
         {
-            var (finished, _, _) = await AskAsync(
+            var (finished, said, result) = await AskAsync(
                     connection,
                     toolPath,
-                    nonce => new HostAgentRequest { Kind = HostAgentRequestKind.Hold, HoldAwakeSeconds = 0, Nonce = nonce },
+                    HostAgentProtocol.EndOfHold,
                     ToolPackage.Command,
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            return finished == HarnessExit.Success;
+            return finished == HarnessExit.Success ? null : Unfinished(finished, said, result, connection);
         }
         catch (HarnessException caught) when (KnownCauses.Answerable(caught))
         {
-            return false;
+            return caught.Message.TrimEnd('.');
         }
     }
 
@@ -109,7 +109,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
             var (finished, said, result) = await AskAsync(
                     session.Connection,
                     session.ToolPath,
-                    nonce => new HostAgentRequest
+                    nonce => HostAgentProtocol.Input(new HostAgentRequest
                     {
                         Kind = HostAgentRequestKind.Hold,
                         HoldAwakeSeconds = host.HoldAwakeSeconds,
@@ -117,7 +117,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
                         KeepAwakeEnvironment = new(host.KeepAwakeEnvironment),
                         KeepAwakeDirectories = [.. host.ProgramDirectories.All],
                         Nonce = nonce,
-                    },
+                    }),
                     commandName,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -133,7 +133,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
             _output.Warn(
                 commandName,
                 $"{host.Host}: could not be held awake until the next command: "
-                + (said ?? (finished is { } code ? $"it exited {code}" : HostProbes.NeverFinished("the hold", result, session.Connection))));
+                + Unfinished(finished, said, result, session.Connection));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
@@ -142,6 +142,10 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
             _output.Warn(commandName, $"{host.Host}: could not be held awake until the next command: {ex.Message.TrimEnd('.')}");
         }
     }
+
+    /// <summary>What kept a host from doing what was asked of its hold: its own refusal where it gave one.</summary>
+    private static string Unfinished(int? finished, string? said, ProcessResult result, HostConnection connection)
+        => said ?? (finished is { } code ? $"it exited {code}" : HostProbes.NeverFinished("the hold", result, connection));
 
     /// <summary>
     /// Sends the DssHarness at <paramref name="toolPath"/> the hold request <paramref name="requestFor"/> makes
@@ -152,7 +156,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
     private async Task<(int? Finished, string? Said, ProcessResult Result)> AskAsync(
         HostConnection connection,
         string toolPath,
-        Func<string, HostAgentRequest> requestFor,
+        Func<string, ChildInput> requestFor,
         string commandName,
         CancellationToken cancellationToken)
     {
@@ -160,7 +164,7 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
         var lines = new HostAgentLines(nonce);
         string? said = null;
 
-        var request = HostAgentProtocol.Input(requestFor(nonce));
+        var request = requestFor(nonce);
         var result = await ProgramWait.ToItsEndAsync(
                 token => _hostCommands.RunAsync(
                     connection,

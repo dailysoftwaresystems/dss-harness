@@ -1339,7 +1339,6 @@ public sealed partial class ArchitectureTests
     {
         [@"DssHarness.Core\Hosts\HostAgentService.cs|HostAgentService.ServeAsync#1"] = TheHostsAnswer,
         [@"DssHarness.Core\Hosts\HostAgentService.cs|HostAgentService.ServeHoldAsync#1"] = TheHostsAnswer,
-        [@"DssHarness.Core\Hosts\HostAgentService.cs|HostAgentService.ServeHoldAsync#2"] = TheHostsAnswer,
         [@"DssHarness.Core\Hosts\HostAgentService.cs|HostAgentService.ServeRunAsync#1"] = TheHostsAnswer,
         [@"DssHarness.Core\Hosts\HostHeldRuns.cs|HostHeldRuns.RelayAsync#1"] = TheHostsAnswer,
         [@"DssHarness.Core\Hosts\HostHeldRuns.cs|HostHeldRuns.RelayAsync#2"] = TheHostsAnswer,

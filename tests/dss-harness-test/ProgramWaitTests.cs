@@ -94,7 +94,9 @@ public sealed class ProgramWaitTests
 
         var answer = await FourMinutes.WaitedAndToldAsync(clock, ended, () => ends.SetResult(HostResults.Ok(string.Empty)), Token);
 
-        Assert.False(answer);
+        Assert.Equal(
+            HostProbes.NeverFinished("the hold", HostResults.Ok(string.Empty), new HostConnection { Host = HostId.Wsl("wsl-a"), Distribution = "Example-Linux" }),
+            answer);
         Assert.Null(Assert.Single(commands).Timeout);
         output.Received().Info(ToolPackage.Command, Arg.Is<string>(line => line.StartsWith("has waited 5m00s for wsl wsl-a to answer the hold", StringComparison.Ordinal)));
     }

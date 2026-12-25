@@ -1,7 +1,9 @@
 using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Application;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
@@ -205,5 +207,46 @@ public sealed class UserStateTests
         var own = Path.Combine(TestHost.UserStateDirectory, "own-npm-cache");
 
         Assert.Equal(own, CliRunner.Request(["--version"], environment: new Dictionary<string, string?> { [CliRunner.NpmCacheVariable] = own }).Environment!.GetValueOrDefault(CliRunner.NpmCacheVariable));
+    }
+
+    /// <summary>
+    /// What a host is asked to print of this user's state there is what stands in the directory this tool keeps it in, and
+    /// nothing where the file is not there; and its words are ones a line sent over ssh to a Linux or a macOS host carries,
+    /// and to a Windows one.
+    /// </summary>
+    [Fact]
+    public async Task WhatAHostPrintsOfTheUsersState_IsTheFileThere_AndItsWordsTravelOverSsh()
+    {
+        using var temp = new TempDirectory();
+        var windows = OperatingSystem.IsWindows();
+
+        temp.WriteFile(Path.Combine("a b", "hold.json"), "{\"until\":\"now\"}");
+
+        async Task<string> PrintedAsync(string name)
+        {
+            var (program, arguments, input) = UserState.Printing(name, windows);
+            var printed = await new HarnessFactory().ProcessRunner.RunAsync(
+                new ProcessRequest
+                {
+                    FileName = program,
+                    Arguments = arguments,
+                    StandardInput = input,
+                    Environment = new Dictionary<string, string?> { [UserState.Variable] = temp.Combine("a b") },
+                },
+                TestContext.Current.CancellationToken);
+
+            Assert.True(printed.Succeeded, printed.StandardError);
+            return printed.StandardOutput.Trim();
+        }
+
+        Assert.Equal("{\"until\":\"now\"}", await PrintedAsync("hold.json"));
+        Assert.Empty(await PrintedAsync("none.json"));
+
+        foreach (var (shell, onWindows) in new[] { (RemoteShell.Standard, false), (RemoteShell.Cmd, true), (RemoteShell.PowerShell, true) })
+        {
+            var (program, arguments, _) = UserState.Printing("hold.json", onWindows);
+
+            Assert.StartsWith(program, RemoteCommandLine.Join([program, .. arguments], shell), StringComparison.Ordinal);
+        }
     }
 }

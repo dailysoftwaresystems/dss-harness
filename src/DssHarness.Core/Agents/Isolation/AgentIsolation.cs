@@ -650,7 +650,7 @@ public interface IAgentIsolation
     /// or whose spellings cannot all be told (<see cref="HiddenSpelt.Untold"/>), which no read could be kept from - so no
     /// such read is made, in its words and its remedy.
     /// </exception>
-    IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout);
+    HiddenSpelt Hidden(HarnessConfig config, string mainCheckout);
 
     /// <summary>
     /// The one reader of every Claude Code directory and every place the user keeps credentials in on this machine, with the
@@ -779,7 +779,7 @@ public sealed class AgentIsolation(
     public HiddenGroundReader GroundReader => _hidden;
 
     /// <inheritdoc/>
-    public IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout)
+    public HiddenSpelt Hidden(HarnessConfig config, string mainCheckout)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
@@ -805,16 +805,16 @@ public sealed class AgentIsolation(
     /// told (<see cref="HiddenSpelt.Untold"/>), for a read by one untold reaches it unheld - null where every one is placed
     /// and told.
     /// </summary>
-    private (IReadOnlyList<IsolatedPath> Spelt, UnplacedPlace? Unplaced) Judged(IReadOnlyList<string> slots, HiddenGround hidden)
+    private (HiddenSpelt Spelt, UnplacedPlace? Unplaced) Judged(IReadOnlyList<string> slots, HiddenGround hidden)
     {
         if (hidden.Refusing is { } refusing)
         {
-            return ([], refusing);
+            return (new HiddenSpelt([], [], null), refusing);
         }
 
         var spelt = new PlaceSpellings(fileSystem, windows).All(IsolationHidden.Places(slots, hidden));
 
-        return (spelt.Places, spelt.Untold);
+        return (spelt, spelt.Untold);
     }
 
     /// <inheritdoc/>

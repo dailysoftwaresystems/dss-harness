@@ -1,5 +1,10 @@
 namespace DssHarness.Core.FileSystem;
 
+/// <summary>A directory or a file with the short 8.3 name Windows keeps for it beside its long one.</summary>
+/// <param name="Path">Its path, whole, by its long name.</param>
+/// <param name="Short">Its short name, in the directory that holds it.</param>
+public sealed record ShortenedName(string Path, string Short);
+
 /// <summary>
 /// Places a path is weighed against as a check that refuses weighs it: each by its key, so it is found by every spelling of
 /// it any file system takes - in any letter case or Unicode form (<see cref="PathCase.Refusing"/>) - and, from the root
@@ -38,13 +43,17 @@ internal sealed class RefusingPlaces
 
     /// <summary>Holds <paramref name="places"/>: for a place given more than once, what is told of it first.</summary>
     /// <param name="places">Each place's path - whole, or read from where this process works - and what is told of it.</param>
-    public RefusingPlaces(IEnumerable<KeyValuePair<string, string>> places)
+    /// <param name="shortened">
+    /// Directories on the way to them with the short name each has beside its long one: a path is in a place by either name
+    /// of each, in any mixture, and never for being in such a directory.
+    /// </param>
+    public RefusingPlaces(IEnumerable<KeyValuePair<string, string>> places, IEnumerable<ShortenedName>? shortened = null)
     {
         ArgumentNullException.ThrowIfNull(places);
 
         var keyed = places.Select(place => KeyValuePair.Create(Kept(place.Key), place.Value)).ToList();
 
-        _places = new KeyedPlaces<string>(keyed);
+        _places = new KeyedPlaces<string>(keyed, (shortened ?? []).Select(one => (Kept(one.Path), PathCase.Refusing(one.Short).Text)));
         _fromSlash = keyed.Exists(place => place.Key.Text.StartsWith('/'));
         _fromRoot = _places.StartIn(_places.Holding(DataVolumeKey));
     }

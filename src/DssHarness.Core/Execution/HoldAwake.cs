@@ -53,7 +53,24 @@ public sealed class HoldAwakeStore(IFileSystem fileSystem, Func<string> path)
 
     /// <summary>Names where a hold is kept for the user running this process.</summary>
     /// <exception cref="DirectoryNotFoundException">No directory of this user's own could be named.</exception>
-    public static string DefaultPath() => UserState.File("hold-awake.json");
+    public static string DefaultPath() => UserState.File(FileName);
+
+    /// <summary>The name of the file a hold is kept in, on every machine and in every version.</summary>
+    internal const string FileName = "hold-awake.json";
+
+    /// <summary>The hold <paramref name="text"/> says, as another machine's file holds it; <see langword="null"/> where it holds none this build reads.</summary>
+    /// <param name="text">The file's text.</param>
+    internal static HoldAwakeState? Parse(string text)
+    {
+        try
+        {
+            return string.IsNullOrWhiteSpace(text) ? null : JsonSerializer.Deserialize<HoldAwakeState>(text, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>The file the state is kept in.</summary>
     /// <exception cref="DirectoryNotFoundException">No directory of this user's own could be named.</exception>
@@ -90,16 +107,21 @@ public sealed class HoldAwakeStore(IFileSystem fileSystem, Func<string> path)
     /// needs no room, so this is done even on a full disk; one that cannot be removed leaves the hold to end
     /// by itself.
     /// </summary>
-    public void End()
+    /// <returns>
+    /// Why the hold could not be ended, or <see langword="null"/> where none stands now. A command whose own keepAwake
+    /// starts asks nothing of it - the hold left ends when its time does, and that command holds the machine itself -
+    /// and an update, which waits for the hold's process to go, is not begun.
+    /// </returns>
+    public string? End()
     {
         try
         {
             _fileSystem.DeleteFile(Location);
+            return null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // Said nowhere: a hold left standing ends when its time does, and whatever is starting now holds the
-            // machine awake itself.
+            return ex.Message.TrimEnd('.');
         }
     }
 }
@@ -122,6 +144,17 @@ public sealed class HoldAwakeService(HoldAwakeStore store, KeepAwake keepAwake, 
     /// keepAwake has taken over, or a newer hold has replaced this one.
     /// </summary>
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The hold the process of <paramref name="commandLine"/> was started for, or <see langword="null"/> where it is the
+    /// process of no hold: read from the end of its line, where <see cref="CommandName"/> stands before the hold's
+    /// generation, whatever the path of its program holds.
+    /// </summary>
+    /// <param name="commandLine">A DssHarness's command line, where the system gives one.</param>
+    public static string? GenerationOf(string? commandLine)
+        => commandLine?.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries) is [_, .., CommandName, var generation]
+            ? generation
+            : null;
 
     private readonly HoldAwakeStore _store = store;
     private readonly KeepAwake _keepAwake = keepAwake;

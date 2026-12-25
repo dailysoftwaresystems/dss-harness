@@ -126,11 +126,11 @@ internal sealed class TestIsolation(
     /// A checkout named by no whole path is refused, as the isolation itself refuses its slots: answered, a caller handing on a
     /// path as somebody spelt it would pass here and fail on every host.
     /// </remarks>
-    public IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout)
+    public HiddenSpelt Hidden(HarnessConfig config, string mainCheckout)
     {
         Assert.True(Path.IsPathFullyQualified(mainCheckout), $"The isolation was asked what it hides over '{mainCheckout}', which is no whole path.");
         HiddenAsked++;
-        return HiddenPlaces;
+        return new HiddenSpelt(HiddenPlaces, [], null);
     }
 }
 

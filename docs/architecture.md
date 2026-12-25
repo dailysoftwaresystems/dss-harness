@@ -935,13 +935,23 @@ and its start on any system, so the runner - the one owner of processes - starts
 through a copy of this tool that puts itself there first: the hidden `contain-exec` command, which
 on Linux and macOS makes itself the leader of a new session and process group (`setsid`) and then
 becomes the program by its whole path (`execv`, under the same process id - never `execvp`, which
-runs a file with no interpreter line under `/bin/sh` where any other start refuses it), and on
+runs a file with no interpreter line under `/bin/sh` where any other start refuses it; on macOS
+`posix_spawn` told to replace the process, for the signals' sake), and on
 Windows joins the named job
 object the runner made and starts the program in a process group of its own, handing the streams
 it was given on to it. The step says nothing on the runner's channel until the runner writes it
 one byte saying its connection was taken (`ContainExec.Taken`), so a step seen to end with its
 connection not taken said nothing, however late the system would have handed over a connection
-made just before its end, and is given up at once. On Windows the job is ended as the child ends or is stopped, and every
+made just before its end, and is given up at once. A program started through the step begins with
+every signal either ignored, as the step was started ignoring it, or whole at its default. Linux's `execv` puts a caught signal back whole; macOS'
+puts its action back at the default and keeps the flags it was caught with, which the program and
+all it starts inherit, and a .NET runtime before 10.0.13 then calls a handler that is none and ends
+with signal 11 (dotnet/runtime issue 132581) once the signal it stops its threads with seems to come
+from another process, as it can while a child of its own ends. So on macOS the step becomes the
+program by `posix_spawn` with `POSIX_SPAWN_SETEXEC` and `POSIX_SPAWN_SETSIGDEF` for each signal the
+step's process does not ignore (`Containment.CleanBecoming`): in the one call, since a signal of the step's
+own runtime coming between a reset and an `execv` would end the step. An ignored signal stays
+ignored, and everything else goes to the program as `execv` hands it on. On Windows the job is ended as the child ends or is stopped, and every
 member goes with it - one whose own security refuses another its end among them, since the job's end asks nothing of
 it, and each is waited for by a handle that only waits and asks when it was created; and since its members also end when its last handle closes, what a killed
 engine leaves behind ends with it there. On Linux and macOS the runner ends the child's session as
@@ -19319,7 +19329,12 @@ the directory `--tool-path` names - up to the newest release nuget.org lists onl
 process named `dssharness` runs on the machine: with one running it changes nothing and names
 each by its process id and the command it was asked, never the rest of its line, which may hold
 an input's value (exit 13); with `--wait` it looks again every five seconds, saying who it waits
-for as it starts and every five minutes; and a wait asked from inside a running DssHarness, which
+for as it starts and every five minutes. The process of the hold that stands for this user - told by
+the hold's generation, on its command line and in the hold's state, which 0.7.2 and 0.7.3 keep as
+this version does - is passed over: once nothing else runs, `HoldAwakeStore.End` ends the hold and
+the update waits for that process to go, while a hold that could not be ended refuses it, saying
+why. One just replaced or just ended goes at its process's next look, so where only holds are left
+that nothing places, they are looked at once more before the update is refused. A wait asked from inside a running DssHarness, which
 would never end, is refused - as is any wait where the table was read by names alone (a degraded
 reading names no process's parent, so such a wait could not be told from one that ends), the
 refusal then saying why the table was. Once the update has begun the command stops neither it nor
@@ -19370,8 +19385,20 @@ Both ends must be the same build, so before anything runs on a host:
 
 - A host without DssHarness has this machine's version installed.
 - A host that is behind is updated to this machine's version. It is never downgraded, and
-  not updated while DssHarness is running there: an update replaces a running tool's
-  files underneath it on Linux and macOS, and fails part way on Windows.
+  not updated while DssHarness is at work there: an update replaces a running tool's
+  files underneath it on Linux and macOS, and fails part way on Windows. Each one at work is named
+  by its process and the command it was asked. The process that keeps the host awake between
+  commands (`host-hold`) is no work: where nothing else runs its hold is ended through the
+  DssHarness there, and the update waits for that process to go. The end is the one request that
+  names no protocol (`HostAgentProtocol.EndOfHold`), and carries only its kind and its nonce, which
+  every version that keeps holds serves: the host is behind just when this is asked, and it refuses
+  a request that names another protocol than its own unread. Measured: asked as any other request
+  is, a host held for hours refused the end, and every command to it, until the hold's time was up.
+  Another user's hold, which nothing here can end, counts as work: whose a process is, the host
+  says (`ps`'s user id, `WindowsHostProcesses`). The end is asked again at each look while the
+  process stands, for 0.7.3 and the releases before it say a hold ended whose file they could not
+  remove; one that stands past the third is said once, and each time the wait is told, with when
+  it ends by itself, from its file there (`UserState.Printing`), and what ends it by hand.
 - A host that is ahead stops everything (exit 13) until this machine is updated, with the
   command that updates it - `update-tool`, run from beside the installed tool. Moving the host
   down would undo somebody else's update.
@@ -21929,7 +21956,8 @@ while a gate ran turned a green suite red, with four test processes live at once
   starts a process of its own, detached from the connection, which runs the host's keepAwake with
   `{pid}` filled in with itself and goes on once the connection has ended. The next command's own
   keepAwake ends the hold there, as it starts; a newer hold replaces an older one; a host whose
-  DssHarness is to be updated has its hold ended first, since the hold is a DssHarness running
+  DssHarness is to be updated, by a command that dispatches to it or by `update-tool` there, has
+  its hold ended first, whatever version left it, since the hold is a DssHarness running
   there and no update replaces one that runs; and a hold ends by itself when its seconds are up. The hold's process watches its record rather than being
   stopped by an id, which a process started since could have been given, and the record is kept
   among the user's own application data, one per user of the host. A hold that cannot be left is
@@ -23828,10 +23856,14 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   place its volume is mounted at - each drive letter's root and each NTFS folder mount point the system
   lists for it, `IWindowsPlaces.VolumeOf` - and, for each of its names with a short 8.3 form of its own
   (`IWindowsPlaces.NamesOf`, one search of the directory above it, `FindFirstFileW` - of that machine,
-  over the network, for a place on another machine's share), the long names
-  before it then that short one, hidden whole: k such names give k + 1 spellings from each mount point,
-  each name asked once, and any spelling by short names passes through its first short name, which one
-  of them hides whole - all a short name holds is hidden, never more through the long one; and by both
+  over the network, for a place on another machine's share, each name asked once from each mount point), that
+  name (`HiddenSpelt.Shortened`), which is no hidden place: a reader on Windows holds it as the same name as
+  its long one, in one tree of the places' names (`KeyedPlaces`), so a path by any mixture of the two is
+  in a place only where it is, and what stands beside the place is read by either. A distribution cannot
+  tell a short name from another, so for its mounts the long names before each then that short one are
+  hidden whole (`HiddenSpelt.WholeByShortNames`): k such names give k + 1 spellings from each mount
+  point, and any spelling by short names passes through its first short name, which one of them hides -
+  all a short name holds is hidden, never more through the long one; and by both
   names of a distribution's own files, `WslShares`. A place whose opening, short names or links cannot
   be told is held by every spelling told so far and as given (`HiddenSpelt.Untold`), and refused, naming
   it and why, by the one owner of what the isolation can hide from nothing (`AgentIsolation`, asked at

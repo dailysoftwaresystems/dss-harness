@@ -572,7 +572,7 @@ public sealed class AgentIsolationTests
                 new IsolatedPath(claude + ".json", Directory: false),
                 .. UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)).Cast<HiddenPlace>().Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
             ],
-            hidden);
+            hidden.Places);
     }
 
     /// <summary>
@@ -603,7 +603,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             [new IsolatedPath(Path.Combine(real, "credentials"), Directory: false)],
-            hidden.Where(place => place.Path.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
+            hidden.Places.Where(place => place.Path.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -2873,7 +2873,7 @@ public sealed class AgentIsolationTests
 
         using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
-        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Select(place => place.Path)));
+        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Places.Select(place => place.Path)));
         Assert.Contains(new IsolatedPath(keys, Directory: true), leg.Profile!.Hidden);
         Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept((await launch.HiddenAsync(config, new HarnessLayout(kit.Main, kit.Main), Token)).CredentialPlaces.Select(place => place.Path)));
     }

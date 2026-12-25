@@ -1832,7 +1832,7 @@ public sealed class SyncService(
     private async Task<IReadOnlyDictionary<HostId, SyncHiddenAnswer>> HiddenOnAsync(IReadOnlyList<HostReport> hosts, HarnessContext context, CancellationToken cancellationToken)
     {
         var reaching = hosts.Select(host => host.Host).Where(host => host.Kind.ReachesThisMachinesFiles()).ToList();
-        IReadOnlyList<IsolatedPath> here = reaching.Count > 0 ? HiddenHere(reaching, context) : [];
+        var here = reaching.Count > 0 ? HiddenHere(reaching, context) : null;
         var hidden = new Dictionary<HostId, SyncHiddenAnswer>();
 
         foreach (var host in hosts)
@@ -1843,15 +1843,15 @@ public sealed class SyncService(
             var copy = CopyOf(context, host);
             IReadOnlyList<IsolatedPath> mounted = [];
 
-            if (here.Count > 0 && host.Host.Kind.ReachesThroughItsMounts())
+            if (here is { Places.Count: > 0 } && host.Host.Kind.ReachesThroughItsMounts())
             {
                 var mounts = await transport.MountsAsync(copy, cancellationToken).ConfigureAwait(false);
 
-                mounted = WindowsMountReach.Of(host.Host.ToString(), mounts, here, _fileSystem, _windows);
+                mounted = WindowsMountReach.Of(host.Host.ToString(), mounts, here.WholeByShortNames, _fileSystem, _windows);
             }
 
             hidden[host.Host] = await transport
-                .HiddenAsync(copy, host.Host.HandedTo(here, mounted), cancellationToken)
+                .HiddenAsync(copy, host.Host.HandedTo(here?.Places ?? [], mounted), cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -1868,7 +1868,7 @@ public sealed class SyncService(
     /// (<see cref="HarnessExit.Refused"/>): no host is pulled from, said with
     /// the hosts whose pull reads this machine's places and why, then the isolation's own words.
     /// </exception>
-    private IReadOnlyList<IsolatedPath> HiddenHere(IReadOnlyList<HostId> reaching, HarnessContext context)
+    private Agents.Isolation.HiddenSpelt HiddenHere(IReadOnlyList<HostId> reaching, HarnessContext context)
     {
         try
         {

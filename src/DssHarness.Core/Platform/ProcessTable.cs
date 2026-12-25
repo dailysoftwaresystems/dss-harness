@@ -435,7 +435,7 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
         => LineSplitter.LinesOf(text).Where(line => line.Length > 0);
 
     /// <summary>The first <paramref name="count"/> whitespace-separated tokens, and the rest of the line unsplit.</summary>
-    private static (IReadOnlyList<string> Fields, string Remainder) SplitLeading(string line, int count)
+    internal static (IReadOnlyList<string> Fields, string Remainder) SplitLeading(string line, int count)
     {
         var fields = new List<string>(count);
         var index = 0;

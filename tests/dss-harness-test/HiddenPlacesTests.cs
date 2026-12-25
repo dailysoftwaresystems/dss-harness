@@ -1722,6 +1722,114 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
+    /// A name on the way to a hidden place that has a short form is the same name by either, in any mixture and letter case:
+    /// a path is hidden where it is in the place, and never for being below a directory on the way to it, however that is
+    /// spelt - as a pull, which weighs a path whole, and as a walk, a name at a time - and a directory above the place holds
+    /// one below it by either name. The names are a double's, so this is held on every volume.
+    /// </summary>
+    [Fact]
+    public void ADirectoryOnTheWayWithAShortName_IsNoHiddenPlace_AndThePlaceIsFoundByEitherNameOfEach()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a drive's path, and keeps short names.");
+
+        const string Tree = @"Q:\Company Work\repo";
+        var windows = new WindowsDouble
+        {
+            Devices = { ["Q:"] = @"\Device\HarddiskVolume3" },
+            Names =
+            {
+                (@"Q:\Company Work", @"Q:\COMPAN~1"),
+                (Tree + @"\.harness-config", Tree + @"\HARNES~1"),
+                (Tree + @"\.harness-config\sshItems.kept", Tree + @"\.harness-config\SSHITE~1.KEP"),
+            },
+        };
+        var place = Tree + @"\.harness-config\sshItems.kept";
+        var places = new HiddenPlaces(new Bare(path => path), windows, [new IsolatedPath(place, Directory: true)]);
+        var walked = places.Walked();
+
+        string?[] Held(string path) => [places.Holding(path), walked.Holding(WalkedTo(path))];
+
+        foreach (var work in new[] { "Company Work", "COMPAN~1", "compan~1" })
+        {
+            foreach (var harness in new[] { ".harness-config", "HARNES~1", "harnes~1" })
+            {
+                foreach (var slot in new[] { "sshItems.kept", "SSHITE~1.KEP" })
+                {
+                    Assert.Equal([place, place], Held($@"Q:\{work}\repo\{harness}\{slot}"));
+                    Assert.Equal([place, place], Held($@"Q:\{work}\repo\{harness}\{slot}\host\.env"));
+                }
+
+                Assert.Equal([null, null], Held($@"Q:\{work}\repo\{harness}"));
+                Assert.Equal([null, null], Held($@"Q:\{work}\repo\{harness}\runs\a.txt"));
+                Assert.True(places.AnyBelow($@"Q:\{work}\repo\{harness}"));
+            }
+
+            Assert.Equal([null, null], Held($@"Q:\{work}\other"));
+        }
+
+        Assert.False(places.AnyBelow(@"Q:\COMPAN~1\other"));
+
+        static WalkedPath WalkedTo(string path) => path[3..].Split('\\').Aggregate(WalkedPath.Whole(path[..3]), (at, name) => at.Then(name));
+    }
+
+    /// <summary>
+    /// A place given by a short name itself is one place with its long name, found by both, and hides nothing beside it.
+    /// </summary>
+    [Fact]
+    public void APlaceGivenByAShortName_IsFoundByBoth()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a drive's path, and keeps short names.");
+
+        var windows = new WindowsDouble { Devices = { ["Q:"] = @"\Device\HarddiskVolume3" }, Names = { (@"Q:\Company Work", @"Q:\COMPAN~1") } };
+        var opening = new Bare(path => path.Replace("COMPAN~1", "Company Work", StringComparison.OrdinalIgnoreCase));
+        var places = new HiddenPlaces(opening, windows, [new IsolatedPath(@"Q:\COMPAN~1\keys", Directory: true)]);
+
+        Assert.Equal(
+            [@"Q:\COMPAN~1\keys", @"Q:\COMPAN~1\keys", null, null],
+            new[] { @"Q:\COMPAN~1\keys\a", @"Q:\Company Work\keys\a", @"Q:\COMPAN~1\other", @"Q:\Company Work\other" }.Select(places.Holding));
+    }
+
+    /// <summary>
+    /// On a volume that keeps short names, this machine's own: a file beside a hidden place, below directories with short
+    /// names, is read, by long names and by short ones, and one in the place is hidden by either - asked whole, as a pull
+    /// asks of what it opened, and walked by handles, as an isolated work's paths are.
+    /// </summary>
+    [Fact]
+    public void OnAVolumeWithShortNames_AFileBesideAHiddenPlace_IsRead_AndOneInItIsNot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps short names.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var windows = new WindowsPlaces();
+        var harness = Path.GetDirectoryName(temp.WriteFile(Path.Combine("a long directory", ".harness-config", "settings.txt"), "read"))!;
+        temp.WriteFile(Path.Combine("a long directory", ".harness-config", "sshItems", "host.env"), "key");
+
+        var above = windows.NamesOf(temp.Combine("a long directory")).Short;
+        var its = windows.NamesOf(harness).Short;
+
+        Assert.SkipWhen(above is null || its is null, "This volume keeps no short names.");
+
+        var real = fileSystem.FinalPathAt(temp.Path);
+        var hidden = new HiddenPlaces(fileSystem, windows, [new IsolatedPath(Path.Combine(harness, "sshItems"), Directory: true)]);
+
+        foreach (var spelt in new[] { harness, temp.Combine(above!, its!), temp.Combine("a long directory", its!), temp.Combine(above!, ".harness-config") })
+        {
+            var opened = fileSystem.FinalPathAt(Path.Combine(spelt, "settings.txt"));
+
+            Assert.Equal(Path.Combine(real, "a long directory", ".harness-config", "settings.txt"), opened);
+            Assert.Null(hidden.Holding(opened));
+            Assert.Null(hidden.Holding(Path.Combine(spelt, "settings.txt")));
+            Assert.False(hidden.Of(Path.Combine(spelt, "settings.txt"), itself: false).Hidden);
+            Assert.False(hidden.Of(spelt, itself: false).Hidden);
+
+            Assert.NotNull(hidden.Holding(fileSystem.FinalPathAt(Path.Combine(spelt, "sshItems", "host.env"))));
+            Assert.NotNull(hidden.Holding(Path.Combine(spelt, "sshItems", "host.env")));
+            Assert.True(hidden.Of(Path.Combine(spelt, "sshItems", "host.env"), itself: false).Hidden);
+        }
+    }
+
+    /// <summary>
     /// On Linux a path under <c>/proc</c> or <c>/sys</c> is a device's, as a share of another machine is on Windows: hidden
     /// as it is spelt, and no root held for it - not this process's own environment, nor another's, is ever reached by a name
     /// the work wrote. <c>/dev</c> is not: its <c>null</c> is followed as any path is. No root is held by the test: one asked

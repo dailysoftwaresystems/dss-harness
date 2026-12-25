@@ -294,11 +294,12 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
 
             case SyncServe.Hidden:
                 // Once for a pull: each of its reads then carries what is answered here, and none reads it again. The root is
-                // read here as the transport reads it for every other operation: the isolation knows whole paths alone.
+                // read here as the transport reads it for every other operation: the isolation knows whole paths alone. The
+                // short names on the way are asked again where the places are read, on this same machine (HiddenPlaces).
                 var hidden = _isolation.Hidden(new HarnessConfig(), _places.Of(root));
                 var answered = await _transport.HiddenAsync(root, SyncServe.HidingIn(arguments, 1, operation) ?? [], cancellationToken).ConfigureAwait(false);
 
-                return Answer(new SyncHiddenAnswer([.. hidden, .. answered.Places], answered.KeepsExecutable));
+                return Answer(new SyncHiddenAnswer([.. hidden.Places, .. answered.Places], answered.KeepsExecutable));
 
             case SyncServe.Mounts:
                 return Answer(await _transport.MountsAsync(root, cancellationToken).ConfigureAwait(false));
