@@ -271,30 +271,44 @@ public sealed partial class AgentToolRuntimeTests
 
     /// <summary>
     /// Where no isolation holds them, npm is started with its packages' hooks turned off and the answer says what that may
-    /// lack; bun, which nothing keeps from them, is refused. Inside one the hooks are left as they are.
+    /// lack, and composer is given the words that do it; bun, which nothing keeps from them, is refused. Inside one the hooks are left as they are.
     /// </summary>
     [Fact]
     public async Task RunProgram_KeepsAPackageManagerFromItsHooks_WhereNoIsolationHoldsThem()
     {
+        const string Kept = "exit 0; no script of a package was run, for this machine has no isolation to hold one: a package that builds or fetches a part of itself as it is installed lacks it";
         var runner = new AsAChild(_harness.ProcessRunner, "echo-args");
         var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = "preferred" } };
+        await File.WriteAllTextAsync(Path.Combine(_worktree, "package.json"), """{ "name": "npm", "version": "11.0.0" }""", Token);
         async Task<(bool Ok, string Text)> Run(string program, TestIsolation isolation)
-            => Said(await Call(Open(legs: Programs(isolation: isolation, config: config), processes: runner), AgentProgramCalls.ToolName, ("program", AProgram(program)), ("args", new[] { "install" })));
+        {
+            var file = AProgram(program);
+            await File.AppendAllTextAsync(file, "\nclass Composer extends PartialComposer\n{\npublic const VERSION = '2.9.5';\n", Token);
+
+            return Said(await Call(Open(legs: Programs(isolation: isolation, config: config), processes: runner), AgentProgramCalls.ToolName, ("program", file), ("args", new[] { "install" })));
+        }
 
         Assert.Equal(
-            (true, "exit 0; the hooks of the packages were kept from running, for this machine has no isolation to hold them: a package that builds or fetches a part of itself as it is installed lacks it:\n[install]"),
+            (true, Kept + ":\n[install]"),
             await Run("npm", new TestIsolation()));
-        Assert.Equal("true", runner.Started[0].Environment["npm_config_ignore_scripts"]);
+        Assert.Equal(
+            ("true", "git", "man", "false"),
+            (runner.Started[0].Environment["npm_config_ignore_scripts"], runner.Started[0].Environment["npm_config_git"], runner.Started[0].Environment["npm_config_viewer"], runner.Started[0].Environment["npm_config_browser"]));
+        Assert.Equal(("false", "user"), (runner.Started[0].Environment["npm_config_global"], runner.Started[0].Environment["npm_config_location"]));
         Assert.Equal((true, "exit 0:\n[install]"), await Run("npm", TestIsolation.Under(new PassThroughMechanism())));
         Assert.False(runner.Started[1].Environment.ContainsKey("npm_config_ignore_scripts"));
+
+        Assert.Equal((true, Kept + " (--no-scripts --no-plugins, which this tool gave it):\n[install]\n[--no-scripts]\n[--no-plugins]"), await Run("composer", new TestIsolation()));
+        Assert.False(runner.Started[2].Environment.ContainsKey("npm_config_ignore_scripts"));
+        Assert.Equal((true, "exit 0:\n[install]"), await Run("composer", TestIsolation.Under(new PassThroughMechanism())));
 
         var (ran, text) = await Run("bun", new TestIsolation());
         Assert.False(ran);
         Assert.EndsWith(
-            "is refused: it may run the hooks of the packages it installs, which are scripts a shell reads, and nothing it is given is known to keep it from them, and this machine has no isolation to hold it (the test asked none). Nothing was run",
+            "is refused: it may run scripts of the packages it installs, which a shell reads, and nothing it can be told is proven to keep it from them, and this machine has no isolation, in which it would run (the test asked none). Nothing was run",
             text,
             StringComparison.Ordinal);
-        Assert.Equal(2, runner.Started.Count);
+        Assert.Equal(4, runner.Started.Count);
     }
 
     /// <summary>

@@ -259,18 +259,28 @@ public static class JsonStateFile
     /// <param name="fileSystem">The file system it is read through.</param>
     /// <param name="path">The file.</param>
     /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
+    /// <param name="hash">What every byte of the file, deflated as it is, is taken into; null where nobody asks what it holds.</param>
     /// <returns>The record, or null where the file holds null.</returns>
     /// <exception cref="JsonException">It does not inflate - cut short, or its bytes not those written -, or does not read as the record.</exception>
-    public static T? ReadDeflated<T>(IFileSystem fileSystem, string path, JsonSerializerOptions? options = null)
+    public static T? ReadDeflated<T>(IFileSystem fileSystem, string path, JsonSerializerOptions? options = null, RunningHash? hash = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         using var stream = fileSystem.OpenRead(path);
+        using var taken = hash is null ? stream : FileContentHash.Through(stream, hash);
 
         try
         {
-            using var inflated = new GZipStream(stream, CompressionMode.Decompress);
-            return Parsed<T>(inflated, options);
+            using var inflated = new GZipStream(taken, CompressionMode.Decompress, leaveOpen: true);
+            var record = Parsed<T>(inflated, options);
+
+            if (hash is not null)
+            {
+                // What stands after what it inflates to is of the file's bytes too.
+                taken.CopyTo(Stream.Null);
+            }
+
+            return record;
         }
         catch (InvalidDataException ex)
         {
@@ -397,18 +407,30 @@ public static class JsonStateFile
     /// <param name="record">The record.</param>
     /// <param name="cancellationToken">The stop of the work the record is written for, as <see cref="IFileSystem.WriteAtomic"/> takes it.</param>
     /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
-    public static void WriteDeflated<T>(IFileSystem fileSystem, string path, T record, CancellationToken cancellationToken, JsonSerializerOptions? options = null)
+    /// <returns>The content hash of the file written (<see cref="FileContentHash"/>), as <see cref="ReadDeflated"/> takes it of the same bytes.</returns>
+    public static string WriteDeflated<T>(IFileSystem fileSystem, string path, T record, CancellationToken cancellationToken, JsonSerializerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var content = string.Empty;
 
         fileSystem.WriteAtomic(
             path,
             stream =>
             {
-                using var deflated = new GZipStream(stream, CompressionLevel.Optimal, leaveOpen: true);
-                Encode(deflated, record, options);
+                using var hash = FileContentHash.Running();
+                using var taken = FileContentHash.Through(stream, hash);
+
+                using (var deflated = new GZipStream(taken, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    Encode(deflated, record, options);
+                }
+
+                content = hash.Content();
             },
             cancellationToken);
+
+        return content;
     }
 
     /// <summary>

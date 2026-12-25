@@ -163,7 +163,8 @@ public interface ICodeGraphResolver
     /// the version holds none of left out of it and one it alone holds compiled by the projects whose units it is told
     /// (<see cref="UnitsOfAsync"/>), a file its generators wrote as that bind left it. Nothing is asked of the build tool, and
     /// nothing written: what a comparison's views are bound by, so a name of a side is bound by the compiler as the tree's is, never
-    /// by its spelling. A resolver that cannot bind one as its toolchain would raises, saying why, as one that gives no binding of a version does: every test of
+    /// by its spelling. A resolver that cannot bind one as its toolchain would raises, saying why, as one that gives no binding of a version does, or gives each file it could not
+    /// bound to nothing (<see cref="FileExtract.UnboundBy(ExtractLack)"/>), which is told alike: every test of
     /// the projects of those files, and of each built on one, then runs - never told as though nothing of the tree had named what a change took away.
     /// </summary>
     /// <param name="version">The version.</param>
@@ -210,7 +211,7 @@ public interface ICodeGraphResolver
 
     /// <summary>
     /// Forgets all it holds in memory of the tree at <paramref name="place"/> (<see cref="CodeGraphTree.Place"/>), whose records
-    /// the service takes out - a view dropped (<see cref="ICodebaseGraphService.DropViewAsync"/>) - so what a resolver keeps
+    /// the service takes out - a view dropped (<see cref="ICodebaseGraphService.DropViewAsync"/>), or a graph a person asks to be made again whole (<see cref="CodebaseGraphSync.Rebuild"/>), whose tree is bound again after - so what a resolver keeps
     /// grows with the trees the graph holds, never with the history of those it held. Told before the place's folder is
     /// taken out, and again where a drop that did not go through is tried again; nothing on disk is the resolver's to take out.
     /// </summary>
@@ -481,6 +482,9 @@ public sealed record CodeGraphBinding(IReadOnlyDictionary<string, CodeGraphBound
     /// </summary>
     public string? Whole { get; init; }
 
+    /// <summary>What the resolver's programs made from nothing, and why (<see cref="CodeGraphResolveRequest.MadeAnew"/>), in the order told.</summary>
+    public IReadOnlyList<string> Anew { get; init; } = [];
+
     /// <summary>
     /// Each project file whose own code was bound (<see cref="FileExtract.Built"/>): the extract the graph holds of it with what
     /// that code reaches in place of what it held of it, and the resolver's tag of it - empty where none is held any longer, a
@@ -488,6 +492,11 @@ public sealed record CodeGraphBinding(IReadOnlyDictionary<string, CodeGraphBound
     /// </summary>
     public IReadOnlyDictionary<string, CodeGraphBoundFile> Projects { get; init; } = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
 }
+
+/// <summary>The place a resolver keeps what it asked of another tree in, to be read and never written (<see cref="CodeGraphTree.MadeFrom"/>).</summary>
+/// <param name="Place">The folder, as <see cref="CodeGraphTree.Place"/> is that tree's.</param>
+/// <param name="Stays">Whether a place is there as long as the tree told of it is, whatever it then holds, so what is not needed at once may be taken later; else it is taken now or never.</param>
+public sealed record CodeGraphMadeFrom(string Place, bool Stays);
 
 /// <summary>A tree a resolver reads.</summary>
 /// <param name="Root">The tree's root, full.</param>
@@ -568,6 +577,17 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// maker keeps it beside them; null where it keeps none - no record of a resolver's is then taken for theirs.
     /// </summary>
     internal string? SinceDigest { get; init; }
+
+    /// <summary>
+    /// Where the resolver keeps what it asked of the tree this one's graph was first made from (<see cref="CodeGraphMadeFrom"/>): of an agent's,
+    /// the main checkout's of its run, and of a run's that starts with another's graph, that one's. A resolver that kept nothing of its own
+    /// of this tree yet takes from there what its toolchain would make again and asks it only of what is otherwise here. Null where the graph was made from no other's.
+    /// A child of that tree's toolchain wrote what stands there, so it is data: copied by the harness, by <see cref="ToolFolder"/> at both ends, before a child of
+    /// this tree's starts, and judged by the resolver's own keys as its own records are; never run or loaded, no full path in it taken to be this tree's, and the place
+    /// told to no child, to read or to write. It is held after <see cref="Place"/>, never before, and all that is taken is taken under one hold, for its tree's next bind writes
+    /// it anew. One that cannot be had is as none: what is made from nothing then is said (<see cref="CodeGraphResolveRequest.MadeAnew"/>), and no sync fails for it.
+    /// </summary>
+    public CodeGraphMadeFrom? MadeFrom { get; init; }
 
     /// <summary>
     /// How the tree was when the graph was last bound, as its records or this process hold it (<see cref="CodeGraphBefore"/>):
@@ -874,6 +894,13 @@ public sealed record CodeGraphResolveRequest(CodeGraphTree Tree, Func<string, Fi
     /// where it binds by the change, or its judgement was whole, which says its own why.
     /// </summary>
     public Action<string> BoundWhole { get; init; } = _ => { };
+
+    /// <summary>
+    /// Tells what a program of the resolver's made from nothing, of which projects and why, where what it kept of an earlier run would have
+    /// spared it the most of that: a whole sentence but its end, which the sync says (<see cref="CodeGraphBinding.Anew"/>), whether the tree
+    /// follows a link or not, for it is time the person waits.
+    /// </summary>
+    public Action<string> MadeAnew { get; init; } = _ => { };
 }
 
 /// <summary>A file's bound extract and the tag its extract is named with.</summary>
@@ -1085,6 +1112,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
         IReadOnlyDictionary<string, CodeGraphBoundFile> answer;
         string? whole = null;
+        var anew = new List<string>();
 
         try
         {
@@ -1102,6 +1130,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
                     return (now, await PreparedAsync(resolver, tree, now, preparation, token).ConfigureAwait(false));
                 },
                 BoundWhole = why => whole ??= why,
+                MadeAnew = anew.Add,
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, Longest(resolver, tree)) && ex is not (UntoldPathException or CodeGraphExtractUnreadException))
@@ -1162,7 +1191,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             }
         }
 
-        return new(bound, null) { Whole = whole, Projects = projects };
+        return new(bound, null) { Whole = whole, Projects = projects, Anew = anew };
     }
 
     /// <summary>

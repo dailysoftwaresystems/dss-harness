@@ -1234,6 +1234,8 @@ public sealed partial class SyncService(
         // gate every plan carried passes, asked here before the copy is marked, made or given a history.
         var admitted = await AdmittedPlan.OfAsync(plan, transport, destinationRoot, cancellationToken).ConfigureAwait(false);
 
+        submodules = await PackedAsync(source, submodules, cancellationToken).ConfigureAwait(false);
+
         // Made once nothing refuses it, marked as a sync that has begun, and as finished once the copy is verified: a first
         // sync that stops part way leaves a copy no run began with. Said here alone, a dry run as the run it previews: a copy
         // the gate refuses is said made by neither.
@@ -1535,7 +1537,7 @@ public sealed partial class SyncService(
                 return new(null, held, (wanted.ObjectFormat, held.ObjectFormat), null);
             }
 
-            return new(held.Holds && string.Equals(held.Head, commit, StringComparison.Ordinal) ? null : wanted, held, null, null);
+            return new(held is { Holds: true, TagsStand: true } && string.Equals(held.Head, commit, StringComparison.Ordinal) ? null : wanted, held, null, null);
         }
     }
 
@@ -1578,14 +1580,15 @@ public sealed partial class SyncService(
             .TakeHistoryAsync(destinationRoot, new Git.GitHistoryTaken(wanted, pack?.Name, leftOut), cancellationToken)
             .ConfigureAwait(false);
 
-        SayHeadMoved(transport, destinationRoot, wanted.Commit!, pack, moved);
+        SayHeadMoved(transport, destinationRoot, wanted, pack, moved);
     }
 
     /// <summary>Says what taking a history came to for the repository at <paramref name="destinationRoot"/>: the copy's, or a submodule's in it.</summary>
-    private void SayHeadMoved(ISyncTransport transport, string destinationRoot, string taken, Git.GitHistoryPack? pack, Git.GitHeadMoved moved)
+    private void SayHeadMoved(ISyncTransport transport, string destinationRoot, Git.GitHistoryWanted taken, Git.GitHistoryPack? pack, Git.GitHeadMoved moved)
     {
-        var commit = ReportText.Commit(taken);
-        var sent = pack is null ? string.Empty : $" ({ReportText.Counted(pack.Bytes, "byte")} of history sent)";
+        var commit = ReportText.Commit(taken.Commit!);
+        var held = taken is { Whole: true, OfASubmodule: true, Boundary.Count: > 0 } ? ", all that the clone here holds, which is shallow" : string.Empty;
+        var sent = pack is null ? string.Empty : $" ({ReportText.Counted(pack.Bytes, "byte")} of history sent{held})";
 
         _output.Info(
             CommandName,
@@ -1609,6 +1612,21 @@ public sealed partial class SyncService(
             _output.Warn(CommandName, $"{transport.Host}: {cut}");
         }
 
+        if (taken.Filtered)
+        {
+            _output.Info(
+                CommandName,
+                $"{transport.Host}: '{destinationRoot}' has that commit alone, and no history or tag: the clone here was made with a filter and lacks "
+                + "objects its history names. 'git fetch --refetch --no-filter' in it here, or a clone without a filter, gives the next sync all of it.");
+        }
+
+        if (moved.TagsLeftOut.Count > 0)
+        {
+            _output.Warn(
+                CommandName,
+                $"{transport.Host}: '{destinationRoot}' has not the {ReportText.Counted(moved.TagsLeftOut.Count, "tag")} it cannot hold beside the others: {ReportText.Printable(string.Join(", ", moved.TagsLeftOut))}");
+        }
+
         if (moved.LeftAside is { } aside)
         {
             _output.Warn(CommandName, $"{transport.Host}: {aside}");
@@ -1621,7 +1639,7 @@ public sealed partial class SyncService(
         + "'git fetch --unshallow' there undoes";
 
     /// <summary>What a repository a sync removes from a copy is, said after its place.</summary>
-    private const string RepositoryOfNone = "the repository a sync made for a submodule this tree has none of there";
+    private const string RepositoryOfNone = "the repository a sync made there, where this tree has none now";
 
     /// <summary>Reads <paramref name="pack"/> back a piece at a time, each no larger than a batch of files is and given to <paramref name="send"/> with where it starts.</summary>
     private async Task InPiecesAsync(ISyncTransport transport, string destinationRoot, Git.GitHistoryPack pack, Func<long, byte[], Task> send, CancellationToken cancellationToken)

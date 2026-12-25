@@ -7,6 +7,7 @@ namespace DssHarness.Core.Codebase;
 /// </summary>
 public sealed class CodebaseAffectedLacks
 {
+    private readonly CodebaseGraphQueries _queries;
     private readonly CodebaseAffectedIndex _index;
     private readonly HashSet<string> _projects;
 
@@ -16,6 +17,7 @@ public sealed class CodebaseAffectedLacks
     /// <param name="lacking">Each lack, once, in order.</param>
     internal CodebaseAffectedLacks(CodebaseGraphQueries queries, CodebaseAffectedIndex index, IReadOnlyList<GraphLacking> lacking)
     {
+        _queries = queries;
         _index = index;
         Lacking = lacking;
         Projects = [.. lacking.Select(lack => Left(queries, index, lack))];
@@ -27,8 +29,8 @@ public sealed class CodebaseAffectedLacks
 
     /// <summary>
     /// Of each lack (<see cref="Lacking"/>), by its order, the projects it left so, by id: those the file it names
-    /// declares, or, where it names none the graph reads, those its files are built with (<see cref="CodebaseAffectedIndex.ProjectsOf(string)"/>); and the
-    /// languages of those of its files that are in no project the graph reads, so nothing says what is built on them.
+    /// declares, or, where it names none the graph reads, those that build its files (<see cref="CodebaseAffectedIndex.BuildersOf"/>) - never one of another
+    /// language that takes such a file in as data, whose own changes come to nothing through it; and the languages of those of its files no project the graph reads builds, so nothing says what is built on them.
     /// </summary>
     public IReadOnlyList<(IReadOnlyList<string> Projects, IReadOnlySet<string> Unstated)> Projects { get; }
 
@@ -37,13 +39,30 @@ public sealed class CodebaseAffectedLacks
     public bool IsLacked(string id) => _projects.Contains(id);
 
     /// <summary>
-    /// The first lack of the language of the file at <paramref name="path"/>, by its order, where no project the graph reads holds
+    /// Each lack as one of a side of the changes a view with them is compared by (<see cref="ExtractLack.OfASide"/>), with the first of its files in each project it left so, and in
+    /// none by each language: what tells those projects and those languages of a later view (<see cref="Projects"/>), however many files each holds.
+    /// </summary>
+    internal IReadOnlyList<GraphLacking> OfASide()
+    {
+        return GraphLacking.Together(Lacking.Select(lack => new GraphLacking(lack.Lack with { OfASide = true }, Telling(lack.Files))));
+
+        IReadOnlyList<string> Telling(IReadOnlyList<string> files)
+        {
+            var told = new HashSet<string>(StringComparer.Ordinal);
+
+            // Every language of a file in no project, and every project, named apart: an id holds a colon, no language does.
+            return [.. Work.Each(files).Where(file => (_index.BuildersOf(file) is { Count: > 0 } its ? its : LanguagesOf(_queries, _index, file)).Count(told.Add) > 0)];
+        }
+    }
+
+    /// <summary>
+    /// The first lack of the language of the file at <paramref name="path"/>, by its order, where no project the graph reads builds
     /// the file: nothing says what is built on it, nor what a change of the file reaches through it. Null for any other file.
     /// </summary>
     /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
     public int? UnstatedOf(string path)
         => Projects.Index().Where(lack => lack.Item.Unstated.Count > 0 && _index.ReadersOf(path).Any(reader => lack.Item.Unstated.Contains(reader.Language))).Select(lack => (int?)lack.Index).FirstOrDefault() is { } found
-            && _index.ProjectsOf(path).Count == 0 ? found : null;
+            && _index.BuildersOf(path).Count == 0 ? found : null;
 
     private static (IReadOnlyList<string>, IReadOnlySet<string>) Left(CodebaseGraphQueries queries, CodebaseAffectedIndex index, GraphLacking lack)
     {
@@ -53,20 +72,23 @@ public sealed class CodebaseAffectedLacks
 
         foreach (var file in Work.Each(lack.Files))
         {
-            var its = index.ProjectsOf(file);
+            var its = index.BuildersOf(file);
 
             if (!named)
             {
                 projects.UnionWith(its);
             }
 
-            // One the view holds no more, as a change took it away, is of the languages its name says.
             if (its.Count == 0)
             {
-                unstated.UnionWith(queries.Files.TryGetValue(file, out var entry) ? entry.Language is { } language ? [language] : [] : index.ReadersOf(file).Select(reader => reader.Language));
+                unstated.UnionWith(LanguagesOf(queries, index, file));
             }
         }
 
         return ([.. projects.Order(StringComparer.Ordinal)], unstated);
     }
+
+    /// <summary>The language of <paramref name="file"/>, a file's path: one the view holds no more, as a change took it away, is of those its name says.</summary>
+    private static IReadOnlyList<string> LanguagesOf(CodebaseGraphQueries queries, CodebaseAffectedIndex index, string file)
+        => queries.Files.TryGetValue(file, out var entry) ? entry.Language is { } language ? [language] : [] : [.. index.ReadersOf(file).Select(reader => reader.Language)];
 }

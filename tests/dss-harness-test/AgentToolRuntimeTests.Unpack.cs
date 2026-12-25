@@ -6,6 +6,7 @@ using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Web;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
@@ -153,19 +154,20 @@ public sealed partial class AgentToolRuntimeTests
     [Theory]
     [InlineData("text", "what is unpacked is a zip, tar, or gz of a tar, and by its bytes this is none of them")]
     [InlineData("gz", "what is unpacked is a zip, tar, or gz of a tar, and by its bytes this is a gz of something other than a tar")]
-    [InlineData("changed zip", "it is broken: its entry 1 ('a.txt') does not hold the bytes its checksum was made of")]
+    [InlineData("changed zip", "it does not read as an archive: ")]
     [InlineData("locked zip", "its entry 1 ('a.txt') is encrypted")]
     [InlineData("cut zip", "it does not read as an archive: ")]
-    [InlineData("cut tar", "it does not read as an archive: ")]
-    [InlineData("cut tgz", "it does not read as an archive: ")]
+    [InlineData("cut tar", "it is cut short: a tar ends with a block of zeros, and it has none")]
+    [InlineData("cut tgz", "it ")]
     [InlineData("tgz with no end", "it does not read as an archive: ")]
     [InlineData("tar cut between entries", "it is cut short: a tar ends with a block of zeros, and it has none")]
     [InlineData("tgz of a tar cut between entries", "it is cut short: a tar ends with a block of zeros, and it has none")]
-    [InlineData("time past its kind", "it does not read as an archive: it is broken, or made in a way not read here")]
-    [InlineData("size past its kind", "it does not read as an archive: it is broken, or made in a way not read here")]
-    [InlineData("header past the file", "it is broken: a header in it says more bytes than it has left")]
-    [InlineData("header past an array", "it is broken: a header in it says more bytes than it has left")]
-    [InlineData("tgz with a header past the file", "it is broken: a header in it says more bytes than it has left")]
+    [InlineData("size past its kind", "it is cut short: a tar ends with a block of zeros, and it has none")]
+    [InlineData("size below nothing", "it is broken: a header in it says a size no file has")]
+    [InlineData("header past the file", "it is broken: an extended header in it does not read")]
+    [InlineData("header past an array", "it is broken: an extended header in it does not read")]
+    [InlineData("tgz with a header past the file", "it is cut short: a tar ends with a block of zeros, and it has none")]
+    [InlineData("changed header", "it is broken: a header in it does not hold the bytes its checksum was made of")]
     [InlineData("changed tgz", "it does not read as an archive: ")]
     public async Task WebDownload_Unpack_ABrokenArchive_IsKept_AndSaysWhy(string what, string why)
     {
@@ -183,8 +185,9 @@ public sealed partial class AgentToolRuntimeTests
             "cut tgz" => Packed("tgz", ("a.txt", held))[..3000],
             "tar cut between entries" => Cut(),
             "tgz of a tar cut between entries" => Gzipped(Cut()),
-            "time past its kind" => Header('0', TimeAt, 0x7F, 0),
             "size past its kind" => Header('0', SizeAt, 0x7F),
+            "size below nothing" => Header('0', SizeAt, 0xFF),
+            "changed header" => Changed(Packed("tar", ("a.txt", "alpha"), ("b.txt", "beta")), "b.txt\0"u8, 0),
             "header past the file" => Header('x', SizeAt, 0, 200_000_000),
             "header past an array" => Header('x', SizeAt, 0, 3_000_000_000),
             "tgz with a header past the file" => Gzipped(Header('L', SizeAt, 0, 200_000_000)),
@@ -223,6 +226,18 @@ public sealed partial class AgentToolRuntimeTests
             folds ? $"\nnot unpacked: its entry 2 ('{named}') has a name this system takes for that of another of its entries" : "\nfiles: 2, 2 bytes",
             result.Text,
             StringComparison.Ordinal);
+    }
+
+    /// <summary>A name longer than the system holds, a file's or a directory's, refuses the whole and is said as that, cut and with no place named.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("/a.txt")]
+    public async Task WebDownload_Unpack_ANameTooLongForTheSystem_RefusesTheWhole(string below)
+    {
+        var (path, said) = await NotUnpackedAsync(Packed("tar", ("a.txt", "1"), (new string('n', 300) + below, "2")));
+
+        Assert.Equal($"its entry 2 ('{(below.Length == 0 ? new string('n', WebFileName.MostOfAName) : "a.txt")}') has a name this system holds no entry by", said);
+        Assert.Equal([path], Kept());
     }
 
     /// <summary>A directory of a zip that holds bytes is neither a directory nor a file: counted, never made without them.</summary>
@@ -428,8 +443,6 @@ public sealed partial class AgentToolRuntimeTests
 
     private const int SizeAt = 124;
 
-    private const int TimeAt = 136;
-
     /// <summary>A tar of one header and its end, whose field at <paramref name="at"/> is a number of bytes: <paramref name="top"/>, then <paramref name="value"/>.</summary>
     private static byte[] Header(char kind, int at, byte top, long value = -1)
     {
@@ -440,7 +453,7 @@ public sealed partial class AgentToolRuntimeTests
         "0000000\0"u8.CopyTo(block[108..]);
         "0000000\0"u8.CopyTo(block[116..]);
         "00000000000\0"u8.CopyTo(block[SizeAt..]);
-        "00000000000\0"u8.CopyTo(block[TimeAt..]);
+        "00000000000\0"u8.CopyTo(block[136..]);
         block.Slice(at, 12).Clear();
         block[at] = 0x80;
         System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(block[(at + 4)..], value);

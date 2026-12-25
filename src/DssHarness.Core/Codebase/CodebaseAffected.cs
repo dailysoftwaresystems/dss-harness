@@ -266,7 +266,7 @@ public sealed class CodebaseAffected
 
         // What was lacking before, whether or not it is now: what the changes came to through it no later view can say, which may bind it again.
         IReadOnlyList<GraphLacking>? Lacking()
-            => before.Affecting.Lacking is { Count: > 0 } lacking ? GraphLacking.Together(lacking.Select(lack => lack with { Lack = lack.Lack with { OfASide = true } })) : null;
+            => before.Affecting.Lacks.OfASide() is { Count: > 0 } lacking ? lacking : null;
 
         GraphStep Now(GraphStep step) => now.Named(step.To, then) is var named && named == step.To ? step : step with { To = named };
 
@@ -601,7 +601,7 @@ public sealed class CodebaseAffected
 
     /// <summary>What says that nothing says what is built on the files of <paramref name="unstated"/>, at the first of them.</summary>
     private static GraphAffectedDoubt UnstatedDoubt(GraphUnstated unstated)
-        => new(GraphAffectedDoubts.Lacking, unstated.Files[0], $"{unstated.Lack.Of} is bound to nothing here, it changed, and no project file the graph reads says what is built on it, so every test runs of a leg that builds {ReportText.Listed(unstated.Languages, "or")}, or whose project's folder holds it, and of every leg where none is such: {unstated.Lack.Why}");
+        => new(GraphAffectedDoubts.Lacking, unstated.Files[0], $"{unstated.Lack.Of} is bound to nothing here, it changed, and no project file the graph reads says what is built on it, and nothing here tells what uses it: every test runs of a leg that builds {ReportText.Listed(unstated.Languages, "or")}, or whose project's folder holds it, and of no other: {unstated.Lack.Why}");
 
     /// <summary>What says of <paramref name="lack"/> which projects are taken whole for it, at the first of them.</summary>
     private static GraphAffectedDoubt LackingDoubt(GraphLackingReached lack)
@@ -879,7 +879,7 @@ public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDicti
 
     /// <summary>
     /// What a language's resolver lacked to bind the files compared as a side of the changes held them, with those files, and to bind a project of the
-    /// view before them, with each file of it left so, whether or not the view with them binds it; null where each side was bound.
+    /// view before them, whether or not the view with them binds it, with a file of each project left so (<see cref="CodebaseAffectedLacks.OfASide"/>); null where each side was bound.
     /// What named what the changes took away of them is then not known, so every test of their projects, and of each project built on one, is taken.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

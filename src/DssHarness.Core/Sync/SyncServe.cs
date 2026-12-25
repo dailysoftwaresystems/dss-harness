@@ -109,12 +109,18 @@ public static class SyncServe
 
     /// <summary>
     /// What a request says of the history asked of a copy: the commit, how much behind it, how the tree's repository
-    /// names its objects, then each commit that repository's own history stops at; <see cref="Nothing"/> for the commit
+    /// names its objects, how many commits its own history stops at and each, then each tag's
+    /// name and what it names; <see cref="Nothing"/> for the commit
     /// where the tree has none yet, and nothing at all where what is synced is no repository's tree.
     /// </summary>
     /// <param name="wanted">What is asked, or <see langword="null"/> where nothing is.</param>
     public static IReadOnlyList<string> Asking(GitHistoryWanted? wanted)
-        => wanted is null ? [] : [wanted.Commit ?? Nothing, wanted.Depth, wanted.ObjectFormat, .. wanted.Boundary];
+        => wanted is null ? [] : 
+        [
+            wanted.Commit ?? Nothing, wanted.Depth, wanted.ObjectFormat,
+            wanted.Boundary.Count.ToString(CultureInfo.InvariantCulture), .. wanted.Boundary,
+            .. wanted.Tags.SelectMany(tag => (string[])[tag.Name, tag.Id]),
+        ];
 
     /// <summary>The history a request asks of a copy, as <see cref="Asking"/> spelled it from <paramref name="at"/> on.</summary>
     /// <param name="arguments">The request's arguments, the copy's root first.</param>
@@ -136,17 +142,25 @@ public static class SyncServe
             return null;
         }
 
-        if (arguments.Count < at + 3 || arguments[at + 1] is not (GitHistoryWanted.HeadOnly or GitHistoryWanted.Full))
+        if (arguments.Count < at + 4
+            || arguments[at + 1] is not (GitHistoryWanted.HeadOnly or GitHistoryWanted.Full)
+            || !int.TryParse(arguments[at + 3], NumberStyles.None, CultureInfo.InvariantCulture, out var stops)
+            || stops > arguments.Count - at - 4
+            || (arguments.Count - at - 4 - stops) % 2 != 0)
         {
             throw DifferentBuilds("The history asked of the copy arrived in a shape this build cannot read: a commit, then "
-                + $"'{GitHistoryWanted.HeadOnly}' or '{GitHistoryWanted.Full}', then how its objects are named. The two ends are different builds.");
+                + $"'{GitHistoryWanted.HeadOnly}' or '{GitHistoryWanted.Full}', then how its objects are named, "
+                + "how many commits its history stops at and each, then each tag and what it names. The two ends are different builds.");
         }
 
         return new GitHistoryWanted(
             Given(arguments, at, Inspect),
             arguments[at + 1] == GitHistoryWanted.Full,
             arguments[at + 2],
-            [.. arguments.Skip(at + 3)]);
+            [.. arguments.Skip(at + 4).Take(stops)])
+        {
+            Tags = [.. arguments.Skip(at + 4 + stops).Chunk(2).Select(tag => new GitTag(tag[0], tag[1]))],
+        };
     }
 
     /// <summary>The value at <paramref name="index"/> of a request, or <see langword="null"/> where it is <see cref="Nothing"/>.</summary>

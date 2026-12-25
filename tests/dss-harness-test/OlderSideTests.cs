@@ -181,6 +181,77 @@ public sealed class OlderSideTests
     }
 
     /// <summary>
+    /// A using alone changed, in a project bound to nothing, takes every test of the project, as nothing says what it moved; a comment alone, none. So it is where only the older side is
+    /// bound to nothing, whether its project lacked something or the file itself failed. Red where a change only a binding tells is none for want of one, and nothing is said.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, "using System.IO;\n\n", true)]
+    [InlineData(true, false, "// Words.\nusing System.Text;\n\n", false)]
+    [InlineData(false, false, "using System.IO;\n\n", true)]
+    [InlineData(false, true, "using System.IO;\n\n", true)]
+    public async Task AUsingAloneChanged_WhereASideIsBoundToNothing_TakesItsProjectWhole(bool both, bool file, string head, bool taken)
+    {
+        const string Shop = "public static class Shop\n{\n    public static int Price() => 1;\n}\n", Why = "no package of it is restored";
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("shop/Shop.csproj", CodebaseGraphTree.RepositoryBuild);
+        tree.Project("other/Other.csproj", CodebaseGraphTree.RepositoryBuild);
+        tree.Write("shop/Shop.cs", "using System.Text;\n\n" + Shop);
+        tree.Write("shop/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Prices() { _ = Shop.Price(); }\n}\n");
+        tree.Write("other/OtherTests.cs", "using Xunit;\n\npublic class OtherTests\n{\n    [Fact] public void Others() { }\n}\n");
+        var machine = CodeGraphResolvers.OfThisBuild(tree.Msbuild, tree.Harness.FileSystem, tree.Store, TestHost.System).All.Single(resolver => resolver.Language == "csharp");
+        tree.Resolving(new BoundToNothing(machine, both, extract => extract.Nodes.Any(node => node.Name is "Other" or "OtherTests") ? extract
+            : file ? extract.UnboundBy(Why) : extract.UnboundBy(new ExtractLack("csharp", Why) { Project = "shop/Shop.csproj" })));
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        tree.Write("shop/Shop.cs", head + Shop);
+
+        var answer = (await AskAsync(tree, "shop/Shop.cs")).Answer;
+
+        Assert.DoesNotContain(answer.Tests, reached => reached.Test.Qualified == "OtherTests.Others");
+
+        if (!taken)
+        {
+            Assert.Empty(answer.Tests);
+            return;
+        }
+
+        var lack = Assert.Single(answer.Lacking);
+        Assert.Equal(Why, lack.Why);
+        Assert.Equal(["shop/Shop.csproj"], lack.Projects);
+        Assert.Contains(answer.Doubts, doubt => doubt.Why.Contains(Why, StringComparison.Ordinal));
+        Assert.Contains("shop/ShopTests.cs", lack.Files);
+    }
+
+    /// <summary>
+    /// What only a binding or a build tells of a bound project's other files is found all the same: a global using another file gives them, and a version the packages' file gives the project.
+    /// Red where a change that no declaration holds chooses nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("shop/Usings.cs", "global using Money = First;\n", "global using Money = Second;\n")]
+    [InlineData("Directory.Build.props", "<Project>\n  <PropertyGroup>\n    <Money>1.0.0</Money>\n  </PropertyGroup>\n</Project>\n", "<Project>\n  <PropertyGroup>\n    <Money>2.0.0</Money>\n  </PropertyGroup>\n</Project>\n")]
+    public async Task WhatNoDeclarationHolds_OfABoundProject_ChoosesItsTest(string path, string before, string after)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("shop/Shop.csproj", CodebaseGraphTree.RepositoryBuild);
+        tree.Write("shop/Coins.cs", "public static class First\n{\n    public static int Coin() => 1;\n}\n\npublic static class Second\n{\n    public static int Coin() => 2;\n}\n");
+
+        if (path != "shop/Usings.cs")
+        {
+            tree.Write("shop/Usings.cs", "global using Money = First;\n");
+        }
+
+        tree.Write(path, before);
+        tree.Write("shop/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Coins() { _ = Money.Coin(); }\n}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        tree.Write(path, after);
+
+        Assert.Equal(["ShopTests.Coins"], (await AskAsync(tree, path)).Answer.Tests.Select(reached => reached.Test.Qualified));
+    }
+
+    /// <summary>
     /// Every registered resolver is asked nothing of a tree that may start its toolchain, or load a part of it, while nothing decided how that is held: a sync, a comparison and
     /// a read ask it through one that refuses. Red where a member is handed on without that, or answered by the contract's own default in place of the resolver's.
     /// </summary>
@@ -227,6 +298,8 @@ public sealed class OlderSideTests
     /// <summary><paramref name="inner"/>, but its older side bound by none, which the contract's own answer says.</summary>
     private class OneSided(ICodeGraphResolver inner) : ICodeGraphResolver
     {
+        protected ICodeGraphResolver Inner => inner;
+
         public string Language => inner.Language;
 
         public IReadOnlyList<string> Languages => inner.Languages;
@@ -252,6 +325,19 @@ public sealed class OlderSideTests
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => inner.JudgeAsync(tree, cancellationToken);
 
         public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default) => inner.BindAsync(request, cancellationToken);
+    }
+
+    /// <summary><paramref name="inner"/>, but what it gives of an older side, and where <paramref name="both"/> of the tree too, bound to nothing as <paramref name="unbound"/> says.</summary>
+    private sealed class BoundToNothing(ICodeGraphResolver inner, bool both, Func<FileExtract, FileExtract> unbound) : OneSided(inner), ICodeGraphResolver
+    {
+        async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> ICodeGraphResolver.BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken)
+        {
+            var bound = await Inner.BindAsync(request, cancellationToken);
+            return both ? bound.ToDictionary(file => file.Key, file => file.Value with { Extract = unbound(file.Value.Extract) }, StringComparer.Ordinal) : bound;
+        }
+
+        async Task<IReadOnlyDictionary<string, FileExtract>> ICodeGraphResolver.BindVersionAsync(CodeGraphVersion version, CancellationToken cancellationToken)
+            => (await Inner.BindVersionAsync(version, cancellationToken)).ToDictionary(file => file.Key, file => unbound(file.Value), StringComparer.Ordinal);
     }
 
     /// <summary>One whose bind of an older side fails, saying <paramref name="why"/>.</summary>

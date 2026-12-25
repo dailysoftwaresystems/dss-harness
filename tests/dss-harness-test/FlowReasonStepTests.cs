@@ -846,6 +846,55 @@ public sealed class FlowReasonStepTests
         Assert.Equal(FlowChangeKind.SessionEnded, records.Kinds[^1]);
     }
 
+    /// <summary>
+    /// The agent a step of the recovery made, which its next visit would go on with, is kept to the end of the session and named
+    /// by it, whichever way the run ended: the engine deletes it nowhere, for its caller to once the run's records say it is
+    /// done. An agent a create-agent step made, whose work a person may still want, is never named.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAgentARaisedStepMayGoOnWith_IsNamedByTheSessionsEnd_AndDeletedByNoSession(bool done)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: diagnose
+                  type: reason
+                  resume: diagnose
+                  prompt: prompts/plan.md
+                  outputs: schemas/plan.schema.json
+            steps:
+              - name: build
+                type: orient
+                onFailure: recover
+              - name: builder
+                type: create-agent
+                agent: agents/implementer.md
+              - name: last
+                type: orient
+                onFailure: stop
+                dependsOn: [build, builder]
+            """);
+        var deletions = new Deletions();
+        var built = 0;
+        var runner = new Runner()
+            .On("build", _ => ++built > 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success) : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "red"))
+            .On("last", _ => done ? FlowStepResult.Ended(passed: true, HarnessExit.Success, "ok") : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "red"));
+
+        var end = await Coordinator(definition, runner, deletions: deletions).EndsAsync(Token);
+
+        Assert.Equal(done ? FlowRunStatus.Done : FlowRunStatus.Failed, end.Status);
+
+        var diagnostician = Assert.Single(runner.Runs, run => run.Step.Name == "diagnose").Made!.Name;
+
+        Assert.Empty(deletions.Agents);
+        Assert.Equal([diagnostician], end.ReadOnlyAgents);
+    }
+
     /// <summary>A step that fails keeps its agent live, for its work may yet be gone on with.</summary>
     [Fact]
     public async Task AReasonStepThatFails_KeepsItsAgentLive()

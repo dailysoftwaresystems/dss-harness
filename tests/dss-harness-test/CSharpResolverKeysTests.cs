@@ -2639,6 +2639,36 @@ public sealed partial class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// A version of one file of a project asks the graph for the extracts of the files its code names something of, and of no other its project compiles: each
+    /// is known bound by its tag alone. Red where every file of the project is read to know it is bound.
+    /// </summary>
+    [Fact]
+    public async Task AVersionOfOneFile_AsksOnlyForTheExtractsOfTheFilesItNames()
+    {
+        using var temp = new TempDirectory();
+        const string lib = "namespace Lib;\npublic static class Step\n{\n    public static int Go() => Named.One() + 1;\n}\n";
+        string[] apart = [.. Enumerable.Range(0, 5).Select(at => $"Lib/Apart{at}.cs")];
+        using var tree = new Tree(temp, [Project("Lib", lib, shared: ["Lib/Named.cs", .. apart])]);
+
+        tree.Edit("Lib/Named.cs", "namespace Lib;\npublic static class Named\n{\n    public static int One() => 1;\n}\n");
+
+        for (var at = 0; at < apart.Length; at++)
+        {
+            tree.Edit(apart[at], $"namespace Lib;\npublic static class Apart{at}\n{{\n    public static int One() => 1;\n}}\n");
+        }
+
+        Assert.Equal(["Lib/Lib.cs", "Lib/Named.cs", .. apart], (await tree.BindAsync()).Keys.Where(path => path.EndsWith(".cs", StringComparison.Ordinal)).OrderBy(path => path.Contains("Apart", StringComparison.Ordinal)).ThenBy(path => path, StringComparer.Ordinal));
+
+        var version = await tree.VersionAsync(("Lib/Lib.cs", lib.Replace("+ 1", "+ 2", StringComparison.Ordinal)));
+
+        Assert.Equal(["Lib/Lib.cs"], version.Keys);
+        Assert.Equal(["csharp:/Lib/Lib.Named.One()"], Targets(version["Lib/Lib.cs"], "csharp:/Lib/Lib.Step.Go()", "One"));
+
+        // The project's own, which says what builds it, is no file it compiles.
+        Assert.Equal(["Lib/Named.cs"], tree.HeldAsked.Where(path => path.EndsWith(".cs", StringComparison.Ordinal)).Distinct(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// A project's generators are given nothing of what its compilation is made without - a project it references that is
     /// not compiled, an assembly its compiler command line names that is not there - as its build's compiler would refuse
     /// either: their run fails on neither, and what they wrote may not be what its build's generators write, so the project's
@@ -4941,9 +4971,18 @@ public sealed partial class CSharpResolverKeysTests
 
             return CodeGraphResolvers.BindVersionAsync(
                 Resolver,
-                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), path => _held.GetValueOrDefault(path) ?? Project(path)) { Was = path => _held.GetValueOrDefault(path) },
+                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), Held) { Was = path => _held.GetValueOrDefault(path) },
                 TestContext.Current.CancellationToken);
+
+            FileExtract? Held(string path)
+            {
+                HeldAsked.Add(path);
+                return _held.GetValueOrDefault(path) ?? Project(path);
+            }
         }
+
+        /// <summary>Each file whose extract a bind of a version asked the graph for, in order, however often: a read of its record, in a graph not held.</summary>
+        public List<string> HeldAsked { get; } = [];
 
         /// <summary>Takes the file at <paramref name="path"/> out of the tree, its entry with it.</summary>
         public void Remove(string path)

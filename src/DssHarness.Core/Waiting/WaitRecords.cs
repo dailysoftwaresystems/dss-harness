@@ -73,6 +73,19 @@ public sealed record WaitTold(string Subject, TimeSpan Waited, string? Holder, s
     /// <param name="subject">What was left, as the line names it after <c>leaves</c>.</param>
     /// <param name="why">Why it was left, as the line says it after a colon.</param>
     public static WaitTold Left(string subject, string why) => new(subject, TimeSpan.Zero, null, why) { Did = "leaves" };
+
+    /// <summary>
+    /// That this machine's locks are held without the file that goes with each on Linux and macOS
+    /// (<see cref="Platform.MachineWideMutex"/>), told once, with why and what it leaves open.
+    /// </summary>
+    /// <param name="why">What keeps the files from being held.</param>
+    public static WaitTold Alone(string why)
+        => new(
+            "each machine-wide lock by the system's named mutex alone, with no file of it below the account's home",
+            TimeSpan.Zero,
+            null,
+            $"{why.TrimEnd('.')}; a process of this account started with another {(OperatingSystem.IsMacOS() ? "TMPDIR" : "XDG_RUNTIME_DIR")} may hold the same lock beside it")
+        { Did = "holds" };
 }
 
 /// <summary>Where a work a wait watches for silence stands (<see cref="Waits.WhileMovingAsync"/>): when it last moved, and what it has to add.</summary>

@@ -790,8 +790,11 @@ public static partial class HelpTopics
         builder.AppendLine("of its own there, as it is here: its HEAD at the commit it is at here, as much of its");
         builder.AppendLine("history as the tree's own is given, its index holding its files but those it ignores. One");
         builder.AppendLine("the tree no longer has goes with its repository where a sync made that; one no sync made");
-        builder.AppendLine("there is refused, naming it, with nothing deleted. A repository no index records crosses");
-        builder.AppendLine("as its files, without its .git. The commit crosses as a");
+        builder.AppendLine("there is refused, naming it, with nothing deleted. A repository in the tree no index");
+        builder.AppendLine("records crosses with every commit behind its HEAD and every tag, whatever history says,");
+        builder.AppendLine("and git there finds it untracked, as here; a shallow one crosses as shallow, and one");
+        builder.AppendLine("cloned with a filter that lacks some of its history with HEAD's commit alone, said so.");
+        builder.AppendLine("With full, tags cross too, and one made in a copy goes. The commit crosses as a");
         builder.AppendLine("pack of git's own, less what the copy holds, and nothing crosses while its HEAD names");
         builder.AppendLine("the commit and it holds what is asked. By default the commit alone crosses: a question");
         builder.AppendLine("about a commit behind it that the copy lacks fails there, in git's own words.");

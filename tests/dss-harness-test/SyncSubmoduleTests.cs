@@ -2,6 +2,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
 
@@ -138,7 +139,7 @@ public sealed class SyncSubmoduleTests
 
         Assert.False(Directory.Exists(Path.Combine(scene.Copy, "tool")));
         Assert.Contains(
-            $"local: removed tool/.git, the repository a sync made for a submodule this tree has none of there",
+            $"local: removed tool/.git, the repository a sync made there, where this tree has none now",
             scene.Harness.StandardOutput.ToString(),
             StringComparison.Ordinal);
         Assert.DoesNotContain("does not manage", scene.Harness.StandardError.ToString(), StringComparison.Ordinal);
@@ -198,23 +199,590 @@ public sealed class SyncSubmoduleTests
     }
 
     /// <summary>
-    /// A repository in the tree that no index records crosses as its files, without its <c>.git</c>: the machine's own, as
-    /// the tree's is.
+    /// A repository in the tree that no index records - a clone somebody keeps there, and one in that - is one of its own in
+    /// a copy: git there answers for it, not for the tree around it, and finds it untracked, as here. It moves with the
+    /// tree's, and goes with it, as a submodule's does.
     /// </summary>
-    [Fact]
-    public async Task ARepositoryOfTheTreeNoIndexRecords_CrossesAsItsFiles_WithoutItsGit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepositoryNoIndexRecords_IsOneOfItsOwnInACopy_AndGitThereAnswersForItAsHere(bool agent)
     {
         using var scene = await SceneAsync(submodule: false);
-        var clone = Path.Combine(scene.Tree, "clone");
+        var transport = agent ? (ISyncTransport)SyncKit.AgentHere(scene.Harness) : SyncKit.Transport(scene.Harness);
 
-        Directory.CreateDirectory(clone);
-        await scene.Harness.InitializeGitRepositoryAsync(clone, Token);
+        await scene.MakeRepositoryAsync("vendor/x");
+        await scene.MakeRepositoryAsync("vendor/x/in");
+        Assert.True((await scene.SyncAsync(transport)).Verified);
 
-        var synced = await scene.SyncAsync();
+        foreach (var at in new[] { "vendor/x", "vendor/x/in" })
+        {
+            Assert.Equal(await scene.TreeGitAsync("-C", at, "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", at, "rev-parse", "HEAD"));
+            Assert.Equal(await scene.TreeGitAsync("-C", at, "status", "--porcelain"), await scene.CopyGitAsync("-C", at, "status", "--porcelain"));
+            Assert.Equal(await scene.TreeGitAsync("-C", at, "ls-files", "--stage"), await scene.CopyGitAsync("-C", at, "ls-files", "--stage"));
+        }
 
-        Assert.True(synced.Verified);
-        Assert.Equal(["README.md"], Directory.EnumerateFileSystemEntries(Path.Combine(scene.Copy, "clone")).Select(Path.GetFileName));
-        Assert.Equal("clone/README.md", await scene.CopyGitAsync("ls-files", "--", "clone"));
+        Assert.Equal("?? vendor/", await scene.CopyGitAsync("status", "--porcelain", "--", "vendor"));
+        Assert.Equal(string.Empty, await scene.CopyGitAsync("ls-files", "--", "vendor"));
+
+        await File.WriteAllTextAsync(Path.Combine(scene.Tree, "vendor", "x", "more.c"), "more\n", Token);
+        await scene.TreeGitAsync("-C", "vendor/x", "add", "more.c");
+        await scene.TreeGitAsync("-C", "vendor/x", "commit", "--quiet", "-m", "more");
+        await scene.SyncAsync(transport);
+        Assert.Equal(await scene.TreeGitAsync("-C", "vendor/x", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "vendor/x", "rev-parse", "HEAD"));
+
+        scene.Harness.FileSystem.DeleteDirectory(Path.Combine(scene.Tree, "vendor"));
+        await scene.SyncAsync(transport);
+        Assert.False(Directory.Exists(Path.Combine(scene.Copy, "vendor")));
+    }
+
+    /// <summary>
+    /// The whole <c>.git</c> 0.7.2, 0.7.3 and 0.8.0 carried of such a repository named the commit it was at then: the next sync has
+    /// it name the tree's. No sync recorded it as its own, so it is left to stand once the tree has none there.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryAnEarlierReleaseCarried_IsBroughtToTheTreesCommit_AndIsNeverRemoved()
+    {
+        using var scene = await SceneAsync(submodule: false);
+
+        await scene.MakeRepositoryAsync("vendor/x");
+        await scene.SyncAsync();
+        File.Delete(Path.Combine(scene.Copy, "vendor", "x", ".git", LocalSyncTransport.SubmoduleMadeFile));
+        await scene.TreeGitAsync("-C", "vendor/x", "commit", "--quiet", "--allow-empty", "-m", "on");
+        await scene.SyncAsync();
+
+        Assert.Equal(await scene.TreeGitAsync("-C", "vendor/x", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "vendor/x", "rev-parse", "HEAD"));
+
+        scene.Harness.FileSystem.DeleteDirectory(Path.Combine(scene.Tree, "vendor"));
+        await scene.SyncAsync();
+        Assert.True(File.Exists(Path.Combine(scene.Copy, "vendor", "x", ".git", "HEAD")));
+    }
+
+    /// <summary>
+    /// A <c>.git</c> that is no repository - a directory holding nothing, a file naming one that is not there, a file naming
+    /// none - has git answer for the tree around it: its directory's files are the tree's, in the copy's own index.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("gitdir: ../nowhere\n")]
+    [InlineData("nothing git reads\n")]
+    public async Task ADirectoryWhoseGitIsNoRepository_CrossesAsItsFiles(string? file)
+    {
+        using var scene = await SceneAsync(submodule: false);
+        var git = Path.Combine(scene.Tree, "plain", ".git");
+
+        Directory.CreateDirectory(Path.Combine(scene.Tree, "plain"));
+        await File.WriteAllTextAsync(Path.Combine(scene.Tree, "plain", "a.txt"), "a\n", Token);
+
+        if (file is null)
+        {
+            Directory.CreateDirectory(git);
+        }
+        else
+        {
+            await File.WriteAllTextAsync(git, file, Token);
+        }
+
+        Assert.True((await scene.SyncAsync()).Verified);
+        Assert.Equal("plain/a.txt", await scene.CopyGitAsync("ls-files", "--", "plain"));
+        Assert.False(Path.Exists(Path.Combine(scene.Copy, "plain", ".git")));
+    }
+
+    /// <summary>
+    /// A making cut off before the record is in place, and a removal cut off after it has gone, leave a <c>.git</c> holding
+    /// nothing, or the record begun: nobody's, so the next sync removes it where the tree has none there, and records it as
+    /// its own where it has.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AGitDirectoryCutOffBesideItsRecord_IsStillASyncs(bool gone, bool begun)
+    {
+        using var scene = await SceneAsync();
+        var git = Path.Combine(scene.Copy, "tool", ".git");
+
+        await scene.SyncAsync();
+        scene.Harness.FileSystem.DeleteDirectory(git);
+        Directory.CreateDirectory(git);
+
+        if (begun)
+        {
+            await File.WriteAllTextAsync(TemporaryBeside.For(Path.Combine(git, LocalSyncTransport.SubmoduleMadeFile)), "part", Token);
+        }
+
+        if (gone)
+        {
+            await scene.TreeGitAsync("rm", "--quiet", "--force", "tool");
+        }
+
+        await scene.SyncAsync();
+
+        Assert.Equal(!gone, Directory.Exists(Path.Combine(scene.Copy, "tool")));
+        Assert.Equal(!gone, File.Exists(Path.Combine(git, LocalSyncTransport.SubmoduleMadeFile)));
+        Assert.Equal(gone ? "D  tool" : string.Empty, await scene.CopyGitAsync("status", "--porcelain", "--", "tool"));
+    }
+
+    /// <summary>
+    /// What stands at a submodule's place as its repository is removed is what is removed, or nothing is: a link put there
+    /// since it was looked at is not followed into the checkout it leads to, and a repository put there is known for none of a
+    /// sync's by what it holds.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatIsPutWhereARepositoryIsRemoved_IsNeverEmptied(bool link)
+    {
+        using var scene = await SceneAsync();
+        using var theirs = new TempDirectory();
+        var tool = Path.Combine(scene.Copy, "tool");
+
+        await scene.SyncAsync();
+        await scene.Harness.InitializeGitRepositoryAsync(theirs.Path, Token);
+
+        var swapping = new Swapping(scene.Harness.FileSystem, tool, () =>
+        {
+            Directory.Move(tool, tool + "-was");
+
+            if (link)
+            {
+                TestLinks.DirectoryLink(tool, theirs.Path);
+            }
+            else
+            {
+                Directory.CreateDirectory(tool);
+                Directory.Move(Path.Combine(theirs.Path, ".git"), Path.Combine(tool, ".git"));
+            }
+        });
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => SyncKit.Transport(scene.Harness, swapping).RemoveSubmodulesAsync(scene.Copy, ["tool"], Token));
+
+        Assert.True(swapping.Swapped);
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains("tool/.git", refused.Message, StringComparison.Ordinal);
+        Assert.True((await scene.Harness.GitClient.RunAsync(link ? theirs.Path : tool, ["fsck"], cancellationToken: Token)).Succeeded);
+        Assert.True(File.Exists(Path.Combine(link ? theirs.Path : tool, ".git", "index")));
+    }
+
+    /// <summary>
+    /// A <c>.git</c> file that names a git directory that is not there now is somebody's, but where a submodule's was
+    /// carried: a linked worktree whose repository is on a volume not mounted, or was named by another system. It stays, and
+    /// one where the copy's index records a submodule is refused naming it.
+    /// </summary>
+    [Theory]
+    [InlineData("work", "gitdir: /not/mounted/.git/worktrees/work\n", false)]
+    [InlineData("work", "gitdir: ../elsewhere/.git\n", false)]
+    [InlineData("tool", "gitdir: /not/mounted/.git/worktrees/tool\n", true)]
+    public async Task AFileNamingARepositoryNotThereNow_IsNeverTakenForASyncs(string at, string file, bool refused)
+    {
+        using var scene = await SceneAsync();
+        var git = Path.Combine(scene.Copy, at, ".git");
+
+        await scene.SyncAsync();
+        Directory.CreateDirectory(Path.Combine(scene.Copy, at));
+
+        if (Directory.Exists(git))
+        {
+            scene.Harness.FileSystem.DeleteDirectory(git);
+        }
+
+        await File.WriteAllTextAsync(git, file, Token);
+        await scene.TreeGitAsync("rm", "--quiet", "--force", "tool");
+
+        if (refused)
+        {
+            var said = await Assert.ThrowsAsync<HarnessException>(() => scene.SyncAsync());
+
+            Assert.Equal((HarnessExit.Refused, $"local: {LocalSyncTransport.NotMadeByASync(scene.Copy, at)}"), (said.ExitCode, said.Message));
+        }
+        else
+        {
+            await scene.SyncAsync();
+        }
+
+        Assert.Equal(file, await File.ReadAllTextAsync(git, Token));
+    }
+
+    /// <summary>
+    /// A repository no index records crosses with every commit behind its HEAD and every tag, as nothing says where git there
+    /// could fetch them: a build that names an older commit of it, or describes it by a tag, is answered as here. A sync after
+    /// a commit sends what is new alone, and the tags are as here again: one gone, one moved, one made.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryNoIndexRecords_CrossesWithItsHistoryAndItsTags_AndThenWhatIsNewAlone()
+    {
+        using var scene = await SceneAsync(submodule: false);
+        var random = new Random(17);
+
+        await scene.MakeRepositoryAsync("vendor/x");
+
+        // Of a branch HEAD is not on, whose commits only its tag reaches.
+        await scene.TreeGitAsync("-C", "vendor/x", "checkout", "--quiet", "-b", "side");
+        await scene.CommitAsync("vendor/x", "side.txt", "side\n");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "side-1");
+        await scene.TreeGitAsync("-C", "vendor/x", "checkout", "--quiet", "-");
+        await scene.CommitAsync("vendor/x", "versions/baseline.json", "one\n");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "-a", "-m", "the first", "v1");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "gone");
+
+        var old = await scene.TreeGitAsync("-C", "vendor/x", "rev-parse", "HEAD");
+
+        await scene.CommitAsync("vendor/x", "versions/baseline.json", "two\n");
+        await scene.CommitAsync("vendor/x", "big.txt", string.Concat(Enumerable.Range(0, 40_000).Select(_ => (char)random.Next('a', 'z'))));
+
+        var recording = new RecordingTransport(SyncKit.Transport(scene.Harness));
+
+        await scene.SyncAsync(recording);
+        await AsHereAsync();
+        Assert.Equal("one", await scene.CopyGitAsync("-C", "vendor/x", "show", $"{old}:versions/baseline.json"));
+        Assert.Equal("side", await scene.CopyGitAsync("-C", "vendor/x", "show", "side-1:side.txt"));
+        Assert.StartsWith("v1-2-g", await scene.CopyGitAsync("-C", "vendor/x", "describe", "--tags"), StringComparison.Ordinal);
+
+        var first = Sent();
+
+        Assert.InRange(first, 20_000, long.MaxValue);
+
+        // In place: nothing is sent, and nothing of it changes.
+        recording.Submodules.Clear();
+        await scene.SyncAsync(recording);
+        Assert.Equal(["inspect", "place"], recording.Submodules.Select(asked => asked.Asked));
+
+        await scene.CommitAsync("vendor/x", "versions/baseline.json", "three\n");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "--delete", "gone");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "--force", "v1", "HEAD~1");
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "gone/now");
+        await scene.SyncAsync(recording);
+        await AsHereAsync();
+        Assert.InRange(Sent(), 1, 1_500);
+
+        // A tag alone made since: its name crosses, and no object.
+        await scene.TreeGitAsync("-C", "vendor/x", "tag", "later", "HEAD~1");
+        recording.Submodules.Clear();
+        await scene.SyncAsync(recording);
+        await AsHereAsync();
+        Assert.Equal(["inspect", "place"], recording.Submodules.Select(asked => asked.Asked));
+
+        async Task AsHereAsync()
+        {
+            string[] refs = ["-C", "vendor/x", "for-each-ref", "--format=%(objectname) %(refname)", "refs/tags"];
+
+            Assert.Equal(await scene.TreeGitAsync("-C", "vendor/x", "rev-list", "HEAD"), await scene.CopyGitAsync("-C", "vendor/x", "rev-list", "HEAD"));
+            Assert.Equal(await scene.TreeGitAsync(refs), await scene.CopyGitAsync(refs));
+            Assert.Equal(await scene.TreeGitAsync("-C", "vendor/x", "status", "--porcelain"), await scene.CopyGitAsync("-C", "vendor/x", "status", "--porcelain"));
+            await scene.CopyGitAsync("-C", "vendor/x", "fsck", "--full", "--strict");
+        }
+
+        long Sent()
+        {
+            var line = scene.Harness.StandardOutput.ToString().Split('\n').Last(said => said.Contains("vendor/x' is this tree's", StringComparison.Ordinal));
+
+            var said = line[..line.IndexOf(" byte", StringComparison.Ordinal)];
+
+            return long.Parse(said[(said.LastIndexOf('(') + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>With every commit asked for, the tree's own tags cross, and in a clone a sync took over each it lacks is added and none of its own is touched.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheTreesTags_CrossWithItsWholeHistory_AndNoneOfAClonesOwnIsTouched(bool adopted)
+    {
+        using var scene = await SceneAsync(submodule: false, config: new HarnessConfig { Sync = new SyncConfig { History = GitHistoryWanted.Full } });
+
+        await scene.TreeGitAsync("tag", "v1");
+
+        if (adopted)
+        {
+            await scene.TreeGitAsync("clone", "--quiet", scene.Tree, scene.Copy);
+            await scene.CopyGitAsync("tag", "theirs");
+        }
+
+        await scene.SyncAsync(options: new SyncOptions(Adopt: adopted ? ["local"] : []));
+        await scene.TreeGitAsync("commit", "--quiet", "--allow-empty", "-m", "on");
+
+        var was = await scene.CopyGitAsync("rev-parse", "v1");
+
+        await scene.TreeGitAsync("tag", "--force", "v1");
+        await scene.TreeGitAsync("tag", "v2");
+        await scene.SyncAsync();
+
+        Assert.Equal(adopted ? "theirs\nv1\nv2" : "v1\nv2", await scene.CopyGitAsync("tag", "--list"));
+        Assert.Equal(adopted ? was : await scene.TreeGitAsync("rev-parse", "v1"), await scene.CopyGitAsync("rev-parse", "v1"));
+        Assert.Equal(await scene.TreeGitAsync("rev-parse", "v2"), await scene.CopyGitAsync("rev-parse", "v2"));
+    }
+
+    /// <summary>A tag whose name the copy's disk takes for another's is left out and named, and is no change to every sync after.</summary>
+    [Fact]
+    public async Task ATagTheCopysDiskTakesForAnothers_IsLeftOutAndNamed()
+    {
+        using var scene = await SceneAsync(submodule: false);
+
+        Assert.SkipUnless(Directory.Exists(scene.Tree.ToUpperInvariant()), "This disk holds the two spellings apart.");
+
+        var git = scene.Harness.GitClient;
+        var head = await scene.TreeGitAsync("rev-parse", "HEAD");
+        var wanted = await git.DescribeHistoryAsync(scene.Tree, whole: true, Token) with { Tags = [new("a", head), new("A/x", head), new("v1", head), new("V1", head)] };
+        var moved = await git.TakeHistoryAsync(scene.Tree, new GitHistoryTaken(wanted, null, null), Token, ours: true);
+
+        Assert.Equal(["A/x", "V1"], moved.TagsLeftOut);
+        Assert.Equal("a\nv1", await scene.TreeGitAsync("tag", "--list"));
+        Assert.True((await git.ReadHistoryAsync(scene.Tree, wanted, Token, ours: true)).TagsStand);
+    }
+
+    /// <summary>
+    /// A clone made with a filter, shallow besides or not, lacks what its history names, and no sync has git fetch it by that
+    /// clone's own configuration: it crosses with its HEAD's commit alone, complete, whichever commit that is at, and the sync
+    /// says so and how to have the rest. Fetched whole here, all of it crosses.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACloneMadeWithAFilter_CrossesWithItsHeadAlone_AndWhollyOnceItHoldsAll(bool shallow)
+    {
+        using var scene = await SceneAsync(submodule: false);
+        using var from = await scene.MakeOriginAsync();
+
+        await scene.TreeGitAsync(["clone", "--quiet", "--filter=blob:none", .. shallow ? (string[])["--depth=3"] : [], new Uri(from.Path).AbsoluteUri, Path.Combine(scene.Tree, "clone")]);
+        await scene.TreeGitAsync("-C", "clone", "tag", "v1");
+        Assert.True((await scene.SyncAsync()).Verified);
+        await HeadAloneAsync("two");
+        Assert.Contains(
+            "clone' has that commit alone, and no history or tag: the clone here was made with a filter and lacks objects its history names. "
+                + "'git fetch --refetch --no-filter' in it here, or a clone without a filter, gives the next sync all of it.",
+            scene.Harness.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+
+        // Its files are fetched here as it is checked out, by its own git; those of the commit before are lacking still.
+        await scene.TreeGitAsync("-C", "clone", "checkout", "--quiet", "HEAD~1");
+        await scene.SyncAsync();
+        await HeadAloneAsync("one");
+
+        if (shallow)
+        {
+            await scene.TreeGitAsync("-C", "clone", "fetch", "--quiet", "--unshallow");
+        }
+
+        // As the sync says to, and by itself: together with --unshallow git fetches only what it is behind.
+        await scene.TreeGitAsync("-C", "clone", "fetch", "--quiet", "--refetch", "--no-filter");
+        await scene.SyncAsync();
+        Assert.Equal("3", await scene.CopyGitAsync("-C", "clone", "rev-list", "--count", "HEAD"));
+        Assert.Equal("zero", await scene.CopyGitAsync("-C", "clone", "show", "HEAD~1:a.c"));
+        Assert.Equal("two", await scene.CopyGitAsync("-C", "clone", "show", "v1:a.c"));
+        await scene.CopyGitAsync("-C", "clone", "fsck", "--full");
+
+        async Task HeadAloneAsync(string content)
+        {
+            Assert.Equal(await scene.TreeGitAsync("-C", "clone", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "clone", "rev-parse", "HEAD"));
+            Assert.Equal("1", await scene.CopyGitAsync("-C", "clone", "rev-list", "--count", "HEAD"));
+            Assert.Equal(content, await scene.CopyGitAsync("-C", "clone", "show", "HEAD:a.c"));
+            Assert.Equal(string.Empty, await scene.CopyGitAsync("-C", "clone", "status", "--porcelain"));
+            Assert.Equal(string.Empty, await scene.CopyGitAsync("-C", "clone", "tag", "--list"));
+            await scene.CopyGitAsync("-C", "clone", "fsck", "--full");
+        }
+    }
+
+    /// <summary>
+    /// A take ended once its pack stands, before HEAD moves or before the tags do, leaves the copy naming only what it holds,
+    /// and read as not holding what is asked: the next take finishes it.
+    /// </summary>
+    [Theory]
+    [InlineData("HEAD")]
+    [InlineData("--stdin")]
+    public async Task ATakeEndedBetweenThePackAndTheRefs_LeavesTheCopyTellingTheTruth_AndTheNextFinishesIt(string at)
+    {
+        using var scene = await SceneAsync(submodule: false);
+        using var copy = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var git = scene.Harness.GitClient;
+
+        await scene.Harness.RunGitAsync(copy.Path, ["init", "--quiet", "."], Token);
+        await scene.TreeGitAsync("tag", "v1");
+
+        var (first, _) = await SendAsync(git);
+
+        await scene.CommitAsync(".", "more.txt", "more\n");
+        await scene.TreeGitAsync("tag", "v2");
+
+        var ending = new GitClient(new EndingAt(scene.Harness.ProcessRunner, at), scene.Harness.Output, WindowsDouble.Disks(), fileSystem: scene.Harness.FileSystem, localVariables: scene.Harness.LocalVariables);
+
+        await Assert.ThrowsAsync<StoppedException>(() => SendAsync(ending));
+
+        var wanted = await git.DescribeHistoryAsync(scene.Tree, whole: true, Token);
+        var stands = await git.ReadHistoryAsync(copy.Path, wanted, Token, ours: true);
+
+        Assert.Equal(at == "HEAD" ? first.Commit : wanted.Commit, stands.Head);
+        Assert.False(stands.TagsStand);
+        Assert.Equal("v1", await TagsAsync());
+        await scene.Harness.RunGitAsync(copy.Path, ["fsck", "--full"], Token);
+
+        await SendAsync(git);
+
+        var finished = await git.ReadHistoryAsync(copy.Path, wanted, Token, ours: true);
+
+        Assert.Equal((wanted.Commit, true, true), (finished.Head, finished.Holds, finished.TagsStand));
+        Assert.Equal("v1\nv2", await TagsAsync());
+
+        async Task<string> TagsAsync() => (await git.RunAsync(copy.Path, ["tag", "--list"], cancellationToken: Token)).StandardOutput.Trim().ReplaceLineEndings("\n");
+
+        async Task<(GitHistoryWanted Wanted, GitHeadMoved Moved)> SendAsync(IGitClient by)
+        {
+            var asked = await git.DescribeHistoryAsync(scene.Tree, whole: true, Token);
+            var pack = await git.PackHistoryAsync(scene.Tree, asked, null, scratch.Path, Token);
+
+            await by.ReceiveHistoryAsync(copy.Path, pack.Name, 0, await File.ReadAllBytesAsync(pack.File, Token), Token);
+
+            return (asked, await by.TakeHistoryAsync(copy.Path, new GitHistoryTaken(asked, pack.Name, null), Token, ours: true));
+        }
+    }
+
+    /// <summary>Runs every program through <paramref name="inner"/>, and ends as a process killed does at the ref update that names <paramref name="at"/>.</summary>
+    private sealed class EndingAt(IProcessRunner inner, string at) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+            => request.Arguments.Contains("update-ref") && request.Arguments.Contains(at) ? throw new StoppedException() : inner.RunAsync(request, cancellationToken);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>
+    /// A tag's name crosses as its bytes and is read by git as no more than a name, whatever it begins with; one the system
+    /// there cannot hold is named, and keeps no other from its place.
+    /// </summary>
+    [Fact]
+    public async Task ATagNamedInBytesThatAreNoText_IsHeldOrNamed_AndKeepsNoOtherFromItsPlace()
+    {
+        using var scene = await SceneAsync(submodule: false);
+
+        var git = scene.Harness.GitClient;
+        var head = await scene.TreeGitAsync("rev-parse", "HEAD");
+        var wanted = await git.DescribeHistoryAsync(scene.Tree, whole: true, Token) with { Tags = [new("\"quoted", head), new("caf\u00e9", head), new("caf\u00e8", head), new("v1", head)] };
+        var moved = await git.TakeHistoryAsync(scene.Tree, new GitHistoryTaken(wanted, null, null), Token, ours: true);
+        var held = (await git.DescribeHistoryAsync(scene.Tree, whole: true, Token)).Tags;
+
+        Assert.Contains(new GitTag("v1", head), held);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(["\"quoted", "caf\\351", "caf\\350"], moved.TagsLeftOut);
+            Assert.Single(held);
+        }
+        else
+        {
+            // Linux holds a name of any bytes; the disk of a Mac holds none that is no UTF-8.
+            Assert.Contains(new GitTag("\"quoted", head), held);
+            Assert.Equal(wanted.Tags.Count, held.Count + moved.TagsLeftOut.Count);
+            Assert.Equal(OperatingSystem.IsLinux() ? 0 : 2, moved.TagsLeftOut.Count);
+            Assert.All(moved.TagsLeftOut, left => Assert.StartsWith("caf\\35", left, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>A shallow clone crosses as far back as it goes here, said so, and is as shallow there.</summary>
+    [Fact]
+    public async Task AShallowClone_CrossesAsItIs_AndSaysSo()
+    {
+        using var scene = await SceneAsync(submodule: false);
+        using var from = await scene.MakeOriginAsync();
+
+        await scene.TreeGitAsync("clone", "--quiet", "--depth=2", new Uri(from.Path).AbsoluteUri, Path.Combine(scene.Tree, "clone"));
+        await scene.SyncAsync();
+
+        Assert.Contains("of history sent, all that the clone here holds, which is shallow)", scene.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+        Assert.Equal("2", await scene.CopyGitAsync("-C", "clone", "rev-list", "--count", "HEAD"));
+        Assert.Equal("one", await scene.CopyGitAsync("-C", "clone", "show", "HEAD~1:a.c"));
+        await scene.CopyGitAsync("-C", "clone", "fsck", "--full");
+    }
+
+    /// <summary>
+    /// A repository in the tree whose history cannot be packed - it is damaged, and lacks what no filter left out - refuses
+    /// the sync before the copy is made, and the dry run that previews it alike.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepositoryThatCannotBePacked_RefusesTheSyncBeforeAnythingIsWritten_AndItsDryRun(bool dryRun)
+    {
+        using var scene = await SceneAsync(submodule: false);
+
+        await scene.MakeRepositoryAsync("vendor");
+        await scene.CommitAsync("vendor", "a.c", "one\n");
+        await scene.CommitAsync("vendor", "a.c", "two\n");
+        await scene.Harness.LoseObjectAsync(Path.Combine(scene.Tree, "vendor"), "HEAD~1:a.c", Token);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => scene.SyncAsync(options: new SyncOptions(DryRun: dryRun)));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains("Could not pack ", refused.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(scene.Copy));
+    }
+
+    /// <summary>
+    /// A submodule in a submodule that went here goes from a copy 0.7.3 or 0.8.0 made, the outer one kept: no HEAD the copy holds
+    /// names the inner one, whose <c>.git</c> file was carried with the outer one's files.
+    /// </summary>
+    [Fact]
+    public async Task ASubmoduleGoneFromAnotherKept_GoesFromACopyAnEarlierReleaseMade()
+    {
+        using var scene = await SceneAsync(nested: true);
+
+        await scene.SyncAsync();
+
+        foreach (var at in new[] { Path.Combine("tool", "inner"), "tool" })
+        {
+            scene.Harness.FileSystem.DeleteDirectory(Path.Combine(scene.Copy, at, ".git"));
+            File.Copy(Path.Combine(scene.Tree, at, ".git"), Path.Combine(scene.Copy, at, ".git"));
+        }
+
+        await SyncKit.Transport(scene.Harness).IndexAsync(scene.Copy, [".gitmodules", "tool/README.md", "tool/tool.sh", "tool/inner/deep.c"], Token);
+        await scene.TreeGitAsync("-C", "tool", "rm", "--quiet", "--force", "inner");
+        await scene.SyncAsync();
+
+        Assert.False(Directory.Exists(Path.Combine(scene.Copy, "tool", "inner")));
+        Assert.Equal(await scene.TreeGitAsync("-C", "tool", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "tool", "rev-parse", "HEAD"));
+    }
+
+    /// <summary>A clone taken over whose submodule the tree records and has not checked out is refused for that, never as one the tree no longer has.</summary>
+    [Fact]
+    public async Task ACloneWhoseSubmoduleIsNotCheckedOutHere_IsRefusedForThat()
+    {
+        using var scene = await SceneAsync();
+
+        await scene.TreeGitAsync("-c", "protocol.file.allow=always", "clone", "--quiet", "--recurse-submodules", scene.Tree, scene.Copy);
+        await scene.TreeGitAsync("submodule", "--quiet", "deinit", "--force", "tool");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => scene.SyncAsync(options: new SyncOptions(Adopt: ["local"])));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(
+            $"local: 'tool/.git' in '{scene.Copy}' is the repository of a submodule that is not checked out in this tree, and no sync made it: what it holds may be "
+            + "nowhere else. Nothing was deleted. Check it out here ('git submodule update --init -- tool'), or move it away there, and sync again.",
+            refused.Message);
+        Assert.True(File.Exists(Path.Combine(scene.Copy, "tool", "tool.sh")));
+    }
+
+    /// <summary>
+    /// Two submodules an index records by names this disk takes for one are one directory here: a copy is given the one spelt
+    /// as the directory is, and the other is said.
+    /// </summary>
+    [Fact]
+    public async Task TwoSubmodulesThatAreOneDirectoryHere_AreGivenAsOne_AndSaid()
+    {
+        using var scene = await SceneAsync();
+
+        Assert.SkipUnless(Directory.Exists(Path.Combine(scene.Tree, "TOOL")), "This disk holds the two spellings apart.");
+
+        var commit = await scene.TreeGitAsync("-C", "tool", "rev-parse", "HEAD");
+
+        await scene.TreeGitAsync("-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", $"160000,{commit},TOOL");
+        Assert.True((await scene.SyncAsync()).Verified);
+
+        Assert.Equal($"160000 {commit} 0\ttool", await scene.CopyGitAsync("ls-files", "--stage", "--", "tool"));
+        Assert.Contains(
+            "the index records the submodules 'tool' and 'TOOL', which are one directory here: a copy is given the first alone",
+            scene.Harness.StandardError.ToString(),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -392,13 +960,12 @@ public sealed class SyncSubmoduleTests
 
         await scene.TreeGitAsync("rm", "--quiet", "--force", "tool");
 
-        // All of it but its record goes, and then the machine will not let the record go.
+        // As a removal stopped with all of it gone but its record, the last of it to go, leaves it.
         var git = Path.Combine(scene.Copy, "tool", ".git");
-        var held = SyncKit.Transport(scene.Harness, new UnemptiableAtLast(scene.Harness.FileSystem, git));
-        var stopped = await Assert.ThrowsAsync<HarnessException>(() => scene.SyncAsync(held));
 
-        Assert.Equal(LegExit.InputsMoved, stopped.ExitCode);
-        Assert.Equal([LocalSyncTransport.SubmoduleMadeFile], Directory.EnumerateFileSystemEntries(git).Select(Path.GetFileName));
+        scene.Harness.FileSystem.DeleteDirectory(git);
+        Directory.CreateDirectory(git);
+        await File.WriteAllTextAsync(Path.Combine(git, LocalSyncTransport.SubmoduleMadeFile), "made\n", Token);
 
         await scene.SyncAsync();
         Assert.False(Directory.Exists(Path.Combine(scene.Copy, "tool")));
@@ -486,7 +1053,7 @@ public sealed class SyncSubmoduleTests
         await scene.TreeGitAsync("rm", "--quiet", "--force", "tool");
         await scene.SyncAsync(options: new SyncOptions(DryRun: true));
 
-        Assert.Contains("local: would remove 'tool/.git', the repository a sync made for a submodule this tree has none of there", scene.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+        Assert.Contains("local: would remove 'tool/.git', the repository a sync made there, where this tree has none now", scene.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(scene.Copy, "tool", ".git", "HEAD")));
     }
 
@@ -517,13 +1084,14 @@ public sealed class SyncSubmoduleTests
     public void ARequestOfSubmodules_IsReadAsItWasWritten_AndRefusedInAnyOtherShape()
     {
         var (commit, other) = (new string('a', 40), new string('b', 40));
-        var wanted = new GitHistoryWanted(commit, true, "sha1", [other]);
+        var wanted = new GitHistoryWanted(commit, true, "sha1", [other]) { Tags = [new("v1", other), new("a/b", commit)] };
         IReadOnlyList<SubmoduleAsked> asked = [new("tool", wanted), new("gone", null)];
         var read = SubmoduleWords.Asked(["root", .. SubmoduleWords.Asking(asked)]);
 
         Assert.Equal(["tool", "gone"], read.Select(each => each.Path));
         Assert.Equal((commit, true, "sha1", other), (read[0].Wanted!.Commit, read[0].Wanted!.Whole, read[0].Wanted!.ObjectFormat, read[0].Wanted!.Boundary.Single()));
         Assert.Null(read[1].Wanted);
+        Assert.Equal(wanted.Tags, read[0].Wanted!.Tags);
 
         var placed = Assert.Single(SubmoduleWords.Placed(
         [
@@ -562,15 +1130,21 @@ public sealed class SyncSubmoduleTests
         Assert.Contains(LocalSyncTransport.SubmoduleMadeFile, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
     }
 
-    /// <summary>A disk on which a git directory's own removal is refused once all but one file of it is gone.</summary>
-    private sealed class UnemptiableAtLast(IFileSystem inner, string git) : PassThroughFileSystem(inner)
+    /// <summary>A disk on which something is put in the place of a directory as it is about to be held.</summary>
+    private sealed class Swapping(IFileSystem inner, string directory, Action swap) : PassThroughFileSystem(inner)
     {
-        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
-            => Directory.Exists(git)
-                && Directory.EnumerateFileSystemEntries(git).Count() == 1
-                && string.Equals(Path.GetFullPath(directory), Path.GetDirectoryName(git), StringComparison.OrdinalIgnoreCase)
-                    ? throw new UnauthorizedAccessException("Access to the path is denied.")
-                    : base.Hold(anchor, directory, make, asked);
+        public bool Swapped { get; private set; }
+
+        public override HeldDirectory Hold(string anchor, string held, bool make, string? asked = null)
+        {
+            if (!Swapped && Path.GetFullPath(held).StartsWith(directory, StringComparison.OrdinalIgnoreCase))
+            {
+                Swapped = true;
+                swap();
+            }
+
+            return base.Hold(anchor, held, make, asked);
+        }
     }
 
     /// <summary>A tree with the submodule <c>tool</c>, holding <c>tool.sh</c> - and <c>tool/inner</c> in it where one is asked for - and where its copy goes.</summary>
@@ -590,6 +1164,44 @@ public sealed class SyncSubmoduleTests
         public Task<string> TreeGitAsync(params string[] arguments) => GitAsync(Tree, arguments);
 
         public Task<string> CopyGitAsync(params string[] arguments) => GitAsync(Copy, arguments);
+
+        /// <summary>Makes a repository in the tree that no index records, with a commit and a file of its own.</summary>
+        public async Task MakeRepositoryAsync(string at)
+        {
+            var directory = Path.Combine([Tree, .. at.Split('/')]);
+
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory, "x.c"), "x\n", Token);
+            await Harness.InitializeGitRepositoryAsync(directory, Token);
+        }
+
+        /// <summary>Commits <paramref name="content"/> as the file <paramref name="name"/> of the repository at <paramref name="at"/> in the tree.</summary>
+        public async Task CommitAsync(string at, string name, string content)
+        {
+            var file = Path.Combine([Tree, .. at.Split('/'), .. name.Split('/')]);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, content, Token);
+            await TreeGitAsync("-C", at, "add", "--", name);
+            await TreeGitAsync("-C", at, "commit", "--quiet", "-m", name);
+        }
+
+        /// <summary>A repository to clone, four commits of it, which answers a clone made with a filter.</summary>
+        public async Task<TempDirectory> MakeOriginAsync()
+        {
+            var from = new TempDirectory();
+
+            await Harness.InitializeGitRepositoryAsync(from.Path, Token);
+            await Harness.RunGitAsync(from.Path, ["config", "uploadpack.allowFilter", "true"], Token);
+
+            foreach (var content in new[] { "zero", "one", "two" })
+            {
+                from.WriteFile("a.c", content + "\n");
+                await Harness.CommitAllAsync(from.Path, content, Token);
+            }
+
+            return from;
+        }
 
         /// <summary>Commits a new file in the tree's checkout of the submodule.</summary>
         public async Task CommitInToolAsync(string name)

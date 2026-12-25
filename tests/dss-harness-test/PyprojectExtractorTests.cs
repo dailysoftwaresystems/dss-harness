@@ -372,7 +372,9 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
         Assert.Equal(["dotted", "../extras", "libs/plain", "libs/back", "../editable", "../close", "../equal", "../in quotes", "../address", "../again it", "../named", "../continued"], extract.ProjectsAt!);
         Assert.Empty(extract.Nodes);
-        Assert.Empty(extract.Imports);
+
+        // The requirements file it takes in, which installs what that says; one of constraints installs nothing.
+        Assert.Equal(["../other/requirements.txt"], extract.Imports.Select(import => import.Target));
         Assert.Empty(extract.Dynamic);
         Assert.False(extract.TestsBelow);
         Assert.Null(Read("requirements.txt", "requests\n").ProjectsAt);

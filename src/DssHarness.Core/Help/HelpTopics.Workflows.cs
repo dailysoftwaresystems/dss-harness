@@ -829,7 +829,7 @@ public static partial class HelpTopics
             + "removal begun - its removal is finished; that, or deleted, the name is spent and the step fails, its next attempt "
             + "named anew. reason works the step's agent: the one its in names or the work it goes on with (resume), or - where it "
             + "names neither - the engine's own read-only agent, made before the step runs and deleted once no step can go on with "
-            + "its work, its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
+            + "its work, and at the latest as the run ends done, but for one whose tree then holds a commit or an uncommitted file, which is kept and named among what is left for a person, the run's exit code its own - a run that failed, paused or was stopped keeps it - its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
             + "step that works as it - each attempt of its first, and of each that goes on with its work - brings to the main "
             + "checkout's HEAD then, or to the commit the step's commit names - a template filled as the step starts, whose value "
             + "names a commit of the repository or fails the step with nothing changed, and a step that writes or works in an "
@@ -1433,7 +1433,7 @@ public static partial class HelpTopics
             + $"can tell and a base that is its own branch each refuse it ({HarnessExit.Refused}), nothing opened; gh not there fails "
             + $"it {HarnessExit.ToolMissing}, and gh saying no {HarnessExit.CommandFailed}. The run never merges a pull request: "
             + "each one it opened or found is left for a person, by its address, in what the run's end says (leftForAPerson), "
-            + "as is each path its folds changed that git ignores, never committed. The commands commit, push and pull-request run are a "
+            + "as is each path its folds changed that git ignores, never committed, and each read-only agent whose tree a done end could not delete, with why. The commands commit, push and pull-request run are a "
             + $"closed list - {string.Join("; ", PublisherCommands.All.Select(command => $"{command.Shown} ({ReportText.Limit(command.Limit)})"))} - "
             + "each given the step's timeoutMinutes where it says one, else its own; one past it is not done "
             + $"({HarnessExit.Incomplete}), and the step runs again, a commit's set left staged settled by its next attempt.");

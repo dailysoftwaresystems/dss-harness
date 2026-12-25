@@ -3957,6 +3957,10 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// store does (<see cref="Reading"/>). With how its file stood as it was read (<paramref name="read"/>) - none where none
     /// was there: what a take-out of one that does not read is given, so it takes out that very file alone.
     /// </summary>
+    /// <remarks>
+    /// What an extract holds is looked over once for the bytes it is kept as: one of the very bytes this process wrote, or read and found sound, is
+    /// as sound as it was then (<see cref="_soundExtracts"/>). One of any other byte, whoever wrote it, is looked over whole.
+    /// </remarks>
     /// <param name="path">The extract's file (<see cref="OrchestratorLayout.GraphExtractFile"/>).</param>
     /// <param name="unread">Why one there does not read as one; null where none is there, or it reads.</param>
     /// <param name="read">How the file stood as it was read; none where none was there.</param>
@@ -3965,8 +3969,37 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         read = ReadOf(path, GraphExtractKind, () => _fileSystem.StandingOf(path));
-        return ReadOrUnread(path, GraphExtractKind, (Codebase.CodeGraphStoredExtract extract) => extract.Problem(), () => JsonStateFile.ReadDeflated<Codebase.CodeGraphStoredExtract>(_fileSystem, path), out unread);
+
+        var content = string.Empty;
+        var found = ReadOrUnread(path, GraphExtractKind, (Codebase.CodeGraphStoredExtract extract) => extract.Problem(), ReadOne, out unread);
+
+        if (found is not null)
+        {
+            _soundExtracts.TryAdd(content, default);
+        }
+
+        return found;
+
+        Codebase.CodeGraphStoredExtract? ReadOne()
+        {
+            using var hash = FileContentHash.Running();
+            var extract = JsonStateFile.ReadDeflated<Codebase.CodeGraphStoredExtract>(_fileSystem, path, hash: hash);
+            content = hash.Content();
+
+            if (extract?.Extract is { } held && _soundExtracts.ContainsKey(content))
+            {
+                held.KnownSound(extract.Language, extract.Lines);
+            }
+
+            return extract;
+        }
     }
+
+    /// <summary>
+    /// The content hash of each file of an extract this process wrote, or read and found sound: a hash, never the extract nor where it is kept, so one copied
+    /// into another run's graph is known there too, and one a byte of which is otherwise is none of them.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _soundExtracts = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Takes the extract <paramref name="name"/> out of the run's graph where its file stands as it did when it was read
@@ -4440,7 +4473,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(extract);
-        Write(path, GraphExtractKind, extract.Problem(), told: false, () => JsonStateFile.WriteDeflated(_fileSystem, path, extract, Stopping, JsonStateFile.LineOptions));
+        Write(path, GraphExtractKind, extract.Problem(), told: false, () => _soundExtracts.TryAdd(JsonStateFile.WriteDeflated(_fileSystem, path, extract, Stopping, JsonStateFile.LineOptions), default));
     }
 
     /// <summary>

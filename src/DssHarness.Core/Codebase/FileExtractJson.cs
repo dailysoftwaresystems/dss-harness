@@ -222,16 +222,19 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
             var (tags, tagPlaces) = Placed(extract.TagsOfTests());
             var stored = new StoredNode[nodes.Count];
 
+            // What a name of each field of a node declared inside each is tried against, made once however many are: each is a text of the whole name.
+            var bases = new (string Field, string? Name)[nodes.Count * Names.Length][];
+            (string Field, string? Name)[] Bases(int under, string field) => bases[(under * Names.Length) + Array.IndexOf(Names, field)] ??= BasesOf(nodes[under], field);
+
             for (var at = 0; at < nodes.Count; at++)
             {
                 var node = nodes[at];
                 var parent = node.Parent is { } held ? Place(held, $"its node '{node.Id}' is declared inside") : (int?)null;
-                var named = parent is { } under ? nodes[under] : null;
 
                 // The whole name's text is made here, against the bases, and never kept by the extract that holds the
                 // name: what the record writes is the part the name adds to a base it begins with.
-                StoredName Name(string field, QualifiedName name) => named is null ? new StoredName(name.Whole()) : StoredName.Against(name.Whole(), BasesOf(named, field));
-                StoredName Text(string field, string name) => named is null ? new StoredName(name) : StoredName.Against(name, BasesOf(named, field));
+                StoredName Name(string field, QualifiedName name) => parent is { } under ? StoredName.Against(name.Whole(), Bases(under, field)) : new StoredName(name.Whole());
+                StoredName Text(string field, string name) => parent is { } under ? StoredName.Against(name, Bases(under, field)) : new StoredName(name);
 
                 // A header held as a type and an own part is written so: the type once in the record's table (<see cref="StoredTexts"/>), the part the declarator's own.
                 var shared = node.Signed is { Head: { } head } ? head : null;
@@ -276,7 +279,6 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Top = node.Top,
                     Textual = node.Textual,
                     Entry = node.Entry,
-                    Parametrizes = node.Parametrizes,
                     Part = node.Part,
                     MembersByReceiver = node.MembersByReceiver,
                     ValueType = node.ValueType,
@@ -333,7 +335,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Edges = extract.Edges,
                 Generated = extract.Generated,
                 Dynamic = [.. extract.Dynamic.Select(mark => StoredDynamic.Of(mark, mark.Node is { } node ? Place(node, string.Create(CultureInfo.InvariantCulture, $"its mark at line {mark.Line} stands in")) : null))],
-                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
+                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
                 Literals = extract.Literals is { } literals
                     ? [.. literals.Select(literal => new StoredLiteral(literal.Value, [.. literal.Places.Select(place => new StoredPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? Place(node, $"its literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))]
                     : null,
@@ -495,7 +497,6 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         Top = stored.Top,
                         Textual = stored.Textual,
                         Entry = stored.Entry,
-                        Parametrizes = stored.Parametrizes,
                         Part = stored.Part,
                         MembersByReceiver = stored.MembersByReceiver,
                         ValueType = stored.ValueType,
@@ -590,7 +591,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Edges = Edges,
                 Generated = Generated,
                 Dynamic = [.. Dynamic.Select((mark, at) => mark.Mark(mark.Node is { } node ? IdAt(node, $"mark {at.ToString(CultureInfo.InvariantCulture)} stands in") : null))],
-                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
+                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
                 Literals = Literals is null ? null : [.. Literals.Select(literal => new ExtractLiteral(literal.Value, [.. literal.Places.Select(place => new ExtractLiteralPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? IdAt(node, $"a place of the literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))],
                 Paths = Paths is null ? null : [.. Paths.Select((path, at) => new ExtractPath(path.Names, path.Line)
                 {
@@ -758,8 +759,6 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Entry { get; init; }
 
-        public IReadOnlyList<string>? Parametrizes { get; init; }
-
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Part { get; init; }
 
@@ -923,6 +922,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<string>? References { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractLack? Lack { get; init; }
     }
 
     /// <summary>One place of a literal as its record holds it: the node that holds it by its place.</summary>

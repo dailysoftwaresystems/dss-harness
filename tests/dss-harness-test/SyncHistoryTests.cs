@@ -1111,20 +1111,24 @@ public sealed class SyncHistoryTests
         string[] Ask(string operation, params string[] operands) => ["sync-serve", operation, SyncServe.OperandsFollow, temp.Path, .. operands];
 
         var short_ = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.HeadOnly), token);
-        var unknown = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, "everything", "sha1"), token);
+        var unknown = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, "everything", "sha1", "0"), token);
         var noCommit = await CliRunner.RunAsync(Ask(SyncServe.TakeHistory, SyncServe.Nothing, SyncServe.Nothing), token);
-        var noName = await CliRunner.RunAsync(Ask(SyncServe.TakeHistory, SyncServe.Nothing, SyncServe.Nothing, "HEAD", GitHistoryWanted.HeadOnly, "sha1"), token);
+        var noName = await CliRunner.RunAsync(Ask(SyncServe.TakeHistory, SyncServe.Nothing, SyncServe.Nothing, "HEAD", GitHistoryWanted.HeadOnly, "sha1", "0"), token);
+        var noTag = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.Full, "sha1", "0", "v1"), token);
+        var noStops = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.Full, "sha1", "2", other), token);
+        var noNameOfATag = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.Full, "sha1", "0", "../../config", other), token);
         var noOffset = await CliRunner.RunAsync(Ask(SyncServe.HistoryPiece, other, "start", FileContentHash.Of([1]), Convert.ToBase64String([1])), token);
         var noHash = await CliRunner.RunAsync(Ask(SyncServe.HistoryPiece, other, "0", Convert.ToBase64String([1])), token);
         var noFormat = await CliRunner.RunAsync(Ask(SyncServe.InitRepository, "--template=/elsewhere"), token);
 
-        foreach (var refused in new[] { short_, unknown, noCommit, noName, noOffset, noHash, noFormat })
+        foreach (var refused in new[] { short_, unknown, noCommit, noName, noTag, noStops, noNameOfATag, noOffset, noHash, noFormat })
         {
             Assert.Equal(HarnessExit.HostUnavailable, refused.ExitCode);
             Assert.Contains("The two ends are different builds.", refused.StandardError, StringComparison.Ordinal);
         }
 
         Assert.Contains("The history asked of the copy arrived in a shape this build cannot read", unknown.StandardError, StringComparison.Ordinal);
+        Assert.Contains("'../../config' is no name of a tag", noNameOfATag.StandardError, StringComparison.Ordinal);
         Assert.Contains("was given no commit to take", noCommit.StandardError, StringComparison.Ordinal);
         Assert.Contains("'HEAD' is not the whole name of a git object", noName.StandardError, StringComparison.Ordinal);
         Assert.Contains("'start' is not how many bytes of a pack came before a piece of it", noOffset.StandardError, StringComparison.Ordinal);
@@ -1141,7 +1145,7 @@ public sealed class SyncHistoryTests
                 result.StandardOutput.Split('\n').Single(line => line.StartsWith(SyncServe.AnswerPrefix, StringComparison.Ordinal)).TrimEnd('\r'))!;
 
         // One it can read is answered: where HEAD stands, and that it holds nothing of a commit it has never seen.
-        var asked = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.HeadOnly, "sha1"), token);
+        var asked = await CliRunner.RunAsync(Ask(SyncServe.Inspect, other, GitHistoryWanted.HeadOnly, "sha1", "0"), token);
         var held = Answered(asked).Repository;
 
         Assert.Equal(HarnessExit.Success, asked.ExitCode);
@@ -1151,16 +1155,16 @@ public sealed class SyncHistoryTests
 
         // Asked of the commit its HEAD names, it holds it; asked with no commit at all - a tree that has none yet - it
         // says where its own HEAD stands and nothing more; and a directory that is no repository has none to speak of.
-        Assert.True(Answered(await CliRunner.RunAsync(Ask(SyncServe.Inspect, head!, GitHistoryWanted.HeadOnly, "sha1"), token)).Repository!.Holds);
+        Assert.True(Answered(await CliRunner.RunAsync(Ask(SyncServe.Inspect, head!, GitHistoryWanted.HeadOnly, "sha1", "0"), token)).Repository!.Holds);
 
-        var none = Answered(await CliRunner.RunAsync(Ask(SyncServe.Inspect, SyncServe.Nothing, GitHistoryWanted.HeadOnly, "sha1"), token)).Repository!;
+        var none = Answered(await CliRunner.RunAsync(Ask(SyncServe.Inspect, SyncServe.Nothing, GitHistoryWanted.HeadOnly, "sha1", "0"), token)).Repository!;
 
         Assert.Equal((head, false), (none.Head, none.Holds));
 
         Directory.CreateDirectory(temp.Combine("build", "plain"));
 
         Assert.Null(Answered(await CliRunner.RunAsync(
-            ["sync-serve", SyncServe.Inspect, SyncServe.OperandsFollow, temp.Combine("build", "plain"), other, GitHistoryWanted.HeadOnly, "sha1"],
+            ["sync-serve", SyncServe.Inspect, SyncServe.OperandsFollow, temp.Combine("build", "plain"), other, GitHistoryWanted.HeadOnly, "sha1", "0"],
             token)).Repository);
     }
 

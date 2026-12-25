@@ -128,6 +128,7 @@ public sealed partial class FlowCoordinator
             if (!JsonWalk.Same(now, triage.Output[FlowBlocker.Member]))
             {
                 triage.Output = With(triage.Output, (FlowBlocker.Member, now));
+                _saidAnewAtStart |= _starting;
                 WriteStepRecordOf(triage);
             }
         }

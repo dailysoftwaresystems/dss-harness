@@ -129,7 +129,11 @@ public sealed partial class AgentToolRuntimeTests
 
         Assert.True(answer.Ok, answer.Text);
         Assert.Equal(("call_1", AgentLegCalls.BuildToolName, "win-*** build: 12 of 400 steps"), (seen!.Id, seen.Tool, seen.Said()));
-        Assert.DoesNotContain("400", answer.Text, StringComparison.Ordinal);
+
+        // The whole answer, never a number sought in it: its records' path holds digits of its own.
+        Assert.Equal(
+            new JsonObject { ["legs"] = new JsonArray("windows"), ["keepGoing"] = false, ["passed"] = true, ["records"] = AgentLegCalls.RecordsOf(_step, AgentLegCalls.BuildToolName, "call_1") }.ToJsonString(),
+            JsonNode.Parse(answer.Text)!.ToJsonString());
         Assert.Empty(Directory.EnumerateFiles(_step, CallProgressFile.Prefix + "*"));
         Assert.Empty(_events.All.OfType<ToolCallProgressed>());
         Assert.Null(CallProgress.Current);

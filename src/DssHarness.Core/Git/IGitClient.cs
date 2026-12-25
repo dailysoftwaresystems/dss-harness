@@ -1156,6 +1156,7 @@ public interface IGitClient
     /// </param>
     /// <param name="into">A directory of the caller's own, made where it is not there.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="tagsHeld">What tags asked for name that the other repository holds with all behind each, left out as well.</param>
     /// <exception cref="HarnessException">
     /// git could not pack it (<see cref="GitFailure.Exit"/>); or its file could not be written - git writes the
     /// pack to its output, and this client writes it to the file as it comes - a file failure the harness met, said naming
@@ -1166,7 +1167,8 @@ public interface IGitClient
         GitHistoryWanted wanted,
         string? leftOut,
         string into,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? tagsHeld = null);
 
     /// <summary>
     /// Where the HEAD of the repository whose top is <paramref name="directory"/> stands and, where
@@ -1175,8 +1177,9 @@ public interface IGitClient
     /// <param name="directory">The top of the repository's own work tree.</param>
     /// <param name="wanted">What is asked of it, or <see langword="null"/> to ask only where its HEAD stands.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="ours">Whether the tags asked for are to be all it has, as in a repository a sync made; otherwise none of its own is touched.</param>
     /// <exception cref="HarnessException">git could not answer.</exception>
-    Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default);
+    Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false);
 
     /// <summary>
     /// Keeps <paramref name="piece"/>, the bytes of the pack named <paramref name="pack"/> from <paramref name="offset"/>
@@ -1212,6 +1215,7 @@ public interface IGitClient
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <param name="within">As <see cref="ReceiveHistoryAsync"/> takes it.</param>
     /// <returns>Where HEAD was before, and whether it was moved.</returns>
+    /// <param name="ours">Whether the tags asked for are to be all it has, as in a repository a sync made; otherwise none of its own is touched.</param>
     /// <exception cref="HarnessException">
     /// The pack could not be taken, or the repository does not then hold all the commit names: HEAD is left where it was,
     /// and what the repository took stays, recorded as what it is.
@@ -1220,7 +1224,7 @@ public interface IGitClient
     /// What was kept aside is removed either way; where it could not be, a take that succeeded says so
     /// (<see cref="GitHeadMoved.LeftAside"/>), and the next pack sent clears it or says why it cannot.
     /// </remarks>
-    Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null);
+    Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null, bool ours = false);
 
     /// <summary>
     /// Every path of the tree at <paramref name="directory"/> whose working file is not what the index holds - changed,

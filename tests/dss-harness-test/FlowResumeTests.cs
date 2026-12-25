@@ -8238,11 +8238,15 @@ public sealed class FlowResumeTests
     /// <summary>
     /// An <c>abort</c> the disk refuses is carried out all the same, alone of the answers: it decides nothing of its step, whose
     /// question is open again whatever the disk holds, and asks for the stop, which the run's events say. The run taken up asks
-    /// the question still, and goes on with another answer. Red where an <c>abort</c> is held to the rule of every other
-    /// answer (FlowCoordinator.ApplyAnswer).
+    /// the question still, and goes on with another answer. An <c>abort</c> waits for no recommendation: one given while the advisor
+    /// still works is taken alike, in that session and by the run taken up, where every other answer waits for what the next session seeks.
+    /// Red where an <c>abort</c> is held to the rule of every other answer (FlowCoordinator.ApplyAnswer).
     /// </summary>
-    [Fact]
-    public async Task AnAbortTheDiskRefuses_AsksForTheStopAllTheSame_AndLeavesItsQuestionOpen()
+    /// <param name="recommended">Whether the question had its recommendation as it was answered; false where the advisor worked still.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAbortTheDiskRefuses_AsksForTheStopAllTheSame_AndLeavesItsQuestionOpen(bool recommended)
     {
         using var temp = new TempDirectory();
         var definition = Parse("""
@@ -8267,9 +8271,13 @@ public sealed class FlowResumeTests
         using (var records = WriteFailsOnce.Records(harness, layout, definition, OrchestratorLayout.QuestionsFileName, "\"person\"", full, int.MaxValue))
         {
             var watched = new Watched(runner.Starts, records);
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched);
+            var held = new HeldAdvisor(runner.Starts);
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched, advisor: recommended ? null : held, startAsking: asking => asking());
             var session = coordinator.RunAsync(Token);
             await watched.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Question == "q1"));
+
+            // The pass that asked the question asked the advisor too: what that one answers at once is read after this, and before the abort.
+            await coordinator.SettledAsync(Token);
             var offered = coordinator.OfferAnswerAsync("q1", "abort");
 
             _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => offered.WaitAsync(Bound, Token));
@@ -8288,6 +8296,16 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, resumed, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: again);
             Assert.Equal(["q1"], coordinator.OpenQuestions.Select(question => question.Id));
+
+            if (!recommended)
+            {
+                Assert.False(coordinator.TryAnswer("q1", "go", out var owing));
+                Assert.Contains("still owes the recommendation", owing, StringComparison.Ordinal);
+                Assert.True(coordinator.TryAnswer("q1", "abort", out var none), none);
+                Assert.Equal(FlowRunStatus.Stopped, (await coordinator.EndsAsync(Token)).Status);
+                Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            }
+
             Assert.True(coordinator.TryAnswer("q1", "go", out var refused), refused);
             Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
         }

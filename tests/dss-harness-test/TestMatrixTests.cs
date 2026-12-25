@@ -445,6 +445,64 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// A test whose time is the disk's is dealt by itself and by its own time, though its class is too light to be cut, and no shard
+    /// takes a second while another has none, however much lighter it is: on a machine with a slow disk they would all be slow together.
+    /// </summary>
+    [Fact]
+    public async Task TheTestsWhoseTimeIsTheDisks_AreDealtApart_EachByItsOwnTime()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Big.A", "Huge.A", "Huge.B", "Rest.A"]);
+        temp.WriteFile(".github/tests-disk.txt", "Suite.Big.A\nSuite.Huge.A\nSuite.Gone.A\n");
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "10 Suite.Big\n10 Suite.Huge\n9 Suite.Huge.A\n1 Suite.Huge.B\n100 Suite.Rest\n");
+
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["Suite.Huge.A", "Suite.Rest.*"], Shard(temp, 1));
+        Assert.Equal(["Suite.Big.A", "Suite.Huge.B"], Shard(temp, 2));
+    }
+
+    /// <summary>The methods of a class with a test whose time is the disk's are kept however light it is: that test is dealt by its own time.</summary>
+    [Fact]
+    public async Task AClassWithATestWhoseTimeIsTheDisks_KeepsItsMethodsTimes()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Beside.A", "Huge.A", "Huge.B", "Rest.A"]);
+        temp.WriteFile(".github/tests-disk.txt", "Suite.Huge.A\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 1)).ExitCode);
+        temp.WriteFile("runner/test-report/ubuntu-latest-1.xml", "<testsuites>" + string.Concat(new[] { ("Beside.A", 5), ("Huge.A", 4), ("Huge.B", 1), ("Rest.A", 90) }.Select(test => $"<testcase name=\"Suite.{test.Item1}\" time=\"{test.Item2}\" classname=\"Suite\" />")) + "</testsuites>");
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 1);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["5.000 Suite.Beside", "5.000 Suite.Huge", "4.000 Suite.Huge.A", "1.000 Suite.Huge.B", "90.000 Suite.Rest", "90.000 Suite.Rest.A"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+    }
+
+    /// <summary>Each test the deal is told takes the disk's time is one of the suite's, of a class that runs alone: beside others its time would be theirs too.</summary>
+    [Fact]
+    public void TheTestsTheDealIsToldTakeTheDisksTime_AreTestsOfTheSuiteThatRunAlone()
+    {
+        var github = Path.Combine(Prose.RepositoryRoot(), ".github");
+        var alone = File.ReadAllLines(Path.Combine(github, "tests-alone.txt"));
+        var named = File.ReadAllLines(Path.Combine(github, "tests-disk.txt"));
+
+        Assert.NotEmpty(named);
+        Assert.All(named, name =>
+        {
+            var at = name.LastIndexOf('.');
+            var method = typeof(TestMatrixTests).Assembly.GetType(name[..at])?.GetMethod(name[(at + 1)..]);
+
+            Assert.True(method?.IsDefined(typeof(FactAttribute), inherit: true) == true, $"'{name}' is no test of the suite.");
+            Assert.Contains(name[..at], alone);
+        });
+    }
+
+    /// <summary>
     /// A test the suite lists as explicit is dealt to no shard and weighs nothing: a class is dealt by the tests of it that run,
     /// one whose tests are all explicit is not dealt, and a theory is by those of its cases that are not.
     /// </summary>

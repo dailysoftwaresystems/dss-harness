@@ -11,19 +11,23 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class AgentProgramRuleTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("dh-program-").FullName;
+    private readonly string _temporary = Directory.CreateTempSubdirectory("dh-program-").FullName;
+
+    /// <summary>Its name ends as the text the rows write the downloads by does (<c>D/</c>), which a random name of the system's does now and then.</summary>
+    private readonly string _root;
     private readonly string _tree;
     private readonly string _installed;
 
     /// <summary>A tree an agent writes, and a directory of installed programs beside it.</summary>
     public AgentProgramRuleTests()
     {
+        _root = Directory.CreateDirectory(Path.Combine(_temporary, "D")).FullName;
         _tree = Directory.CreateDirectory(Path.Combine(_root, "tree")).FullName;
         _installed = Directory.CreateDirectory(Path.Combine(_root, "installed")).FullName;
     }
 
     /// <summary>Takes both away.</summary>
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => Directory.Delete(_temporary, recursive: true);
 
     /// <summary>
     /// Each program refused whatever this machine has installed, by its name in any case, by a path and with an ending: a
@@ -86,6 +90,16 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("javac", "-J-XX:OnError=x", "-J-XX:OnError=x", "A.java")]
     [InlineData("clang-tidy", "--load=x.so", "--load=x.so", "a.cc")]
     [InlineData("meson", "--wrapper=x", "test", "--wrapper=x")]
+    [InlineData("meson", "subprojects foreach", "subprojects", "foreach", "rm", "x")]
+    [InlineData("pip", "--editor", "config", "edit", "--editor", "echo a; echo b")]
+    [InlineData("pip", "--edit=x", "config", "--edit=x", "edit")]
+    [InlineData("pip", "config edit", "config", "-v", "edit")]
+    [InlineData("python", "--editor", "-m", "pip", "config", "edit", "--editor", "x")]
+    [InlineData("python", "config edit", "-Impip", "config", "edit")]
+    [InlineData("gem", "open", "open", "x", "-e", "y")]
+    [InlineData("pipx", "runpip", "runpip", "x", "config", "edit")]
+    [InlineData("dotnet", "@./x.rsp", "@./x.rsp")]
+    [InlineData("dotnet", "@x", "tool", "@x")]
     [InlineData("deno", "task", "task", "build")]
     [InlineData("go", "generate", "generate", "./...")]
     [InlineData("split", "--filter=any line", "--filter=any line", "file")]
@@ -540,7 +554,7 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("pytest", false, "ROOT")]
     public void ADirectoryThatHoldsTheDownloads_IsCopiedByNothing(string program, bool refused, params string[] arguments)
     {
-        var (ground, words, _) = Fetching(program, [.. arguments.Select(word => word.Replace("ROOT", _root, StringComparison.Ordinal))]);
+        var (ground, words, _) = Fetching(program, arguments);
 
         Assert.Equal(refused, AgentProgramRule.Judge(program, words, ground).Refusal?.StartsWith($"'{program}' is given '{words.First(word => word.StartsWith(_root, StringComparison.Ordinal))}', which holds .downloads", StringComparison.Ordinal) ?? false);
     }
@@ -564,6 +578,11 @@ public sealed class AgentProgramRuleTests : IDisposable
         Assert.Equal($"'zip' {from}", AgentProgramRule.Judge("zip", ["-qR", "a.zip", "x.txt"], above).Refusal);
         Assert.Equal($"'zip' {from}", AgentProgramRule.Judge("zip", ["a.zip"], above).Refusal);
         Assert.Null(AgentProgramRule.Judge("zip", ["-r", "a.zip", "tree"], above).Refusal);
+        Assert.Null(AgentProgramRule.Judge("zip", ["-rq9", "a.zip", "tree", "-x", "b", "c"], above).Refusal);
+        Assert.Null(AgentProgramRule.Judge("zip", ["-r", "a.zip", "-x", "b", "@", "tree"], above).Refusal);
+        Assert.Equal($"'zip' {from}", AgentProgramRule.Judge("zip", ["-r", "a.zip", "-b", "tree"], above).Refusal);
+        Assert.Equal($"'zip' {from}", AgentProgramRule.Judge("zip", ["-r", "a.zip", "-x", "b", "c"], above).Refusal);
+        Assert.Equal($"'zip' {from}", AgentProgramRule.Judge("zip", ["-r", "a.zip", "--exclude", "b"], above).Refusal);
         Assert.StartsWith("'zip' is given '*', which holds .downloads", AgentProgramRule.Judge("zip", ["a.zip", "*"], above).Refusal, StringComparison.Ordinal);
 
         foreach (var word in new[] { "evil.example:x", "--file=evil.example:x", "-fevil.example:x" })
@@ -623,25 +642,492 @@ public sealed class AgentProgramRuleTests : IDisposable
         Assert.EndsWith(OperatingSystem.IsWindows() ? "declares with run_runner" : $"'{pipfile}' names scripts of its own", Judge("pipenv", "run", "pytest").Refusal, StringComparison.Ordinal);
     }
 
-    /// <summary>A package manager is kept from its packages' hooks where the harness can say so, and is held by the isolation alone where it cannot, or the call says otherwise.</summary>
+    /// <summary>A package manager is kept from its packages' scripts where that is proven, and is held by the isolation alone where it is not, or the call says otherwise.</summary>
     [Theory]
     [InlineData("npm", true, false, "install")]
     [InlineData("npm", true, false, "install", "--no-audit", "x")]
+    [InlineData("npm", true, false, "view", "x")]
     [InlineData("npm", false, true, "install", "--ignore-scr=false")]
+    [InlineData("npm", false, true, "install", "-g", "x")]
     [InlineData("npm", false, false, "list", "--all")]
+    [InlineData("npm", false, false, "--version")]
     [InlineData("pnpm", false, true, "add", "x")]
+    [InlineData("pnpm", false, true, "install", "--ignore-scripts")]
+    [InlineData("pnpm", false, false, "why", "x")]
     [InlineData("yarn", false, true, "install")]
+    [InlineData("yarn", false, true, "install", "--mode=skip-build")]
+    [InlineData("yarn", false, true)]
     [InlineData("yarn", false, false, "why", "x")]
-    [InlineData("bun", false, true, "install")]
-    [InlineData("composer", false, true, "install")]
+    [InlineData("bun", false, true, "install", "--ignore-scripts")]
     [InlineData("bun", false, false, "x.ts")]
+    [InlineData("composer", true, false, "install", "--no-dev", "--prefer-dist")]
+    [InlineData("composer", true, false, "show", "--tree")]
+    [InlineData("composer", false, true, "-n", "install")]
+    [InlineData("composer", false, true)]
     [InlineData("cargo", false, false, "build")]
-    public void APackageManagersHooks_AreTurnedOff_OrHeldByTheIsolation(string program, bool off, bool held, params string[] arguments)
+    public void APackageManagersScripts_AreTurnedOff_OrHeldByTheIsolation(string program, bool off, bool held, params string[] arguments)
     {
         Install(program);
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        ComposerOf("2.2.0");
         var judged = Judge(program, arguments);
 
-        Assert.Equal((null, off, held), (judged.Refusal, judged.HooksOff, judged.Unheld is not null));
+        Assert.Equal((null, off, held), (judged.Refusal, judged.Kept is not null, judged.Unheld is not null));
+        Assert.Equal(off && program == "composer" ? ["--no-scripts", "--no-plugins"] : null, judged.Kept?.Given);
+    }
+
+    /// <summary>npm's version is read of its own package beside the file, and one that is older, or that cannot be read, is held by the isolation alone; so is what another program starts that takes words of the call's.</summary>
+    [Fact]
+    public void AnNpm_IsHeldByItsVersion()
+    {
+        const string Older = ", and an npm before 11 runs scripts of packages, which a shell reads, whatever it is told";
+        Install("npm");
+        Install("npx");
+
+        foreach (var (package, unheld) in new (string?, string?)[]
+                 {
+                     (null, "its version could not be read beside its file" + Older),
+                     ("""{ "name": "other", "version": "11.0.0" }""", "its version could not be read beside its file" + Older),
+                     ("no json", "its version could not be read beside its file" + Older),
+                     ("""{ "name": "npm", "version": "10.9.2" }""", "it is npm 10.9.2" + Older),
+                     ("""{ "name": "npm", "version": "11.0.0-pre.0" }""", "it is npm 11.0.0-pre.0" + Older),
+                     ("""{ "name": "npm", "version": "11.0.0" }""", null),
+                     ("""{ "name": "npm", "version": "12.2.2" }""", null),
+                 })
+        {
+            NpmOf(package);
+            Assert.Equal(unheld, Judge("npm", "install").Unheld);
+        }
+
+        Assert.Equal("'--ignore-scr=false' is not known to leave the scripts of the packages it installs off, which a shell reads", Judge("npm", "install", "--ignore-scr=false").Unheld);
+
+        foreach (var wide in new[] { "-g", "--global", "--location=global", "--prefix=/usr" })
+        {
+            Assert.Equal($"by '{wide}' it may install for the whole machine, outside what your work may write: install in the project", Judge("npm", "install", wide, "x").Unheld);
+        }
+
+        Assert.NotNull(Judge("npm", "link").Refusal);
+        Install("cmake");
+        ComposerOf("2.9.5");
+        Assert.NotNull(Judge("composer", "global", "require", "a/b").Refusal);
+        Assert.Same(AgentProgramStarts.HooksOff, Judge("cmake", "-E", "env", "npm", "install").Kept?.Set);
+        Assert.Equal(
+            "it may run scripts of the project and load code of its packages, and is given --no-scripts --no-plugins only as the call's own program with its verb as the first word",
+            Judge("cmake", "-E", "env", "composer", "install").Unheld);
+    }
+
+    /// <summary>composer's version is read of the sources in its file, and one before 2.2.0, or whose file says none, is held by the isolation alone.</summary>
+    [Fact]
+    public void AComposer_IsHeldByItsVersion()
+    {
+        const string Older = ", and a composer before 2.2.0 runs scripts of the project, which a shell reads, whatever it is told";
+
+        foreach (var (version, unheld) in new (string?, string?)[]
+                 {
+                     (null, "its version could not be read in its file" + Older), ("2.1.14", "it is composer 2.1.14" + Older), ("2.2.0-RC1", "it is composer 2.2.0-RC1" + Older),
+                     ("6f1a", "it is composer 6f1a" + Older), ("2.9.5';\n// public const VERSION = '1.0.0", null), ("2.2.0", null), ("2.10.1", null), ("2.10.0-RC1", null),
+                 })
+        {
+            ComposerOf(version);
+            Assert.Equal(unheld, Judge("composer", "install").Unheld);
+            Assert.Equal(unheld is null, Judge("composer", "show").Kept is not null);
+        }
+
+        // A distribution's package: a file that loads the sources beside it, whose notes give examples of the line.
+        ComposerOf(null);
+        var sources = Path.Combine(Path.GetDirectoryName(_installed)!, "share", "php", "Composer");
+        File.WriteAllText(
+            Path.Combine(Directory.CreateDirectory(sources).FullName, "Composer.php"),
+            "<?php\nclass Composer extends PartialComposer\n{\n    /*\n     * const VERSION = '@package_version@';\n     */\n    public const VERSION = '2.9.5';\n");
+        Assert.Null(Judge("composer", "install").Unheld);
+    }
+
+    /// <summary>
+    /// What fetches a package and runs a program of it is held by the isolation alone, whatever the word names: npm reads what follows the
+    /// <c>@</c> as where the package comes from, and an <c>.npmrc</c> may name another. The program itself is run where it is installed.
+    /// </summary>
+    [Theory]
+    [InlineData("npx", "eslint", ".")]
+    [InlineData("npx", "eslint@github:a/b", ".")]
+    [InlineData("npx", "eslint@npm:other", ".")]
+    [InlineData("npx", "eslint@file:../x", ".")]
+    [InlineData("npm", "exec", "--", "eslint@file:../x")]
+    [InlineData("npm", "x", "eslint")]
+    [InlineData("pnpm", "exec", "eslint")]
+    [InlineData("pnpm", "dlx", "eslint")]
+    [InlineData("yarn", "dlx", "eslint")]
+    [InlineData("bun", "x", "eslint")]
+    [InlineData("bunx", "eslint")]
+    public void AProgramOfAPackageItMayFetch_IsHeldByTheIsolation(string program, params string[] arguments)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows starts none of them, a batch file each.");
+        Install(program);
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        var judged = Judge(program, arguments);
+
+        Assert.Equal(
+            (null, false, "it runs a program of a package it may fetch, whichever its word or a file's setting names: name the program itself, node_modules/.bin/<program>, once it is installed"),
+            (judged.Refusal, judged.Kept is not null, judged.Unheld));
+    }
+
+    /// <summary>A program an installed package keeps, named by its link in the project's <c>node_modules/.bin</c>, is run and known by its name; npx with no word, whose command an <c>.npmrc</c> may give, is refused everywhere, and so is npm's <c>init</c> of a package.</summary>
+    [Fact]
+    public void TheProgramOfAnInstalledPackage_IsRunByItsPath()
+    {
+        Install("npx");
+        Install("npm");
+        Assert.EndsWith("name that program itself, or run a runner config.json declares with run_runner", Judge("npx").Refusal, StringComparison.Ordinal);
+        Assert.NotNull(Judge("npm", "init", "x").Refusal);
+        Assert.NotNull(Judge("npm", "create", "x").Refusal);
+
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows starts no link of node_modules/.bin, a batch file each.");
+        Install("node");
+
+        foreach (var (name, file) in new[] { ("eslint", "eslint/bin/eslint.js"), ("prettier", "prettier/bin/prettier.cjs"), ("tsc", "typescript/bin/tsc"), ("jest", "jest/bin/jest.js") })
+        {
+            var script = Script(Path.Combine(_tree, "node_modules", Path.GetDirectoryName(file)!), Path.GetFileName(file), "#!/usr/bin/env node\n");
+            var link = Path.Combine(Directory.CreateDirectory(Path.Combine(_tree, "node_modules", ".bin")).FullName, name);
+            File.CreateSymbolicLink(link, script);
+            var judged = Judge(link, ".");
+            Assert.Equal((null, true, null), (judged.Refusal, judged.Known, judged.Unheld));
+        }
+    }
+
+    /// <summary>What fetches a package and runs code of it is held by the isolation alone, whichever the word names - a known program's among them - and so is what installs for the whole machine; each said by name.</summary>
+    [Theory]
+    [InlineData(Fetches, "uvx", "ruff")]
+    [InlineData(Fetches, "uvx", "--from", "git+https://a/b", "ruff")]
+    [InlineData(Fetches, "uvx", "ruff@1")]
+    [InlineData(Fetches, "uv", "tool", "run", "ruff")]
+    [InlineData(Fetches, "pipx", "run", "ruff")]
+    [InlineData(Fetches, "pipx", "run", "--spec", "git+https://a/b", "ruff")]
+    [InlineData("by '--with' it fetches a package and runs code of it", "uv", "run", "--with", "x", "pytest")]
+    [InlineData("by '--with' it fetches a package and runs code of it", "uv", "run", "--with=x", "pytest")]
+    [InlineData(Fetches, "dotnet", "tool", "exec", "ruff")]
+    [InlineData(Fetches, "dotnet", "tool", "execute", "ruff")]
+    [InlineData(Fetches, "dotnet", "tool", "-d", "exec", "ruff")]
+    [InlineData(Fetches, "dnx", "ruff")]
+    [InlineData(Fetches, "deno", "init", "--npm", "x")]
+    [InlineData(Fetches, "deno", "i", "--allow-scripts=npm:x", "npm:x")]
+    [InlineData("by 'i' it installs for the whole machine, outside what your work may write", "deno", "i", "-g", "x")]
+    [InlineData("by 'tool install' it installs for the whole machine, outside what your work may write", "dotnet", "tool", "install", "--global:true", "x")]
+    [InlineData("by 'pub global' it installs for the whole machine, outside what your work may write", "dart", "pub", "-v", "global", "activate", "x")]
+    [InlineData("by 'pub global' it installs for the whole machine, outside what your work may write", "flutter", "pub", "-C", ".", "global", "activate", "x")]
+    [InlineData("by 'profile' it installs for the whole machine, outside what your work may write", "nix", "profile", "install", "x")]
+    [InlineData("it installs for the whole machine, outside what your work may write", "nix-env", "-i", "x")]
+    [InlineData("it fetches 'x@latest' and runs it", "go", "run", "-buildmode", "exe", "x@latest")]
+    [InlineData("it fetches 'x@latest' and runs it", "go", "run", "-race", "-covermode", "set", "-pkgdir", "a", "x@latest")]
+    [InlineData("it fetches 'x@' and runs it", "dart", "run", "--packages", "a", "x@")]
+    [InlineData("by 'config' it may run code of packages" + Builds, "pip", "config", "set", "a", "b")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "python", "-m", "pip.__main__", "install", "x")]
+    [InlineData("by 'env' it may write settings of the user's, outside what your work may write", "go", "env", "-w", "GOFLAGS=-toolexec=x")]
+    [InlineData("by 'nuget add' it may write settings of the user's, outside what your work may write", "dotnet", "nuget", "add", "source", "x")]
+    [InlineData("by 'dev-certs' it may write settings of the user's, outside what your work may write", "dotnet", "dev-certs", "https", "--trust")]
+    [InlineData("by 'config' it may write settings of the user's, outside what your work may write", "flutter", "config", "--a")]
+    [InlineData("by 'env' it may run code of packages" + Builds, "hatch", "env", "show")]
+    [InlineData("by 'show' it may run code of packages" + Builds, "pdm", "show", "x")]
+    [InlineData("by 'show' it may run code of packages" + Builds, "poetry", "show", "-l")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "python", "-X", "dev", "-W", "ignore", "-m", "poetry", "install")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "python", "-Impip", "install", "x")]
+    [InlineData(Fetches, "python", "-Im", "pipx", "run", "ruff")]
+    [InlineData(Fetches, "gem", "exec", "x")]
+    [InlineData(Fetches, "deno", "add", "--allow-scripts", "npm:x")]
+    [InlineData("it fetches 'x@latest' and runs it", "go", "run", "x@latest")]
+    [InlineData("it fetches 'x@v1' and runs it", "go", "-C", "a", "run", "-tags", "t", "x@v1", "b")]
+    [InlineData("it fetches 'x@' and runs it", "dart", "run", "x@")]
+    [InlineData("it fetches 'a:b:1:goal' and runs it", "mvn", "-q", "a:b:1:goal")]
+    [InlineData("it fetches 'https://a/b.ts' and runs it", "deno", "run", "-A", "https://a/b.ts")]
+    [InlineData("it fetches 'npm:x' and runs it", "deno", "run", "npm:x")]
+    [InlineData("it fetches 'https://a/b.ts' and runs it", "deno", "test", "https://a/b.ts")]
+    [InlineData("it fetches 'https://a/b.ts' and runs it", "bun", "https://a/b.ts")]
+    [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "cargo", "install", "x")]
+    [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "cargo", "+nightly", "--locked", "install", "x")]
+    [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "go", "install", "./...")]
+    [InlineData("by 'tool install' it installs for the whole machine, outside what your work may write", "dotnet", "tool", "install", "-g", "x")]
+    [InlineData("by 'tool update' it installs for the whole machine, outside what your work may write", "dotnet", "tool", "update", "x", "--tool-path=/usr/bin")]
+    [InlineData("by 'workload install' it installs for the whole machine, outside what your work may write", "dotnet", "workload", "install", "x")]
+    [InlineData("by 'new install' it installs for the whole machine, outside what your work may write", "dotnet", "new", "install", "x")]
+    [InlineData("by 'tool install' it installs for the whole machine, outside what your work may write", "uv", "tool", "install", "x")]
+    [InlineData("by 'python install' it installs for the whole machine, outside what your work may write", "uv", "python", "install")]
+    [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "pipx", "install", "x")]
+    [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "deno", "install", "-g", "x")]
+    [InlineData("by 'pub global' it installs for the whole machine, outside what your work may write", "dart", "pub", "global", "activate", "x")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "pip", "install", "x")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "pip3", "install", "--only-binary=:all:", "x")]
+    [InlineData("by 'download' it may run code of packages" + Builds, "pip", "download", "x")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "python", "-m", "pip", "install", "x")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "python3", "-I", "-mpip", "install", "x")]
+    [InlineData("by 'build' it may run code of the packages it installs", "python", "-m", "build")]
+    [InlineData("by 'sync' it may run code of packages" + Builds, "uv", "sync")]
+    [InlineData("by 'pip' it may run code of packages" + Builds, "uv", "pip", "install", "x")]
+    [InlineData("by 'lock' it may run code of packages" + Builds, "uv", "lock")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "poetry", "install")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "pipenv", "install", "x")]
+    [InlineData("by 'add' it may run code of packages" + Builds, "pdm", "add", "x")]
+    [InlineData("by 'build' it may run code of packages" + Builds, "hatch", "build")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "conda", "install", "x")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "pixi", "install")]
+    [InlineData("by 'install' it may run code of packages" + Builds, "gem", "install", "x")]
+    [InlineData("it may run code of packages" + Builds, "bundle")]
+    [InlineData("'a/npm-cli.js' is the package manager npm's own program: name npm itself", "node", "a/npm-cli.js", "install")]
+    [InlineData("'composer.phar' is the package manager composer's own program: name composer itself", "php", "-d", "memory_limit=-1", "composer.phar", "install")]
+    [InlineData("by '-MCPAN' it may run code of the packages it installs", "perl", "-MCPAN", "-e", "1")]
+    public void WhatRunsAStrangersCode_IsHeldByTheIsolation(string why, string program, params string[] arguments)
+    {
+        Install(program);
+        Install("ruff");
+        Install("pytest");
+        var judged = Judge(program, arguments);
+
+        Assert.Equal((null, why, null), (judged.Refusal, judged.Unheld, judged.Kept));
+    }
+
+    private const string Fetches = "it fetches a package and runs code of it, whichever its word names";
+    private const string Builds = " as it builds or installs them, and nothing it can be told is proven to keep it from that";
+
+    /// <summary>A program whose name tells no kind of one, as a batch file's, is judged of the downloads as any that is not known.</summary>
+    [Fact]
+    public void AProgramOfNoKind_IsJudgedOfTheDownloads()
+    {
+        var (ground, words, _) = Fetching("tool.cmd", ["D/x"]);
+
+        Assert.StartsWith($"is given '{words[0]}', which was fetched from the web", AgentProgramData.Of("tool.cmd", own: false, ["tool.cmd", .. words], starts: false, ground).Refusal, StringComparison.Ordinal);
+    }
+
+    /// <summary>A word that is itself a command - a build's event, a value make pastes into a line of its shell, a launcher, an editor - is refused everywhere, for the call hands it to a shell or starts it unread.</summary>
+    [Theory]
+    [InlineData("dotnet", "build", "-p:PostBuildEvent=echo a")]
+    [InlineData("dotnet", "test", "/p:A=1;prebuildevent = echo a")]
+    [InlineData("dotnet", "publish", "--property", "PostBuildEvent=echo a")]
+    [InlineData("dotnet", "msbuild", "-property:CscToolExe=x")]
+    [InlineData("dotnet", "build", "-p:A=x&y")]
+    [InlineData("msbuild", "a.sln", "/p:PreLinkEvent=x")]
+    [InlineData("make", "foo", "CC=echo a; echo b")]
+    [InlineData("make", "CFLAGS=`x`")]
+    [InlineData("make", "RM=sh x.sh")]
+    [InlineData("make", "CC=s\\h -c x")]
+    [InlineData("make", "CC=/bin/[s]h x")]
+    [InlineData("make", "CC=/bin/s?")]
+    [InlineData("make", "CC=x #")]
+    [InlineData("make", "CC=git push")]
+    [InlineData("make", "CC=@git push")]
+    [InlineData("make", "CC=A=1 git push")]
+    [InlineData("make", "CC=! git push")]
+    [InlineData("make", "CC=eval x")]
+    [InlineData("make", "CC=. x.sh")]
+    [InlineData("make", "CC=ccache git push")]
+    [InlineData("make", "CC=uv run git push")]
+    [InlineData("make", "CC=env gcc")]
+    [InlineData("make", "foo", "CC=cmake", "CFLAGS=-E env git x")]
+    [InlineData("make", "foo", "CC=uv", "CFLAGS=run ssh x")]
+    [InlineData("make", "foo", "CC=gcc", "CFLAGS=-O2 -wrapper x,y")]
+    [InlineData("make", "foo", "CC=gcc", "CFLAGS=-fplugin=x")]
+    [InlineData("cmake", "-DCMAKE_C_FLAGS=-O2 -wrapper x,y", ".")]
+    [InlineData("cmake", "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=/x", ".")]
+    [InlineData("nmake", "CC=$(X)")]
+    [InlineData("nmake", "CC=g^it push")]
+    [InlineData("bmake", "CC=${X:sh}")]
+    [InlineData("cmake", "--build", "b", "--", "X=$(shell x)")]
+    [InlineData("cmake", "--build", "b", "--", "--eval=x")]
+    [InlineData("cmake", "--build", "b", "--", "-E", "x")]
+    [InlineData("cmake", "--build", "b", "--", "SHELL=x")]
+    [InlineData("cmake", "--build", "b", "--", "X!=x")]
+    [InlineData("cmake", "-DCMAKE_C_CLANG_TIDY=cmake;-E;chdir;a;b", ".")]
+    [InlineData("cmake", "-DCMAKE_CROSSCOMPILING_EMULATOR=git;push", ".")]
+    [InlineData("cmake", "-DCMAKE_C_CPPCHECK=env;x", ".")]
+    [InlineData("cmake", "-DCMAKE_C_COMPILER_LAUNCHER=git", ".")]
+    [InlineData("dotnet", "run", "-p:StartAction=Program", "-p:StartProgram=git")]
+    [InlineData("bundle", "gem", "x", "-be", "y")]
+    [InlineData("pnpm", "install", "--config.script-shell=x")]
+    [InlineData("gmake", "AR=a|b")]
+    [InlineData("ninja", "-t", "msvc", "--", "x")]
+    [InlineData("ninja", "-tmsvc", "--", "x")]
+    [InlineData("ninja", "-C", "b", "-t", "browse", "a")]
+    [InlineData("cmake", "-DCMAKE_C_COMPILER_LAUNCHER=a;b", ".")]
+    [InlineData("cmake", "-D", "CMAKE_CXX_LINKER_LAUNCHER:STRING=sh", ".")]
+    [InlineData("cmake", "-DCMAKE_C_COMPILE_OBJECT=echo a", ".")]
+    [InlineData("cmake", "-DCMAKE_CXX_FLAGS=-O2; echo a", ".")]
+    [InlineData("cmake", "-DCMAKE_MAKE_PROGRAM=/bin/sh", ".")]
+    [InlineData("cmake", "--build", ".", "--", "CC=a; b")]
+    [InlineData("cmake", "--build", ".", "--", "-t", "msvc")]
+    [InlineData("bundle", "gem", "x", "-e", "y")]
+    [InlineData("npm", "fund", "x", "--browser", "y")]
+    [InlineData("npm", "install", "--gi=x")]
+    [InlineData("npm", "install", "--git=x")]
+    [InlineData("npm", "install", "--script-shell=x")]
+    [InlineData("npm", "install", "-browser", "x")]
+    [InlineData("npm", "exec", "eslint", "--script-shell=x")]
+    [InlineData("npx", "--script-shell", "x", "eslint")]
+    [InlineData("rustc", "a.rs", "-Clink-arg=-wrapper")]
+    [InlineData("go", "build", "-ldflags=-extldflags=-wrapper")]
+    [InlineData("dotnet", "build", "-p:A=x%26y")]
+    [InlineData("dotnet", "build", "--", "-p:PostBuildEvent=x")]
+    [InlineData("dotnet", "test", "--", "RunConfiguration.DotNetHostPath=x")]
+    [InlineData("meson", "compile", "--ninja-args=-t")]
+    [InlineData("pnpm", "install", "--script-shell=x")]
+    [InlineData("cargo", "rustc", "--", "-Clinker=x")]
+    [InlineData("cargo", "rustc", "--", "-C", "linker=x")]
+    [InlineData("go", "build", "-ldflags=-extld=x")]
+    [InlineData("go", "test", "-ldflags", "-s -extld x")]
+    [InlineData("mvn", "test", "-Djvm=x")]
+    public void AWordThatIsACommand_IsRefusedEverywhere(string program, params string[] arguments)
+    {
+        Install(program);
+
+        Assert.NotNull(Judge(program, arguments).Refusal);
+    }
+
+    /// <summary>A verb of two words is looked for in one pass, however often its first stands: a square of these words would not end.</summary>
+    [Fact]
+    public void AVerbOfTwoWords_IsLookedForOnce()
+    {
+        Install("pip");
+        var words = Enumerable.Repeat(new[] { "-v", "config" }, 200_000).SelectMany(pair => pair).ToArray();
+
+        Assert.Null(Judge("pip", words).Refusal);
+        Assert.NotNull(Judge("pip", [.. words, "-v", "edit"]).Refusal);
+    }
+
+    /// <summary>What each program of a chain is held by is looked for up to the one it starts: a square of these words would not end.</summary>
+    [Fact]
+    public void AChainOfDotnets_IsReadOnce()
+    {
+        Install("dotnet");
+        var words = Enumerable.Repeat(new[] { "tool", "run", "dotnet" }, 200_000).SelectMany(link => link).ToArray();
+
+        Assert.Null(Judge("dotnet", [.. words, "build"]).Refusal);
+        Assert.NotNull(Judge("dotnet", [.. words, "test", "--", "RunConfiguration.DotNetHostPath=x"]).Refusal);
+    }
+
+    /// <summary>The settings a build is given every day are given as ever.</summary>
+    [Theory]
+    [InlineData("dotnet", "build", "-p:Version=1.0;Configuration=Release")]
+    [InlineData("dotnet", "test", "--filter", "PostBuildEventTests")]
+    [InlineData("dotnet", "run", "--", "PostBuildEvent=x")]
+    [InlineData("make", "CC=clang", "CFLAGS=-O2 -g", "-j8")]
+    [InlineData("make", "CC=ccache gcc", "PREFIX=/usr/local", "srcdir=.", "LIBS=", "MODE=release")]
+    [InlineData("make", "CPPFLAGS=-I/usr/include/git -DX=1", "CMAKE_ARGS=-Bbuild --config Release", "ARGS=--prefix=/usr")]
+    [InlineData("dotnet", "build", "-p:RepositoryType=git")]
+    [InlineData("nmake", "OUTDIR=C:\\out")]
+    [InlineData("cmake", "-DCMAKE_CXX_CLANG_TIDY=clang-tidy;-checks=*", "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-arm;-L;a", ".")]
+    [InlineData("ninja", "-t", "clean")]
+    [InlineData("ninja", "-C", "b", "test")]
+    [InlineData("cmake", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_PREFIX_PATH=a;b", "-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_FLAGS=-O2 -g", ".")]
+    [InlineData("cmake", "--build", ".", "--", "-j8", "CC=clang")]
+    [InlineData("cargo", "clippy", "--", "-D", "warnings")]
+    [InlineData("go", "build", "-ldflags=-s -w -X main.v=1")]
+    [InlineData("go", "env", "GOPATH")]
+    [InlineData("cmake", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>", ".")]
+    [InlineData("cmake", "-DCMAKE_C_COMPILER=C:/Program Files/LLVM/bin/clang.exe", ".")]
+    [InlineData("mvn", "-DskipTests", "-DargLine=-Xmx1g", "package")]
+    public void ASettingOfEveryDay_IsGiven(string program, params string[] arguments)
+    {
+        Install(program);
+
+        Assert.Equal((null, null), (Judge(program, arguments).Refusal, Judge(program, arguments).Unheld));
+    }
+
+    /// <summary>What reads, fetches without running, or runs the project's own work is run as ever.</summary>
+    [Theory]
+    [InlineData("pip", "list")]
+    [InlineData("pip", "--version")]
+    [InlineData("python", "-m", "pip", "show", "x")]
+    [InlineData("python", "-m", "pytest", "install")]
+    [InlineData("python", "a.py", "pip")]
+    [InlineData("pip", "config", "list")]
+    [InlineData("python", "-c", "-m", "pip", "install")]
+    [InlineData("python", "-c", "print(1)", "pip")]
+    [InlineData("python", "-Wignore", "-m", "pytest")]
+    [InlineData("dotnet", "build", "@x.rsp")]
+    [InlineData("dotnet", "run", "--project", "a", "--", "@x")]
+    [InlineData("nix", "build")]
+    [InlineData("gem", "list")]
+    [InlineData("cargo", "build")]
+    [InlineData("cargo", "+nightly", "test", "install")]
+    [InlineData("cargo", "add", "x")]
+    [InlineData("cargo", "--color", "always", "fetch")]
+    [InlineData("cargo", "nextest", "run")]
+    [InlineData("go", "run", ".", "a@b")]
+    [InlineData("go", "get", "x@latest")]
+    [InlineData("go", "mod", "download")]
+    [InlineData("go", "test", "./...", "-run", "install")]
+    [InlineData("dotnet", "build")]
+    [InlineData("dotnet", "add", "package", "x")]
+    [InlineData("dotnet", "tool", "install", "x")]
+    [InlineData("dotnet", "tool", "restore")]
+    [InlineData("dotnet", "--roll-forward", "Major", "a.dll", "install")]
+    [InlineData("dotnet", "user-secrets", "list")]
+    [InlineData("dart", "run", "bin/a.dart", "a@b")]
+    [InlineData("dart", "pub", "get")]
+    [InlineData("mvn", "package")]
+    [InlineData("meson", "subprojects", "download")]
+    [InlineData("mvn", "dependency:tree", "-Da=b:c:d")]
+    [InlineData("deno", "run", "a.ts", "https://a/b.ts")]
+    [InlineData("deno", "add", "npm:x")]
+    [InlineData("deno", "install")]
+    [InlineData("bun", "a.ts", "https://a")]
+    [InlineData("node", "a.js", "npm-cli.js")]
+    public void WhatRunsNoStrangersCode_IsRun(string program, params string[] arguments)
+    {
+        Install(program);
+        Install("cargo-nextest");
+        var judged = Judge(program, arguments);
+
+        Assert.Equal((null, true, null, null), (judged.Refusal, judged.Known, judged.Unheld, judged.Kept));
+    }
+
+    /// <summary>uv's run is let run what is installed, its environment keeping it from fetching, building or installing first; and what another program's verb starts, none of its own, is judged as that program.</summary>
+    [Fact]
+    public void UvsRun_InstallsNothing_AndAVerbOfAnothersIsThatProgram()
+    {
+        Install("uv");
+        Install("pytest");
+        var kept = Judge("uv", "run", "pytest").Kept!;
+        Assert.Equal(["UV_NO_BUILD=1", "UV_NO_SYNC=1", "UV_OFFLINE=1", "UV_PYTHON_DOWNLOADS=never"], kept.Set!.Select(each => $"{each.Key}={each.Value}").Order(StringComparer.Ordinal));
+        Assert.Equal("; uv fetched and installed nothing first, for this machine has no isolation to hold a package: what is not installed yet is missing", kept.Said);
+
+        // A language's version after a manager's name is off it.
+        Assert.Equal("by 'install' it may run code of packages" + Builds, AgentProgramStarts.HooksOf("pip3.12", ["pip3.12", "install", "x"], called: true, () => null)?.Unheld);
+
+        // bundler runs what is installed; a project's own setting that it install the rest goes before the environment.
+        Install("bundle");
+        Assert.Equal((null, "false"), (Judge("bundle", "exec", "pytest").Unheld, Judge("bundle", "exec", "pytest").Kept!.Set!["BUNDLE_AUTO_INSTALL"]));
+        Assert.Same(AgentProgramStarts.UvOff, Judge("uv", "venv", "--python", "3.9").Kept?.Set);
+        Assert.Null(Judge("uv", "pip", "list").Unheld);
+        Install("python");
+        Assert.Equal((null, true), (Judge("python", "-m", "uv", "run", "pytest").Refusal, Judge("python", "-m", "uv", "run", "pytest").Known));
+        Assert.Contains("'bash' is a shell", Judge("python", "-m", "uv", "run", "bash").Refusal, StringComparison.Ordinal);
+        var setting = Path.Combine(Directory.CreateDirectory(Path.Combine(_tree, ".bundle")).FullName, "config");
+        File.WriteAllText(setting, "---\nBUNDLE_AUTO_INSTALL: \"true\"\n");
+        Assert.Equal((null, $"'{setting}' has it install what is missing, which may run code of packages"), (Judge("bundle", "exec", "pytest").Refusal, Judge("bundle", "exec", "pytest").Unheld));
+        var below = Directory.CreateDirectory(Path.Combine(_tree, "sub", ".bundle")).FullName;
+        File.WriteAllText(Path.Combine(below, "config"), "---\n");
+        Assert.StartsWith($"'{setting}' has it install", AgentProgramRule.Judge("bundle", ["exec", "pytest"], Ground(_installed) with { Directory = Path.Combine(_tree, "sub") }).Unheld, StringComparison.Ordinal);
+
+        foreach (var (program, name) in new[] { ("cargo", "cargo-foo"), ("dotnet", "dotnet-foo") })
+        {
+            Install(program);
+            Assert.Equal((null, false), (Judge(program, "foo").Refusal, Judge(program, "foo").Known));
+            Assert.Equal((null, false), (Judge(program, program == "cargo" ? "--locked" : "-d", "foo").Refusal, Judge(program, "foo").Known));
+            Install(name);
+            Assert.Equal((null, false), (Judge(program, "foo", "-c", "x").Refusal, Judge(program, "foo", "-c", "x").Known));
+        }
+    }
+
+    /// <summary>A composer installed, whose file says <paramref name="version"/> as its sources do; none where null.</summary>
+    private void ComposerOf(string? version)
+        => File.AppendAllText(Install("composer"), version is null ? "x" : $"<?php\nclass Composer extends PartialComposer\n{{\npublic const VERSION = '{version}';\n");
+
+    /// <summary>What stands beside the installed programs as the package npm is of; nothing where null.</summary>
+    private void NpmOf(string? package)
+    {
+        var file = Path.Combine(Path.GetDirectoryName(_installed)!, "package.json");
+        File.Delete(file);
+
+        if (package is not null)
+        {
+            File.WriteAllText(file, package);
+        }
     }
 
     /// <summary>A script of the agent's tree is known where what runs it is, and a tool a package manager put there by its name alone.</summary>
@@ -677,7 +1163,8 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         return (
             ground with { Downloads = PathContainment.PlaceOf(ground.Files, downloads) },
-            [.. arguments.Select(word => word.Replace("D/", downloads + Path.DirectorySeparatorChar, StringComparison.Ordinal))],
+            // What one name is replaced by is never read for the other: a temporary directory's own name may end in a D.
+            [.. arguments.Select(word => string.Join(_root, word.Split("ROOT").Select(part => part.Replace("D/", downloads + Path.DirectorySeparatorChar, StringComparison.Ordinal))))],
             file);
     }
 

@@ -250,49 +250,6 @@ public sealed record RunDownloads
         }
     }
 
-    /// <summary>
-    /// What <paramref name="read"/> makes of a file <paramref name="write"/> wrote in the folder held, which is there only
-    /// meanwhile: begun as a download is (<see cref="Begun"/>), so one a process ended with is taken away as a download's is.
-    /// </summary>
-    /// <param name="held">The folder downloads are kept in, held (<see cref="Take"/>).</param>
-    /// <param name="write">Writes it.</param>
-    /// <param name="read">Reads it, once it is whole.</param>
-    /// <exception cref="IOException">It could not be written, read or taken away.</exception>
-    internal static async Task<T> PassingAsync<T>(HeldDirectory held, Func<Stream, Task> write, Func<Stream, Task<T>> read)
-    {
-        var name = TemporaryBeside.For(Begun);
-        T made;
-
-        try
-        {
-            using (var written = held.CreateNew(name))
-            {
-                await write(written).ConfigureAwait(false);
-            }
-
-            using var whole = held.OpenRead(name);
-            made = await read(whole).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            TemporaryBeside.TakeBackMade(ex, left => TemporaryBeside.UnremovedAs(Path.Combine(held.Path, name), "the tar a gz held", left), () => Remove(held, name));
-            throw;
-        }
-
-        held.DeleteFile(name);
-
-        return made;
-    }
-
-    /// <summary>Removes a file, nothing where it was never made.</summary>
-    private static void Remove(HeldDirectory held, string name)
-    {
-        if (held.KindOf(name) != PathKind.None)
-        {
-            held.DeleteFile(name);
-        }
-    }
-
     /// <summary>The name of a folder that is not there, its mark made: whoever makes the mark, which one alone can, has the name.</summary>
     private static string NewFolder(HeldDirectory held, string file, Action<string> asked)
     {

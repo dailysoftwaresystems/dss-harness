@@ -380,8 +380,8 @@ public sealed class SyncExclusions
     }
 
     /// <summary>
-    /// The <c>.git</c> of a repository in the tree, wherever it is: a submodule's is given to a copy by the sync itself,
-    /// which takes its history as the tree's own is taken, and no other's crosses. Carried as files, a submodule's
+    /// The <c>.git</c> of a repository in the tree, wherever it is, a submodule's or another's: a copy is given each by the
+    /// sync itself, which takes its history as the tree's own is taken (<see cref="TreeSubmodules"/>). Carried as files, a submodule's
     /// <c>.git</c> file named a git directory the copy does not hold, and git refused to run in the submodule there.
     /// </summary>
     private const string AnyRepository = PathPatterns.AnyDepth + NeverRead;

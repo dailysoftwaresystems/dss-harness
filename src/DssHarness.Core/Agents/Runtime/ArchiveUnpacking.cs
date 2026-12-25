@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using DssHarness.Core.FileSystem;
@@ -11,12 +10,10 @@ namespace DssHarness.Core.Agents.Runtime;
 
 /// <summary>
 /// Unpacks an archive a stranger made - a zip, a tar, or a gz of a tar, told by its bytes and never by its name - into a new,
-/// empty folder held as itself, by .NET's own readers. No program does it, so none decides where an entry goes: each name is
+/// empty folder held as itself, a zip by .NET's own reader and a tar by <see cref="TarReading"/>. No program does it, so none decides where an entry goes: each name is
 /// read part by part and made a part at a time below the folder held, through no link, for none is made. One whose name leads
 /// out of the folder, or whose place another entry took, refuses the whole archive. No bound of its own is put on the size,
-/// the count or the depth: what is written is written as it is read, and the disk alone has no room for it or has. A gz is
-/// first written out as the tar it holds, so every tar is a file whose length is known, and a header that says more than the
-/// file has left is refused before its reader makes room for it.
+/// the count or the depth: what is written is written as it is read, and the disk alone has no room for it or has.
 /// </summary>
 internal static class ArchiveUnpacking
 {
@@ -25,9 +22,6 @@ internal static class ArchiveUnpacking
 
     /// <summary>How much of an entry is held at a time.</summary>
     private const int Piece = 81920;
-
-    /// <summary>The bytes a tar is written in, each entry's header one of them.</summary>
-    private const int TarBlock = 512;
 
     /// <summary>What names of Windows hold no letter of, beside the letters below a space.</summary>
     private const string NotOnWindows = "<>:\"|?*\\";
@@ -43,22 +37,19 @@ internal static class ArchiveUnpacking
     /// <summary>Unpacks <paramref name="archive"/> into <paramref name="folder"/>.</summary>
     /// <param name="archive">The archive, from its first byte, which can be read again from there.</param>
     /// <param name="folder">The folder, new and empty.</param>
-    /// <param name="passing">Has a file written by its first and read by its second, and takes it away however either ends.</param>
     /// <param name="cancellationToken">Stops it.</param>
     /// <exception cref="ArchiveRefusedException">It is no archive read here, is broken, or holds an entry no file is made of; what was made stays the caller's to take away.</exception>
     /// <exception cref="IOException">It could not be read, or what it holds could not be written.</exception>
-    public static async Task<Unpacked> IntoAsync(Stream archive, HeldDirectory folder, Func<Func<Stream, Task>, Func<Stream, Task<Unpacked>>, Task<Unpacked>> passing, CancellationToken cancellationToken)
+    public static async Task<Unpacked> IntoAsync(Stream archive, HeldDirectory folder, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(passing);
-
-        return await FormatAsync(archive, cancellationToken).ConfigureAwait(false) switch
+        var entries = await FormatAsync(archive, cancellationToken).ConfigureAwait(false) switch
         {
-            Format.Zip => await MakeAllAsync(ZipAsync(archive, cancellationToken), folder, cancellationToken).ConfigureAwait(false),
-            Format.Tar => await MakeAllAsync(TarAsync(archive, cancellationToken), folder, cancellationToken).ConfigureAwait(false),
-            _ => await passing(
-                tar => UnzipAsync(archive, tar, cancellationToken),
-                tar => MakeAllAsync(TarAsync(tar, cancellationToken), folder, cancellationToken)).ConfigureAwait(false),
+            Format.Zip => ZipAsync(archive, cancellationToken),
+            Format.Tar => TarAsync(archive, cancellationToken),
+            _ => TarInGzAsync(archive, cancellationToken),
         };
+
+        return await MakeAllAsync(entries, folder, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Makes each entry of an archive in its turn.</summary>
@@ -106,11 +97,25 @@ internal static class ArchiveUnpacking
             catch (Exception ex) when (KnownCauses.FileFailure(ex) && ex is not ArchiveRefusedException && !FileHolds.NoRoom(ex))
             {
                 // The system names the place, and so the entry in the archive's own words, of any length: its error is said alone.
-                throw new ArchiveRefusedException($"its {Named(entry)} could not be made here: {(ex is IOException ? new Win32Exception(ex.HResult & 0xFFFF).Message.TrimEnd('.') : "this process may not")}", ex);
+                throw new ArchiveRefusedException(HeldDirectory.NoEntryNamed(ex)
+                    ? $"its {Named(entry)} has a name this system holds no entry by"
+                    : $"its {Named(entry)} could not be made here{(SystemsError(ex) is { } error ? $": {error}" : string.Empty)}", ex);
             }
         }
 
         return made;
+    }
+
+    /// <summary>What the system says of the error <paramref name="failure"/> carries, no place named; null where it carries no number of the system's.</summary>
+    private static string? SystemsError(Exception failure)
+    {
+        // A failure of a kind of its own, or of the runtime's, has a number of the runtime's: read as the system's, it is another error.
+        const int Windows = unchecked((int)0x80070000);
+        var number = OperatingSystem.IsWindows() && (failure.HResult & ~0xFFFF) == Windows ? failure.HResult & 0xFFFF
+            : !OperatingSystem.IsWindows() && failure.GetType() == typeof(IOException) && failure.HResult > 0 ? failure.HResult
+            : 0;
+
+        return number == 0 ? null : new Win32Exception(number).Message.TrimEnd('.');
     }
 
     /// <summary>Makes one entry: each directory on its way held from the one before it, then the directory or the file it is.</summary>
@@ -168,23 +173,12 @@ internal static class ArchiveUnpacking
 
             // Made new, with the mode of any new file: no entry's own right to be run is kept.
             using var file = at.CreateNew(parts[^1]);
-            var sum = new Crc32();
             var length = 0L;
 
-            while (entry.Data is { } data && await ReadAsync(async () => await data.ReadAsync(piece, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false) is var read and > 0)
+            while (entry.Give is { } give && await ReadAsync(async () => await give(piece, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false) is var read and > 0)
             {
                 await file.WriteAsync(piece.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                 length += read;
-
-                if (entry.Sum is not null)
-                {
-                    sum.Append(piece.AsSpan(0, read));
-                }
-            }
-
-            if (entry.Sum is { } said && said != sum.Value)
-            {
-                throw new ArchiveRefusedException($"it is broken: its {Named(entry)} does not hold the bytes its checksum was made of");
             }
 
             made.File(length);
@@ -263,8 +257,8 @@ internal static class ArchiveUnpacking
     /// <exception cref="ArchiveRefusedException">It is none read here.</exception>
     private static async Task<Format> FormatAsync(Stream archive, CancellationToken cancellationToken)
     {
-        var head = new byte[TarBlock];
-        var read = await archive.ReadAtLeastAsync(head, TarBlock, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+        var head = new byte[TarReading.Block];
+        var read = await archive.ReadAtLeastAsync(head, TarReading.Block, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
         archive.Position = 0;
 
         // A zip's first entry, or the end of one that holds none.
@@ -273,7 +267,7 @@ internal static class ArchiveUnpacking
             return Format.Zip;
         }
 
-        if (read == TarBlock && IsTarHeader(head))
+        if (read == TarReading.Block && TarReading.IsHeader(head))
         {
             return Format.Tar;
         }
@@ -285,38 +279,40 @@ internal static class ArchiveUnpacking
 
         await using (var peeked = new GZipStream(archive, CompressionMode.Decompress, leaveOpen: true))
         {
-            read = await ReadAsync(async () => await peeked.ReadAtLeastAsync(head, TarBlock, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
+            read = await ReadAsync(async () => await peeked.ReadAtLeastAsync(head, TarReading.Block, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
         }
 
         archive.Position = 0;
 
-        return read == TarBlock && IsTarHeader(head) ? Format.TarInGz : throw NotRead("a gz of something other than a tar");
+        return read == TarReading.Block && TarReading.IsHeader(head) ? Format.TarInGz : throw NotRead("a gz of something other than a tar");
 
         static ArchiveRefusedException NotRead(string what) => new($"what is unpacked is a {KindsSaid}, and by its bytes this is {what}");
     }
 
-    /// <summary>Writes the tar a gz holds to <paramref name="tar"/>, whole: its checksum held, and its end met.</summary>
+    /// <summary>The entries of the tar a gz holds, then the gz read to its own end: its checksum held, and its end met.</summary>
     /// <exception cref="ArchiveRefusedException">It is broken, cut short, or followed by something that is no gz.</exception>
-    private static async Task UnzipAsync(Stream archive, Stream tar, CancellationToken cancellationToken)
+    private static async IAsyncEnumerable<Entry> TarInGzAsync(Stream archive, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await using var ended = new FollowedStream(archive, AfterGz);
         await using var unzipped = new GZipStream(ended, CompressionMode.Decompress);
 
-        // The last bytes read are held back, where what follows a whole gz stands.
-        var piece = new byte[Piece];
-        var held = 0;
-
-        while (await ReadAsync(async () => await unzipped.ReadAsync(piece.AsMemory(held), cancellationToken).ConfigureAwait(false)).ConfigureAwait(false) is var read and > 0)
+        await foreach (var entry in TarAsync(unzipped, cancellationToken).ConfigureAwait(false))
         {
-            var last = Math.Min(held + read, GzEnd.Length);
-            var whole = held + read - last;
-
-            await tar.WriteAsync(piece.AsMemory(0, whole), cancellationToken).ConfigureAwait(false);
-            piece.AsSpan(whole, last).CopyTo(piece);
-            held = last;
+            yield return entry;
         }
 
-        if (!piece.AsSpan(0, held).SequenceEqual(GzEnd))
+        // The last bytes read are kept, where what follows a whole gz stands.
+        var piece = new byte[Piece];
+        var kept = 0;
+
+        while (await ReadAsync(async () => await unzipped.ReadAsync(piece.AsMemory(kept), cancellationToken).ConfigureAwait(false)).ConfigureAwait(false) is var read and > 0)
+        {
+            var last = Math.Min(kept + read, GzEnd.Length);
+            piece.AsSpan(kept + read - last, last).CopyTo(piece);
+            kept = last;
+        }
+
+        if (!piece.AsSpan(0, kept).SequenceEqual(GzEnd))
         {
             throw new ArchiveRefusedException("it does not read as an archive: its gz is cut short, or something that is no gz follows it");
         }
@@ -359,7 +355,7 @@ internal static class ArchiveUnpacking
             }
 
             // Every name in a zip is parted by '/'; one parted by '\' was made by a tool that parted it so on Windows.
-            var read = new Entry(++number, entry.FullName, kind, null, kind == EntryKind.File ? entry.Crc32 : null, Separators);
+            var read = new Entry(++number, entry.FullName, kind, null, Separators);
 
             if (kind == EntryKind.File && entry.IsEncrypted)
             {
@@ -368,79 +364,28 @@ internal static class ArchiveUnpacking
 
             await using var data = kind == EntryKind.File ? await ReadAsync(() => entry.OpenAsync(cancellationToken)).ConfigureAwait(false) : null;
 
-            yield return read with { Data = data };
+            yield return read with { Give = data is null ? null : data.ReadAsync };
         }
     }
 
     private static async IAsyncEnumerable<Entry> TarAsync(Stream archive, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await using var headers = new HeadersRead(archive);
-        await using var tar = new TarReader(headers, leaveOpen: true);
-        var number = 0;
+        var tar = new TarReading(archive);
 
-        while (true)
+        for (var number = 1; await tar.NextAsync(cancellationToken).ConfigureAwait(false) is { } entry; number++)
         {
-            headers.Reading = true;
-            var entry = await ReadAsync(() => tar.GetNextEntryAsync(copyData: false, cancellationToken).AsTask()).ConfigureAwait(false);
-            headers.Reading = false;
-
-            if (entry is null)
+            var kind = entry.Type switch
             {
-                break;
-            }
-
-            if (entry.EntryType is TarEntryType.GlobalExtendedAttributes)
-            {
-                // What is said of the entries after it, and no entry.
-                continue;
-            }
-
-            // A file with holes is kept as its pieces, which .NET's reader does not put together.
-            var pieces = entry is PaxTarEntry { ExtendedAttributes: { } attributes } && attributes.Keys.Any(static key => key.StartsWith("GNU.sparse.", StringComparison.Ordinal));
-            var kind = entry.EntryType switch
-            {
-                TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile
-                    => pieces || (entry.Name is [.., '/'] && entry.Length > 0) ? EntryKind.Unread : entry.Name is [.., '/'] ? EntryKind.Directory : EntryKind.File,
-                TarEntryType.Directory => EntryKind.Directory,
-                TarEntryType.SymbolicLink => EntryKind.Link,
-                TarEntryType.HardLink => EntryKind.HardLink,
-                TarEntryType.CharacterDevice or TarEntryType.BlockDevice or TarEntryType.Fifo => EntryKind.Device,
+                '0' or '7' or '\0' => entry.InPieces || (entry.Name is [.., '/'] && entry.Length > 0) ? EntryKind.Unread : entry.Name is [.., '/'] ? EntryKind.Directory : EntryKind.File,
+                '1' => EntryKind.HardLink,
+                '2' => EntryKind.Link,
+                '3' or '4' or '6' => EntryKind.Device,
+                '5' => EntryKind.Directory,
                 _ => EntryKind.Unread,
             };
 
-            yield return new Entry(++number, entry.Name, kind, entry.DataStream, null, ['/']);
+            yield return new Entry(number, entry.Name, kind, tar.ReadAsync, ['/']);
         }
-
-        if (!headers.Ended)
-        {
-            throw new ArchiveRefusedException("it is cut short: a tar ends with a block of zeros, and it has none");
-        }
-    }
-
-    /// <summary>Whether <paramref name="block"/> is a tar's header: the sum it says of its own bytes, its sum's own read as spaces, is theirs.</summary>
-    private static bool IsTarHeader(ReadOnlySpan<byte> block)
-    {
-        const int SumAt = 148, SumLength = 8;
-        var (said, digits, sum) = (0, 0, 0);
-
-        foreach (var digit in block.Slice(SumAt, SumLength))
-        {
-            if (digit is >= (byte)'0' and <= (byte)'7')
-            {
-                (said, digits) = ((said * 8) + digit - '0', digits + 1);
-            }
-            else if (digits > 0)
-            {
-                break;
-            }
-        }
-
-        for (var index = 0; index < block.Length; index++)
-        {
-            sum += index is >= SumAt and < SumAt + SumLength ? ' ' : block[index];
-        }
-
-        return digits > 0 && said == sum;
     }
 
     /// <summary>
@@ -448,7 +393,7 @@ internal static class ArchiveUnpacking
     /// refusal, whichever kind it raises it as - but a stop, and a failure of the file it is read from. Only the reader is asked
     /// inside it. The reader's own words are left out: they may hold the archive's.
     /// </summary>
-    private static async Task<T> ReadAsync<T>(Func<Task<T>> read)
+    internal static async Task<T> ReadAsync<T>(Func<Task<T>> read)
     {
         try
         {
@@ -503,10 +448,9 @@ internal static class ArchiveUnpacking
     /// <param name="Number">Its number, from 1.</param>
     /// <param name="Name">Its name, as the archive gives it.</param>
     /// <param name="Kind">What it is.</param>
-    /// <param name="Data">Its bytes; null where it has none.</param>
-    /// <param name="Sum">The checksum the archive says of them, where nothing else holds them to one.</param>
+    /// <param name="Give">Reads some of its bytes, 0 at their end; null where it has none.</param>
     /// <param name="Separators">What parts its name.</param>
-    internal sealed record Entry(int Number, string Name, EntryKind Kind, Stream? Data, uint? Sum, char[] Separators);
+    internal sealed record Entry(int Number, string Name, EntryKind Kind, Func<Memory<byte>, CancellationToken, ValueTask<int>>? Give, char[] Separators);
 
     /// <summary>What was made of an archive, and what was not.</summary>
     internal sealed class Unpacked
@@ -578,101 +522,6 @@ internal static class ArchiveUnpacking
         }
     }
 
-    /// <summary>
-    /// A tar's file as its reader reads it, each header seen as it is given: one that says it is followed by more of the
-    /// archive's own words than the file has left is refused there, before the reader makes room in memory for what it says;
-    /// and whether the last one was the block of zeros a tar ends with.
-    /// </summary>
-    private sealed class HeadersRead(Stream tar) : Stream
-    {
-        /// <summary>Where a header says its size, and in how many bytes; and where it says what it is.</summary>
-        private const int SizeAt = 124, SizeLength = 12, KindAt = 156;
-
-        /// <summary>Whether what is read now is headers, and no entry's bytes.</summary>
-        public bool Reading { get; set; }
-
-        /// <summary>Whether the last block read was the tar's end.</summary>
-        public bool Ended { get; private set; }
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => true;
-
-        public override bool CanWrite => false;
-
-        public override long Length => tar.Length;
-
-        public override long Position { get => tar.Position; set => tar.Position = value; }
-
-        public override int Read(Span<byte> buffer)
-        {
-            var read = tar.Read(buffer);
-            Seen(buffer[..read]);
-
-            return read;
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            var read = await tar.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            Seen(buffer.Span[..read]);
-
-            return read;
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => tar.Seek(offset, origin);
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        private void Seen(ReadOnlySpan<byte> block)
-        {
-            if (!Reading || block.Length != TarBlock)
-            {
-                return;
-            }
-
-            Ended = !block.ContainsAnyExcept((byte)0);
-
-            // The kinds whose bytes their reader holds whole: what is said of the entry after it or of all, a long name, a long link.
-            if (block[KindAt] is (byte)'x' or (byte)'g' or (byte)'L' or (byte)'K' && IsTarHeader(block) && SaysMoreThan(block.Slice(SizeAt, SizeLength), tar.Length - tar.Position))
-            {
-                throw new ArchiveRefusedException("it is broken: a header in it says more bytes than it has left");
-            }
-        }
-
-        /// <summary>Whether the size a header says, in octal digits or, its first bit set, as a number of its bytes, is past <paramref name="left"/>.</summary>
-        private static bool SaysMoreThan(ReadOnlySpan<byte> size, long left)
-        {
-            var binary = (size[0] & 0x80) != 0;
-            UInt128 said = binary ? (UInt128)(size[0] & 0x7F) : 0;
-
-            foreach (var one in binary ? size[1..] : size)
-            {
-                if (binary)
-                {
-                    said = (said << 8) | one;
-                }
-                else if (one is >= (byte)'0' and <= (byte)'7')
-                {
-                    said = (said << 3) | (uint)(one - '0');
-                }
-            }
-
-            return said > (UInt128)left;
-        }
-    }
-
     /// <summary>What <paramref name="first"/> gives, which it leaves open, then <paramref name="then"/>.</summary>
     private sealed class FollowedStream(Stream first, byte[] then) : Stream
     {
@@ -715,38 +564,6 @@ internal static class ArchiveUnpacking
             _given += given;
 
             return given;
-        }
-    }
-
-    /// <summary>The checksum a zip says of each entry's bytes, which .NET's reader does not hold them to.</summary>
-    private struct Crc32
-    {
-        private static readonly uint[] Table = [.. Enumerable.Range(0, 256).Select(static index =>
-        {
-            var value = (uint)index;
-
-            for (var bit = 0; bit < 8; bit++)
-            {
-                value = (value & 1) == 0 ? value >> 1 : (value >> 1) ^ 0xEDB88320;
-            }
-
-            return value;
-        })];
-
-        private uint _state;
-
-        public readonly uint Value => _state;
-
-        public void Append(ReadOnlySpan<byte> bytes)
-        {
-            var state = ~_state;
-
-            foreach (var one in bytes)
-            {
-                state = Table[(byte)(state ^ one)] ^ (state >> 8);
-            }
-
-            _state = ~state;
         }
     }
 }

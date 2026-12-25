@@ -129,6 +129,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <summary>Name of the directory holding the record of which hosts hold a copy of which worktree.</summary>
     public const string HostCopiesDirectoryName = "host-copies";
 
+    /// <summary>The directory, in the main checkout's harness directory, that records what agents left there and no commit took (<see cref="Orchestration.AgentsWork"/>).</summary>
+    public const string AgentsWorkDirectoryName = "agents-work";
+
     /// <summary>Name of the directory holding each leg's recorded verdicts of its mutation arms.</summary>
     public const string MutationRecordDirectoryName = "mutation-record";
 
@@ -376,6 +379,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
             .. FormerRootSlots,
             RunsDirectoryRelative,
             HostCopiesDirectoryRelative,
+            AgentsWorkDirectoryRelative,
             MutationRecordDirectoryRelative,
             DependencySourcesDirectoryRelative,
             SyncPiecesDirectoryRelative,
@@ -693,6 +697,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <summary>The host copies' record directory, relative to the main checkout's root, with forward separators.</summary>
     public const string HostCopiesDirectoryRelative = DirectoryName + "/" + HostCopiesDirectoryName;
 
+    /// <summary>The records of agents' work in the main checkout, relative to its root, with forward separators.</summary>
+    public const string AgentsWorkDirectoryRelative = DirectoryName + "/" + AgentsWorkDirectoryName;
+
     /// <summary>The record of mutation verdicts, relative to the main checkout's root, with forward separators.</summary>
     public const string MutationRecordDirectoryRelative = DirectoryName + "/" + MutationRecordDirectoryName;
 
@@ -778,6 +785,12 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>The ignore file <see cref="HostCopiesDirectory"/> holds for itself: <see cref="SelfIgnoreRule"/>.</summary>
     public string HostCopiesIgnoreFile => Path.Combine(HostCopiesDirectory, ".gitignore");
+
+    /// <summary>Where what agents left in the main checkout is recorded until a commit takes it (<see cref="Orchestration.AgentsWork"/>): in that checkout, ignoring itself, and never synced.</summary>
+    public string AgentsWorkDirectory => Path.Combine(MainHarnessDirectory, AgentsWorkDirectoryName);
+
+    /// <summary>The ignore file <see cref="AgentsWorkDirectory"/> holds for itself: <see cref="SelfIgnoreRule"/>.</summary>
+    public string AgentsWorkIgnoreFile => Path.Combine(AgentsWorkDirectory, ".gitignore");
 
     /// <summary>
     /// Where each leg's verdicts of its mutation arms are recorded, with what each was judged on: in the main checkout, as

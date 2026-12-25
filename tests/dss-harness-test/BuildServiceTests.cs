@@ -2063,6 +2063,90 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// The files of an agent's tree are that tree's, though it stands in the main checkout at a worktrees root git is not told
+    /// to ignore and is a repository of its own: what is written in it is nothing to the main checkout's build. The same
+    /// repository that borrows another's objects, or is marked and borrows none, is the tree's as any in it is.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsRepositoryInTheTree_IsNoneOfIt()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var main = (await factory.GitClient.GetMainWorktreeAsync(temp.Path, token))!.Path;
+
+        async Task<string> MadeAsync(string from, string name)
+        {
+            var path = Path.Combine(main, "agents", "o1", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var made = await new AgentRepositories(factory.GitClient, factory.FileSystem).MakeAsync(from, WorktreeAddress.Nested("o1", name), path, token);
+            Assert.True(made.Failure is null, made.Failure?.Message);
+            return path;
+        }
+
+        var agents = await MadeAsync(main, "a");
+        var other = outside.Combine("other");
+        Directory.CreateDirectory(other);
+        await factory.InitializeGitRepositoryAsync(other, token);
+        await MadeAsync((await factory.GitClient.GetMainWorktreeAsync(other, token))!.Path, "theirs");
+        var parted = await MadeAsync(main, "parted");
+        await factory.RunGitAsync(parted, ["repack", "--quiet", "-a", "-d"], token);
+        File.Delete(Path.Combine(parted, ".git", "objects", "info", "alternates"));
+
+        IEnumerable<string> Inputs() => BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys;
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.DoesNotContain(Inputs(), path => path.StartsWith("agents/o1/a/", StringComparison.Ordinal));
+        Assert.Contains("agents/o1/theirs/README.md", Inputs());
+        Assert.Contains(Inputs(), path => path.StartsWith("agents/o1/parted/", StringComparison.Ordinal));
+
+        await File.WriteAllTextAsync(Path.Combine(agents, "Directory.Build.props"), "<Project />", token);
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        await File.WriteAllTextAsync(Path.Combine(parted, "Directory.Build.props"), "<Project />", token);
+        Assert.Equal(SaidOtherwise("agents/o1/parted/Directory.Build.props"), (await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+    }
+
+    /// <summary>
+    /// A repository in the tree whose configuration the tool cannot read as an agent's, or whose .git is a link, as some tools
+    /// that keep many repositories make one, is the tree's as any in it is: its files are the build's, and the next build goes
+    /// on from what is there.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepositoryInTheTree_WhoseMarkCannotBeRead_IsTheTrees(bool linked)
+    {
+        Assert.SkipWhen(linked && OperatingSystem.IsWindows(), "Making a link needs a right on Windows that a test is not given.");
+
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var nested = temp.Combine("nested");
+        Directory.CreateDirectory(nested);
+        await factory.InitializeGitRepositoryAsync(nested, token);
+        var git = Path.Combine(nested, ".git");
+
+        if (linked)
+        {
+            Directory.Move(git, outside.Combine("kept"));
+            Directory.CreateSymbolicLink(git, outside.Combine("kept"));
+        }
+        else
+        {
+            await File.AppendAllTextAsync(Path.Combine(git, "config"), "[harness]\n\tmainCheckout = \"open\n", token);
+        }
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.Contains(BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys, path => path.StartsWith("nested/", StringComparison.Ordinal));
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+    }
+
+    /// <summary>
     /// What says which project each thing was made of is forgotten with what was made, though nothing records a build there
     /// and the directory is kept, as it holds nothing else: no build after it is held to things that are gone.
     /// </summary>

@@ -369,6 +369,9 @@ public sealed record ExecutionGround(
     /// looked for once it ran.
     /// </summary>
     public bool WritesGit { get; init; } = true;
+
+    /// <summary>The places it reads besides its trees and what it writes, as they stand outside: one below the system's temporary directory too, in whose place a child has its own.</summary>
+    public IReadOnlyList<string> Reads { get; init; } = [];
 }
 
 /// <summary>The builder of every <see cref="ExecutionGround"/>: the one place each of the tool's executions of an agent's work is given its ground.</summary>
@@ -440,11 +443,13 @@ public static class ExecutionGrounds
     /// <param name="mainCheckout">The main checkout.</param>
     /// <param name="tree">The tree.</param>
     /// <param name="besides">The folders its children write besides it.</param>
-    public static ExecutionGround OfToolchain(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> besides)
+    /// <param name="reads">The folders this tool puts a program in for its children to run (<see cref="IsolationCaches.OutsideDirectory"/>), which they read and never write.</param>
+    public static ExecutionGround OfToolchain(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> besides, IReadOnlyList<string> reads)
     {
         ArgumentNullException.ThrowIfNull(besides);
+        ArgumentNullException.ThrowIfNull(reads);
 
-        return Of(IsolatedExecution.Toolchain, config, mainCheckout, [tree], [tree, .. besides]) with { WritesGit = false };
+        return Of(IsolatedExecution.Toolchain, config, mainCheckout, [tree], [tree, .. besides]) with { WritesGit = false, Reads = reads };
     }
 
     private static ExecutionGround Of(IsolatedExecution kind, HarnessConfig config, string mainCheckout, IReadOnlyList<string> trees, IReadOnlyList<string> writable)
@@ -633,7 +638,7 @@ internal sealed record IsolationGround(
     }
 
     /// <summary>
-    /// The ground of one of the tool's own executions: its trees and writable roots read as they stand, every Claude Code
+    /// The ground of one of the tool's own executions: its trees, its writable roots and what it reads besides read as they stand, every Claude Code
     /// directory and every place the user keeps credentials in hidden as from an agent's own launch, no launch directory -
     /// and, where git's own work signs or pushes through it, the user's SSH agent's socket.
     /// </summary>
@@ -648,7 +653,7 @@ internal sealed record IsolationGround(
         return new(
             ground.Trees,
             ground.WritableRoots,
-            [.. ground.Trees.Concat(ground.WritableRoots)],
+            [.. ground.Trees.Concat(ground.WritableRoots).Concat(ground.Reads)],
             ground.SlotDirectories,
             hidden,
             ground.StateDirectories,

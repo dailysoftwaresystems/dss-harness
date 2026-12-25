@@ -266,8 +266,8 @@ public sealed class GraphToolchain
 public sealed record GraphAgentsWork(HarnessConfig Config, HarnessLayout Repository)
 {
     /// <summary>
-    /// Whether the tree holds none until the run folded some into it: the main checkout, as a run starts from it - unless a fold of a run before stands there
-    /// uncommitted (<see cref="FoldLedger.AnyStandsAsync"/>), which is agents' work until a person commits it.
+    /// Whether the tree holds none until the run folded some into it: the main checkout, as a run starts from it - unless work of an agent before stands there
+    /// uncommitted (<see cref="AgentsWork.StandsAsync"/>), which is agents' work until a person commits it.
     /// </summary>
     public bool OnceFolded { get; init; }
 
@@ -303,9 +303,8 @@ public sealed record GraphAgentsWork(HarnessConfig Config, HarnessLayout Reposit
 /// <param name="windows">What Windows says of where a place is.</param>
 /// <param name="platform">This machine, whose user's home holds their packages.</param>
 /// <param name="output">Says once a tree what runs with no isolation where the configuration lets it.</param>
-/// <param name="store">Reads what the runs folded into the main checkout.</param>
-/// <param name="git">Says which of that no commit took.</param>
-public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileSystem, IWindowsPlaces windows, IHostPlatform platform, IHarnessOutput output, OrchestrationStore store, IGitClient git) : IDisposable
+/// <param name="work">Says whether agents left work in the main checkout that no commit took.</param>
+public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileSystem, IWindowsPlaces windows, IHostPlatform platform, IHarnessOutput output, AgentsWork work) : IDisposable
 {
     /// <summary>The folder below a view's resolved records its children write files for this process in (<see cref="GraphToolchain.WrittenIn"/>).</summary>
     public const string TemporaryFolder = "tool-files";
@@ -336,7 +335,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
         ArgumentException.ThrowIfNullOrWhiteSpace(resolved);
         ArgumentNullException.ThrowIfNull(writes);
 
-        if (agentsWork is not { } work || (work.OnceFolded && !await FoldedAsync(work.Repository, run, cancellationToken).ConfigureAwait(false)))
+        if (agentsWork is not { } its || (its.OnceFolded && !await FoldedAsync(its.Repository, run, cancellationToken).ConfigureAwait(false)))
         {
             return null;
         }
@@ -350,7 +349,10 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
             fileSystem.CreateDirectory(folder);
         }
 
-        var main = work.Repository.MainCheckoutRoot;
+        var main = its.Repository.MainCheckoutRoot;
+
+        var everyScope = IsolationDirectory();
+        var outside = everyScope is null ? null : Path.Combine(everyScope, IsolationCaches.OutsideDirectory);
 
         await _deciding.WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -358,7 +360,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
         {
             if (!_held.TryGetValue(resolved, out var decided))
             {
-                decided = await isolation.ForExecutionAsync(work.Config, ExecutionGrounds.OfToolchain(work.Config, main, tree, written), main, cancellationToken).ConfigureAwait(false);
+                decided = await isolation.ForExecutionAsync(its.Config, ExecutionGrounds.OfToolchain(its.Config, main, tree, written, outside is null ? [] : [outside]), main, cancellationToken).ConfigureAwait(false);
 
                 // One with no mechanism holds nothing to keep, and what refused it may pass: it is asked again the next time.
                 if (decided.Mechanism is not null)
@@ -373,9 +375,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
             }
 
             // Every cache and temporary folder of every scope the isolation gives any work of theirs is below its own directory, whatever this tree's own profile writes.
-            var agentsWrite = new List<string> { main, tree, work.Repository.WorktreesDirectoryUnder(work.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot) };
-
-            var everyScope = IsolationDirectory();
+            var agentsWrite = new List<string> { main, tree, its.Repository.WorktreesDirectoryUnder(its.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot) };
 
             if (everyScope is not null)
             {
@@ -400,7 +400,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
                 decided.Refusal("the codebase graph's binding of what the agents wrote"),
                 [.. agentsWrite.Select(Path.GetFullPath).Distinct(PathCase.Comparer)],
                 resolved,
-                everyScope is null ? null : Path.Combine(everyScope, IsolationCaches.OutsideDirectory),
+                outside,
                 cache is not null && OwnPackages() is { } own ? (cache, own) : null);
         }
         finally
@@ -432,7 +432,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
         _deciding.Dispose();
     }
 
-    /// <summary>Whether the main checkout may hold agents' work: <paramref name="run"/> folded some into it, or a fold of another run stands there that no commit took.</summary>
+    /// <summary>Whether the main checkout may hold agents' work: <paramref name="run"/> folded some into it, or an agent of another run or of a side-task left some there that no commit took.</summary>
     private async Task<bool> FoldedAsync(HarnessLayout repository, OrchestratorLayout run, CancellationToken cancellationToken)
     {
         var main = repository.MainCheckoutRoot;
@@ -442,7 +442,7 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
             return true;
         }
 
-        var folded = fileSystem.IsFileOrUnlooked(run.FoldsFile) || await FoldLedger.AnyStandsAsync(store, git, fileSystem, repository, cancellationToken).ConfigureAwait(false);
+        var folded = fileSystem.IsFileOrUnlooked(run.FoldsFile) || await work.StandsAsync(repository, cancellationToken).ConfigureAwait(false);
 
         if (folded)
         {

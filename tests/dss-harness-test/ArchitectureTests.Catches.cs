@@ -210,7 +210,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Execution\LegExecutor.cs|LegExecutor.RunOneAsync#1"] = MemoryIsItsEnd,
         [@"DssHarness.Core\Execution\PhaseRunner.cs|LineCallback.Hand#1"] = MemoryKept,
         [@"DssHarness.Core\Execution\ProcessIdentity.cs|ProcessHolders.EndWhereItStandsWithAsync#1"] = "an ending of a process that raised several failures: said as one it could not end",
-        [@"DssHarness.Core\FileSystem\MirrorLock.cs|MirrorLock.HeldAsync#1"] = MemoryKept,
+        [@"DssHarness.Core\FileSystem\LockWait.cs|LockWait.Wait#1"] = MemoryKept,
         [@"DssHarness.Core\Hosts\HoldAwakeRegistry.cs|HoldAwakeRegistry.LeaveHoldsAsync#1"] = "every hold's failure raised together, where more than one failed",
         [@"DssHarness.Core\Hosts\HostAgentLastResort.cs|HostAgentLastResort.EndStartedAsync#1"] = BringsDown,
         [@"DssHarness.Core\Hosts\HostAgentLastResort.cs|HostAgentLastResort.EndStartedByAsync#1"] = BringsDown,
@@ -1104,7 +1104,7 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> CancellationsOnNoToken = new(StringComparer.Ordinal)
     {
-        [@"DssHarness.Core\FileSystem\MirrorLock.cs|MirrorLock.GiveUp#1"] = "ends a wait its taker has given up already, so its thread's hold is let go as it comes; nobody awaits it any longer",
+        [@"DssHarness.Core\FileSystem\LockWait.cs|LockWait.GiveUp#1"] = "ends a wait its taker has given up already, so its thread's hold is let go as it comes; nobody awaits it any longer",
         [@"DssHarness.Core\Orchestration\Flow\FlowCoordinator.cs|FlowCoordinator.HandBackWhatIsLeft#1"] = AnOfferHandedBack,
         [@"DssHarness.Core\Orchestration\Flow\FlowCoordinator.cs|FlowCoordinator.HandBackWhatIsLeft#2"] = AnOfferHandedBack,
         [@"DssHarness.Core\Orchestration\Flow\FlowCoordinator.cs|FlowCoordinator.WeighOffer#1"] = AnOfferHandedBack,
@@ -1819,7 +1819,6 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Agents\AppendLog.cs|AppendLog.OpenFileOnceFree#1"] = "asks whether another open holds the log, which passes once it is let go; any other failure is raised as it came (FileHolds.HeldElsewhere)",
         [@"DssHarness.Core\FileSystem\FileHolds.cs|FileHolds.Delete#1"] = "asks whether another open holds the file it removes, which passes once it is let go; any other failure is raised as it came (FileHolds.HeldElsewhere)",
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Web.cs|AgentToolRuntime.DownloadAsync#1"] = AnEndingOfItsOwn,
-        [@"DssHarness.Core\Agents\Runtime\ArchiveUnpacking.cs|ArchiveUnpacking.MakeAllAsync#1"] = "takes every failed file call (KnownCauses.FileFailure) but the archive's own refusal, which says its words already; the one type asked in it says which carries the system's error",
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#1"] = AnEndingOfItsOwn,
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#2"] = AnEndingOfItsOwn,
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#3"] = AnEndingOfItsOwn,
@@ -2157,7 +2156,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\FileSystem\TemporaryBeside.cs|TemporaryBeside.TakeBackMade#1"] = ("KnownCauses.BesideFailure", "met as a file made for a write that ended was taken back, and no file failure: raised beside what ended the write, never in its place, its place carried on"),
         [@"DssHarness.Core\Execution\RoomFloorWatch.cs|RoomFloorWatch.Under#1"] = ("_untold", "a reading in the background: kept, and raised at the build's next question of its room"),
         [@"DssHarness.Core\Execution\RoomFloorWatch.cs|RoomFloorWatch.Under#2"] = ("untoldAfter", "kept while the room is made, and raised as it came once the making has ended"),
-        [@"DssHarness.Core\FileSystem\MirrorLock.cs|MirrorLock.HeldAsync#1"] = ("blocking.TrySetException", HandedToTheWaiter),
+        [@"DssHarness.Core\FileSystem\LockWait.cs|LockWait.Wait#1"] = ("_taken.TrySetException", HandedToTheWaiter),
         [@"DssHarness.Core\FileSystem\PathContainment.cs|PathContainment.PlaceOrSpelling#1"] = ("new PathPlace", "a place the walk could not see past, kept in the path's place told as spelt with why: a build directory's tree raises it as it came (PathContainment.LeadToOnePlaceOrAsWritten), and a host copy's tree is keyed as spelt and looked at next, whose look says why it cannot be told (HostCopyRecord.KeyOf)"),
         [@"DssHarness.Core\FileSystem\LookedFiles.cs|LookedFiles.MayBeADirectory#1"] = ("MayHoldOne", "a look that only weighs what work a command may do, never one that lists, reads or moves the place: what it could not look at, or a place on the way to where a link leads that it could not see past, taken for a directory that may be there, toward more work, by its one receiver (LookedFiles.MayHoldOne) - as npm's walk asks the projects above that may be its root by their whole ways (NpmRoots.Reading)"),
         [@"DssHarness.Core\Git\GitLocalPlace.cs|GitLocalPlace.Placed#1"] = ("Unplaced", GitUnplaced),
@@ -2228,6 +2227,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.ReadKept#1"] = ("PlaceMet.With", "the run's owner, or whether the run went, read for an answer a command gives (FlowService.Look): the place its read met kept with what was met before it, the answer's fate unread for it, which the command answers by (FlowService.UnreadHanded) - the answer staying in the inbox, the place said after it"),
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.WaitOnHandedAsync#1"] = ("PlaceMet.With", "the wait on the engine an answer was handed to, whose look at the run's owner met a place: kept, the wait ended, and the command answering by it (FlowService.UnreadHanded) - the answer staying in the inbox, the place said after it"),
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.DeleteReadingAgentAsync#1"] = ("KnownCauses.InOtherWords", "the engine's failed deletion of a read-only agent whose line the agent's log met a place writing: raised in the deletion's words and the log's, the place carried on, for the engine to say beside the session's end (FlowCoordinator.DeleteReadOnlyAsync); a failure that is no place warned"),
+        [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.DeleteReadOnlyAgentsAsync#1"] = ("left.Add", "a place the deletion of a read-only agent met once the run's records said it is done, or a refusal carrying one: the agent named among what the end leaves for a person, in the place's words, and the run's end, whose work is whole, as it was"),
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.WriteReport#1"] = ("return", "the report of a session that ended in order, the last step of its way out: what it met handed back - a place, bare or carried by a refusal, kept as every place met on the way out is (FlowService.PlaceMet) and said after the session's end in its words and the code KnownCauses.AfterTheEnd gives it - 13 where the session ended done or the place ended it, its own otherwise - a failure no place made said after the end as every keeping on the way out is (KnownCauses.MetOnTheWayOut) - the report left unwritten"),
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.Empty#1"] = ("return", "the inbox's emptying of what the session settled: the place, or a refusal carrying one (KnownCauses.Meaning), handed back beside why, carried with every place met at the session's end (FlowService.PlaceMet) and said beside what the session ends with through KnownCauses.AfterTheEnd, its report and answer kept"),
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.SessionHeldAsync#1"] = ("PlaceMet.With", "an end of the session that is no defect, read by the one reader of what was raised, by itself or together with more (KnownCauses.MeaningAmong): the place it carries joining the places met, every one kept in the order met and said by every exit (FlowService.PlaceMet), what was handed over said, and the end answered in its code and words, which name its own place, every other place met said after them"),

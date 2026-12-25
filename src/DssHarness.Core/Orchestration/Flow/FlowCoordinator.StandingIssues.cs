@@ -353,6 +353,7 @@ public sealed partial class FlowCoordinator
         {
             foreach (var told in IssuesStanding.TellWhatIsLeftOf(issue, holds: (fix, triage) => !DidNotHoldFor(fix, triage)))
             {
+                _saidAnewAtStart |= _starting;
                 WriteStepRecordOf(told);
             }
         }

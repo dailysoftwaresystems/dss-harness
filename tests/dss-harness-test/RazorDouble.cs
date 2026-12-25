@@ -41,7 +41,7 @@ internal static class RazorDouble
             public delegate RenderFragment RenderFragment<TValue>(TValue value);
             public abstract class LayoutComponentBase : ComponentBase { [Parameter] public RenderFragment? Body { get; set; } }
             public sealed class LayoutAttribute(Type layoutType) : Attribute { public Type LayoutType { get; } = layoutType; }
-            public sealed class ParameterAttribute : Attribute { }
+            public sealed class ParameterAttribute : Attribute { public bool CaptureUnmatchedValues { get; set; } }
             public sealed class InjectAttribute : Attribute { }
             public sealed class RouteAttribute(string template) : Attribute { public string Template { get; } = template; }
             public struct EventCallback { public static readonly EventCallbackFactory Factory = new(); }
@@ -109,15 +109,16 @@ internal static class RazorDouble
     /// <param name="files">Each file's full path as the compiler is given it, its path from the project's folder with forward separators, and its text.</param>
     /// <param name="root">The build's root namespace.</param>
     /// <param name="build">The build's compilation, of its own sources and references.</param>
-    public static IReadOnlyList<(string Hint, string Text)> Of(IReadOnlyList<(string Full, string Path, string Text)> files, string root, CSharpCompilation build)
+    /// <param name="older">Whether as the SDK's 8.0.1xx writes it: a parameter by its name's text, and what a directive names - a base, a layout, an injected property - with no line of its own.</param>
+    public static IReadOnlyList<(string Hint, string Text)> Of(IReadOnlyList<(string Full, string Path, string Text)> files, string root, CSharpCompilation build, bool older = false)
     {
         var options = (CSharpParseOptions?)build.SyntaxTrees.FirstOrDefault()?.Options ?? CSharpParseOptions.Default;
-        var declared = build.AddSyntaxTrees(files.Select(file => CSharpSyntaxTree.ParseText(new Writer(file, files, root, null).Text(), options)));
-        return [.. files.Select(file => (file.Path[..^Path.GetExtension(file.Path).Length] + "_" + Path.GetExtension(file.Path)[1..] + ".g.cs", new Writer(file, files, root, declared).Text()))];
+        var declared = build.AddSyntaxTrees(files.Select(file => CSharpSyntaxTree.ParseText(new Writer(file, files, root, null, older).Text(), options)));
+        return [.. files.Select(file => (file.Path[..^Path.GetExtension(file.Path).Length] + "_" + Path.GetExtension(file.Path)[1..] + ".g.cs", new Writer(file, files, root, declared, older).Text()))];
     }
 
     /// <summary>Writes one file's class; its members and its bases alone, no markup, where <paramref name="known"/>, which the types its tags name are found in, is null.</summary>
-    private sealed class Writer((string Full, string Path, string Text) file, IReadOnlyList<(string Full, string Path, string Text)> files, string root, CSharpCompilation? known)
+    private sealed class Writer((string Full, string Path, string Text) file, IReadOnlyList<(string Full, string Path, string Text)> files, string root, CSharpCompilation? known, bool older)
     {
         private readonly StringBuilder _out = new();
         private readonly string _text = file.Text;
@@ -177,7 +178,7 @@ internal static class RazorDouble
             foreach (var layout in own.Where(one => one.Word == "layout"))
             {
                 _out.Append("    [global::Microsoft.AspNetCore.Components.LayoutAttribute(typeof(\n");
-                Own(layout.SaidAt, layout.SaidAt + layout.Said.Length, string.Empty);
+                Directed(layout.SaidAt, layout.SaidAt + layout.Said.Length);
                 _out.Append("    ))]\n");
             }
 
@@ -207,7 +208,7 @@ internal static class RazorDouble
             else if (own.FirstOrDefault(one => one.Word == "inherits") is { Said: { } } inherits)
             {
                 _out.Append('\n');
-                Own(inherits.SaidAt, inherits.SaidAt + inherits.Said.Length, string.Empty);
+                Directed(inherits.SaidAt, inherits.SaidAt + inherits.Said.Length);
             }
             else
             {
@@ -217,7 +218,7 @@ internal static class RazorDouble
             foreach (var implements in own.Where(one => one.Word == "implements"))
             {
                 _out.Append("    , \n");
-                Own(implements.SaidAt, implements.SaidAt + implements.Said.Length, string.Empty);
+                Directed(implements.SaidAt, implements.SaidAt + implements.Said.Length);
             }
 
             _out.Append("    {\n");
@@ -238,8 +239,8 @@ internal static class RazorDouble
             {
                 var at = inject.Said.LastIndexOf(' ');
                 _out.Append("        [global::Microsoft.AspNetCore.Components.InjectAttribute] private \n");
-                Own(inject.SaidAt, inject.SaidAt + at, string.Empty);
-                Own(inject.SaidAt + at + 1, inject.SaidAt + inject.Said.Length, string.Empty);
+                Directed(inject.SaidAt, inject.SaidAt + at);
+                Directed(inject.SaidAt + at + 1, inject.SaidAt + inject.Said.Length);
                 _out.Append("         { get; set; } = default!;\n");
             }
 
@@ -468,6 +469,12 @@ internal static class RazorDouble
 
             if (parameter is null && name[0] != '@')
             {
+                // What no parameter of a component is named for is given it by its name all the same.
+                if (component is not null && !text.Contains('@', StringComparison.Ordinal))
+                {
+                    _out.Append(CultureInfo.InvariantCulture, $"            {Builder}.AddAttribute({_sequence++}, \"{name}\", \"{text}\");\n");
+                }
+
                 for (var next = _text.IndexOf('@', value); next >= 0 && next < stop; next = _text.IndexOf('@', next + 1))
                 {
                     var (start, end) = Expression(next);
@@ -480,7 +487,11 @@ internal static class RazorDouble
             var (from, to) = text.StartsWith('@') ? Expression(value) : (value, stop);
             var literal = parameter?.Type.SpecialType == SpecialType.System_String && !text.StartsWith('@');
 
-            if (parameter is not null)
+            if (parameter is not null && older)
+            {
+                _out.Append(CultureInfo.InvariantCulture, $"            {Builder}.AddComponentParameter({_sequence++}, \"{name}\", ");
+            }
+            else if (parameter is not null)
             {
                 _out.Append(CultureInfo.InvariantCulture, $"            {Builder}.AddComponentParameter({_sequence++}, nameof({Whole(component!)}.\n");
                 Own(at, at + name.Length, string.Empty);
@@ -552,6 +563,18 @@ internal static class RazorDouble
             }
 
             throw new InvalidOperationException($"'{file.Path}' closes nothing at {open}");
+        }
+
+        /// <summary>Writes what a directive names from <paramref name="start"/> to <paramref name="end"/>: under a line of its own place, but as the older generator does with none.</summary>
+        private void Directed(int start, int end)
+        {
+            if (older)
+            {
+                _out.Append(CultureInfo.InvariantCulture, $"        {_text[start..end]}\n");
+                return;
+            }
+
+            Own(start, end, string.Empty);
         }
 
         private void Own(int start, int end, string before) => Mapped(file.Full, _text, start, end, before);

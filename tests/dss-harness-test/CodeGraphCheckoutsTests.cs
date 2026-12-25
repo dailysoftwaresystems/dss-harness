@@ -32,6 +32,76 @@ public sealed class CodeGraphCheckoutsTests
         Assert.Null(checkouts.Of(temp.Combine("other", "lib", "cart.dart")));
     }
 
+    /// <summary>
+    /// An agent's tree, a repository of its own as <c>create-agent</c> makes one, is a checkout of the main one's repository. One that bears the mark and borrows nothing
+    /// is not. Red where git's own worktrees alone are told, which no agent's tree is.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsTree_IsACheckoutOfTheMainOnesRepository_WhereItBorrowsItsObjects()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = Files.ResolveLinks(await kit.CreateAgentAsync("a1"));
+        var main = Files.ResolveLinks(kit.Main);
+        Assert.True(Directory.Exists(Path.Combine(tree, ".git")));
+
+        var checkouts = await CodeGraphCheckouts.OfAsync(Files, tree, Token);
+
+        Assert.Equal([main], checkouts.Others);
+        Assert.Equal(new CodeGraphStand("lib/cart.dart", main, false), checkouts.Of(Path.Combine(main, "lib", "cart.dart")));
+
+        await File.WriteAllTextAsync(Path.Combine(tree, ".git", "objects", "info", "alternates"), "# none\n", Token);
+        Assert.Empty((await CodeGraphCheckouts.OfAsync(Files, tree, Token)).Others);
+    }
+
+    /// <summary>
+    /// A repository around a worktree or an agent's tree that is none of theirs is passed over, whatever of it cannot be read: a configuration that does not parse, a
+    /// <c>.git</c> that is a link, one that names no path. The tree's own <c>.git</c> may be such a link too, as a person keeps one elsewhere. Red where one of
+    /// these is raised, which leaves every file of a language that asks bound to nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("configuration")]
+    [InlineData("link")]
+    [InlineData("file")]
+    public async Task ARepositoryAroundTheTree_ThatCannotBeRead_IsPassedOver(string what)
+    {
+        using var temp = new TempDirectory();
+        using var kept = new TempDirectory();
+        var (main, tree) = Worktree(temp, "around/a");
+        var git = temp.Combine("around", ".git");
+        kept.WriteFile("config", "[core]\n");
+
+        switch (what)
+        {
+            case "configuration":
+                temp.WriteFile("around/.git/config", "[harness]\n\tmainCheckout = \"open\n");
+                break;
+            case "link":
+                TestLinks.DirectoryLink(git, kept.Path);
+                break;
+            default:
+                await File.WriteAllBytesAsync(git, [.. "gitdir: "u8, 0xFF, 0xFE, .. "\n"u8], Token);
+                break;
+        }
+
+        try
+        {
+            Assert.Equal([main], (await CodeGraphCheckouts.OfAsync(Files, tree, Token)).Others);
+
+            if (what != "file")
+            {
+                Assert.Empty((await CodeGraphCheckouts.OfAsync(Files, temp.Combine("around"), Token)).Others);
+            }
+        }
+        finally
+        {
+            if (what == "link")
+            {
+                TestLinks.RemoveDirectoryLink(git);
+            }
+        }
+    }
+
     /// <summary>A checkout that is no worktree has no other, and neither has a submodule: the repository around it is another one.</summary>
     [Fact]
     public async Task ASubmodule_AndAMainCheckout_HaveNoOther()

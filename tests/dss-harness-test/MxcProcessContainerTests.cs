@@ -368,22 +368,28 @@ public sealed class MxcProcessContainerTests
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(tree.Path, HarnessLayout.DirectoryName, HarnessLayout.RunsDirectoryName)));
     }
 
-    /// <summary>On Windows there is no mechanism where MXC's library says the machine has no container - its words, then the remedy - and nothing is started.</summary>
-    [Fact]
-    public async Task OnWindows_NoContainer_IsNoMechanism_SayingWhyAndTheRemedy()
+    /// <summary>
+    /// On Windows there is no mechanism where MXC's library says the machine has no container - its words, then the remedy - and
+    /// nothing is started. A Windows Server is told that it has none and what helps, never a build: red where one past the
+    /// builds named was sent for an update.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "MXC's process container needs Windows 11 24H2 build 26100.9278 or later, or 26H2 build 26300.9550 or later; or run")]
+    [InlineData(true, "Windows Server has none, whatever its build, for MXC's process container is Windows 11's; run")]
+    public async Task OnWindows_NoContainer_IsNoMechanism_SayingWhyAndTheRemedy(bool server, string remedy)
     {
         var runner = new WindowsRunner(_ => (0, "answered"));
         var platform = new IsolationPlatform(
             new SaidPlatform(PlatformId.Windows),
             runner,
             path: () => string.Empty,
-            windows: new WindowsContainerHost(() => WindowsContainerSupport.None("MXC's process container is not available on this Windows: the build is too old")),
+            windows: new WindowsContainerHost(() => WindowsContainerSupport.None("MXC's process container is not available on this Windows: the build is too old")) { IsServer = () => server },
             self: Self);
 
         var found = await platform.ProbeAsync(Path.Combine(Path.GetTempPath(), "dssharness-mxc-tree"), Token);
 
         Assert.Equal(
-            ((IIsolationMechanism?)null, "MXC's process container is not available on this Windows: the build is too old", "MXC's process container needs Windows 11 24H2 build 26100.9278 or later, or 26H2 build 26300.9550 or later; or run the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
+            ((IIsolationMechanism?)null, "MXC's process container is not available on this Windows: the build is too old", remedy + " the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
             (found.Mechanism, found.Unavailable, found.Remedy));
         Assert.Empty(runner.Asked);
     }

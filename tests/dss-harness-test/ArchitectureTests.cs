@@ -787,6 +787,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LongestBound"] = "E8: .NET's timer maximum of uint.MaxValue-1 milliseconds",
         [@"DssHarness.Core\Platform\HostPlatform.cs|WindowsMaxPath"] = "E9: Windows MAX_PATH is 260",
         [@"DssHarness.Core\Web\WebFileName.cs|MostOfAName"] = "E9: a file system's longest name is 255, less the hash a downloaded file's begins with",
+        [@"DssHarness.Core\Agents\Runtime\TarReading.cs|MostOfAName"] = "E9: the longest path any system opens is 32,767 characters, each of three bytes at the most",
         [@"DssHarness.Core\Platform\MacSandboxHost.cs|MostPathBytes"] = "E9: macOS PATH_MAX is 1024",
         [@"DssHarness.Core\Processes\Containment.cs|JobObjectExtendedLimit"] = "E9: the Windows information class a job's limits are set through, the interop's own value",
         [@"DssHarness.Core\Web\Index\SitemapDocument.cs|MostEntries"] = "E11: a sitemap holds at most 50,000 URLs (sitemaps.org)",

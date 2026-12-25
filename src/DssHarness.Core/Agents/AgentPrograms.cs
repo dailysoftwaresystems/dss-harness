@@ -64,7 +64,7 @@ public static class AgentProgramCalls
         "Never a shell: no pipe, no variable, no wildcard, and a shell, a shell script of the repository or of yours, a batch file, and a program that only starts another (env, xargs, sudo) "
         + "are refused, as are git and dssharness, which have tools of their own. The program is found on the PATH, or by a path; it starts in your working "
         + "directory, given no input. What web_download kept is data: a program that only reads takes it (cat, grep, jq), and so does a script or a program of your own, named by its path, as its arguments. "
-        + "It is never run, built, loaded, installed, copied or unpacked. An argument that is a path must lead inside your roots, so keep scripts and outputs under .temp/, and write options "
+        + "It is never run, built, loaded, installed, copied or unpacked by one: web_download itself unpacks an archive, with unpack: true. An argument that is a path must lead inside your roots, so keep scripts and outputs under .temp/, and write options "
         + "with -, for a word beginning with / is a path. It runs inside the isolation every build of agents' work runs in, and all it started ends with it.";
 
     /// <summary>What <c>run_program</c> is told it does.</summary>

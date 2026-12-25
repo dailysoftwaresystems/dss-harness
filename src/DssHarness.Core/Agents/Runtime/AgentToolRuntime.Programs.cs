@@ -222,18 +222,15 @@ public sealed partial class AgentToolRuntime
         if (held.ForProcess is null && judged is { Known: true, Unheld: { } unheld })
         {
             return ProgramRan.Not(
-                $"'{call.Program}' is refused: {unheld}, and this machine has no isolation to hold it{(held.Without is { } lacking ? $" ({lacking})" : string.Empty)}. Nothing was run");
+                $"'{call.Program}' is refused: {unheld}, and this machine has no isolation, in which it would run{(held.Without is { } lacking ? $" ({lacking})" : string.Empty)}. Nothing was run");
         }
 
-        // What no isolation holds is kept from running at all: a package's hook, which a shell reads.
-        var hooksOff = held.ForProcess is null && judged.HooksOff;
+        // What no isolation holds is kept from running at all: a package's script, which a shell reads.
+        var kept = held.ForProcess is null ? judged.Kept : null;
 
-        if (hooksOff)
+        foreach (var (name, value) in kept?.Set ?? new Dictionary<string, string>())
         {
-            foreach (var (name, value) in AgentProgramStarts.HooksOff)
-            {
-                environment[name] = value;
-            }
+            environment[name] = value;
         }
 
         if (held.ForProcess is null && !judged.Known)
@@ -259,7 +256,7 @@ public sealed partial class AgentToolRuntime
                         Leg = ChildLeg,
                         Phase = tool,
                         FileName = file,
-                        Arguments = call.Arguments,
+                        Arguments = kept?.Given is { } by ? [call.Arguments[0], .. by, .. call.Arguments.Skip(1)] : call.Arguments,
                         LogFile = log,
                         WorkingDirectory = directory,
                         Environment = environment,
@@ -329,17 +326,13 @@ public sealed partial class AgentToolRuntime
 
             await FollowedAsync(AgentGraphWrite.Command(tool)).ConfigureAwait(false);
 
-            return new ProgramRan(ok && printed.Kept, true, $"{ended}{printed.Said}{(made is null ? string.Empty : $"; {made.TrimEnd('.')}")}{(hooksOff ? HooksSaid : string.Empty)}");
+            return new ProgramRan(ok && printed.Kept, true, $"{ended}{printed.Said}{(made is null ? string.Empty : $"; {made.TrimEnd('.')}")}{kept?.Said}");
         }
         finally
         {
             tree?.Dispose();
         }
     }
-
-    /// <summary>What an answer says of a package manager kept from its packages' hooks.</summary>
-    private const string HooksSaid =
-        "; the hooks of the packages were kept from running, for this machine has no isolation to hold them: a package that builds or fetches a part of itself as it is installed lacks it";
 
     /// <summary>
     /// Writes what a program printed where the call says - masked already, as its log keeps it, read back from there a line at

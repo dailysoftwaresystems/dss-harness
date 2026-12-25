@@ -2177,7 +2177,8 @@ public sealed class AgentService(
         bool apply,
         bool discardUncommitted,
         bool json,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool keepsChanged = false)
     {
         ArgumentNullException.ThrowIfNull(allowances);
 
@@ -2209,7 +2210,7 @@ public sealed class AgentService(
         }
 
         var met = new HoldersMet();
-        var outcome = await DeleteFoundAsync(found.Context!, found.Layout!, found.Record!, found.Place!, allowances, expected, intent, byRun, apply, discardUncommitted, json, met, cancellationToken).ConfigureAwait(false);
+        var outcome = await DeleteFoundAsync(found.Context!, found.Layout!, found.Record!, found.Place!, allowances, expected, intent, byRun, apply, discardUncommitted, json, met, keepsChanged, cancellationToken).ConfigureAwait(false);
         var answered = apply ? Recorded(found.Layout!, agent, DeleteCommand, outcome, met) : outcome;
 
         // Asked for one document, what the agent found answered brings one, and what was returned above brings the same
@@ -2311,6 +2312,7 @@ public sealed class AgentService(
         bool discardUncommitted,
         bool json,
         HoldersMet met,
+        bool keepsChanged,
         CancellationToken cancellationToken)
     {
         if (record.State == AgentStates.Deleted)
@@ -2322,7 +2324,7 @@ public sealed class AgentService(
 
         if (record.Reads)
         {
-            return await DeleteReadingAsync(context, layout, record, place, allowances, apply, discardUncommitted, json, met, cancellationToken).ConfigureAwait(false);
+            return await DeleteReadingAsync(context, layout, record, place, allowances, apply, discardUncommitted, json, met, keepsChanged, cancellationToken).ConfigureAwait(false);
         }
 
         var (path, moved) = WorktreeOf(context, record);
@@ -2374,6 +2376,7 @@ public sealed class AgentService(
         bool discard,
         bool json,
         HoldersMet met,
+        bool keepsChanged,
         CancellationToken cancellationToken)
     {
         // --discard-uncommitted and the allowances act on the changes a fold would take and on what it would write, and
@@ -2505,7 +2508,7 @@ public sealed class AgentService(
 
             try
             {
-                removal = await RemoveReadingTreeAsync(_worktrees, context.Layout.MainCheckoutRoot, record, () => Swept(layout, DeleteCommand), within: met.Run).ConfigureAwait(false);
+                removal = await RemoveReadingTreeAsync(_worktrees, context.Layout.MainCheckoutRoot, record, () => Swept(layout, DeleteCommand), within: met.Run, keepsChanged: keepsChanged).ConfigureAwait(false);
             }
             catch (Exception ex) when (Unfinished(ex))
             {
@@ -2690,7 +2693,8 @@ public sealed class AgentService(
     /// </param>
     /// <param name="records">What a deletion of the trees of many such agents reads once for all of them; null where it is of one.</param>
     /// <param name="within">The caller's run that holds the tree already, as delete-agent's does; null where it holds nothing, as delete-orchestrator's does not.</param>
-    internal static Task<WorktreeOutcome> RemoveReadingTreeAsync(IWorktreeService worktrees, string mainCheckoutRoot, AgentRecord record, Action? taking = null, RemovalRecords? records = null, RunId? within = null)
+    /// <param name="keepsChanged">Whether what the tree holds of its own keeps it instead, the removal refused (<see cref="DeleteAgentRequest.KeepsChanged"/>).</param>
+    internal static Task<WorktreeOutcome> RemoveReadingTreeAsync(IWorktreeService worktrees, string mainCheckoutRoot, AgentRecord record, Action? taking = null, RemovalRecords? records = null, RunId? within = null, bool keepsChanged = false)
     {
         ArgumentNullException.ThrowIfNull(worktrees);
         ArgumentNullException.ThrowIfNull(record);
@@ -2699,8 +2703,8 @@ public sealed class AgentService(
             mainCheckoutRoot,
             WorktreeAddress.Nested(record.Orchestrator, record.Name).Name,
             force: false,
-            ReadingTreeGoes.Evidence,
-            ReadingTreeGoes.Uncommitted,
+            ReadingTreeGoes.Evidence && !keepsChanged,
+            ReadingTreeGoes.Uncommitted && !keepsChanged,
             asItsAgent: true,
             taking,
             records,
@@ -6291,7 +6295,7 @@ public sealed class AgentService(
         ArgumentNullException.ThrowIfNull(request);
 
         return UseCaseResult<AgentVerbFacts>.From(
-            await DeleteHeldAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Allowances, request.Expected, request.Intent, request.ByRun, request.Apply, request.DiscardUncommitted, request.Json, cancellationToken).ConfigureAwait(false));
+            await DeleteHeldAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Allowances, request.Expected, request.Intent, request.ByRun, request.Apply, request.DiscardUncommitted, request.Json, cancellationToken, request.KeepsChanged).ConfigureAwait(false));
     }
 
     /// <summary>What deleting a live agent measured before writing anything, and why it cannot go on where it cannot.</summary>

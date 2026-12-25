@@ -155,7 +155,9 @@ jobs:
         # than the rest - and no shard takes a second piece of a class while another has none, for one shard would
         # run the two one after the other. A method is never cut, with all its cases.
         # A class that runs alone in its process, none beside it, holds its shard three times as long, and
-        # weighs so: those are named in .github/tests-alone.txt. A class weighs the seconds its tests took when that
+        # weighs so: those are named in .github/tests-alone.txt. A test that puts gigabytes through the disk takes what its
+        # machine's disk gives it, three times as long on one machine as on the next: each named in .github/tests-disk.txt is a piece by
+        # itself, however light its class, weighs its own seconds, and no shard takes a second one while another has none. A class weighs the seconds its tests took when that
         # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
         # of times gives it: how many tests a class holds says nothing of how long they run - a
         # class of rebases or of flows runs a minute a test where another runs a millisecond, and dealt
@@ -184,7 +186,7 @@ jobs:
           # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
           # the Test step's limit, the answer is more shards here, or that method made several - never
           # a longer limit. macOS on arm64 has the shorter shards of the two macOS runners, for its machines
-          # wander the most: in four of six runs one shard of its fourteen took about twice as long as the middle one.
+          # wander the most: over seven runs one took three and a half times as long as the middle one.
           # Windows and Linux on x86_64 have one more than their middle shard asks, so one on a slow machine ends within 45 too.
           #
           # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
@@ -249,6 +251,9 @@ jobs:
           # times job says which classes are near what is cut; TestMatrixTests holds the file to the suite.
           { grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-alone.txt || true; } | sed 's/^/3 /' > "$deal/alone.txt"
 
+          # The tests whose time is the disk's, by their methods, held to the suite in the same way.
+          grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-disk.txt > "$deal/disk.txt" || true
+
           matrix=
           while read -r os shards _; do
             [ -n "$os" ] || continue
@@ -281,6 +286,7 @@ jobs:
               FILENAME == ARGV[2] { took[$2] = $1; next }
               FILENAME == ARGV[3] { classes[++n] = $0; next }
               FILENAME == ARGV[4] { times[$2] = $1; next }
+              FILENAME == ARGV[5] { disk[$1] = 1; sub(/\.[^.]*$/, "", $1); apart[$1] = 1; next }
               {
                 class = $2; sub(/\.[^.]*$/, "", class)
                 methods[class, ++many[class]] = $2
@@ -298,28 +304,35 @@ jobs:
                 most = whole / ENVIRON["SHARDS"] / 4
                 for (i = 1; i <= n; i++) {
                   class = classes[i]
-                  if (weight[class] <= most || many[class] < 2) { printf "%.3f %s.*\n", weight[class], class; continue }
+                  if (!(class in apart) && (weight[class] <= most || many[class] < 2)) { printf "%.3f %s.*\n", weight[class], class; continue }
                   piece = ""; load = 0
                   for (m = 1; m <= many[class]; m++) {
                     method = methods[class, m]
                     own = method in took ? times[class] * took[method] : weight[class] * cases[method] / held[class]
+                    if (method in disk) { printf "%.3f %s\n", own, method; continue }
                     if (piece != "" && load + own > most) { printf "%.3f%s\n", load, piece; piece = ""; load = 0 }
                     piece = piece " " method; load += own
                   }
-                  printf "%.3f%s\n", load, piece
+                  if (piece != "") printf "%.3f%s\n", load, piece
                 }
-              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/methods.txt" \
+              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/disk.txt" "$deal/methods.txt" \
               | LC_ALL=C sort -k1,1nr -k2,2 \
               | SHARDS="$shards" DEALT="$deal/shards/$os" LC_ALL=C awk '
                   BEGIN { n = ENVIRON["SHARDS"] + 0 }
+                  FILENAME == ARGV[1] { disk[$1] = 1; next }
                   {
                     class = $2; sub(/\.[^.]*$/, "", class)
                     least = 1
-                    for (s = 2; s <= n; s++) if (held[class, s] + 0 < held[class, least] + 0 || (held[class, s] + 0 == held[class, least] + 0 && load[s] < load[least])) least = s
+                    for (s = 2; s <= n; s++) {
+                      more = $2 in disk ? disks[s] - disks[least] : 0
+                      if (more == 0) more = held[class, s] - held[class, least]
+                      if (more < 0 || (more == 0 && load[s] < load[least])) least = s
+                    }
+                    if ($2 in disk) disks[least]++
                     load[least] += $1
                     held[class, least]++
                     for (f = 2; f <= NF; f++) print $f > (ENVIRON["DEALT"] "/" least ".txt")
-                  }'
+                  }' "$deal/disk.txt" -
 
             for shard in $(seq "$shards"); do
               if [ ! -s "$deal/shards/$os/$shard.txt" ]; then
@@ -480,21 +493,13 @@ jobs:
           echo "$runners/flutter/bin" >> "$GITHUB_PATH"
 
       - name: Packages of npm
-        # pyright on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file otherwise and the
-        # one of 7 is another program: each held to the registry's checksum and laid out as npm would. The suite reads where
+        # pyright and Vue with its tools of 3 and of 2.2 on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
+        # otherwise and the one of 7 is another program: each named by .github/test-runners/npm.txt, held to the registry's checksum
+        # and laid out as npm would, no script of it run. The suite reads where
         # they are from the variables set here, for the steps after this one, and the tests of a compiler whose variable names
         # none fail. Node.js is the image's own.
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         shell: bash
-        env:
-          # A line a package: the system it is for, or both; its name; its version; the sum of its archive - the registry's
-          # integrity, in hexadecimal -; and the folder whose node_modules it goes to.
-          PACKAGES: |
-            Linux pyright 1.1.414 14f6596f9d637a90d7e1e3fb4c460378d16d984dd683092411c269bc7dff426512b23d04032dcb5eefb10784ff1560de8edb179427c5affadb5858f0bb0b97c3 pyright
-            both typescript 6.0.3 cb64efbb14993c3c906a490544f6472859be28a56a222b1d83dfc26709bd7edbca5cb3fc3515a3dfcfce0e335baf8dd2b285ea36e022b047f519d0b1a9671d07 typescript-6
-            both typescript 7.0.2 f0561abbdea8dcd28e85b8ca8bfa8dbc6fd6e63873c646dd9b9b23f406d9ff94f9b16aa7de12602df1b1dbbb11299593bf2cc23fc74b4414dfe6d05349155434 typescript-7
-            Linux @typescript/typescript-linux-x64 7.0.2 11875fd9c360eeb8025899f109d27e177577f4ef2285bdfb78702ed4b2bca00162ce04d06cf38aef31c75db3edf2b5f6e023aa3835de237b087f47c25c6ec7fc typescript-7
-            Windows @typescript/typescript-win32-x64 7.0.2 d014371e40071e528b4a9d6a46f7f7494846a46b03ba107f8e0170ef982ecaa6f126a11a4b40b0fd514ef22da71e094953340246d30c47f20100a137113302e2 typescript-7
         run: |
           set -eo pipefail
           mkdir -p "$RUNNER_TEMP/npm"
@@ -507,11 +512,18 @@ jobs:
             mkdir -p "$folder/node_modules/$package"
             tar -xzf package.tgz -C "$folder/node_modules/$package" --strip-components 1
             rm package.tgz
-          done <<< "$PACKAGES"
+          done < <(grep -v '^#' "$GITHUB_WORKSPACE/.github/test-runners/npm.txt")
 
           # From its drive's letter on Windows, as a program there reads a path.
           at=$(pwd -W 2>/dev/null || pwd)
-          [ "$RUNNER_OS" != Linux ] || echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Linux ]; then
+            {
+              echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright"
+              echo "DSSHARNESS_VUE=$at/vue/node_modules"
+              echo "DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules"
+              echo "DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules"
+            } >> "$GITHUB_ENV"
+          fi
           echo "DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules" >> "$GITHUB_ENV"
           echo "DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules" >> "$GITHUB_ENV"
 
@@ -663,7 +675,7 @@ jobs:
             # Half of what a test took now and half of the time it had: the machines of one runner are not alike, and a
             # time taken from one run alone would be its machine's as much as the test's. A class's methods are kept
             # where it weighs half as much as one the deal cuts, or more, weighed as the deal weighs it: no lighter
-            # one is near it. The files reach awk as operands, as the deal's do, and the reports last, on its input.
+            # one is near it - and those of a class with a test whose time is the disk's, which is dealt by its own. The files reach awk as operands, as the deal's do, and the reports last, on its input.
             #
             # A machine that ran its whole shard at a third of the others' speed would leave each test of it a time twice
             # too long, and the next deal its shards uneven. So what a shard took is first set against the times its tests
@@ -677,6 +689,7 @@ jobs:
               FILENAME == ARGV[1] { times[$2] = $1; next }
               FILENAME == ARGV[2] { held[$2] = $1; of[$2] = $2; sub(/\.[^.]*$/, "", of[$2]); classes[of[$2]] = 1; next }
               FILENAME == ARGV[3] { took[$2] = $1; next }
+              FILENAME == ARGV[4] { sub(/\.[^.]*$/, "", $1); disk[$1] = 1; next }
               /^shard / { shard = $2; next }
               /^testcase / {
                 if (!match($0, / time="[^"]*"/)) next
@@ -718,8 +731,8 @@ jobs:
                 for (class in classes) { if (!(class in times)) times[class] = 1; whole += times[class] * took[class] }
                 near = whole / ENVIRON["SHARDS"] / 8
                 for (class in classes) if (class in took) printf "%.3f %s\n", took[class], class
-                for (method in held) if (method in took && times[of[method]] * took[of[method]] >= near) printf "%.3f %s\n", took[method], method
-              }' "$deal/alone.txt" "$deal/methods.txt" "$deal/times/$os.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
+                for (method in held) if (method in took && (of[method] in disk || times[of[method]] * took[of[method]] >= near)) printf "%.3f %s\n", took[method], method
+              }' "$deal/alone.txt" "$deal/methods.txt" "$deal/times/$os.txt" "$deal/disk.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
 
             echo "$os: $(cut -d ' ' -f 2 "$RUNNER_TEMP/test-times/$os.txt" | LC_ALL=C sort | LC_ALL=C comm -12 - "$deal/classes.txt" | wc -l | tr -d ' ') of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes timed."
           done

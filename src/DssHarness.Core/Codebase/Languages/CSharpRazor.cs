@@ -102,6 +102,105 @@ internal sealed class CSharpRazorSource(string file, Func<string?> text)
 
     /// <summary>Its text.</summary>
     public CodeText Text => _text.Value;
+
+    /// <summary>What its directives name that its class is written with (<see cref="RazorExtractor.NamedIn"/>), the first of each, read once, where one is first asked for.</summary>
+    private readonly Lazy<(Dictionary<string, RazorNamed> Injected, Dictionary<(string Directive, string Type), RazorNamed> Types)> _named = new(() =>
+    {
+        var (injected, types) = (new Dictionary<string, RazorNamed>(StringComparer.Ordinal), new Dictionary<(string Directive, string Type), RazorNamed>());
+
+        foreach (var named in Work.Each(RazorExtractor.NamedIn(CodeText.Of(text() ?? string.Empty))))
+        {
+            types.TryAdd((named.Directive, named.Type), named);
+
+            if (named.Property is { } property)
+            {
+                injected.TryAdd(property.Name, named);
+            }
+        }
+
+        return (injected, types);
+    });
+
+    /// <summary>The directive that injects the property <paramref name="property"/>; null where none of the file's does.</summary>
+    /// <param name="property">The property's name.</param>
+    public RazorNamed? Injected(string property) => _named.Value.Injected.GetValueOrDefault(property);
+
+    /// <summary>The first of the file's <paramref name="directive"/>s that names <paramref name="type"/>; null where none does.</summary>
+    /// <param name="directive">The directive, without its <c>@</c>.</param>
+    /// <param name="type">The type, as it is written.</param>
+    public RazorNamed? Naming(string directive, string type) => _named.Value.Types.GetValueOrDefault((directive, type));
+}
+
+/// <summary>A parameter the generator sets on a component by its name's text (<see cref="CSharpRazorTree.Set"/>).</summary>
+/// <param name="At">The text, where the tree writes it.</param>
+/// <param name="Name">The name it says.</param>
+/// <param name="Component">The component's type, as the tree names it where it opens it.</param>
+internal sealed record CSharpRazorSet(LiteralExpressionSyntax At, string Name, TypeSyntax Component);
+
+/// <summary>
+/// The parameters Blazor sets on a component by a name's text, as its <c>ParameterView</c> finds them, over the components of one bind: what each type
+/// declares itself is read once, however many tags set how many of them.
+/// </summary>
+internal sealed class CSharpRazorParameters
+{
+    private readonly ConcurrentDictionary<ITypeSymbol, Lazy<Own>> _own = new(SymbolEqualityComparer.Default);
+
+    /// <summary>What one type declares itself.</summary>
+    /// <param name="Named">Its parameters, by their names in any case.</param>
+    /// <param name="Rest">The one that takes each value no parameter is named for; null where it has none.</param>
+    private sealed record Own(IReadOnlyDictionary<string, IPropertySymbol> Named, IPropertySymbol? Rest);
+
+    /// <summary>Whether <paramref name="property"/> is a component's parameter.</summary>
+    /// <param name="property">A property.</param>
+    public static bool Is(IPropertySymbol property) => Marked(property) is not null;
+
+    /// <summary>
+    /// The property of <paramref name="component"/> Blazor sets by <paramref name="name"/>: its parameter of that name in any case, the nearest of its bases', else
+    /// the one that takes each value no parameter is named for; null where it has neither, which Blazor refuses as it runs.
+    /// </summary>
+    /// <param name="component">The component's type.</param>
+    /// <param name="name">The name.</param>
+    public IPropertySymbol? Of(ITypeSymbol? component, string name)
+    {
+        IPropertySymbol? rest = null;
+
+        for (var at = component?.OriginalDefinition; at is not null; at = at.BaseType?.OriginalDefinition)
+        {
+            Work.Step();
+            var own = _own.GetOrAdd(at, type => new Lazy<Own>(() => Read(type))).Value;
+
+            if (own.Named.TryGetValue(name, out var property))
+            {
+                return property;
+            }
+
+            rest ??= own.Rest;
+        }
+
+        return rest;
+    }
+
+    private static Own Read(ITypeSymbol type)
+    {
+        var named = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
+        IPropertySymbol? rest = null;
+
+        foreach (var member in type.GetMembers())
+        {
+            Work.Step();
+
+            if (member is IPropertySymbol property && Marked(property) is { } parameter)
+            {
+                named.TryAdd(property.Name, property);
+                rest ??= parameter.NamedArguments.Any(argument => argument is { Key: "CaptureUnmatchedValues", Value.Value: true }) ? property : null;
+            }
+        }
+
+        return new Own(named, rest);
+    }
+
+    private static AttributeData? Marked(IPropertySymbol property)
+        => property.GetAttributes().FirstOrDefault(attribute => attribute.AttributeClass is { Name: "ParameterAttribute" } marked && marked.ToDisplayString() == "Microsoft.AspNetCore.Components.ParameterAttribute");
 }
 
 /// <summary>The trees of one compilation that are what the Razor generator wrote of a file, each with its file.</summary>
@@ -168,9 +267,109 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
     /// <param name="start">Where a declaration's syntax begins in the tree.</param>
     public int KeyOf(int start) => _keys.GetOrAdd(start, at => At(Named(at)) ?? 0);
 
-    /// <summary>Where in the file what stands at <paramref name="position"/> of the tree is written; null of what the generator writes itself.</summary>
+    /// <summary>
+    /// Where in the file what stands at <paramref name="position"/> of the tree is written; null of what the generator writes itself. Its <c>#line</c>
+    /// says it, or, of what a directive names that the generator writes with none - a class's base, an injected property, as the SDK's 8.0.1xx does -, the directive.
+    /// </summary>
     /// <param name="position">A place in the tree.</param>
-    public int? At(int position)
+    public int? At(int position) => Mapped(position) ?? Directed(position);
+
+    /// <summary>Each parameter the generator sets on a component by its name's text, in the tree's order: what an SDK writes that names none by a <c>nameof</c>, and every one of a component's content.</summary>
+    public IReadOnlyList<CSharpRazorSet> Set => _set.Value;
+
+    private readonly Lazy<IReadOnlyList<CSharpRazorSet>> _set = new(() => SetIn(tree));
+
+    private static List<CSharpRazorSet> SetIn(SyntaxTree tree)
+    {
+        var set = new List<CSharpRazorSet>();
+        var open = new Dictionary<string, Stack<TypeSyntax?>>(StringComparer.Ordinal);
+
+        // What each builder has open as the generator writes it: a component's content is another's, by a name of its own.
+        foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            Work.Step();
+
+            if (call.Expression is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: var builder }, Name: var method } || tree.GetLineVisibility(call.SpanStart) == LineVisibility.Visible)
+            {
+                continue;
+            }
+
+            var its = open.TryGetValue(builder, out var known) ? known : open[builder] = new();
+
+            switch (method)
+            {
+                case GenericNameSyntax { Identifier.ValueText: "OpenComponent", TypeArgumentList.Arguments: [{ } component] }:
+                    its.Push(component);
+                    break;
+
+                case IdentifierNameSyntax { Identifier.ValueText: "OpenElement" or "OpenRegion" }:
+                    its.Push(null);
+                    break;
+
+                case IdentifierNameSyntax { Identifier.ValueText: "CloseComponent" or "CloseElement" or "CloseRegion" }:
+                    its.TryPop(out _);
+                    break;
+
+                case SimpleNameSyntax { Identifier.ValueText: "AddAttribute" or "AddComponentParameter" }
+                    when call.ArgumentList.Arguments is [_, { Expression: LiteralExpressionSyntax { Token.Value: string name } said }, ..] && its.TryPeek(out var on) && on is not null:
+                    set.Add(new CSharpRazorSet(said, name, on));
+                    break;
+            }
+        }
+
+        return set;
+    }
+
+    /// <summary>Where the file's directive writes what stands at <paramref name="position"/> of the tree: in the class's bases, its layout or an injected property; null elsewhere, and of what no directive of the file's own writes.</summary>
+    private int? Directed(int position)
+    {
+        var token = tree.GetRoot().FindToken(position);
+        var types = new List<TypeSyntax>();
+
+        for (var at = token.Parent; at is not null; at = at.Parent)
+        {
+            Work.Step();
+
+            switch (at)
+            {
+                case TypeSyntax type:
+                    types.Add(type);
+                    break;
+
+                case BaseListSyntax:
+                    return Of("inherits", "implements", "model");
+
+                case AttributeSyntax attribute:
+                    return Ends(attribute, "LayoutAttribute") ? Of("layout") : null;
+
+                case PropertyDeclarationSyntax property when property.AttributeLists.SelectMany(list => list.Attributes).Any(attribute => Ends(attribute, "InjectAttribute")):
+                    return Source.Injected(property.Identifier.ValueText) is not { Property: { } given } injected ? null
+                        : token == property.Identifier ? PlaceOf(injected.Line, given.Column)
+                        : types.LastOrDefault() is { } its && its == property.Type ? Within(injected, its)
+                        : null;
+
+                case StatementSyntax or MemberDeclarationSyntax or CompilationUnitSyntax:
+                    return null;
+            }
+        }
+
+        return null;
+
+        static bool Ends(AttributeSyntax attribute, string name) => attribute.Name.ToString().EndsWith(name, StringComparison.Ordinal);
+
+        // The widest type there a directive names: one that stands in another is a part of it.
+        int? Of(params string[] directives)
+            => types.AsEnumerable().Reverse()
+                .Select(type => (Type: type, Named: directives.Select(directive => Source.Naming(directive, type.ToString())).OfType<RazorNamed>().MinBy(named => named.Line)))
+                .FirstOrDefault(type => type.Named is not null) is { Named: { } named } found ? Within(named, found.Type) : null;
+
+        int? Within(RazorNamed named, TypeSyntax type) => PlaceOf(named.Line, named.Column + (named.Type == type.ToString() ? position - type.SpanStart : 0));
+
+        int? PlaceOf(int line, int column) => line > Source.Text.LineIndex.Count ? null : (int)Math.Min(Source.Text.LineIndex.StartOf(line) + column, Source.Text.Length);
+    }
+
+    /// <summary>Where in the file the tree's <c>#line</c> says what stands at <paramref name="position"/> is written; null where none does.</summary>
+    private int? Mapped(int position)
     {
         if (tree.GetLineVisibility(position) != LineVisibility.Visible
             || tree.GetMappedLineSpan(new Microsoft.CodeAnalysis.Text.TextSpan(position, 0)) is not { HasMappedPath: true } mapped
@@ -436,7 +635,7 @@ internal sealed class CSharpRazorFile
     {
         var count = Math.Max(tree.Source.Text.LineIndex.Count, 1);
         var given = bound.Nodes.ToDictionary(node => node.Id, FoldedInto);
-        var (tags, set) = Tagged(tree.Tree);
+        var (tags, set) = Tagged(tree);
         var references = new List<ExtractReference>();
         var places = new List<int?>();
         var placeOf = new int?[bound.References.Count];
@@ -590,14 +789,16 @@ internal sealed class CSharpRazorFile
     }
 
     /// <summary>
-    /// The line of the tag each component and each tag helper <paramref name="of"/>, what the generator wrote, makes is written
+    /// The line of the tag each component and each tag helper <paramref name="razor"/>, what the generator wrote, makes is written
     /// by, by where the tree names its class. The generator writes them in the file's order - one whose type arguments it infers
     /// by a method of its own, called where the tag stands - so the first made of a class is the first tag of its name. None of
     /// a class or a tag the file writes another number of: which is which is not said there. With them, where the tree names each
-    /// parameter an attribute sets, which it names by a <c>nameof</c> of its own.
+    /// parameter an attribute sets, which it names by a <c>nameof</c> of its own; one it names by its name's text (<see cref="CSharpRazorTree.Set"/>) is on the
+    /// line of the attribute.
     /// </summary>
-    private (Dictionary<int, int> Tags, HashSet<int> Set) Tagged(SyntaxTree of)
+    private (Dictionary<int, int> Tags, HashSet<int> Set) Tagged(CSharpRazorTree razor)
     {
+        var of = razor.Tree;
         var set = new HashSet<int>();
         var calls = new Dictionary<string, int>(StringComparer.Ordinal);
         var components = new List<(string Name, int At, int Order)>();
@@ -646,7 +847,8 @@ internal sealed class CSharpRazorFile
         }
 
         var lines = new Dictionary<int, int>();
-        var byName = _read.Tags.ToLookup(tag => tag.Name[(tag.Name.LastIndexOf('.') + 1)..], tag => tag.Line, StringComparer.Ordinal);
+        var tagged = new Dictionary<int, RazorTag>();
+        var byName = _read.Tags.ToLookup(tag => tag.Name[(tag.Name.LastIndexOf('.') + 1)..], StringComparer.Ordinal);
 
         // A component made in a method of the generator's is made where that method is called.
         foreach (var named in components.GroupBy(component => component.Name, StringComparer.Ordinal))
@@ -656,9 +858,10 @@ internal sealed class CSharpRazorFile
 
             if (written.Count == ordered.Count)
             {
-                foreach (var (component, line) in ordered.Zip(written))
+                foreach (var (component, tag) in ordered.Zip(written))
                 {
-                    lines[component.At] = line;
+                    lines[component.At] = tag.Line;
+                    tagged[component.At] = tag;
                 }
             }
         }
@@ -667,9 +870,9 @@ internal sealed class CSharpRazorFile
 
         foreach (var (tag, order, at) in helped)
         {
-            if (elements[tag].ToList() is var written && written.Count == begun[tag])
+            if (elements[tag] is var written && written.Count() == begun[tag])
             {
-                lines[at] = written[order];
+                lines[at] = written.ElementAt(order);
             }
         }
 
@@ -684,6 +887,16 @@ internal sealed class CSharpRazorFile
             }
 
             lines[type?.SpanStart ?? at] = line;
+        }
+
+        foreach (var parameter in razor.Set)
+        {
+            Work.Step();
+
+            if (tagged.TryGetValue(Last(parameter.Component).SpanStart, out var tag))
+            {
+                lines[parameter.At.SpanStart] = tag.LineOf(parameter.Name);
+            }
         }
 
         return (lines, set);

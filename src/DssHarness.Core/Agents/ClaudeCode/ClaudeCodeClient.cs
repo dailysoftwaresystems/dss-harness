@@ -654,11 +654,11 @@ public sealed class ClaudeCodeClient(
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
-            _ = run.Handoff.WhenAsked.ContinueWith(
-                asked => _arrivals.Writer.TryWrite(new Arrival.HandoffAsked(asked.Result)),
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+
+            // The run's pause reaches the loop as it is raised, before anything the launch says after: a turn cut at a bound
+            // whose result comes after the asking hands off, and does not end the launch on the bound.
+            using var handingOff = run.Handoff.OnAsked(asked => _arrivals.Writer.TryWrite(new Arrival.HandoffAsked(asked)));
+
             // The person's interrupt reaches the loop in the order they gave it: after each message they posted before it,
             // handed on as it is raised, and before any posted after.
             using var interrupted = run.Interrupt?.WhenAsked(Interrupted);

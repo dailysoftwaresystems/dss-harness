@@ -166,14 +166,14 @@ public sealed class GraphToolchainTests
         using var tree = await TreeAsync(isolation, new HarnessConfig(), onceFolded: true);
         var earlier = OrchestratorLayout.Of(tree.Layout, "earlier");
         tree.Harness.RunStands(earlier, DateTimeOffset.UnixEpoch);
-        tree.Store.UpdateFolds(earlier, _ => new FlowFoldChange(Folds:
-        [
-            new FlowFoldEntry("f1", "fold", 1, "fold", "a1", "applied", DateTimeOffset.UnixEpoch, [new FlowFoldPath("app/kept.toy", "written", null, new string('a', 64), Changed: true)], [], SettledAt: DateTimeOffset.UnixEpoch),
-        ]));
         await tree.SyncAsync();
         Assert.Null(Assert.Single(tree.ToyToolchain.Started).Isolation);
 
         tree.Write("app/kept.toy", "class Kept\nclass Folded\n");
+        tree.Store.UpdateFolds(earlier, _ => new FlowFoldChange(Folds:
+        [
+            new FlowFoldEntry("f1", "fold", 1, "fold", "a1", "applied", DateTimeOffset.UnixEpoch, [new FlowFoldPath("app/kept.toy", "written", null, new string('a', 64), Changed: true)], [], SettledAt: DateTimeOffset.UnixEpoch),
+        ]));
         await tree.SyncAsync();
         await AgainAsync();
         Assert.NotNull(tree.ToyToolchain.Started[^1].Isolation);
@@ -305,7 +305,7 @@ public sealed class GraphToolchainTests
         TestLinks.DirectoryLink(outside.Combine("latest"), tree.Combine("sdk"));
         TestLinks.DirectoryLink(tree.Combine("leaving"), outside.Combine("sdk"));
         var layout = new HarnessLayout(tree.Path, tree.Path);
-        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), platform, harness.Output, harness.OrchestrationStore, harness.GitClient);
+        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), platform, harness.Output, new AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var request = new CodebaseGraphSync(layout, CodebaseGraphTree.RecordLess(layout, "run"), CodebaseGraphShape.Default, "worktrees", false, "test") { AgentsWork = new GraphAgentsWork(new HarnessConfig(), layout) };
         List<string> reached = [inside, cached, outside.Combine("latest", "tool.dll")];
 
@@ -338,7 +338,8 @@ public sealed class GraphToolchainTests
 
     /// <summary>
     /// What a child is to run with no repository's folder above it is copied where the tool alone writes: below the isolation's own directory, in no tree and no
-    /// folder the tree's work may write, and with nothing isolated in the machine's temporary directory. Red where it is a folder a child writes.
+    /// folder the tree's work may write, and with nothing isolated in the machine's temporary directory; and the isolation is told a child reads it, or one below
+    /// the system's temporary directory would not stand inside. Red where it is a folder a child writes, or one it is not told of.
     /// </summary>
     [Fact]
     public async Task WhatAChildRunsOutsideEveryTree_StandsWhereNoChildWrites()
@@ -350,7 +351,7 @@ public sealed class GraphToolchainTests
         var profile = new IsolationProfile([], [new IsolatedWrite(temp.Combine("tree"), Directory: true, Writable: true)]);
         var isolation = new TestIsolation(execution: (config, ground) => new ExecutionIsolation(ground.Kind, AgentIsolationMode.Of(config), new PassThroughMechanism(), profile, null, null)) { GroundReader = Homed(harness, home) };
         var layout = new HarnessLayout(temp.Path, temp.Path);
-        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), platform, harness.Output, harness.OrchestrationStore, harness.GitClient);
+        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), platform, harness.Output, new AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var request = new CodebaseGraphSync(layout, CodebaseGraphTree.RecordLess(layout, "run"), CodebaseGraphShape.Default, "worktrees", false, "test") { AgentsWork = new GraphAgentsWork(new HarnessConfig(), layout) };
 
         Assert.Equal(harness.FileSystem.TemporaryDirectory, GraphToolchain.OutsideTreesIn(harness.FileSystem));
@@ -360,12 +361,50 @@ public sealed class GraphToolchainTests
             var outside = GraphToolchain.OutsideTreesIn(harness.FileSystem);
             Assert.True(Directory.Exists(outside));
             Assert.Equal(Path.Combine(UserState.IsolationDirectory(home.Path, platform.Current, _ => null), IsolationCaches.OutsideDirectory), outside);
+            Assert.Equal([outside], Assert.Single(isolation.Executions).Reads);
             Assert.DoesNotContain(profile.Writes, write => PathContainment.IsInsideOrSame(write.Path, outside, platform.PathComparison));
         }
     }
 
     private static HiddenGroundReader Homed(HarnessFactory harness, TempDirectory home)
         => new(harness.FileSystem, Elevation.User, new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, FilePermissionsFactory.Create(), Elevation.User), _ => null);
+
+    /// <summary>
+    /// What a child wrote is copied into another folder a child writes with when each file was written, its folders are named and its files read, and none of
+    /// these by a link: one in place of a folder is no folder, holds no file, and ends the copy, named; one where the copy goes is refused, never written through.
+    /// </summary>
+    [Fact]
+    public void AFolderAChildWrites_IsCopiedIntoAnotherAndRead_WithNoLinkFollowed()
+    {
+        using var temp = new TempDirectory();
+        using var victim = new TempDirectory();
+        victim.WriteFile("theirs.txt", "theirs");
+        var files = new HarnessFactory().FileSystem;
+        var (from, into) = (new ToolFolder(files, temp.Path, temp.Combine("from")), new ToolFolder(files, temp.Path, temp.Combine("into")));
+        Assert.Null(from.TakeInto(into, Token));
+        Assert.Empty(from.Folders());
+
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(temp.WriteFile("from/a/b/one.txt", "one"), written);
+        temp.WriteFile("from/a/two.txt", "two");
+
+        Assert.Null(from.TakeInto(into, Token));
+        Assert.Equal("one", File.ReadAllText(temp.Combine("into", "a", "b", "one.txt")));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(temp.Combine("into", "a", "b", "one.txt")));
+        Assert.Equal("two"u8.ToArray(), into.Below("a").Read("two.txt"));
+        Assert.Null(into.Below("a").Read("b"));
+        Assert.Null(into.Below("a").Read("none.txt"));
+
+        TestLinks.DirectoryLink(temp.Combine("from", "linked"), victim.Path);
+        Assert.Equal(["a"], from.Folders());
+        Assert.Null(from.Below("linked").Read("theirs.txt"));
+        Assert.Equal("linked", from.TakeInto(into, Token));
+
+        Directory.Delete(temp.Combine("into", "a"), recursive: true);
+        TestLinks.DirectoryLink(temp.Combine("into", "a"), victim.Path);
+        Assert.Throws<LinkOnTheWayException>(() => from.Below("a").TakeInto(into.Below("a"), Token));
+        Assert.Equal(["theirs.txt"], Directory.EnumerateFileSystemEntries(victim.Path).Select(Path.GetFileName));
+    }
 
     /// <summary>
     /// A folder a child writes is made, emptied, removed and taken from without following a link a child left in it, or in place of a folder above it:
@@ -453,7 +492,7 @@ public sealed class GraphToolchainTests
         var layout = new HarnessLayout(temp.Path, temp.Path);
         var isolation = new TestIsolation(execution: (config, ground) => new ExecutionIsolation(
             ground.Kind, AgentIsolationMode.Of(config), new PassThroughMechanism(), new IsolationProfile([], [new IsolatedWrite(@"W:\tree", Directory: true, Writable: true)]), null, null));
-        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, windows, harness.Platform, harness.Output, harness.OrchestrationStore, harness.GitClient);
+        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, windows, harness.Platform, harness.Output, new AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var request = new CodebaseGraphSync(layout, CodebaseGraphTree.RecordLess(layout, "run"), CodebaseGraphShape.Default, "worktrees", false, "test") { AgentsWork = new GraphAgentsWork(new HarnessConfig(), layout) };
 
         using (var held = (await toolchains.OfAsync(request.AgentsWork, request.Run, request.Tree, temp.Combine("resolved"), [], Token))!.Enter())
@@ -485,7 +524,7 @@ public sealed class GraphToolchainTests
         {
             GroundReader = new HiddenGroundReader(harness.FileSystem, Elevation.User, new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, FilePermissionsFactory.Create(), Elevation.User), _ => null),
         };
-        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), new HomedPlatform(home.Path), harness.Output, harness.OrchestrationStore, harness.GitClient);
+        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), new HomedPlatform(home.Path), harness.Output, new AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var request = new CodebaseGraphSync(layout, CodebaseGraphTree.RecordLess(layout, "run"), CodebaseGraphShape.Default, "worktrees", false, "test") { AgentsWork = new GraphAgentsWork(new HarnessConfig(), layout) };
 
         using var held = (await toolchains.OfAsync(request.AgentsWork, request.Run, request.Tree, temp.Combine("resolved"), [], Token))!.Enter();
@@ -511,7 +550,7 @@ public sealed class GraphToolchainTests
         var resolved = Directory.CreateDirectory(Path.Combine(kit.Layout.GraphResolvedDirectory("a1"))).FullName;
         var place = Path.Combine(resolved, "toy", "made");
         var isolation = RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path);
-        using var toolchains = new GraphToolchains(isolation, kit.Harness.FileSystem, WindowsDouble.Disks(), new HomedPlatform(home.Path), kit.Harness.Output, kit.Harness.OrchestrationStore, kit.Harness.GitClient);
+        using var toolchains = new GraphToolchains(isolation, kit.Harness.FileSystem, WindowsDouble.Disks(), new HomedPlatform(home.Path), kit.Harness.Output, new AgentsWork(kit.Harness.FileSystem, kit.Harness.GitClient, kit.Harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var request = new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root!, false, "test")
         {
             Worktree = new CodebaseGraphWorktree("a1", worktree),
@@ -592,20 +631,22 @@ public sealed class GraphToolchainTests
 
     /// <summary>
     /// What the graph holds of <paramref name="file"/> in two worktrees <paramref name="write"/> writes alike: a person's own, bound with no
-    /// isolation held, and one of agents' work, bound inside this machine's own - each synced with nothing kept, then with the file changed.
+    /// isolation held, and one of agents' work, bound inside this machine's own - each synced with nothing kept, then with the file changed;
+    /// <paramref name="prepare"/> lays out the main checkout they are made of first.
     /// </summary>
-    private static async Task<(string Outside, string Inside)> BoundAsync(string file, Action<string> write)
+    private static async Task<(string Outside, string Inside)> BoundAsync(string file, Action<string> write, Action<string>? prepare = null)
     {
         var machine = new HostPlatform();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var kit = await OrchestrationKit.PrepareAsync(temp);
+        prepare?.Invoke(kit.Main);
         var platform = RealIsolation.Platform();
         await RealIsolation.ProvedAsync(platform, kit.Main, system: true, string.Empty, "isolation");
         var files = new IsolatedFiles(kit.Harness.FileSystem);
         var store = new OrchestrationStore(files, kit.Harness.Output);
         var runner = RealIsolation.Runner();
-        using var toolchains = new GraphToolchains(RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path), files, WindowsDouble.Disks(), machine, kit.Harness.Output, kit.Harness.OrchestrationStore, kit.Harness.GitClient);
+        using var toolchains = new GraphToolchains(RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path), files, WindowsDouble.Disks(), machine, kit.Harness.Output, new AgentsWork(kit.Harness.FileSystem, kit.Harness.GitClient, kit.Harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var graphs = new CodebaseGraphService(kit.Harness.GitClient, files, store, CodeGraphExtractors.OfThisBuild, machine, new RunningToolDouble(), kit.Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(runner, files, store, TestHost.System), toolchains);
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var request = new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root!, false, "test");
@@ -635,6 +676,35 @@ public sealed class GraphToolchainTests
     }
 
     /// <summary>
+    /// An agent's TypeScript is bound inside this machine's own isolation as a person's own copy of it is with none held, by the compiler installed in the
+    /// main checkout its tree stands in - whose packages, above the run's own folders, a plugin its configuration names is among and never loaded.
+    /// </summary>
+    [Theory]
+    [InlineData("6")]
+    [InlineData("7")]
+    public async Task InsideTheSystemsOwnIsolation_ATypeScriptProject_IsBoundAsOutsideIt(string major)
+    {
+        var (outside, inside) = await BoundAsync(
+            "src/use.mts",
+            worktree =>
+            {
+                Directory.CreateDirectory(Path.Combine(worktree, "src"));
+                File.WriteAllText(Path.Combine(worktree, "tsconfig.json"), """{ "compilerOptions": { "module": "nodenext", "types": [], "plugins": [{ "name": "plugged" }] }, "include": ["src"] }""");
+                File.WriteAllText(Path.Combine(worktree, "src", "size.mts"), "export function size() { return 1; }\n");
+                File.WriteAllText(Path.Combine(worktree, "src", "use.mts"), "import { size } from './size.mjs';\nexport const used = size();\n");
+            },
+            main =>
+            {
+                TypeScriptTrees.InstallIn(main, major);
+                File.AppendAllText(Path.Combine(main, ".git", "info", "exclude"), "node_modules/\n");
+                File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(main, "node_modules", "plugged")).FullName, "index.js"), "throw new Error('loaded');\n");
+            });
+
+        Assert.Contains("src/size.mts.size", outside, StringComparison.Ordinal);
+        Assert.Equal(outside, inside);
+    }
+
+    /// <summary>
     /// A target of an agent's project that leaves links in the folders it may write, run for real inside this machine's own isolation, leads the tool nowhere: the folder they
     /// lead to stays as it was over the syncs that follow, whose generators run and whose folders of the project are swept, and the project is bound. Red where the tool
     /// makes, empties or removes a folder a child writes by its path.
@@ -652,7 +722,7 @@ public sealed class GraphToolchainTests
         var files = new IsolatedFiles(kit.Harness.FileSystem);
         var store = new OrchestrationStore(files, kit.Harness.Output);
         var machine = new HostPlatform();
-        using var toolchains = new GraphToolchains(RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path), files, WindowsDouble.Disks(), machine, kit.Harness.Output, kit.Harness.OrchestrationStore, kit.Harness.GitClient);
+        using var toolchains = new GraphToolchains(RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path), files, WindowsDouble.Disks(), machine, kit.Harness.Output, new AgentsWork(kit.Harness.FileSystem, kit.Harness.GitClient, kit.Harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
         var graphs = new CodebaseGraphService(kit.Harness.GitClient, files, store, CodeGraphExtractors.OfThisBuild, machine, new RunningToolDouble(), kit.Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(RealIsolation.Runner(), files, store, TestHost.System), toolchains);
         var request = new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root!, false, "test");
         await graphs.SyncAsync(request, Token);

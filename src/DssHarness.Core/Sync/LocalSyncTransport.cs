@@ -244,7 +244,7 @@ public sealed partial class LocalSyncTransport(
 
             // Of its own repository alone: inside another's work tree, git answers for that one, which is not the copy's.
             Repository = exists && await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false)
-                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadHistoryAsync(repository, wanted, cancellationToken)).ConfigureAwait(false)
+                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadHistoryAsync(repository, wanted, cancellationToken, IsOurs(marker))).ConfigureAwait(false)
                 : null,
 
             // By the side that holds the copy, or will: asked of the copy, or of the nearest directory of it that is there.
@@ -431,7 +431,10 @@ public sealed partial class LocalSyncTransport(
 
     /// <summary>What <see cref="TakeHistoryAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
     private Task<GitHeadMoved> TakeHistoryUnheldAsync(string root, GitHistoryTaken taken, CancellationToken cancellationToken = default)
-        => GitOnTheCopyAsync(root, repository => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken));
+        => GitOnTheCopyAsync(root, repository => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken, ours: IsOurs(Marker(root))));
+
+    /// <summary>Whether a sync made the copy, whose repository then holds nothing of anybody's: never one it took over, nor one no sync marked.</summary>
+    private static bool IsOurs(SyncedCopyMarker? marker) => marker is { Adopted: false };
 
     /// <inheritdoc/>
     public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)

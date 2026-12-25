@@ -180,10 +180,8 @@ console or `IHarnessOutput`; and nothing in them branches on the operating syste
   provider's pause - retried while it lasts, as long as its own answer says to wait; a failure retried while it is a new
   one, by its digest; and a final one ended at once.
 - `Text\`: every regular expression made by one maker on .NET's linear-time engine, with no timeout, a construct that
-  engine lacks refused by name (`LinearRegex`) - none source-generated, whose matcher backtracks - and each `\z` of a
-  pattern with groups compiled as `(?:\Z\z)`, the same end, at which that engine keeps the groups it loses at a lone
-  `\z` after a final line feed; a match sought from where a reader stands, the pattern's `\A` there, for the `\G` that
-  engine lacks (`LinearRegex.MatchFrom`); an ECMA-262 pattern - a schema's, pnpm's run's - read as ECMA-262 reads it, or
+  engine lacks refused by name (`LinearRegex`) - none source-generated, whose matcher backtracks; a match sought
+  from where a reader stands, the pattern's `\A` there, for the `\G` that engine lacks (`LinearRegex.MatchFrom`); an ECMA-262 pattern - a schema's, pnpm's run's - read as ECMA-262 reads it, or
   refused where the two read it apart, by one reader (`EcmaPattern.Read`); and two sequences diffed by one owner with no edit bound - anchors that occur
   once on each side first, Myers' linear-space algorithm where a region has none (`SequenceDiff`) - and, with no
   diff, which of the changes one sequence makes of another are proved to stand apart from all a third makes of it, by
@@ -1309,7 +1307,9 @@ it, so it is a mount point inside, which the kernel keeps from being renamed or 
 hidden place (an empty `tmpfs` over a directory, made read-only after any socket it holds is bound
 into it; `/dev/null` read-only over a file), then the machine's own escapes the same way
 (`IsolationPlatform.EscapeDirectories`: WSL's `/run/WSL` and `/mnt/wsl`, screen's `/run/screen`; the
-user's runtime directory whole, `XDG_RUNTIME_DIR` or `/run/user/<uid>`; each container engine's
+user's runtime directory whole, `XDG_RUNTIME_DIR` or `/run/user/<uid>`, whose empty place alone is left the child's to
+write, mode 0700 and gone with it (`Bubblewrap.Runtime`), for .NET keeps a named mutex nowhere else - one in the child's own `/dev/shm` where the user has none, and `XDG_RUNTIME_DIR`
+set to it where the session named none (`Bubblewrap.SessionPlace`); each container engine's
 socket, `IsolationPlatform.ContainerSockets`), every other socket of the profile's bound last at its
 own path, and `WSL_INTEROP` unset. Where the kernel has Landlock's scope of abstract sockets and
 signals (`Landlock`, its sixth version, Linux 6.12), `contain-exec --scope` enters it before it
@@ -6818,12 +6818,13 @@ git does not ignore the slot (`SlotIgnored`). No room on the disk is raised once
 file it had begun, named `download.tmp-`: the run's next download, or its deletion, takes it away where no other download of
 the run writes just then - each holds `.run` by the system's own lock while it does, which a process that ends lets go of.
 An archive is unpacked by the tool itself (`ArchiveUnpacking`), never by a program, whose own reading of its names nothing here
-could hold: .NET's readers give each entry, and each part of its name is held from the one before it (`HeldDirectory.Below`),
+could hold: .NET's reader gives a zip's entries and `TarReading` a tar's, and each part of its name is held from the one before it (`HeldDirectory.Below`),
 in a new folder beside the file that is filled whole or taken away (`RunDownloads.FolderBesideAsync`); a mark, `unpack-` and
-the folder's name, which one alone can make, gives the folder's name to one and tells a folder a killed process left. A gz is
-written out first as the tar it holds (`RunDownloads.PassingAsync`), so a tar's length is known, and a header that says more
-than is left is refused before .NET's reader makes room in memory for it (`ArchiveUnpacking.HeadersRead`); whatever that reader
-raises, but a stop and a file's failure, is the archive's refusal. The
+the folder's name, which one alone can make, gives the folder's name to one and tells a folder a killed process left. `TarReading`
+reads the first form of a tar, ustar's, pax's and GNU's over one stream read once, a gz's as it is unzipped, and is held to .NET's reader over the archives
+that .NET, git and the system's tar make: that reader holds a header of any size a stranger says whole in memory, where of one an
+entry's name and size alone are held here, the name as long as a path may be, the rest passed over. Whatever .NET's readers
+raise of an archive, but a stop and a file's failure, is its refusal. The
 folder is filled where it stands, for Windows renames no directory while a program holds anything in it. An unpacking that has no room
 is refused, and does not end the step as a download does: taking the folder away gives the room back.
 `ResultLines.Writer` (`ResultLinesWriter`) writes text into a call's answer as lines;
@@ -7099,7 +7100,9 @@ loop ends at its top - or where its process is ended at the step's time first, o
 cut for none ends on the time, in the words both clients end it in (`AgentEndings.PastItsTime`); a handoff's turn, the
 engine's own, is never cut so, and what a bound cuts ends at the cut turn's result: a handoff asked between the cut and
 that result is answered there, its answers told, counted and their calls decided as any handoff turn's, and ends the
-launch handed off, as the loop answers its pause before its bounds). Where none may follow at a result, the
+launch handed off, as the loop answers its pause before its bounds - the asking is among what the launch says as it is
+raised, on the thread that raises it (`AgentHandoffSignal.OnAsked`), so a result that comes after it is read after it).
+Where none may follow at a result, the
 answer stands - unless the structured-output gate sends a repair - and what waits is handed back as the run ends - a
 Claude Code launch that wrote such a message is ended at once, so the turn Claude Code would begin for it, which the
 step's bound leaves no room for, never runs; the loop takes no message for the request after a turn's calls either where no turn may follow. Each launch of
@@ -9548,14 +9551,31 @@ a program of the table (`ProgramTable`) that only starts another or hands its wo
 which have tools of their own. Before anything there is opened, a path is told by its text and its links' to lie on
 this machine's own drives (`ProgramGround.OnAShare`, `ConfinedPaths.Misspelled`). The verbs and options by which a
 program starts another are one table (`AgentProgramStarts`): a program they tell is judged as the one the call names
-is, link by link of a chain, and where they tell none the call is refused; the same table holds the everyday programs
+is, link by link of a chain, and where they tell none the call is refused. A word that is itself a command - a property
+MSBuild's targets run, a value make pastes into a line of its shell, a program CMake, npm, cargo or go is told to start -
+is found by one reader per kind of program (`AgentCommandWords`) and refused with isolation too. The same table holds the everyday programs
 that do their own work, and what
 may be given of what was fetched another (`AgentProgramData`): a word that names a place under `.downloads`, found as the
 system opens it (`AgentProgramPlaces`), is refused to every program and every option but those the table says only read,
 and the agent's own script or program, told by the table and never by what stands on the disk. A name and the file it leads to are each judged with all the words, but a shim's
 (`AgentProgramRule.Shims`), which does what the name it is started by says; a script's `#!` line, `env -S` parted, is
 judged with every word of it, the script and the call's own after it. Where the machine has no isolation only a
-program the tables hold as doing its own work, or one of the agent's own tree, is run (`ProgramJudged.Known`). What a
+program the tables hold as doing its own work, or one of the agent's own tree, is run (`ProgramJudged.Known`), and a
+package manager only where it is proven to run no script of a package, which a shell reads, for every place one comes
+from (`AgentProgramStarts.HooksOf`; `PackageManagersRealTests` asks a real one): npm from the version whose sources ask
+the setting before each script (`NpmSince`; npm 10 runs `prepare` of a package of a git repository or a directory all the
+same), read from the `package.json` of its own package with nothing started (`AgentProgramRule.NpmVersion`), by its
+environment (`HooksOff`), which goes before an `.npmrc` of the project's or a package's and names git, the pager and no
+browser too, for npm starts what those settings name; composer by two options every verb takes, put right after the verb
+(`ComposerOff`), from the version that heeds them before any script (`ComposerSince`), read in the text of its own file
+(`AgentProgramRule.ComposerVersion`). What runs a program of a package it may fetch (npx, `npm exec`, `pnpm dlx`) is held
+by the isolation alone: npm reads a package's place after its name's `@`, and takes the package and a shell's line from an
+`.npmrc`, which no environment empties. pnpm, yarn and bun, whose documentation says as much as npm 10's did, are held by the isolation alone; so is every manager
+whose packages run code as they are built or installed, but for its verbs that read (`Quiet`), and what fetches a package
+and runs it, installs for the machine or writes settings of the user's (`Outside`, `Fetched`), whichever program the words name. `uv run` is kept by its
+environment (`UvOff`): its no-sync alone still builds what a script's first lines name. A verb that is none of a program's
+own (`Externals`) is judged as the program it starts. A build stays: a dependency's build code runs with it, as in the
+project's own legs. What a
 refusal of a shell guards is an agent's word read by a shell's grammar, or a shell script an agent wrote: so an
 installed `#!` script (pyenv's shims, `mvn`) is run, its words reaching it as an argument list, one that leads into a
 place an agent's work can write (`ProgramGround.Agents`: the main checkout, the worktrees root, the agent's roots, the
@@ -10046,7 +10066,14 @@ handler's `then` may send the run back over it, until the ending that handler an
 (`FlowCoordinator.MayBeSentBack`) - looking only at the agents that may have become over since it looked last: an agent whose own
 visits are over is kept under the one thing that keeps it (`FlowCoordinator.KeeperOf`), and is asked of again only once that
 turned (`FlowCoordinator.KeepsNoMore`), so a look costs what turned and never every step that made an agent; what turned says
-when an agent is looked at, and the look decides anew whether it is over; none is made before a session goes on from where the
+when an agent is looked at, and the look decides anew whether it is over. Once a run's
+records on the disk say it is done, `FlowService.DeleteReadOnlyAgentsAsync` deletes every one still kept
+(`FlowSessionEnd.ReadOnlyAgents`), one after another: no session goes on past that end, no amendment, disagreement or note is
+taken over it, and what is read of the run then is read of its records. Never by force: one whose tree holds a commit or an
+uncommitted file of its own is kept (`DeleteAgentRequest.KeepsChanged`) - ignored files go, as with every worktree - and each that
+is left, whatever kept it, is among what the end says is left for a person, with why, in text and `--json`; the run's exit code
+stays its own. No agent a create-agent step made is among them, a run whose records say anything but done keeps each, and one
+killed between its last record and this leaves them to `delete-agent` or its orchestrator's deletion. No look is made before a session goes on from where the
 run stood (`FlowCoordinator.GoOnWhereTheRunStood`), for only then is it read which steps an issue stops: an answer the start
 carries out ends a step before that, and one that waits for an issue's fix would read as over - each agent once - `FlowRunKept.AgentDeleted`, the session's one holder of the agents it deleted, which a plan update's raise asks (`FlowRunKept.IsDeleted`) to plan in a fresh agent where the one its planning goes on with is gone - through
 the `deleteAgent` the service wires to `IAgentService.DeleteAsync` - `FlowService.DeleteReadingAgentAsync` - which
@@ -11937,7 +11964,7 @@ bound to it in the view before the changes, and to what it overrode in the one a
 projects, no name of it bound by its spelling, nothing asked of the build tool and nothing written; a project file a side
 holds otherwise is compiled as the tree's says, and code a generator wrote is as the last bind left it - what each project's
 own code reaches told again of each project so compiled, else as the tree's bind told it. A side whose bind fails, or whose language's resolver binds none, is a lack of the
-projects of its files (`VersionNotBoundException`, taken by its name alone - any other failure, a defect among them, passes on as it is; `GraphBefore.Lacking`), kept with the changes, as is what the view before them lacked to bind a project whole, whether or not the view with them binds it: its files are
+projects of its files (`VersionNotBoundException`, taken by its name alone - any other failure, a defect among them, passes on as it is; `GraphBefore.Lacking`), kept with the changes, as is what the view before them lacked to bind a project whole, whether or not the view with them binds it, told by one file of each such project (`CodebaseAffectedLacks.OfASide`): its files are
 bound to nothing in that view, what named them in the others is not known, and every test of those projects and of each built on one is taken (`CodebaseAffectedLacks`), said with why - never told as though nothing had named what
 is gone. The row of `OlderSideTests` holds every language a resolver is registered for to it: a declaration taken out, renamed and retyped, reached by a test whose file did not change. A file it binds against its contract is bound to nothing, with why. What a side holds of a file is no file, its text, or one that was not read as its language, with
 why (`CodeGraphSideText`): one kept out as generated code is held with its text, which its build compiles, and a side that
@@ -13148,8 +13175,9 @@ schedule has made its round of decisions over what the start freed, as every pas
 it, ended the groups it ended, settled what it settled: `FlowCoordinator.DecideWhatFollows` - a group a failure's
 stop ended and the start opens again as a retry opens it among it, and a step that group's ending frees where its
 members all end as they are drawn: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
-owed that can be made, no open question about an older issue that the start said anew, for a crash cut the process off
-after a step waited for its answer no more and before the question said so (`FlowCoordinator.AnswersWaited.cs`), no plan update under way that moves on without a step (its planning step raised where a crash
+owed that can be made, nothing of an older issue that the start said anew, for a crash cut the process off after it
+turned and before a write said so - which steps wait for its question's answer, whether it is fixed at once, whether it is
+left for a person or was solved since (`FlowCoordinator._saidAnewAtStart`, the one mark of the three), no plan update under way that moves on without a step (its planning step raised where a crash
 cut the raise off or where its group runs again in a visit now drawn, its end, its `then`, or its pieces placed where its plan stands, `FlowCoordinator.NextOfTheUpdate`,
 the one owner of when an update moves on, which `SettleUpdates` carries out) - and then it has
 written nothing of the session - no event, no attempt - but what the resume took up from the records first, refused
@@ -14178,8 +14206,8 @@ it (`Unbound`), a member of a value whose type no declaration says, in a file bo
 a fixture no scope or serving import provides (`UnprovidedFixture`) - so that an answer says in full of a
 file the limits it shows, and of none it does not. Every limit a reader marks names the kind of its mark, and every limit
 that says a reference is bound by its name alone - a receiver whose type the file does not say, in every language: C's
-`untyped-calls`, C++'s `overloads` and `auto-values`, C#'s `untyped-values` and `generic-extensions`, JavaScript's
-`inferred-types`, TypeScript's `union-types` and
+`untyped-calls`, C++'s `overloads` and `auto-values`, C#'s `untyped-values` and `generic-extensions`, a Vue component's
+`inferred-types` and `union-types` and
 `any-values`, Python's `duck-typing` - names `Candidates`, what the linker gives such a reference left among several, and
 such a name links to a declaration of its own language or of one its implementation shares names with alone
 (`ICodeGraphExtractor.SharesNamesWith`: JavaScript, TypeScript, Vue and HTML; C and C++; C# and Razor), never across
@@ -14804,7 +14832,55 @@ made (`ScanCloses`).
 `pubspec`, an outline over the repository's YAML reader (`YamlReading.Load`, which says the line and column a text stops
 being one mapping at, as `Root`'s refusals do), declares the address root each package's `package:` imports resolve
 through.
-JavaScript and TypeScript share one reader (`JsReading`, over `JsLexer`), JSX and TSX with them. The lexer tells a
+What a name of a JavaScript or TypeScript file is, the project's own compiler says (`TypeScriptResolver`), and nothing
+else does. A project stands at the nearest folder above a file that holds a `package.json`, a `tsconfig.json` or a
+`jsconfig.json` (`TypeScriptProjects`); its compiler is the nearest `node_modules/typescript` from there up to the
+tree's root, and on to the root of a checkout the tree stands in, as a worktree in the main one
+(`TypeScriptCompilers`), none above that, asked through the server it ships (`TypeScriptServer`, over the
+shared `ToolServer`): a version up to 6 by its `tsserver`, run by `node` from a copy of the package made outside the
+tree
+(`GraphToolchain.OutsideTreesIn`) and taken away after - with no `node_modules` above it, so that no plugin a `tsconfig` names is loaded, a start
+with one above it refused -, told every file asked in one message, so that it makes its program once, and to leave the
+watching of files to the tool, which watches none, version 7 on by its own language server, the program of its package for the system. Which
+configuration a file is compiled by is the compiler's answer; a file it finds none for is bound by the one other
+`tsconfig.*.json` or `jsconfig.*.json` of its folder or above that includes it, by the compiler's list of each one's
+files (`TypeScriptConfigurations`), told to the compiler and written nowhere, and by none where none or several do. A project of
+more than 20 MB of JavaScript, whose language service `tsserver` turns off, is bound by the same configuration told to it without that limit
+(`disableSizeLimit`, `TypeScriptServer.StandingAsync`); a JavaScript file of more than 4 MB, which it reads as empty, is shown to it. What a compiled file imports is compiled with it, so only another
+such file reaches one: where one of them holds a test its project is lacking and every test of it runs, and else each is
+marked unbound and chooses none.
+The reader gives each node's place and each name's (`JsReading.ReadAsked`, `JsSites`): by the grammar alone, no scope
+kept and no type guessed. `TypeScriptBinder` asks each where it is declared - what an object literal calls a function
+it gives too, which answers with the member of the type expected of it, and none of what it calls its data - and links
+it to the node that stands there (`CodeGraphPlaces`), to the declaration around it where the graph gives it no node of
+its own, or to the package outside; a class's member overrides the nearest of its name in the classes it extends, and
+answers those of the interfaces and the object types it or one of them implements, worked out over the bases the compiler bound; one built on what
+the compiler alone works out - `implements Partial<Repo>`, `extends mixin(Base)` - is asked it, member by member, last of all, in a method
+shown to it at the class's end; a member written inside a type that gives it no node is answered from the type. A file the compiler finds that the graph does not read is led to its source first (`TypeScriptSources`):
+one of the checkout around a worktree, where a package manager linked the workspace's packages, to the tree's own at that path, and one a build made to
+what its source map or its project's `outDir` says it is made from - the compiler is shown in its place a module that gives out all the source does,
+so what stands behind it is bound as it stands here. Where the tree's manifest gives a package's name other files than that checkout's, or
+a name of a package of the tree finds nothing, the project of the file that imports it is lacking, and tied to the package it names, on which it is built - the file asked again at each sync, what imports it once it is told -; a file nothing leads from is marked, and looked at again
+once it or a map beside it moved. A call in a test file of the project's own test function
+is followed the same way to a framework's (`TypeScriptTests`), and the file read again with what it makes. A member
+of a value with no type (`JsReading.AnyValue`), a name it finds no declaration of (`TypeScriptBinder.Undeclared`), a module it finds nothing of (`TypeScriptImports.Unfound`) and one a
+mock names by a string (`TypeScriptBinder.Mocked`) are marks, and links of nothing. A change asks again the files it
+names and each that reaches one of them through the imports the compiler resolved - those JavaScript's comments write its types by among them -, at any remove
+(`TypeScriptImports`), a file come or gone those that name one like it or nothing found; every file where a
+configuration or a manifest changed, a file that is no module did or one that declares in another's name (`declare module`, `declare global`), or what a compiler's files hold or what a package manager last
+installed is another (`TypeScriptIndex`), told by what each holds and never by where it stands. What a module's name finds that the graph does not link there - a
+generated file, a build's, one of the checkout around -, what such a file names in turn, and what a name finds nothing for, at each path the configuration maps it to, is kept with how it
+stood and who names it (`TypeScriptOutside`), as is each such file an answer ends in, though no module names it: where one stands otherwise, or another its name finds first is there, those are asked,
+and what reaches them. A file of code the graph does not hold that comes or goes beside those it does (`TypeScriptIndex.Beside`) has asked each file of its name, whatever imports one, and each file a name of
+which was bound to nothing, as does one of them that declares to every file and holds other than it did; one that declares to every file and comes where no file of the graph stands is not seen until a file it speaks to changes, and one that gives
+a member to a type which already had one of that name, bound to another's, not until the file that names it does. A view takes up the record of the tree it was made
+from (`CodeGraphTree.MadeFrom`), each such file told by the view's own at its path, but where a package's name leads to that checkout from the view too: so its first sync asks what differs from the main checkout and no more; and a sync in another process
+follows the tree's own last bind, a view its own and not the main checkout's, by the entries that bind left (`CodeGraphTree.Before`). A side of a comparison is bound with its texts shown to the compiler in
+place of the tree's, by the tree's configurations as they stand. A project with no compiler, or one that cannot be
+asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. A
+project built on a lacking one is bound as any: that a change which comes to the lacking one runs its tests too is for the affected walk to say. An HTML page's scripts and a Vue component's are
+still looked up by name.
+JavaScript and TypeScript share one reader (`JsReading`, over `JsLexer`), JSX and TSX with them; how it says a name is looked for is for the code a page or a component holds. The lexer tells a
 regular expression from a division by what the slash follows, keeps a template whole with each `${...}` said to be code,
 and in a JSX file reads an element - its tags, a component's type arguments (`<Table<User> />`), attributes, text and the
 elements it holds - as one token whose code and whose tags' names it says; a statement ends where JavaScript's automatic semicolons end it, and a type where
@@ -15418,8 +15494,7 @@ are bound within it (`BoundWithin`), so a name a file neither declares nor impor
 nor is a qualifier the type or scope of its whole qualified name or of its ending: a reference the file binds by no import
 it makes is counted external, and why it bound nothing is the sign of the limit that says so - a name only an import naming
 no file of the tree binds (`CodeGraphLimit.OutsideImport`) of the roots the tree does not show, a name nothing binds (`Unbound`) of the
-names a file neither declares nor imports, and a fixture no scope and no serving import provides (`UnprovidedFixture`) of
-the fixtures no `conftest.py` above the test declares - so a call into the standard library shows the first alone; a bare
+names a file neither declares nor imports - so a call into the standard library shows the first alone; a bare
 import of two places, and a reference left candidates through it - one place or both declaring what it names - is the sign
 (`CandidateImports`) of the limit that says which module such an import names. `self` and `cls` qualify a
 `this` reference, `super()` a `base` one; a chain whose head an import binds is qualified by what the import reaches - the
@@ -15443,17 +15518,11 @@ alone - a probe (`ExtractReference.Probe`) where an import of a package binds it
 nothing; no decorator is told by the name it is written with. A parameter a test or a fixture
 requires is a reference with a `fixture` qualifier (`CodeQualifierKinds.Fixture`), reached by the fixtures alone - nodes of
 sub-kind `fixture`, functions pytest's or pytest-asyncio's fixture decorator decorates, told by the import that binds the
-decorator's head and named by its `name=` where one is given - as pytest finds one: what the test's scopes declare, its
-class's and its module's, else what the nearest `conftest.py` that declares it holds of its directory and each above it - a
-`conftest.py`'s module is a `directory` import that serves the fixture references of every file under its directory alone
-(`ExtractImport.Serves`), which only such an import may do - and nowhere else; a fixture that requires its own name is given
-the one a level out, which it overrides, and never itself; and a name a `parametrize` mark gives a test - the test's own, each
+decorator's head and named by its `name=` where one is given - and which one it is, the project's pytest alone says
+(`PythonFixtures`, below); and a name a `parametrize` mark gives a test - the test's own, each
 class's around it, its decorators' and its `pytestmark`'s, and the module's `pytestmark`'s, as pytest reads the marks of a test
 and of each node it is collected under, one reader of them all - is no fixture of it, but one the mark's `indirect=` routes to
-the fixture of that name, which the test still requires: every name where it is `True`, those of a list or a tuple of strings. A
-class's own marks pytest applies to every class built on it too, so the class says the names they give in place of a fixture
-(`ExtractNode.Parametrizes`), and the linker finds no fixture of such a name for a test of a class built on it, any number of
-levels up along the bases it found, each type once: the reference is none, counted nowhere and signed nothing.
+the fixture of that name, which the test still requires: every name where it is `True`, those of a list or a tuple of strings.
 A test is what a runner collects: a pytest file - one its `python_files` names, `test_*.py` or `*_test.py` where pytest's
 configuration sets none - holds tests in the functions its `python_functions` names and the classes its `python_classes` names,
 `test*` and `Test*` by default, each a prefix or a pattern, and no other file's names make one, so by default a `testing.py`
@@ -15480,8 +15549,8 @@ module, or a method one run's naming names stands in a class a test class of ano
 files are read with is made once, of its parent's and its own configuration's; what any file is read with besides, once a
 tree, each configuration once however many share one naming. A `python_files` pattern holds a `/` to be matched to the file's
 path, else its name, and one written from a root of the machine (`CodeGraphTreeRoot.IsRooted`) or holding a backslash, as a value whose quote never closes, the
-reader cannot apply - its line of the configuration marked; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
-of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
+reader cannot apply - its line of the configuration marked; a `TestCase` subclass - built on a class an import binds to one of unittest's, Django's or Django REST framework's own, by its whole
+name, on a class of the file that is one, or on one the project's type checker says is one, whatever its name - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
 on (`ExtractNode.TestBase`); and a test class's methods, and the names it binds, so named are tests - a pytest class's by `python_functions`, a
 `TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
 pytest's, and unittest's and Django's `test*.py`, `tests.py` among them - built on a base another file declares, or on one a
@@ -15964,6 +16033,12 @@ before it says. So:
   and each `_Imports.razor` or `_ViewImports.cshtml` whose directives reach the file, a reference to it. A reference of the
   generator's own to code of the repository that no line writes is kept on the class; one to code outside is not. What a
   member's code uses by no name of it - an operator, what a `foreach` or an `await` calls, a `new()` - is that member's, as in C#.
+- **An SDK whose generator says less.** The 8.0.1xx line's sets a parameter by its name's text and not by a `nameof`, as every
+  line's sets a component's content (`ChildContent`): the text is held to the component it is set on, whose parameter of that name Blazor
+  sets - in any case, the nearest of its bases', else the one that captures what none is named for (`CSharpRazorParameters`) - and
+  is a use of it on the attribute's line. No word of the page names such a parameter, so where one came to a component or to one of its bases, or was given its attribute,
+  each Razor file bound to the component, or to one built on it, is bound again (`CSharpReach`). It writes what a directive names - a base, an interface, a layout, a model, an injected property - with no
+  `#line`: that stands where the file's own directive says it (`CSharpRazorTree.Directed`), so each injected property is told apart.
 - **What names it.** C# that makes a component, reads its parameter or gives its type - `new Cart()`, bUnit's
   `Render<Cart>()` - is linked to it as to any class, so a test of a component is chosen by the same links.
 - **What is not bound**, each said and none a link: a tag no using brings a component of (`unknown-tags`), which Razor writes
@@ -15975,7 +16050,8 @@ bound to nothing, with why (`CSharpResolver.NoRazor`), its declarations read of 
 generators failed, or stopped at an error of its C#, before the C# of each was written - some of it written or none, an error of writing a file among
 the failures (`CSharpProjects.WriteFailures`) - nothing says what those not written
 name: the project's Razor is lacking (`CSharpResolver.NoneWritten`, `ExtractLack`), so a change that comes to it runs every
-test of it and of what is built on it, though its C# is bound. A version of a tree no
+test of it and of what is built on it, though its C# is bound. Each run is asked of its own build and its own project: a file another project or another
+framework's build does bind leaves it lacking all the same, for what it names there nothing says. A version of a tree no
 disk holds is bound with the generators run again over copies of its texts in a folder of their own
 (`CSharpRazorVersion`), taken away after, and lacks its Razor alike where that run failed; a side of a change is read of its text with the class's name the resolver tells
 (`CodeGraphUnits.Type`). A Razor file come or gone moves what its project's generators are given, so the whole project
@@ -16191,7 +16267,7 @@ where the sync keeps them; a sync that stops anywhere between leaves none, or on
 manifest on disk is of, and the next that asks links the tree. An earlier release kept its link in `symbols.jsonl` and
 `symbols.journal.jsonl`, which no build that keeps the lookups reads: they go out as the manifest is written, by a sync that built the graph again whole, for no manifest
 through 0.7.2 reads, and says so; `extracts/<ab>/<blob>-<path>.<language>-<version>.json.gz`, deflated (`JsonStateFile.WriteDeflated`) - the path's part hashed with the digest of the settings the file
-was read with, where it was read with any (`CodeGraphIds.ExtractName`, `CodeGraphFileEntry.Settings`) - of a project whose own code its resolver bound, with the resolver's tag of that after it (`CodeGraphReadings.WithBuilt`), what the file was read with told apart again wherever it is compared (`CodeGraphReadings.Read`) - written once, before the manifest that names them - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again - written so since schema 2; the schema now is 5 (`CodeGraphManifest.CurrentSchema`) - the manifest kept as a record and a journal, digested of no order - whose records a build of an earlier schema refuses by the manifest's schema before opening any; this build reads a graph of schema 4 (`CodeGraphManifest.EarliestSchema`, one rule for every record of it, `CodeGraphManifest.SchemaProblem`), its manifest held to the digest schema 4 gave it - its files serialized in order whole - and written again whole, as one of 5, by its first sync, every extract kept and no file read again, the graph linked again against the digest it has now;
+was read with, where it was read with any (`CodeGraphIds.ExtractName`, `CodeGraphFileEntry.Settings`) - of a project whose own code its resolver bound, with the resolver's tag of that after it (`CodeGraphReadings.WithBuilt`), what the file was read with told apart again wherever it is compared (`CodeGraphReadings.Read`) - written once, before the manifest that names them, and looked over whole (`FileExtract.Problem`) once for the bytes it is kept as: a process that wrote those very bytes, or read them and found them sound, knows them by their content hash (`OrchestrationStore.ReadGraphExtract`), and any other byte, whoever wrote it, is looked over whole - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again - written so since schema 2; the schema now is 5 (`CodeGraphManifest.CurrentSchema`) - the manifest kept as a record and a journal, digested of no order - whose records a build of an earlier schema refuses by the manifest's schema before opening any; this build reads a graph of schema 4 (`CodeGraphManifest.EarliestSchema`, one rule for every record of it, `CodeGraphManifest.SchemaProblem`), its manifest held to the digest schema 4 gave it - its files serialized in order whole - and written again whole, as one of 5, by its first sync, every extract kept and no file read again, the graph linked again against the digest it has now;
 `views/<agent>.json`, an agent's view (`CodeGraphView`), written inside the journal's section over the base it stands on
 where that is the manifest on disk, else rebased over the one on disk another process's sync wrote since
 (`OrchestrationStore.WriteGraphView`, `CodeGraphView.Over`), so no view is written back over a base the disk no longer
@@ -16573,6 +16649,9 @@ does not read binds every project, each such project prepared as its judgement w
 file writes with whether a file of the tree declares it, and each edge said of its nodes - and, told a change, holds its
 files as its last bind left them and asks of those the change reaches alone: each the change names, and each naming a
 node whose declaring came or went by it, each step counted.
+A step that says `rebuild` has the main checkout read again whole, and nothing a resolver or its programs kept is gone by - of it, nor of any
+agent's tree (`ForgetResolvedAsync`). No view is taken from under a reader: the manifest keeps a mark of it (`CodeGraphManifest.MadeAgain`), and a view whose own is
+another reads its files anew at its next sync, and takes every other as the main checkout has it bound now.
 
 The engine syncs on its own, through `FlowGraphSyncs`, only where the run has a graph and under the claim its step already
 holds: `FlowStepRunners` syncs the view of a step that reads it where it starts (`FlowStepRunners.ReadsViewAtStart`: a
@@ -17167,12 +17246,15 @@ reference held by a file it imports, named by a value a build computes, a file n
 built on it, so it is taken so too, and the doubt says of which that is (`CodebaseAffectedIndex.Unseen`, `GraphLackingReached.Unseen`). Every
 test of the files each is built of is reached as any other is, with the way there, and that is said once a lack, with the
 projects (`CodebaseAffected.Lacking`, `GraphAffectedDoubts.Lacking`); a change of one that has no test is `Untested` as any is.
-Where no project the graph reads holds the changed file, nothing says what is built on it (`CodebaseAffectedLacks.UnstatedOf`,
-`CodebaseAffected.Unstated`): each leg whose project's adapter builds the file's language, or, where the adapter names no language, whose project's folder holds the file, runs whole -
-every leg, only where the configuration has none such - and any other is told so once and chooses nothing for it, which is decided where the leg runs, by its
+Such a project is one that builds the language (`CodebaseAffectedIndex.BuildersOf`): a C# project that embeds a Python script takes it in as data, and its own code is bound without Python,
+so its changes choose as if there were no Python here.
+Where no project the graph reads builds the changed file, nothing says what is built on it (`CodebaseAffectedLacks.UnstatedOf`,
+`CodebaseAffected.Unstated`): each leg whose project's adapter builds the file's language, or, where the adapter names no language, whose project's folder holds the file, runs whole,
+and any other is told so once and chooses nothing for it, a doubt adding no test, which is decided where the leg runs, by its
 configuration (`AffectedRunners.OnLeg`). A project no change comes to runs none of its tests for that, and none that is bound
 is taken in unless it is built on one, or may be. Each file of such a project says so (`FileExtract.Lack`, an
-`ExtractLack`: the language, the project where it is of one, and why, with what a person does about it), so no
+`ExtractLack`: the language, the project where it is of one, and why, with what a person does about it), or its project's own file does
+(`ExtractBuilt.Lack`, which C#'s resolver tells of each project, whichever of its files another binds), so no
 file of it is a doubt besides. It is never of one file or one reference: a
 file no build compiles beside those one does, and a reference in error, are doubts.
 
@@ -17180,7 +17262,8 @@ Whatever asks a resolver of a tree - a sync, a comparison, a read that links a v
 through one that refuses where nothing did (`HeldResolver`, `GraphToolchain.IsDecided`): the contract's rule, no language's.
 A tree that may hold agents' work has its toolchain held as builds of that work are (`GraphToolchain`, `GraphToolchains`): its request says so
 (`CodebaseGraphSync.AgentsWork`: an agent's view, a side-task's tree, a checkout below the worktrees root, a proof whose legs run isolated, and the main tree
-once the run's ledger of folds is there, or while a fold of any run stands there that no commit took, `FoldLedger.AnyStandsAsync`), the service decides the isolation once a tree (`IAgentIsolation.ForExecutionAsync`, `IsolatedExecution.Toolchain`)
+once the run's ledger of folds is there, or while work of any agent stands there that no commit took - a fold of any run, by its ledger; what a side-task's agent left, or folds of a run deleted since, by a record each in
+`.harness-config/agents-work/`, written before the side-task's agent is first launched and ended by a commit of those very paths -, `AgentsWork.StandsAsync`), the service decides the isolation once a tree (`IAgentIsolation.ForExecutionAsync`, `IsolatedExecution.Toolchain`)
 and holds it for the whole of a sync, a check, a compare or a question of changes, and each child a resolver starts - one of `ResolverChildren.RunAsync`,
 a `ToolServer` - is started inside it, no resolver deciding it (`GraphToolchain.Held`). What such a child writes is no word of the tool's: it may write its
 tree, the isolation's caches and the folders of the resolver's place named for it (`ICodeGraphResolver.ChildrenWrite`, `GraphToolchain.WrittenIn`), never the
@@ -17899,11 +17982,8 @@ process for each compiler by the content of its assemblies, whatever folders and
 (`CompilerContext.Of`), so what a process keeps is one compiler for each content it met - and nothing it read of a tree with it: what
 a sync reads of a project's restore, its analyzers and its targeting packs is held by the reader made for that sync
 (`CSharpGenerators`) and goes with it, held by `CodeGeneratorsTests.WhatOneSyncReadsOfGenerators_IsHeldByNoOther` and
-`CodebaseGraphResolvedInputsTests.ASecondSyncInOneProcess_HoldsNothingOfTheFirst` -; never a collectible one, held by
-`CSharpCompilersTests.NoSourceOfTheTool_MakesACollectibleLoadContext`: a .NET runtime before 10.0.16 that lets a collectible
-context go may give the place of its thread-static fields to the next while other threads still hold the first's, and so write
-over memory that is no longer its own (dotnet/runtime issues 134928 and 134931, mended by its pull request 136481), and the
-runtime the tool runs on is the machine's -, asked once an SDK a run however many trees it binds
+`CodebaseGraphResolvedInputsTests.ASecondSyncInOneProcess_HoldsNothingOfTheFirst` -; never a collectible one, for none is let
+go -, asked once an SDK a run however many trees it binds
 (`CSharpCompilers.Loads`) - one whose SDK held no compiler loaded again once each assembly a load reads is there - and handed back whatever version the part asks - the part names its package's, which an older
 SDK's compiler is below (SDK 10.0.1xx's is 5.0.0.0), and the context's load is repeatable, the one instance each time
 (`CSharpCompilers.CompilerContext`), so what decides is what the compiler holds, never its version -, with the C# part loaded again there: everything else - the core, the framework, every other
@@ -18430,7 +18510,11 @@ one that writes a construct the compiler looks a member up for by a name nobody 
 an interpolated string's handler, `with`, `fixed`, `lock`, `new()`, a constructor's base, an attribute without its ending);
 one whose held extract is bound to a declaration that moved, written or not; one that declares a type a moved one is a base of, or
 the other way round; one left in error, candidates or nothing, which a declaration come may bind, where its compiler is given what declares it; and the names moved go on through each
-declaration that writes one, a type's by its signature and a constant's by its value, until none is added. A property or a field that is no constant
+declaration that writes one, a type's by its signature and a constant's by its value, until none is added. A member C# looks up on what is of its type, and a type declared in another - no extension, constructor,
+indexer, or one looked up where no code writes it (`CSharpSurface.IsToldByPlaces`) - asks each file that writes its name but one the compiler proves untouched (`CSharpUntouched`): each place of it that writes the name is looked up on a type that is neither the member's
+own nor one built on that, or is bound to something the code has of its own, and each call that is given the code around it, as a function, is bound to one thing. What the compiler does not say so of - a name bound to nothing or to one of several, a `dynamic` value, a query, an attribute given a constant whose text names it, a kind of place not known there - is no
+proof, and the file is asked: a case nobody thought of costs a binding, and never leaves a link that is no more. Nor is a file proven that is read for a compiler other than C#'s own reading of it, or one with a text that names the member and the type. A private member that came, or is written with what moved, asks
+its type's own files alone, and a file with such a text: a test framework finds a data source whatever its access. Such a name goes on through the declarations of the files that write the type's name or that of one built on it; where an alias or a global using may say the type otherwise, its name asks and goes on wherever it is written. A property or a field that is no constant
 of which the type alone moved goes on through no name: whoever its new type rebinds is bound to it already, but in code the compiler tries for several types, of which the binding taken alone is held. So asked are the files whose held extract is bound to it, those that name it in an
 attribute, in a lambda whose parameters say no type or a query (before a dot on no value only where it is static), or as a member given to a value made of no type written (`new() { Member = ... }`) in any function given as a value or a query, those of the types related to its own and those left in error - by name still where its new type is a delegate, `dynamic`, a type parameter, a function pointer or none
 the compiler knows, where its type writes the member's own name, where the compiler looks its name up unwritten, or where it moved between files or builds. What a structure's values
@@ -18752,10 +18836,90 @@ UTF-8, or whole characters). A tool that ends, cannot be started or writes no me
 fails every question under way and each after it with why (`ToolServerException`); one that refuses a question fails that one
 alone.
 
+Python is bound by the type checker the project itself has (`PythonResolver`): no compiler binds Python, and a checker's
+answer is the nearest to one there is. The nearest folder whose configuration names mypy or pyright is a project
+(`PythonCheckers`); the checker it configures binds it, and mypy where both or neither are configured and both are there, since one
+run of mypy answers of every name where pyright's server is asked of each: of 131,282 lines mypy answered in 43 seconds and in
+under one where nothing changed, pyright in 771. What each says of a value it knows no type of is nothing - never a place by the
+name alone -, so such a member is bound to nothing and marked at its line (`MypyBinder.Untyped`); a type a checker infers from an
+assignment or a function's return counts as bound, for the checker binds the name by it. The checker is found and never installed
+(`PythonInstalls`): mypy in the nearest environment's packages, run by its interpreter, else on the PATH; pyright in the nearest
+`node_modules`, else on the PATH, run by Node.js, and never the package of pip's of its name, which downloads as it runs. An agent's
+worktree holds no environment, for none is tracked, so it has the one another checkout of its repository has for the same
+folder (`CodeGraphCheckouts`), read and never written. There the project itself is often installed to be edited, by a `.pth` file that
+names the other checkout's source: the tree's own folders are first on the path of each tool (`MYPYPATH`, `PYTHONPATH`), so its own
+code is what is read, and a file of the other checkout one of them answers with all the same lacks the project, said
+(`PythonInstalls.OfAnother`).
+
+mypy is run once and ends (`MypyRunner`, `MypyCommand`), its cache in the graph's own place, its errors no failure: only a crash,
+an error that stops it or a record written otherwise than read here is one, which lacks the project whole, said, and
+never some of its files in silence. No answer of such a run is kept, but its cache is, for mypy holds each record of it to the file it is
+of: it is taken out where a record of it is written otherwise than known, and where it holds the answers of two versions of Python once the environment moved to
+another. What it holds of each file that is otherwise than when mypy last answered goes before the run, told by the blobs the record keeps
+(`PythonBoundProject.Blobs`), and what it holds of the packages where those moved, for mypy takes a file of one length written in one
+second for the one it read. A run from nothing costs the most of all a sync does, so each is said with why
+(`CodeGraphResolveRequest.MadeAnew`, `CodebaseGraphSynced.Notes`).
+
+An agent's worktree is another tree of the same files, and its first sync asks no project from nothing. The resolver is told where it keeps
+what it asked of the tree this one's graph was made from (`CodeGraphTree.MadeFrom`): the main checkout's of the run, or, of a run's first
+sync, that of the run whose graph it starts with. Its record is read there, a project whose files hold the same is bound as it is, and
+the cache of one that must be asked is copied, under that place's hold and never written there, when it is first asked - at once where the other place may
+go (`CodeGraphMadeFrom.Stays`). `--export-ref-info` writes for each module the whole name each expression is bound to, by the line and the byte its
+expression begins at, and its cache what each module declares; `MypyAnswers` reads both strictly. An expression's name begins
+elsewhere than the expression - `cart` of `cart.items.add` - so `PythonChains` reads the chains of the text and gives each name
+the answer of its own link; an annotation, of which mypy exports nothing, is told by the module's table of names. A file mypy
+cannot parse stops all of it, so Python's own compiler is asked first which those are, and each is given to it empty and said.
+A run of mypy holds one module of a name, as a process of Python does, so files that take one name from two folders - each
+folder of tests its own `helpers.py` - are of as many runs as the most files of one name (`PythonRuns`, `PythonModules`), and
+one whose imports reach a file of another run is moved there. A folder mypy is given as a base answers the imports of every
+other folder too, which Python's does not: each import mypy followed to another file than Python's own rule gives for the
+importing file is bound to nothing, said. A module and the stub beside it are two files of one module: those modules are read in a
+run of their own, by their own names, so what each imports beside it is found. A file's tag is a digest of what mypy says of it and of
+what that names, and of what every class its classes are built on is declared by, however far (`MypyAnswers.BasedOn`,
+`ReachedDigests`) - mypy checks no file again for a member declared two classes up -, so an edit that changes what a dependent is
+bound to binds it anew, and any other leaves it.
+
+What an option says of a mypy is not relied on where the answers are read by it: a file of the graph's own checked beside the
+project's (`MypyProbe`) shows in what the run counts its columns, and which platform's code it looked at. mypy passes by the code of
+every other platform, and by what a condition on the version of Python or on `TYPE_CHECKING` leaves out, saying nothing of it. A file
+that asks which platform it runs on is therefore asked of for Windows, Linux and macOS each, and bound to what any of them says
+(`MypyBinder.Together`), as a leg of each runs its own; a name behind the other conditions, which no run looks at, is marked.
+
+The older side of a change (`PythonResolver.BindVersionAsync`) is bound over the Python files as they were, written below a folder
+of the process's own with what configures them - Python finds a module by the files that stand on its path, so one that was not there
+is to be absent -, by the tree's environment and over a copy of its cache, so mypy checks what the change moves alone. That copy holds no file
+of another kind, so a pytest a `conftest.py` breaks there takes none of the checker's links with it: each file it was asked of leads to every fixture it may be given.
+
+pyright is asked by its language server (`PyrightServer`, over `ToolServer`) where each name of a file is declared, and
+`CodeGraphPlaces` makes the links of the places (`PyrightBinder`). It is asked of each file that changed and of each that
+reaches one through what it imports, then or now, which is what its answers can move with; the imports of each file are kept
+between syncs (`PythonBoundProject`). It says of no member which stands in its place, so `PythonOrders` walks the bases
+it bound in the order Python looks a class's members up - its C3 order - once a class. A line of classes of one base each is gone down once, a step a class and a function however long it is; a class of
+several bases has an order of its own, so the work is those classes times the classes of their orders and the functions of those,
+an exception to the linear rule the owner named (2026-12-25), the same where mypy gives the orders (`MypyAnswers.Answering`).
+A class whose base is declared outside the repository is a `TestCase` where pyright's own answers lead from that base to
+unittest's (`PyrightTestCases`).
+
+No checker binds a fixture to the test that names it as a parameter; pytest does. The project's own is asked
+(`PytestFixtures`, `--fixtures-per-test`) of the test files whose text, `conftest.py` or configuration changed, or a file that gives
+them a fixture by whatever import of an import (`PythonFixtures.KeysOf`), by a file of their paths; it loads them and runs no test.
+Where there is no pytest, or it does not answer, the files that ask for a fixture say the project lacks it, their other names bound,
+and nothing is kept; nor of a file it cannot collect, or one it leaves tests of out as an option or the project's code has it, which is asked of again, and until then leads whole to every
+fixture a file it loads declares (`PythonFixtures.Reaching`), so all its tests run where one of those changes. A test's names are what it was given, a class's what its tests were, and a
+fixture's what the tests given that fixture were, each of them where they differ (`PythonFixtures`); one used for a test that asks for none is an edge
+from the test. One it names for no test - a file it cannot collect, one a fixture of its own name stands before,
+one asked for as the test runs - is bound to nothing and marked (`PythonFixtures.Unbound`).
+
+mypy's plugins, the project's own interpreter, a pyright of its `node_modules` and the test files pytest loads are code of the tree, so
+of a tree that may hold agents' work each of them starts inside the isolation (`GraphToolchain`), and not at all where one is required and there
+is none. What they may write of the resolver's place is mypy's caches alone (`PythonResolver.ChildrenWrite`): the arguments, the
+lists and the copies they are handed are written by the tool, in a folder beside those.
+
 A tool may name a file of the repository by another checkout of it: a worktree finds the packages of its workspace where the main checkout
 installed them, or by a whole path a configuration writes. Such a file is the tree's own at that path, told by one owner (`CodeGraphCheckouts`):
-the checkouts that share the tree's git directory, the nearest that holds the tree first, then the main one wherever it stands; the tree
-itself is asked before each, as it may stand inside one, and a repository that holds the tree as a submodule is none. Its answer says
+the checkouts that share the tree's git directory - an agent's tree, a repository of its own that borrows the main checkout's objects and bears its mark, is one of them -, the nearest that holds the tree first, then the main one wherever it stands; the tree
+itself is asked before each, as it may stand inside one, and a repository that holds the tree as a submodule is none, as is any
+other around it, whether or not it can be read (`AgentRepositoryMark.OfMet`). Its answer says
 where the file stands too, for the other checkout's text may be another, so none of its lines or places is read against the tree's.
 
 To add a language: write its resolver (`ICodeGraphResolver`) - its toolchain asked through the process seam, its
@@ -18879,7 +19043,29 @@ user writes nothing and exits 13, and one the system
 will not open stops the command (exit 16, a file failure the harness met) - an open the system fails is tried again through
 `Retrying` while it says something new, and given up once it says the same twice. The mutex's
 name keeps its 128-bit digest (`MachineWideMutex.NameFor`'s `[..16]`) for good: a version naming
-a subject another way would take a lock beside the one an older version holds. One file needs no lock, since every write replaces a
+a subject another way would take a lock beside the one an older version holds.
+
+On Linux and macOS .NET keeps a named mutex of the user's own (from 8.0.32, 9.0.21, 10.0.13 and 11 on) in a directory the environment names -
+`XDG_RUNTIME_DIR`, `TMPDIR` on macOS, below the home where it names none - so two processes of one user started with
+different ones, over ssh and in the desktop's session, each hold a mutex of their own. So a lock there is the mutex and a file
+(`MachineWideLock`, `MutexFile`): the mutex first, as a release before the file takes it alone, then the file, let go in the
+reverse, and one wait for both, within the mutex's own window and token and said in its words. One that holds the mutex
+and waits for the file keeps the mutex: whoever holds the file came by another mutex, and waits for nothing of this one's.
+The file is the account's, `mirror-locks` below the home the user database gives, which no variable moves (`MutexOpener.LocksOf`), its directories made
+where they are not there, and locked as a mirror's lock is (`IHeldNative.Lock`, `flock`), so the system lets it go as its holder
+ends, killed too, and a program the holder starts holds nothing of it. It is named by the mutex and the machine, for a home may be
+several machines'. It is removed while it is held, as it is let go: a taker that opened it before looks, once it holds it,
+whether the name still holds that very file, and takes the one there now where it does not (`MirrorLock.Names`). One a killed
+holder left goes with its next holder, or with a launch's sweep of the locks, which removes only what it holds itself. A look that waits for nothing is refused by a holder alone: a sweep holds the file `sweep`
+beside them while it looks at one, and a look that met a hold asks again with that file held, so a sweep's own hold is waited out, never answered
+as another's; and one that met the hold of a file removed since takes the name's own. The sweep of a release before this
+opens none of them, knowing its own locks by their names. Where the file cannot be held - an account with no home, a home that cannot be written, a file
+system that keeps no locks - the mutex is the lock alone, as it was, and that is said once a process (`WaitTold.Alone`): never
+a refusal of what worked. Where another was found to hold the file and the wait for it fails, nothing is held, and the failure is said (exit 16). So it is for a process of the tool's inside an isolation - no part of the tool's own work, but a repository whose tests start the tool -,
+whose view hides that directory: it holds the mutex alone, and can hold no file against the processes outside. Under bubblewrap
+that mutex is the child's own as well, kept in the empty place that stands for the user's runtime directory, or, where they have none, in one of its own (`Bubblewrap.SessionPlace`), which `XDG_RUNTIME_DIR` names to a child whose session named none. Windows keeps the mutex among the user's own objects, whatever the environment, and no file goes with it.
+
+One file needs no lock, since every write replaces a
 whole file in one rename. Two do: a move never leaves its row in neither file, but a read of the
 destination before the move's first write and of the source after its second finds it in
 neither, which reads as an anchor closed or lost, and a read the other way round finds it in
@@ -19753,8 +19939,9 @@ A named mutex (`MachineWideMutex`) is this user's own on Linux and macOS: .NET 1
 default, as .NET 10.0.13, 9.0.21 and 8.0.32 and those after them do - on Linux below
 `XDG_RUNTIME_DIR` where it is set, else below the home directory, and on macOS below `TMPDIR`. 0.8.0
 and the releases before it roll forward to the newest .NET installed, so beside this version they
-take the same lock; one still running on a .NET 10 before 10.0.13 takes another, and so do two
-processes of one user whose `XDG_RUNTIME_DIR` or `TMPDIR` differ.
+take the same lock; one still running on a .NET 10 before 10.0.13 takes another. Two processes of one
+user whose `XDG_RUNTIME_DIR` or `TMPDIR` differ each hold a mutex of their own, and keep each other
+out by the file that goes with it (`MutexFile`, above), which 0.8.0 and before do not take.
 
 Both ends must be the same build, so before anything runs on a host:
 
@@ -20553,7 +20740,8 @@ by the very call `IHostPlatform.HomeDirectory` makes there, so on Windows the tw
 moves it - `DSSHARNESS_USER_STATE`, `XDG_CACHE_HOME`, `LOCALAPPDATA` and `HOME` among them - so two
 processes of the account given different state, a service's and the user's shell's, hold one lock for a
 place and read each other's records, and every launch hides that one directory of locks, whichever process
-launched it. Two accounts hold two: a place two accounts work in at once - one repository each may write,
+launched it. The files that go with the machine-wide mutexes on Linux and macOS are kept there too (`MutexFile`).
+Two accounts hold two: a place two accounts work in at once - one repository each may write,
 the tool of each run over it - is guarded by no one lock of the tool's, so a mirror's place is held apart
 only among one account's processes, and neither reads the other's records. What guards the repository
 itself lives with it, so every account's process meets it: git's own lock files in the git directory,
@@ -21887,7 +22075,9 @@ it. So:
     by one, such as a person's own `App.csproj.user`, which MSBuild imports too
     (`GitTreeFiles.ListIgnoredFilesAsync`); and so are those of each repository it lists as one
     name, as a submodule is, one at a time (`NestedRepository`), but for another worktree of the
-    tree's own repository, as an agent's can be in it, whose files are that one's. They are asked
+    tree's own repository, and an agent's repository made from it, told by its mark and by what it
+    borrows (`AgentRepositoryMark.IsMadeFrom`), as either can stand in it where git is not
+    told to ignore the worktrees root: their files are that tree's. They are asked
     of the tree's own git, over that repository's work tree, and never of its own:
     that one's configuration is whoever's made it, an agent's where it works there. Measured with
     git 2.56, its own `ls-files` of a sparse index that lacked a tree started the program its
@@ -23839,23 +24029,44 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   entry with no repository behind it would say nothing of a file of it that changed, to git or to a build: git compares a
   submodule with no repository to nothing. One not checked out here is an empty directory there, as here - git reads one
   that is not there as deleted - which no sync removes (`SyncManifest.Kept`). A `.git` is never carried as files, wherever
-  in the tree it is (`SyncExclusions`): a repository in the tree that no index records crosses as its other files, and so
-  does a submodule's directory holding files and no repository. git asked in a
+  in the tree it is (`SyncExclusions`). Another repository in the tree, which no index records, is given to a copy as a
+  submodule is (`TreeSubmodule.Alone`), and the index of the one it is in says nothing of it, so git there answers for it
+  and finds it untracked, as here; with no repository of its own, git asked in it would answer for the copy around it.
+  A directory whose `.git` git finds no repository by (`NestedRepository.IsAtAsync`) crosses as its files, a submodule's
+  among them. Of two submodules an index records by names the disk takes for one, a copy is given one, and the other is
+  said. git asked in a
   submodule here for its HEAD and its pack fetches nothing it lacks (`GitHistoryWanted.OfASubmodule`): its configuration
-  may be another's.
+  may be another's. The pack of each is made before the copy is made or marked, and by a dry run too
+  (`SyncService.PackedAsync`), so one that cannot be packed refuses the copy with it as it was.
+  - *One no index records crosses whole.* Every commit behind its HEAD and every tag, whatever `sync.history` says: git
+    there could fetch a submodule's from its address, and nothing says where this one's are. The pack leaves out what the
+    copy's own HEAD and tags hold (`GitHistoryHeld.TagsHeld`), so a sync after the first sends what is new. A shallow one
+    is as shallow there, said so. A history crosses only from a repository that holds all of it, so no copy lacks an object
+    it names: one made with a filter, a submodule asked for `full` among them, is walked (`GitHistoryWanted.Filtered`), and
+    where it lacks some it crosses with its HEAD's commit alone, complete, the sync saying so and how to have the rest. In
+    the copy HEAD and the tags move only once the pack is in place and all they name is walked.
+  - *Tags cross wherever a history crosses whole* (`GitClient.TagsAsync`), the tree's with `sync.history: full`: in a
+    repository a sync made they are the tree's, none besides; in a clone a sync took over each it lacks is added, and none
+    of its own is moved or removed. One whose name the copy's disk takes for another's is left out, and named. A tag's name goes as its
+    bytes, and git is given it with `-z`; one git there cannot set is named with what git said, the others set.
   - *In as few requests as they fill.* One question for them all (`inspect-submodules`, asked only where the tree has one
     or the copy holds a repository of another), the pieces of their packs together, 8 MiB to a request
     (`submodule-history`), and one request that makes, moves and indexes each (`place-submodules`), under one hold of the
     copy's place each. Host protocol 35 carries them. A copy 0.7.2, 0.7.3 or 0.8.0 made has none of these repositories, but
     each submodule's `.git` file, naming a git directory of the tree's that the copy does not hold: the next sync puts
     one in its place, whatever that one carries.
-  - *What a sync made is told by its own record.* `dssharness-made` is written in the `.git` a sync makes for a submodule
-    before git makes the repository there, and is the last of it to go, so one cut off part way, either way, is a sync's
-    still. Where the tree has none checked out any more, such a repository goes before anything else is changed
+  - *What a sync made is told by its own record.* `dssharness-made` is written in the `.git` a sync makes for one
+    before git makes the repository there, and is the last of it to go but the directory, so one cut off part way, either
+    way, is a sync's still: a `.git` holding nothing, or that record begun, is nobody's. A removal holds the directories
+    from the copy's root, following no link, and tells the one it holds by its record again before it takes anything
+    (`LocalSyncTransport.RemoveMade`). A `.git` file naming a git directory that is not there is what 0.7.2, 0.7.3 and 0.8.0
+    carried of a submodule only where the copy's index or HEAD records one, and never where it names a linked worktree's:
+    any other is somebody's, whose repository is on a volume not mounted now, and stays. Where the tree has none checked out any more, such a repository goes before anything else is changed
     (`remove-submodules`), and its files and directory by the plan. One no sync made, where the copy's index records a
     submodule the tree no longer has - a clone's, taken over - may hold what is nowhere else: the sync is refused (`13`)
     naming it, asked before anything is written, and nothing is deleted. One that no index records, as a leg's work leaves
-    one, is left to stand.
+    one, or 0.7.2, 0.7.3 and 0.8.0 carried whole, is left to stand; where the tree has one too, its HEAD and index are brought to
+    the tree's, its branches left.
   - *Through the copy's own door to git* (`LocalSyncTransport.RepositoryOf`): a `.git` that is a link, or a file, is refused
     there, but for a file naming a git directory the copy's own `.git/modules` keeps, told by where its links lead, as git
     keeps a submodule's in a clone.
@@ -23977,8 +24188,8 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
     it happens, which branch HEAD left and where it was, and that the repository is now a shallow
     one; `git reflog` there has the move too. After that its HEAD is on no branch, and moving it
     moves nothing of anybody's.
-  - *What is still the copy's own.* Its branches, remotes, tags and stash, and each
-    submodule's. What changed since HEAD is answered for the files the copy
+  - *What is still the copy's own.* Its branches, remotes and stash, its tags where the commit
+    alone crosses, and each submodule's. What changed since HEAD is answered for the files the copy
     holds, each by its bytes: a file this tree tracks and the sync withholds reads there as
     deleted, one it carries untracked as added, and one git stores converted on this machine - line
     endings (`core.autocrlf`), a clean filter - as changed. A tree whose HEAD names no commit yet

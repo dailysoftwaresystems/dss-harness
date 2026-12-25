@@ -1,5 +1,8 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -79,8 +82,8 @@ internal readonly record struct ProgramJudged(string? File, string? Refusal, boo
     /// <summary>Why it is run inside the isolation alone though it is known, as a sentence; null where that is no matter.</summary>
     public string? Unheld { get; init; }
 
-    /// <summary>Whether it is kept from its packages' hooks by what it is started with (<see cref="AgentProgramStarts.HooksOff"/>), where no isolation holds them.</summary>
-    public bool HooksOff { get; init; }
+    /// <summary>What keeps it from code of packages no agent wrote where no isolation holds it: words, an environment and what the answer says; null where nothing need.</summary>
+    public PackageHooks? Kept { get; init; }
 }
 
 /// <summary>
@@ -156,7 +159,8 @@ internal static class AgentProgramRule
         var judgedBefore = new HashSet<(string Called, string? KeptIn)>();
 
         string? unheld = null;
-        var hooksOff = false;
+        PackageHooks? kept = null;
+        var npmRead = 1;
 
         // Each program the words have another start is judged as the one the call names is: uv run pytest, npx eslint.
         for (ProgramStarted? started = null; ;)
@@ -176,9 +180,23 @@ internal static class AgentProgramRule
 
             var next = looked ? Start(called, judged.File, words, ground) : again;
 
-            if (next is not null && ProgramTable.IsNamed(called, "pipenv") && PipfileWithScripts(ground) is { } pipfile)
+            if (next is not null && ProgramTable.IsNamed(called, "pipenv") && Configured(ground, "Pipfile", "[scripts", nearest: true) is { } pipfile)
             {
                 return new(null, $"{said}'{called}' {Starts(next)}: '{pipfile}' names scripts of its own");
+            }
+
+            // npm's exec takes npm's options from behind the program it starts too, up to a --: each word looked at once, however often a chain names npm.
+            if (next is not null && ProgramTable.IsNamed(called, "npm"))
+            {
+                var before = arguments.Count + 1 - words.Count;
+                var (option, end) = AgentCommandWords.OfNpm(words, Math.Max(1, npmRead - before), words.Count);
+
+                if (option is not null)
+                {
+                    return new(null, $"{said}'{called}' {Starts(AgentProgramStarts.Untold(option))}");
+                }
+
+                npmRead = before + end;
             }
 
             var (name, own) = Read(called, judged.File, ground);
@@ -189,19 +207,91 @@ internal static class AgentProgramRule
                 return new(null, $"{said}'{called}' {given}");
             }
 
-            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)]);
-            unheld ??= fetched.Unheld ?? (hooks == PackageHooks.Run ? "it may run the hooks of the packages it installs, which are scripts a shell reads, and nothing it is given is known to keep it from them" : null);
-            hooksOff |= hooks == PackageHooks.TurnedOff;
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files));
+            unheld ??= fetched.Unheld ?? hooks?.Unheld
+                ?? (hooks?.Set == AgentProgramStarts.BundleOff && Configured(ground, Path.Combine(".bundle", "config"), "BUNDLE_AUTO_INSTALL", nearest: false) is { } installing ? $"'{installing}' has it install what is missing, which may run code of packages" : null);
+            kept = kept?.With(hooks) ?? hooks;
 
             if (next is null)
             {
-                return new(file, null) { Known = known, Unheld = unheld, HooksOff = hooksOff };
+                return new(file, null) { Known = known, Unheld = unheld, Kept = unheld is null ? kept : null };
             }
 
             started = next;
             said = said.Length > 0 ? said : $"'{program}' starts another program by its word '{started.By}': ";
             called = started.Program!;
             words = started.Words;
+        }
+    }
+
+    /// <summary>
+    /// The version of the npm that <paramref name="file"/>, npm's or npx's, is of, as the <c>package.json</c> of its own package says it, where its
+    /// links lead: nothing is started. Null where that is no npm's - a version manager's own program among them, which picks one as it runs.
+    /// </summary>
+    /// <param name="file">The file started; null where none was found.</param>
+    /// <param name="files">Where it is read.</param>
+    internal static string? NpmVersion(string? file, IFileSystem files)
+    {
+        if (file is null || Path.GetDirectoryName(Path.GetDirectoryName(files.ResolveLinks(file))) is not { } package || Path.Combine(package, "package.json") is var said && files.KindOf(said) != PathKind.File)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonDepth.ParseNode(files.ReadAllText(said)) is JsonObject about && about["name"] is JsonValue name && name.TryGetValue<string>(out var named) && named == "npm"
+                && about["version"] is JsonValue version && version.TryGetValue<string>(out var text) ? text : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The version of the composer <paramref name="file"/> is, as the source of its own class says it: composer comes as one file, whose
+    /// sources stand in it as they are, or as a Linux distribution's package, which keeps them in the <c>share/php</c> beside the directory of its programs.
+    /// Null where none is said there.
+    /// </summary>
+    /// <param name="file">The file started; null where none was found.</param>
+    /// <param name="files">Where it is read.</param>
+    internal static string? ComposerVersion(string? file, IFileSystem files)
+    {
+        if (file is null)
+        {
+            return null;
+        }
+
+        var real = files.ResolveLinks(file);
+        var packaged = Path.GetDirectoryName(Path.GetDirectoryName(real)) is { } above ? Path.Combine(above, "share", "php", "Composer", "Composer.php") : null;
+
+        return Said(files.ReadAllText(real)) ?? (packaged is not null && files.KindOf(packaged) == PathKind.File ? Said(files.ReadAllText(packaged)) : null);
+
+        // The declaration alone: the class's own notes give examples of it.
+        static string? Said(string text)
+        {
+            const string Declared = "const VERSION = '";
+            var within = false;
+
+            foreach (var line in text.AsSpan().EnumerateLines())
+            {
+                var words = line.Trim();
+
+                if (!within)
+                {
+                    within = words is "class Composer" or "class Composer extends PartialComposer";
+                    continue;
+                }
+
+                words = words.StartsWith("public ") ? words["public ".Length..] : words;
+
+                if (words.StartsWith(Declared) && words[Declared.Length..] is var rest && rest.IndexOf('\'') is var end and > 0)
+                {
+                    return rest[..end].ToString();
+                }
+            }
+
+            return null;
         }
     }
 
@@ -221,16 +311,19 @@ internal static class AgentProgramRule
         return (real, ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) && !IsNamedInATable(real));
     }
 
-    /// <summary>The Pipfile pipenv reads where the program starts, where it names scripts, which take the place of any program; null where none does.</summary>
-    private static string? PipfileWithScripts(ProgramGround ground)
+    /// <summary>
+    /// The file <paramref name="name"/> above where the program starts that holds <paramref name="setting"/>: the nearest one alone (<paramref name="nearest"/>), as pipenv finds its
+    /// Pipfile, or any, for bundler reads the one beside its Gemfile, wherever that is; null where none does.
+    /// </summary>
+    private static string? Configured(ProgramGround ground, string name, string setting, bool nearest)
     {
         for (var directory = ground.Directory; directory is not null; directory = Path.GetDirectoryName(directory))
         {
-            var file = Path.Combine(directory, "Pipfile");
+            var file = Path.Combine(directory, name);
 
-            if (ground.Files.KindOf(file) == PathKind.File)
+            if (ground.Files.KindOf(file) == PathKind.File && (ground.Files.ReadAllText(file).Contains(setting, StringComparison.Ordinal) is var held && (held || nearest)))
             {
-                return ground.Files.ReadAllText(file).Contains("[scripts", StringComparison.Ordinal) ? file : null;
+                return held ? file : null;
             }
         }
 
@@ -289,11 +382,12 @@ internal static class AgentProgramRule
             return new(null, $"'{program}' {refused}");
         }
 
-        // A name says what a file is only where no agent could have given it; a script is no more known than what runs it.
+        // A name says what a file is only where no agent could have given it; a script is no more known than what runs it. One a package
+        // manager put in the tree is known by the link it put there as well (.bin/eslint, of eslint.js): what runs it runs any script.
         var real = ground.Files.ResolveLinks(file);
         var known = runner is null
             ? IsKnownFile(file, ground) || (!ground.Agents(file) && IsKnown(program))
-            : IsKnownFile(runner, ground) && (IsKnown(real) || (ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real)));
+            : IsKnownFile(runner, ground) && (IsKnown(real) || (ground.InTree(real) && (!AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) || IsKnown(file))));
 
         return new(file, null) { Known = known };
     }
@@ -543,7 +637,25 @@ internal static class AgentProgramRule
     }
 
     /// <summary>Whether <paramref name="word"/> names a shell.</summary>
-    private static bool IsShell(string word) => ProgramTable.RowOf(word) is { } row && ShellRows.Contains(row);
+    internal static bool IsShell(string word) => ProgramTable.RowOf(word) is { } row && ShellRows.Contains(row);
+
+    /// <summary>Whether a line of <paramref name="words"/>, a program and its words, starts one that is refused by its name and its words, link by link of a chain.</summary>
+    /// <param name="words">The program and its words.</param>
+    /// <param name="windows">Whether it is started on Windows.</param>
+    internal static bool IsRefusedByName(IReadOnlyList<string> words, bool windows)
+    {
+        while (ByName(words[0], words, windows) is null)
+        {
+            if (AgentProgramStarts.In(AgentProgramStarts.Plain(words[0]), words, windows) is not { Program: not null } next)
+            {
+                return false;
+            }
+
+            words = next.Words;
+        }
+
+        return true;
+    }
 
     /// <summary>Why the program <paramref name="name"/> names is not run with <paramref name="words"/>, by its name; null where its name does not say.</summary>
     private static string? ByName(string name, IReadOnlyList<string> words, bool windows)

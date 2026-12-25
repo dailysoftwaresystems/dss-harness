@@ -177,6 +177,74 @@ public sealed class RazorAffectedTests
         Assert.Contains(why, lack.Why, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A file two projects compile is lacking for each whose build says nothing of it, whichever comes first and whether or not the other's
+    /// binds it: a change of it chooses every test of each such project - of a Razor file where the generators of both fail, or of one alone, and of
+    /// a C# file where one project does not compile. Where neither lacks, its text as it was is bound, and no test that does not reach it is chosen.
+    /// </summary>
+    [Theory]
+    [InlineData("Cart.razor", "A, B", "A, B")]
+    [InlineData("Cart.razor", "B", "B")]
+    [InlineData("Cart.cs", "B", "B")]
+    [InlineData("Cart.cs", "", "")]
+    public async Task AFileTwoProjectsCompile_IsLackingForEachThatLacks(string name, string lacking, string whole)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        var razor = CSharpRazor.Is(name);
+        tree.Write($"shared/{name}", razor ? "<p>1</p>\n" : "namespace Shared;\n\npublic class Cart\n{\n    public int Total() => 1;\n}\n");
+
+        foreach (var project in new[] { "A", "B" })
+        {
+            var lacks = lacking.Contains(project, StringComparison.Ordinal);
+            tree.Project($"{project}/{project}.csproj", new MsbuildProject { Razor = razor, Content = razor ? ["../shared/Cart.razor"] : [], Included = razor ? [] : lacks ? ["../shared/Cart.cs", "Gone.cs"] : ["../shared/Cart.cs"] });
+            tree.Write($"{project}/Own.cs", $"namespace {project};\n\npublic class Own;\n");
+            tree.Project($"{project}.Tests/{project}.Tests.csproj", CodebaseGraphTree.RepositoryBuild with { References = [$"../{project}/{project}.csproj"] });
+            tree.Write($"{project}.Tests/{project}Tests.cs", $"using Xunit;\n\npublic class {project}Tests\n{{\n    [Fact] public void {project}Alone() => Assert.NotNull(new {project}.Own());\n}}\n");
+
+            if (razor && lacks)
+            {
+                tree.Msbuild.Fail(Path.Combine(tree.Tree, project, $"{project}.csproj"), MsbuildStep.Generators, "it was killed");
+            }
+        }
+
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        tree.Write($"shared/{name}", razor ? "<p>2</p>\n" : "namespace Shared;\n\npublic class Cart\n{\n    public int Total() => 2;\n}\n");
+        var answer = await AskedAsync(tree);
+
+        var expected = whole.Split(", ", StringSplitOptions.RemoveEmptyEntries).Select(project => $"{(razor ? "razor" : "csharp")} in '{project}/{project}.csproj'").ToList();
+        Assert.True(expected.SequenceEqual(answer.Lacking.Select(lack => lack.Of).Order(StringComparer.Ordinal)), string.Join("\n", answer.Lacking.Select(lack => $"{lack.Of}: {lack.Why}")));
+        Assert.Equal(string.Join(", ", whole.Split(", ", StringSplitOptions.RemoveEmptyEntries).Select(project => $"{project}Alone")), string.Join(", ", answer.Tests.Select(reach => reach.Test.Name).Order(StringComparer.Ordinal)));
+    }
+
+    /// <summary>
+    /// Where the generators of one of a project's builds fail and another's write every file, the project is lacking all the same: what a
+    /// file names in the failed build alone nothing says, though the file is bound by the other.
+    /// </summary>
+    [Fact]
+    public async Task AFrameworkWhoseGeneratorsFail_LeavesItsProjectLacking_ThoughAnotherBindsItsFiles()
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Shop.csproj", new MsbuildProject { Razor = true, Frameworks = ["net9.0", "net10.0"] });
+        tree.Write("src/Cart.razor", "<p>1</p>\n");
+        tree.Write("src/Own.cs", "namespace Shop;\n\npublic class Own;\n");
+        tree.Project("tests/Shop.Tests.csproj", CodebaseGraphTree.RepositoryBuild with { References = ["../src/Shop.csproj"] });
+        tree.Write("tests/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Alone() => Assert.NotNull(new Shop.Own());\n}\n");
+        tree.Msbuild.FailWriting(Path.Combine(tree.Tree, "src", "Shop.csproj"), "Cart_razor.g.cs", "it was killed", "net10.0");
+
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        tree.Write("src/Cart.razor", "<p>2</p>\n");
+        var answer = await AskedAsync(tree);
+
+        Assert.Equal("razor in 'src/Shop.csproj'", Assert.Single(answer.Lacking).Of);
+        Assert.Equal("Alone", Assert.Single(answer.Tests).Test.Name);
+    }
+
     private const string Changed = "namespace Shop;\n\npublic static class Prices\n{\n    public static int Of(int cents) => cents + 1;\n}\n";
 
     private static async Task<CodebaseGraphTree> ShopAsync()

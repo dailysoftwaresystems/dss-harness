@@ -98,6 +98,7 @@ public sealed class TreeFloorTests
             ".mutations",
             ".harness-config/runs",
             ".harness-config/host-copies",
+            ".harness-config/agents-work",
             ".harness-config/mutation-record",
             ".harness-config/deps",
             ".harness-config/sync-pieces",

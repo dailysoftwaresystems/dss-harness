@@ -86,6 +86,8 @@ public sealed class OrchestratorService(
     Execution.IProcessIdentity identity,
     TimeProvider clock) : IOrchestratorService
 {
+    private readonly AgentsWork _work = new(fileSystem, gitClient, store, identity);
+
     /// <summary>The command that creates one.</summary>
     public const string CreateCommand = "create-orchestrator";
 
@@ -740,7 +742,7 @@ public sealed class OrchestratorService(
 
         var links = new List<string>();
 
-        if (Remove(orchestrator, out var emptied, links) is not { } stopped)
+        if (Remove(new HarnessLayout(mainCheckoutRoot, mainCheckoutRoot), orchestrator, out var emptied, links) is not { } stopped)
         {
             // Each link at its agents' directory, or at an agent's in it, named among what went: as itself, never what it led to.
             // What giving back the holds of a tree's removal met once the tree was gone is said beside the whole deletion, once.
@@ -847,15 +849,19 @@ public sealed class OrchestratorService(
     /// could not see past, for the deletion to end through the one owner of a stop part way
     /// (<see cref="KnownCauses.PartWay(Exception, int)"/>) - or null.
     /// </summary>
+    /// <param name="layout">The repository, whose record of agents' work keeps what the run's folds owe a commit still.</param>
     /// <param name="orchestrator">The orchestrator.</param>
     /// <param name="emptied">Whether its record went, so that only its emptied folder can stand.</param>
     /// <param name="links">Each link that went as itself, for the answer to name.</param>
-    private Exception? Remove(OrchestratorLayout orchestrator, out bool emptied, List<string> links)
+    private Exception? Remove(HarnessLayout layout, OrchestratorLayout orchestrator, out bool emptied, List<string> links)
     {
         emptied = false;
 
         try
         {
+            // Its ledger goes with it: what it folded into the main checkout is agents' work until a commit takes it all the same.
+            _work.Keep(layout, orchestrator, CancellationToken.None);
+
             foreach (var directory in _fileSystem.EnumerateDirectories(orchestrator.Directory).Where(directory => !Same(directory, orchestrator.AgentsDirectory)))
             {
                 _fileSystem.DeleteDirectory(directory);

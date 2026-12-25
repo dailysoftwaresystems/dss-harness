@@ -203,7 +203,7 @@ public sealed class AgentIsolationTests
     [Fact]
     public void Bubblewrap_BindsTheMachineReadOnly_ItsTempPrivate_LaysEachRuleAndAnchorInOrder_AndHidesLast()
     {
-        var mechanism = new Bubblewrap("/usr/bin/bwrap", "0.9.0", [new IsolatedPath("/run/WSL", Directory: true), new IsolatedPath("/run/docker.sock", Directory: false), new IsolatedPath("/run/user/1000", Directory: true)]);
+        var mechanism = new Bubblewrap("/usr/bin/bwrap", "0.9.0", [new IsolatedPath("/run/WSL", Directory: true), new IsolatedPath("/run/docker.sock", Directory: false), new IsolatedPath("/run/user/1000", Directory: true)]) { Runtime = "/run/user/1000" };
         var profile = new IsolationProfile(
             [new IsolatedPath("/home/me/.claude", Directory: true), new IsolatedPath("/r/w/c/slot", Directory: false)],
             [new IsolatedWrite("/r/w", Directory: true, Writable: true), new IsolatedWrite("/r/w/a/b/sealed", Directory: true, Writable: false)])
@@ -237,7 +237,7 @@ public sealed class AgentIsolationTests
                 "--ro-bind", "/dev/null", "/r/w/c/slot",
                 "--tmpfs", "/run/WSL", "--remount-ro", "/run/WSL",
                 "--ro-bind", "/dev/null", "/run/docker.sock",
-                "--tmpfs", "/run/user/1000", "--bind-try", "/run/user/1000/keyring/ssh", "/run/user/1000/keyring/ssh", "--remount-ro", "/run/user/1000",
+                "--perms", "0700", "--tmpfs", "/run/user/1000", "--bind-try", "/run/user/1000/keyring/ssh", "/run/user/1000/keyring/ssh",
                 "--bind-try", "/tmp/ssh-x/agent.1", "/tmp/ssh-x/agent.1",
                 "--unsetenv", "WSL_INTEROP",
                 "--setenv", "TMPDIR", "/t/x",
@@ -248,6 +248,11 @@ public sealed class AgentIsolationTests
         Assert.Equal(("bubblewrap", "0.9.0", false, false, Bubblewrap.Unscoped), (mechanism.Name, mechanism.Version, mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves));
         Assert.Equal((false, (string?)null, false), (mechanism.HoldsAnAbsentFile, mechanism.AnchorCost, mechanism.OwnTemp));
         Assert.Null((mechanism with { Scoped = true }).Leaves);
+
+        // A user with no runtime directory: one of the child's own in its device directory.
+        var without = mechanism with { Runtime = null, Masked = [] };
+        Assert.Equal(["--proc", "/proc", "--perms", "0700", "--dir", "/dev/shm/dssharness-runtime", "--bind", "/t/x", "/tmp"], without.Command(profile, "/usr/bin/git", []).Arguments.Skip(8).Take(9));
+        Assert.Equal(("/run/user/1000", "/dev/shm/dssharness-runtime"), (mechanism.SessionPlace, without.SessionPlace));
     }
 
     /// <summary>

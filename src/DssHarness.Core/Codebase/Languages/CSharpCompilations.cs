@@ -228,29 +228,32 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         {
             Work.Step();
 
-            // A file its line names twice, spelled two ways too, is compiled once, as its compiler does.
-            if (!named.Add(Path.GetFullPath(source.Path)))
+            // A file its line names twice, spelled two ways too, is compiled once, as its compiler does; and one it names through the
+            // folder above - a source of another folder's - is known by where it leads, as a version and every table name it.
+            var full = Path.GetFullPath(source.Path);
+
+            if (!named.Add(full))
             {
                 continue;
             }
 
-            if (Version is { } version && version.Texts.TryGetValue(source.Path, out var held))
+            if (Version is { } version && version.Texts.TryGetValue(full, out var held))
             {
                 // A source the version holds none of is none of what its build compiles there.
                 if (held is not null)
                 {
-                    sources.Add(source.Path);
+                    sources.Add(full);
                 }
 
                 continue;
             }
 
-            if (!fileSystem.IsFile(source.Path, out var unlooked))
+            if (!fileSystem.IsFile(full, out var unlooked))
             {
-                return new CSharpPlanned(project, build.TargetFramework, [], [], NotThere(source.Path, unlooked), Compiles: false) { Build = build, CommandLine = parsed };
+                return new CSharpPlanned(project, build.TargetFramework, [], [], NotThere(full, unlooked), Compiles: false) { Build = build, CommandLine = parsed };
             }
 
-            sources.Add(source.Path);
+            sources.Add(full);
         }
 
         sources.AddRange(Work.Each(Version?.Added.GetValueOrDefault(project) ?? []));

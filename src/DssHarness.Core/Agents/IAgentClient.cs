@@ -340,6 +340,8 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
 
     private readonly TaskCompletionSource<AgentHandoffAsked> _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private readonly CancellationTokenSource _raised = new();
+
     /// <summary>How long the agent has to answer once asked.</summary>
     public TimeSpan Bound { get; } = Bound;
 
@@ -352,7 +354,23 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     /// <summary>Completes once the engine raises the handoff, with why and what is told before the question.</summary>
     public Task<AgentHandoffAsked> WhenAsked => _asked.Task;
 
-    /// <summary>Raises the handoff: the run is pausing, and the agent is asked what it leaves. The first asking stands.</summary>
+    /// <summary>
+    /// Runs <paramref name="asked"/> as the handoff is raised, on the thread that raises it, before <see cref="Ask"/> returns -
+    /// at once, on this one, where it was raised already: for a client whose loop orders the asking among what its launch
+    /// says, so nothing said after the asking is read before it.
+    /// </summary>
+    /// <param name="asked">What the client does with the asking; it must not throw.</param>
+    /// <returns>The registration, disposed once the client no longer serves the run: its disposal waits for a call under way.</returns>
+    public CancellationTokenRegistration OnAsked(Action<AgentHandoffAsked> asked)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+        return _raised.Token.Register(() => asked(_asked.Task.Result));
+    }
+
+    /// <summary>
+    /// Raises the handoff: the run is pausing, and the agent is asked what it leaves. The first asking stands, and what
+    /// <see cref="OnAsked"/> was given runs with it on this thread.
+    /// </summary>
     /// <param name="why">Why the run is pausing, as the record says it.</param>
     /// <param name="lead">
     /// What the agent is told before it is asked - a plan update that changes or withdraws its work item, whole - or
@@ -361,7 +379,11 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     public void Ask(string why = "the run is pausing", string? lead = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
-        _asked.TrySetResult(new AgentHandoffAsked(why, lead));
+
+        if (_asked.TrySetResult(new AgentHandoffAsked(why, lead)))
+        {
+            _raised.Cancel();
+        }
     }
 }
 

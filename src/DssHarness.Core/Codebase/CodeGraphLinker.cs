@@ -232,11 +232,12 @@ public static partial class CodeGraphLinker
 
     /// <summary>
     /// Whether the declaration of the parts <paramref name="parts"/> is a test by its type: a type one of them marks so
-    /// (<see cref="ExtractNode.TestByType"/>), none of them one tests are built on, that the walk from those
-    /// <paramref name="reached"/> - built on such a type, however many levels up.
+    /// (<see cref="ExtractNode.TestByType"/>), none of them one its file knows tests are built on, that the walk from those
+    /// <paramref name="reached"/> - built on such a type, however many levels up, or one itself, where its resolver finds one no
+    /// file of the graph declares among its bases (<see cref="ExtractNode.TestBase"/> beside the mark).
     /// </summary>
     internal static bool TestedByType(IReadOnlyList<ExtractNode> parts, bool reached)
-        => reached && parts.Any(node => node is { TestByType: true, Kind: CodeNodeKinds.Type }) && !parts.Any(IsTestBase);
+        => reached && parts.Any(node => node is { TestByType: true, Kind: CodeNodeKinds.Type }) && !parts.Any(node => IsTestBase(node) && !node.TestByType);
 
     /// <summary>Whether <paramref name="node"/> is a member that is a test by its type: so marked, and held by a type <paramref name="tested"/> says is one (<see cref="TestedByType"/>).</summary>
     internal static bool MemberTestedByType(ExtractNode node, Func<string, bool> tested)
@@ -4750,13 +4751,6 @@ public static partial class CodeGraphLinker
                     return Bound(from, reference, targets, _reads);
                 }
 
-                // A fixture a type a test's own type is built on gives the test a value of in its place is none: found nowhere, and
-                // counted nowhere (ExtractNode.Parametrizes).
-                if (reference.Qualifier?.Kind == CodeQualifierKinds.Fixture && (from.Node.Test || from.Node.TestByType) && Parametrized(from, reference.Name))
-                {
-                    return new Finding([], External: false, null, _reads.Kept());
-                }
-
                 var foundAll = Found(LookedFrom(from, reference), reference, new ReferenceAt(file, at));
                 var (all, confidence, doubt) = foundAll;
                 var found = Bodied(all);
@@ -7688,41 +7682,6 @@ public static partial class CodeGraphLinker
             }
 
             return ranks;
-        }
-
-        /// <summary>
-        /// Whether a type that one of the types <paramref name="test"/> is written in is built on - any number of levels up, along the
-        /// bases found, each type once whatever cycle they hold - gives the test a value of <paramref name="name"/> in place of the
-        /// fixture of that name (<see cref="ExtractNode.Parametrizes"/>): what its own marks give, which apply to the types built on it.
-        /// The types the test is written in say their own in their file, which reads them for the test; their bases do not.
-        /// </summary>
-        private bool Parametrized(Declaration test, string name)
-        {
-            var seen = new HashSet<QualifiedName>();
-            var pending = new Stack<QualifiedName>();
-
-            for (var holder = test.Node.Parent; holder is not null && TablesOf(test.File).Owners.TryGetValue(holder, out var type) && type.Node.Kind == CodeNodeKinds.Type; holder = type.Node.Parent)
-            {
-                foreach (var basis in BasesOf(type.Id).Where(seen.Add))
-                {
-                    pending.Push(basis);
-                }
-            }
-
-            while (pending.TryPop(out var id))
-            {
-                if (PartsOf(id).Any(part => part.Node.Parametrizes?.Contains(name, StringComparer.Ordinal) == true))
-                {
-                    return true;
-                }
-
-                foreach (var basis in BasesOf(id).Where(seen.Add))
-                {
-                    pending.Push(basis);
-                }
-            }
-
-            return false;
         }
 
         /// <summary>
@@ -10977,7 +10936,6 @@ public static partial class CodeGraphLinker
                     string.Join(PartEnd, (node.SuffixOf ?? []).Select(id => id.Whole())),
                     string.Join(PartEnd, node.Selectors ?? []),
                     string.Join(PartEnd, node.Templates ?? []),
-                    string.Join(PartEnd, node.Parametrizes ?? []),
                     string.Join(PartEnd, WrittenBases(file)[node.Id]),
                     node.Joined,
                     node.MembersByReceiver);
@@ -11140,7 +11098,6 @@ public static partial class CodeGraphLinker
             string SuffixOf,
             string Selectors,
             string Templates,
-            string Parametrizes,
             string Bases,
             bool Joined,
             bool MembersByReceiver);

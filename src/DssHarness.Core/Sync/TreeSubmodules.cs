@@ -21,6 +21,12 @@ internal sealed record TreeSubmodule(string Path, string Commit)
     public string In { get; init; } = string.Empty;
 
     /// <summary>
+    /// Whether no index records it: another repository standing in the tree. A copy is given it as a submodule is given, but
+    /// with every commit behind its HEAD and every tag, for nothing says where git there could fetch them from; and the index of the repository it is in there says nothing of it, as here, where git finds it untracked.
+    /// </summary>
+    public bool Alone { get; init; }
+
+    /// <summary>
     /// What its repository in a copy is asked to hold, how much as the tree's own is; <see langword="null"/> where it is not
     /// checked out here, and a copy is given its empty directory alone.
     /// </summary>
@@ -48,6 +54,7 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
         => _recorded.GetValueOrDefault(path) ?? [];
 
     private readonly Dictionary<string, Dictionary<string, string>> _recorded = All
+        .Where(submodule => !submodule.Alone)
         .GroupBy(submodule => submodule.In, StringComparer.Ordinal)
         .ToDictionary(
             held => held.Key,
@@ -56,9 +63,9 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
 
     /// <summary>
     /// Reads the submodules of the tree at <paramref name="root"/> as its copies are given them: each its index, or that of a
-    /// submodule in it, records (<see cref="RecordedSubmodules"/>), but those the sync withholds. Another repository in the
-    /// tree that no index records crosses as its files, and so does a submodule's directory that holds files and no
-    /// repository. Linear in the files, the submodules and what their indexes list.
+    /// submodule in it, records (<see cref="RecordedSubmodules"/>), but those the sync withholds; and every other repository in
+    /// the tree, which no index records. A directory that holds files and in which git finds no repository of its own crosses
+    /// as those files, a submodule's among them. Linear in the files, the submodules and what their indexes list.
     /// </summary>
     /// <param name="git">Asked in the tree, and in each submodule of its HEAD.</param>
     /// <param name="fileSystem">Finds each repository.</param>
@@ -87,20 +94,38 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
             async () =>
             {
                 var paths = files.Paths.ToList();
-                var (_, recorded) = await RecordedSubmodules
-                    .ReadAsync(git, fileSystem, root, warn, path => !exclusions.IsWithheldFromTransfer(path), cancellationToken)
+                var names = files.NamesIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                var (_, found) = await RecordedSubmodules
+                    .ReadAsync(git, fileSystem, root, warn, path => !exclusions.IsWithheldFromTransfer(path), cancellationToken, repositories, names)
                     .ConfigureAwait(false);
 
-                if (recorded.Count == 0)
+                if (found.Count == 0)
                 {
                     return new TreeSubmodules([], paths);
                 }
 
                 // The index's spelling of a directory is the disk's but where the disk finds a name in any case: the files are
                 // carried under the disk's.
-                var names = files.NamesIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
                 var spelt = repositories.DistinctBy(path => path, names).ToDictionary(path => path, path => path, names);
                 string Spelt(string path) => spelt.GetValueOrDefault(path) ?? path;
+
+                // Where git finds a repository of its own: asked in any other, it answers for the one around it.
+                var repositoryOfItsOwn = new HashSet<string>(names);
+                var recorded = new List<RecordedSubmodule>();
+
+                foreach (var submodule in OnePlaceEach(found, Spelt, names, warn))
+                {
+                    if (submodule.Repository is not null && spelt.ContainsKey(submodule.Path) && await IsAtAsync(submodule.Path).ConfigureAwait(false))
+                    {
+                        repositoryOfItsOwn.Add(submodule.Path);
+                    }
+                    else if (submodule.Alone)
+                    {
+                        continue;
+                    }
+
+                    recorded.Add(submodule);
+                }
 
                 var held = Grouped(paths, [.. recorded.Select(submodule => Spelt(submodule.Path))], files.NamesIgnoreCase);
                 var own = held[string.Empty];
@@ -115,7 +140,7 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
                     var within = Spelt(submodule.In);
                     var carried = held[path];
 
-                    if (submodule.Repository is not { } repository || !spelt.ContainsKey(submodule.Path))
+                    if (submodule.Repository is not { } repository || !repositoryOfItsOwn.Contains(submodule.Path))
                     {
                         if (carried.Count == 0)
                         {
@@ -132,19 +157,59 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
                     }
 
                     var directory = Path.Combine(root, path);
-                    var history = await git.DescribeHistoryAsync(directory, whole, cancellationToken, ofASubmodule: true).ConfigureAwait(false);
+                    var history = await git.DescribeHistoryAsync(directory, whole || submodule.Alone, cancellationToken, ofASubmodule: true).ConfigureAwait(false);
 
                     held[path] = await UnignoredAsync(asked, submodule, repository, path, carried, files.NamesIgnoreCase, cancellationToken).ConfigureAwait(false);
                     read.Add(new TreeSubmodule(path, history.Commit ?? submodule.Commit)
                     {
                         In = within,
+                        Alone = submodule.Alone,
                         History = history,
                         Packs = history.Commit is null ? null : new HistoryPacks(git, fileSystem, identity, directory, history, warn),
                     });
                 }
 
                 return new TreeSubmodules([.. read.Select(submodule => submodule with { Files = held[submodule.Path] })], own);
+
+                async Task<bool> IsAtAsync(string path)
+                {
+                    try
+                    {
+                        return await NestedRepository.IsAtAsync(git, fileSystem, Path.Combine(root, path), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                    {
+                        throw SyncRefusals.Unread($"whether '{ReportText.Printable(path)}' is a repository of its own could not be looked at", ex);
+                    }
+                }
             });
+
+    /// <summary>
+    /// <paramref name="found"/> with one for each directory of the disk: an index of a system that tells <c>Lib</c> from
+    /// <c>lib</c> records two submodules where this disk holds one directory, which is the one spelt as the disk spells it,
+    /// or else the first. The other is said, and left out.
+    /// </summary>
+    private static List<RecordedSubmodule> OnePlaceEach(IReadOnlyList<RecordedSubmodule> found, Func<string, string> spelt, StringComparer names, Action<string> warn)
+    {
+        var at = new Dictionary<string, RecordedSubmodule>(names);
+
+        foreach (var submodule in found)
+        {
+            if (!at.TryGetValue(submodule.Path, out var before))
+            {
+                at.Add(submodule.Path, submodule);
+                continue;
+            }
+
+            var kept = string.Equals(submodule.Path, spelt(submodule.Path), StringComparison.Ordinal) ? submodule : before;
+            var left = kept == before ? submodule : before;
+
+            at[submodule.Path] = kept;
+            warn($"the index records the submodules '{ReportText.Printable(kept.Path)}' and '{ReportText.Printable(left.Path)}', which are one directory here: a copy is given the first alone");
+        }
+
+        return [.. found.Where(submodule => ReferenceEquals(at[submodule.Path], submodule))];
+    }
 
     /// <summary>
     /// <paramref name="carried"/> but what the submodule is told to ignore: recorded in its index, a file its own rules leave

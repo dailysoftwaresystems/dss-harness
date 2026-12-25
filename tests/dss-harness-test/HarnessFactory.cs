@@ -361,7 +361,7 @@ public sealed class HarnessFactory
         => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(ProcessRunner, FileSystem, OrchestrationStore, TestHost.System), GraphToolchains(FileSystem));
 
     /// <summary>What holds the toolchain of a tree of agents' work a sync starts, over <paramref name="files"/>, as the tool registers it: under no isolation, unless <paramref name="isolation"/> decides one.</summary>
-    internal DssHarness.Core.Codebase.GraphToolchains GraphToolchains(IFileSystem files, IAgentIsolation? isolation = null) => new(isolation ?? new TestIsolation(), files, Windows, Platform, Output, OrchestrationStore, GitClient);
+    internal DssHarness.Core.Codebase.GraphToolchains GraphToolchains(IFileSystem files, IAgentIsolation? isolation = null) => new(isolation ?? new TestIsolation(), files, Windows, Platform, Output, new DssHarness.Core.Orchestration.AgentsWork(files, GitClient, OrchestrationStore, Identity));
 
     /// <summary>The run's ledger of its folds, as the tool registers it.</summary>
     public DssHarness.Core.Orchestration.Flow.FoldLedger FoldLedger => new(OrchestrationStore, FileSystem, TimeProvider.System);

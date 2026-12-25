@@ -396,9 +396,6 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, TestBase = true }] }, "it is a type tests are built on, and a node of kind 'namespace' is no type"),
             (sound with { Nodes = [Node, Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", TestBase = true }] }, "it is a type tests are built on, and a node of kind 'member' is no type"),
             (sound with { Nodes = [Node with { Joined = true }] }, "it is the own member of the type it extends, and it extends none"),
-            (sound with { Nodes = [Node with { Parametrizes = [] }] }, "a name it parametrizes tests by is empty, or it names none"),
-            (sound with { Nodes = [Node with { Parametrizes = ["user", " "] }] }, "a name it parametrizes tests by is empty, or it names none"),
-            (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, Parametrizes = ["user"] }] }, "it parametrizes the tests of the types built on it, and a node of kind 'namespace' is no type"),
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, MembersByReceiver = true }] }, "its members are reached by a receiver alone, and a node of kind 'namespace' is no type, nor a member that extends one"),
             (sound with { Nodes = [Node, Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", MembersByReceiver = true }] }, "its members are reached by a receiver alone, and a node of kind 'member' is no type, nor a member that extends one"),
             (sound with { Nodes = [Node with { Templates = [] }] }, "a template it names is empty, or it names none"),
@@ -582,7 +579,7 @@ public sealed class CodebaseGraphRecordsTests
     {
         var extract = new FileExtract(
         [
-            Node with { Selectors = ["app-cart", "cart-view"], Templates = ["cart.html"], MembersByReceiver = true, TestByType = true, TestBase = true, Parametrizes = ["db", "user"] },
+            Node with { Selectors = ["app-cart", "cart-view"], Templates = ["cart.html"], MembersByReceiver = true, TestByType = true, TestBase = true },
             Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", Extends = "Shape", Joined = true, MembersByReceiver = true, MinArity = 0, Returns = "Shape", ByReference = [0, 2], ByReferenceFrom = 3, Rebinds = [1] },
         ])
         {
@@ -678,8 +675,6 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(["cart.html"], back.Nodes[0].Templates!);
         Assert.Equal(("Shape", true), (back.Nodes[1].Extends, back.Nodes[1].Joined));
         Assert.Equal([(true, true, true), (true, false, false)], back.Nodes.Select(node => (node.MembersByReceiver, node.TestByType, node.TestBase)));
-        Assert.Equal(["db", "user"], back.Nodes[0].Parametrizes!);
-        Assert.Null(back.Nodes[1].Parametrizes);
 
         var anonymous = new FileExtract([Node, Node with { Id = "toy:A.<lambda1>", Kind = CodeNodeKinds.Member, Name = "<lambda1>", Qualified = "A.<lambda1>", Start = 2, End = 2, Signature = "lambda x:", Parent = "toy:A", BodyStart = null, Summary = null, MinArity = null, MaxArity = null, SubKind = CodeSubKinds.Delegate, Anonymous = true }]);
         Assert.Null(anonymous.Problem("toy", 3));

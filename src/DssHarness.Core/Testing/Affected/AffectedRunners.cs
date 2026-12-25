@@ -31,8 +31,7 @@ public static class AffectedRunners
     /// <summary>
     /// <paramref name="ask"/> as <paramref name="leg"/> is given it: where changed files of a language whose tool was lacking are in
     /// no project the graph reads (<see cref="AffectedAnswer.Unstated"/>), whole on a leg whose project's adapter builds the language, or,
-    /// where the adapter says no language, whose project's folder holds one of them, and on every leg where the configuration has none such; on any other it is said
-    /// and chooses nothing.
+    /// where the adapter says no language, whose project's folder holds one of them; on any other it is said and chooses nothing, whatever other legs the configuration has.
     /// </summary>
     /// <param name="ask">The ask.</param>
     /// <param name="config">The whole configuration.</param>
@@ -43,7 +42,7 @@ public static class AffectedRunners
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(leg);
 
-        var whole = ask.Answer.Unstated.Where(unstated => MayBuild(config, leg, unstated) || !config.Legs.Values.Any(other => MayBuild(config, other, unstated))).Select(unstated => unstated.Doubt).ToHashSet();
+        var whole = ask.Answer.Unstated.Where(unstated => MayBuild(config, leg, unstated)).Select(unstated => unstated.Doubt).ToHashSet();
 
         return whole.Count == 0 ? ask
             : ask with { Answer = ask.Answer with { Doubts = [.. ask.Answer.Doubts.Select((doubt, at) => whole.Contains(at) ? doubt with { Unbounded = true } : doubt)] } };

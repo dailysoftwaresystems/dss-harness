@@ -117,9 +117,8 @@ internal sealed class CodebaseAffectedIndex
         _lacking = new(() =>
         [
             .. Work.Each(_queries.Answering(GraphFileAnswers.Lacking))
-                .Select(path => (Path: path, _queries.ExtractOf(path)?.Lack))
-                .Where(file => file.Lack is not null)
-                .GroupBy(file => file.Lack!, file => file.Path)
+                .SelectMany(path => _queries.ExtractOf(path) is { } extract ? new[] { extract.Lack, extract.Built?.Lack }.OfType<ExtractLack>().Distinct().Select(lack => (Path: path, Lack: lack)) : [])
+                .GroupBy(file => file.Lack, file => file.Path)
                 .OrderBy(lack => lack.Key.Language, StringComparer.Ordinal)
                 .ThenBy(lack => lack.Key.Project, StringComparer.Ordinal)
                 .ThenBy(lack => lack.Key.Why, StringComparer.Ordinal)
@@ -162,7 +161,7 @@ internal sealed class CodebaseAffectedIndex
     /// </summary>
     public IReadOnlyList<(string Path, ExtractDynamic Mark)> Unbound => _unbound.Value;
 
-    /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>): one read of each such file.</summary>
+    /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one read of each such file.</summary>
     public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;
 
     /// <summary>Each file its language's tool failed on alone (<see cref="ExtractDynamic.ToolFailed"/>), by path.</summary>
@@ -317,13 +316,18 @@ internal sealed class CodebaseAffectedIndex
             return directories;
         }
 
+        // The file, with each it takes in that says such directories, at any remove.
+        IEnumerable<string> Installing(string file, string kind)
+            => _queries.Files.GetValueOrDefault(file)?.Language != kind || _queries.InFile(file).Any(id => _queries.KindOfNode(id) == CodeNodeKinds.Project) ? []
+                : Walk.Visit([file], one => one, one => Sure(CodeGraphIds.FileId(one), Imported).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>().Where(next => _queries.Files.GetValueOrDefault(next)?.Language == kind), comparer: StringComparer.Ordinal);
+
         return Work.Each(_queries.NodesOf(CodeNodeKinds.Project))
             .SelectMany(id => _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).Select(path => (Id: id, Kind: LanguageOf(id), Path: path, Extract: _queries.ExtractOf(path))))
             .SelectMany(project => (project.Extract?.Built?.References ?? []).SelectMany(_queries.InFile).Where(on => _queries.KindOfNode(on) == CodeNodeKinds.Project)
                 .Concat((project.Extract?.References ?? []).Where(reference => reference.Kind == CodeEdgeKinds.ProjectReference && ProjectKey(project.Kind, reference.Name) is not null)
                     .SelectMany(reference => named[(project.Kind, ProjectKey(project.Kind, reference.Name))].Where(on => on.Name != reference.Name).Select(on => on.Id)))
                 .Concat(Sure(CodeGraphIds.FileId(project.Path), Imported).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>()
-                    .SelectMany(file => Installed(file, project.Kind)).SelectMany(directory => standing[(project.Kind, directory)]))
+                    .SelectMany(file => Installing(file, project.Kind)).Distinct(StringComparer.Ordinal).SelectMany(file => Installed(file, project.Kind)).SelectMany(directory => standing[(project.Kind, directory)]))
                 .Select(on => (On: on, project.Id)))
             .ToLookup(one => one.On, one => one.Id, StringComparer.Ordinal);
     }
@@ -343,6 +347,14 @@ internal sealed class CodebaseAffectedIndex
     /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
     public IReadOnlyList<string> ProjectsOf(string path)
         => [.. Nearest(path, ReadersOf(path)).Concat(Takes(path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Those of <see cref="ProjectsOf(string)"/> that build a file of its language (<see cref="ICodeGraphExtractor.BuiltBy"/>): none that only takes the file in as data, as a C# project
+    /// that embeds a script does, whose own code is bound whether or not the script's is.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public IReadOnlyList<string> BuildersOf(string path)
+        => ReadersOf(path) is var readers ? [.. ProjectsOf(path).Where(project => Builds(readers, LanguageOf(project)))] : [];
 
     /// <summary>
     /// Of each kind of project that builds files of the language of the file at <paramref name="path"/>, read by

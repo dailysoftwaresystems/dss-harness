@@ -587,10 +587,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// part loaded in it binds through that compiler and hands the core its own types. One a process for each compiler, by the
     /// content of its assemblies (<see cref="Of"/>), and kept until the process ends, however many runs, trees and SDKs' folders
     /// bind with it: what a process keeps is one compiler for each distinct content it met.
-    /// Never collectible: a .NET runtime before 10.0.16 that lets a collectible context go may give the place of its thread-static
-    /// fields to the next one while other threads still hold the first's, and so write over memory that is no longer its own
-    /// (dotnet/runtime issues 134928 and 134931, mended in 10.0.16 by its pull request 136481), and the runtime this tool runs
-    /// on is the machine's.
+    /// Never collectible, for none is let go.
     /// The compiler's assemblies are read whole through the file system and loaded from what was read, so no file of the SDK is
     /// held open while the run binds with it. Each is loaded once and handed back whatever version is asked of it: the part
     /// names the version of the package it is built against, which an older SDK's compiler is below (SDK 10.0.1xx's is

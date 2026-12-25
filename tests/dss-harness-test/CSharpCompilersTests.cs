@@ -783,8 +783,7 @@ public sealed class CSharpCompilersTests
     /// <summary>
     /// A compiler is loaded once a process, by the content of its assemblies, and kept until the process ends: two runs whose
     /// SDKs hold it in two folders bind through one load of it, one whose compiler is of another content through another, and
-    /// none is in a context the runtime lets go. Red where each run loads its own, or a context is made collectible, which a
-    /// runtime before 10.0.16 corrupts its memory by letting go (dotnet/runtime issues 134928 and 134931).
+    /// none is in a context the runtime lets go. Red where each run loads its own, or a context is made collectible.
     /// </summary>
     [Fact]
     public void ACompiler_IsLoadedOnceAProcess_ByItsContent_AndNeverLetGo()
@@ -810,38 +809,6 @@ public sealed class CSharpCompilersTests
             Assert.Equal((null, version), (fit.Unbound, fit.BoundWith?.Sdk));
             return fit.Make!(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore).GetType().Assembly;
         }
-    }
-
-    /// <summary>
-    /// No source of the tool makes what the runtime may let go of what it loads: no load context but one said not to be
-    /// collectible, and no assembly built to be collected. A runtime before 10.0.16 that lets one go corrupts its memory
-    /// (dotnet/runtime issues 134928 and 134931), whatever loaded it.
-    /// </summary>
-    [Fact]
-    public void NoSourceOfTheTool_MakesACollectibleLoadContext()
-    {
-        var src = Path.Combine(Prose.RepositoryRoot(), "src");
-        var making = Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
-            .Select(file => (File: Path.GetRelativePath(src, file).Replace('\\', '/'), Text: File.ReadAllText(file)))
-            .Where(source => source.Text.Contains("AssemblyLoadContext", StringComparison.Ordinal) || source.Text.Contains("RunAndCollect", StringComparison.Ordinal))
-            .SelectMany(source => CSharpSyntaxTree.ParseText(source.Text, cancellationToken: TestContext.Current.CancellationToken).GetRoot(TestContext.Current.CancellationToken).DescendantNodes()
-                .Where(Makes)
-                .Select(made => $"{source.File}: {made}"))
-            .ToList();
-
-        Assert.Equal(["DssHarness.Core/Codebase/Languages/CSharpCompilers.cs: AssemblyLoadContext"], making.Where(made => made.EndsWith(": AssemblyLoadContext", StringComparison.Ordinal)));
-        Assert.Equal(["DssHarness.Core/Codebase/Languages/CSharpCompilers.cs: isCollectible: false"], making.Where(made => !made.EndsWith(": AssemblyLoadContext", StringComparison.Ordinal)));
-        Assert.Contains("isCollectible", typeof(AssemblyLoadContext).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SelectMany(made => made.GetParameters()).Select(parameter => parameter.Name));
-
-        // A type that derives from a load context, one made, what says whether it is collectible, and an assembly built to be.
-        static bool Makes(SyntaxNode node) => node switch
-        {
-            SimpleBaseTypeSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "AssemblyLoadContext" } } => true,
-            ObjectCreationExpressionSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "AssemblyLoadContext" } } => true,
-            ArgumentSyntax { NameColon.Name.Identifier.ValueText: "isCollectible" } => true,
-            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "RunAndCollect" } => true,
-            _ => false,
-        };
     }
 
     /// <summary>

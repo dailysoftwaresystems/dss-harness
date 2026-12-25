@@ -293,7 +293,8 @@ public sealed class ProcessTableTests
     /// <summary>
     /// This Windows machine's own reading of a process this one started: its command line whole and as it was started -
     /// letters of any alphabet, quotes, more than thirty thousand characters -, its creator, its creation time to the last
-    /// digit, and the file it runs.
+    /// digit, and the file it runs. Read once the child has said its first word, for the runtime names the file a process
+    /// runs, which the reading is held to, only once the process has loaded it.
     /// </summary>
     [Fact]
     public async Task OnWindows_ThisMachinesTable_CarriesAChildsWholeCommandLine_ItsCreatorAndItsStart()
@@ -301,10 +302,14 @@ public sealed class ProcessTableTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own list.");
 
         string[] words = ["300000", "ação 文字 😀", "a \"quoted\" word", new string('x', 30_000)];
-        using var child = System.Diagnostics.Process.Start(TestHost.StartOf(TestHost.ChildRequest("sleep", words)))!;
+        var start = TestHost.StartOf(TestHost.ChildRequest("say-pid-then", ["sleep", .. words]));
+        start.RedirectStandardOutput = true;
+        using var child = System.Diagnostics.Process.Start(start)!;
 
         try
         {
+            Assert.Equal($"pid={child.Id}", await child.StandardOutput.ReadLineAsync(Token));
+
             var reading = await new ProcessTable(new HostPlatform(), new ScriptedPs()).ReadAsync(Token);
             var listed = Assert.Single(reading.Processes, process => process.Id == child.Id);
 
@@ -318,6 +323,51 @@ public sealed class ProcessTableTests
         {
             child.Kill();
         }
+    }
+
+    /// <summary>
+    /// A process as young as one can be - made, and not run one instruction, so nothing is loaded in it - is read whole:
+    /// its command line as it was started, the file it was started from, its creator and its start. The system keeps them
+    /// from its making, so nothing false is said of it, nor nothing at all.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AProcessThatHasRunNothingYet_IsReadWhole()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own list.");
+
+        var program = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        var line = $"\"{program}\" /c \"ação 文字\" 300000";
+        using var child = TestChild.StartHeld(line);
+
+        try
+        {
+            var reading = await new ProcessTable(new HostPlatform(), new ScriptedPs()).ReadAsync(Token);
+            var listed = Assert.Single(reading.Processes, process => process.Id == child.Id);
+
+            Assert.Null(reading.Degraded);
+            Assert.Equal((Environment.ProcessId, "cmd", line), (listed.ParentId, listed.Name, listed.CommandLine));
+            Assert.Equal(child.StartTime.ToUniversalTime().Ticks, listed.StartedUtc!.Value.UtcTicks);
+            PathAssert.Same(LinkPaths.Resolve(program), listed.Executable!);
+        }
+        finally
+        {
+            child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A process Windows lists and tells nothing more of - it gives no command line, or no program, yet or to this user - is
+    /// read with those unknown, never empty nor guessed from its name.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_WhatAProcessDoesNotTell_IsUnknown()
+    {
+        var made = new CreationOrder(new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero).ToFileTime(), 50);
+
+        var reading = await Windows(new ScriptedPs(), new WindowsProcess(100, 1, "one.exe", made, null, null)).ReadAsync(Token);
+
+        Assert.Null(reading.Degraded);
+        Assert.Equal((100, "one", null, null), Assert.Single(reading.Processes) is var read ? (read.Id, read.Name, read.CommandLine, read.Executable) : default);
     }
 
     /// <summary>

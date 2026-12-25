@@ -123,7 +123,7 @@ internal static class AgentProgramData
             }
 
             // Given no place, or names it looks for in every directory below, it packs from where it starts.
-            if (places.Above(".") && (words.Skip(1).Any(word => Recurses(name, word)) || (!tar && words.Skip(1).Count(word => !word.StartsWith('-')) < (IsPackHere(name) ? 3 : 2))))
+            if (places.Above(".") && (words.Skip(1).Any(word => Recurses(name, word)) || (!tar && Operands(name, words) < (IsPackHere(name) ? 3 : 2))))
             {
                 return new($"copies or packs from where it starts, '{ground.Directory}', which holds {HarnessLayout.DownloadsDirectoryName}, and {CopiedNowhere}");
             }
@@ -155,9 +155,9 @@ internal static class AgentProgramData
     /// <summary>What a refusal of <paramref name="word"/> says, with the way that works for the program.</summary>
     private static ProgramFetched Refused(string name, string word)
         => new($"is given '{word}', which was fetched from the web and is data, never run, built, loaded, installed or copied: {What}"
-            + (Tars.Append("unzip").Concat(PackHere).Any(each => ProgramTable.IsNamed(name, each)) ? "; an archive that was fetched is neither listed nor unpacked by a program"
+            + (Tars.Append("unzip").Concat(PackHere).Any(each => ProgramTable.IsNamed(name, each)) ? $"; no program lists or unpacks an archive that was fetched: {Runtime.AgentTools.WebDownload} unpacks it, by path with unpack: true, a {Runtime.ArchiveUnpacking.KindsSaid}, into a folder beside it"
                 : IsCopier(name) ? "; to have such a file in your tree, write it yourself"
-                : ProgramTable.RowOf(name) is { } row && row.Names[0] is "python" or "py" ? "; a module's script is named by its path too, not by -m"
+                : ProgramTable.KindOf(name) is "python" or "py" ? "; a module's script is named by its path too, not by -m"
                 : string.Empty));
 
     /// <summary>Whether <paramref name="word"/> gives an option <paramref name="reader"/> is refused with.</summary>
@@ -169,6 +169,38 @@ internal static class AgentProgramData
 
     /// <summary>Whether <paramref name="name"/> is 7-Zip, whose first word is a verb and whose second is the archive.</summary>
     private static bool IsPackHere(string name) => PackHere.Any(each => ProgramTable.IsNamed(name, each));
+
+    /// <summary>The letters of zip's options that take no value, alone or in a bundle.</summary>
+    private const string ZipAlone = "0123456789rqvjmufyXDolgAeT";
+
+    /// <summary>
+    /// How many words of <paramref name="words"/> are names for certain. zip's own options may take the next word, and
+    /// <c>-x</c> and <c>-i</c> each up to the next option or a lone <c>@</c>, so there a word counts only where no such one stands open.
+    /// </summary>
+    private static int Operands(string name, IReadOnlyList<string> words)
+    {
+        var zip = ProgramTable.IsNamed(name, "zip");
+        var open = false;
+        var count = 0;
+
+        foreach (var word in words.Skip(1))
+        {
+            if (word.StartsWith('-'))
+            {
+                open = zip && !(word is [_, not '-', ..] && !word.AsSpan(1).ContainsAnyExcept(ZipAlone));
+            }
+            else if (zip && word == "@")
+            {
+                open = false;
+            }
+            else
+            {
+                count += open ? 0 : 1;
+            }
+        }
+
+        return count;
+    }
 
     /// <summary>Whether <paramref name="word"/> has <paramref name="name"/> look for the names it is given in every directory below where it starts: zip's <c>-R</c>, 7-Zip's <c>-r</c>.</summary>
     private static bool Recurses(string name, string word)
@@ -206,7 +238,7 @@ internal static class AgentProgramData
                     : words.Count;
         }
 
-        if (ProgramTable.RowOf(name) is not { } row || Readings.GetValueOrDefault(row.Names[0]) is not { } reading)
+        if (ProgramTable.KindOf(name) is not { } kind || Readings.GetValueOrDefault(kind) is not { } reading)
         {
             return words.Count;
         }

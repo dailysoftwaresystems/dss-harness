@@ -48,12 +48,32 @@ public sealed class BuildToolsTests
             Failure(failed).Message);
     }
 
-    /// <summary>An isolation that proves nothing is wanting on Linux, on macOS and on a Windows without MXC's container, which a machine could be made to hold; a container that is there and does not run a program is what that Windows is.</summary>
+    /// <summary>
+    /// An isolation that proves nothing is wanting on Linux and on macOS, which a machine could be made to hold; on a Windows
+    /// that has MXC's container, and does not run a program in it, it is what that Windows is.
+    /// </summary>
     [Fact]
     public void AnIsolationThatProvesNothing_IsWanting_ButWhereWindowsHasTheContainer()
         => Assert.Equal(
-            (true, true, false),
-            (RealIsolation.CouldProve(null), RealIsolation.CouldProve(Core.Platform.WindowsContainerSupport.None("this Windows has none")), RealIsolation.CouldProve(new Core.Platform.WindowsContainerSupport("1.3.0", null))));
+            (true, false),
+            (RealIsolation.CouldProve(windows: null), RealIsolation.CouldProve(new Core.Platform.WindowsContainerSupport("1.3.0", null), server: false, "26300", "9550")));
+
+    /// <summary>
+    /// A Windows without MXC's container is wanting it only where its build can hold it: a server's never can, though its build
+    /// is numbered as Windows 11's, and one that does not say its build is taken for one that can.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "26100", "9278", true)]
+    [InlineData(false, "26100", "9277", false)]
+    [InlineData(false, "26200", "9278", true)]
+    [InlineData(false, "26300", "9549", false)]
+    [InlineData(false, "26300", "9550", true)]
+    [InlineData(false, "27000", "1", true)]
+    [InlineData(false, "22631", "9999", false)]
+    [InlineData(true, "26100", "34034", false)]
+    [InlineData(false, null, null, true)]
+    public void AWindowsWithoutTheContainer_IsWantingIt_OnlyWhereItsBuildCanHoldIt(bool server, string? build, string? revision, bool wanting)
+        => Assert.Equal(wanting, RealIsolation.CouldProve(Core.Platform.WindowsContainerSupport.None("this Windows has none"), server, build, revision));
 
     /// <summary>
     /// What a machine of its kind could never hold - Visual Studio, anywhere but Windows - is skipped whatever the
@@ -181,24 +201,37 @@ public sealed class BuildToolsTests
 
     /// <summary>
     /// Linux and Windows on x86_64 are given TypeScript's two compilers, the one of 7 with that system's own program of the same
-    /// release, and Linux pyright, by the variables the suite reads: each is set whatever was laid out, and the tests of a
+    /// release, and Linux pyright and Vue with its tools, by the variables the suite reads: each is set whatever was laid out, and the tests of a
     /// compiler whose variable names none fail, on Windows too, which holds not every test runner.
     /// </summary>
     [Fact]
     public void LinuxAndWindows_AreGivenTypeScriptsCompilers_AndSaySo()
     {
         var step = WorkflowFiles.StepNamed("test.yml", "Packages of npm");
-        var packages = step.SkipWhile(line => line != "PACKAGES: |").Skip(1).TakeWhile(line => line != "run: |").ToList();
+        var packages = File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "test-runners", "npm.txt")).Where(line => !line.StartsWith('#')).ToList();
+        var others = packages.Where(line => !line.Contains(" vue", StringComparison.Ordinal)).ToList();
 
         Assert.Contains("if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'", step);
         Assert.All(packages, line => Assert.Matches("^(both|Linux|Windows) [a-z0-9@/-]+ [0-9.]+ [0-9a-f]{128} [a-z0-9-]+$", line));
         Assert.Equal(
             ["Linux pyright pyright", "both typescript typescript-6", "both typescript typescript-7", "Linux @typescript/typescript-linux-x64 typescript-7", "Windows @typescript/typescript-win32-x64 typescript-7"],
-            packages.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}"));
+            others.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}"));
+        Assert.Contains(step, line => line.Contains("\"$GITHUB_WORKSPACE/.github/test-runners/npm.txt\"", StringComparison.Ordinal));
         Assert.Single(packages.Where(line => line.EndsWith(" typescript-7", StringComparison.Ordinal)).Select(line => line.Split(' ')[2]).Distinct(StringComparer.Ordinal));
-        Assert.Contains("[ \"$RUNNER_OS\" != Linux ] || echo \"DSSHARNESS_TESTS_PYRIGHT=$at/pyright\" >> \"$GITHUB_ENV\"", step);
+        Assert.Contains("if [ \"$RUNNER_OS\" = Linux ]; then", step);
+        Assert.Contains("echo \"DSSHARNESS_TESTS_PYRIGHT=$at/pyright\"", step);
         Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules\" >> \"$GITHUB_ENV\"", step);
         Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules\" >> \"$GITHUB_ENV\"", step);
+
+        // Vue, the tools that read its components and the TypeScript they run in; and what mounts one in a test, with its types.
+        var vue = packages.Except(others).Select(line => line.Split(' ')).ToList();
+        Assert.All(vue, said => Assert.Equal("Linux", said[0]));
+        Assert.Superset(new HashSet<string>(["vue vue", "@vue/language-core vue", "typescript vue", "@vue/test-utils vue-test-utils", "@vue/language-core vue-tsc-2", "typescript vue-tsc-2"]), vue.Select(said => $"{said[1]} {said[4]}").ToHashSet(StringComparer.Ordinal));
+        Assert.Equal(packages.Count, packages.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}").Distinct(StringComparer.Ordinal).Count());
+        Assert.Contains("echo \"DSSHARNESS_VUE=$at/vue/node_modules\"", step);
+        Assert.Contains("echo \"DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules\"", step);
+        Assert.Contains("echo \"DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules\"", step);
+        Assert.StartsWith("2.2.", Assert.Single(vue, said => said[1] == "@vue/language-core" && said[4] == "vue-tsc-2")[2], StringComparison.Ordinal);
     }
 
     /// <summary>

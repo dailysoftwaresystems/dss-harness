@@ -58,7 +58,8 @@ skipping green. `ubuntu-latest` also installs every test runner whose tests the 
 each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
 `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step installs mypy and pytest
 ([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`. The
-Packages of npm step gives it pyright (`DSSHARNESS_TESTS_PYRIGHT`), and it and `windows-latest` TypeScript 6 and 7
+Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-runners/npm.txt)) gives it pyright
+(`DSSHARNESS_TESTS_PYRIGHT`), Vue with its tools (`DSSHARNESS_VUE`), those of 2.2 (`DSSHARNESS_VUE_TSC_2`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` TypeScript 6 and 7
 (`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` alone is
 given a real libclang (its libclang step: LLVM's own release, held to its checksum), named in `DSSHARNESS_TESTS_LIBCLANG`.
 

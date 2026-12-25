@@ -325,6 +325,10 @@ directory every build writes to and git ignores.
   one of a collection that does not run in parallel, as every class that takes gigabytes is made
   (`[Collection(MemoryMeasured.Name)]`), so no two such meet in the memory of one runner. `.github/tests-alone.txt` names them
   for the deal, and a test holds the file to the suite.
+- **Tests that put gigabytes through the disk are dealt apart**: each by itself, by its own time on that runner, and no shard
+  takes a second one while another has none. Such a test takes what its machine's disk gives it: in one run of December 2026 the three
+  of them met in one Windows shard, whose machine took 29 minutes over what had been 7. `.github/tests-disk.txt` names them, and a test
+  holds each to a test of the suite that runs alone.
 - **Nothing is left out.** What is dealt is what the built suite lists, so a new test is dealt though no times name it. The
   deal fails where a method would run twice or never, and the `times` job fails, naming them, where the reports of a runner's
   shards together do not hold every listed test once - after a shard its limit cut off, that is the list of what never ran.
@@ -349,9 +353,10 @@ directory every build writes to and git ignores.
   the file of the runner it replaces, renamed; without one its first deal is by counts.
 - **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
-  given 44 shards at most between them, which leaves the organisation's other repositories theirs. The one on arm64 has the
-  shorter shards of the two, for its machines wander the most: in four of six runs of December 2026 one shard of its fourteen
-  took about twice as long as the middle one. Six tenths of what a macOS shard's processors do is the system's own work, and
-  tests that write files and start programs take ten to thirty times as long there as on Linux. One cause is suspected and not
-  measured: .NET 10 starts each program on macOS by `fork`, which copies the map of the whole process's memory, and .NET 11
-  by `posix_spawn`.
+  given 44 shards at most between them, which leaves the organisation's other repositories theirs. The number
+  answers for the slowest machine, not for the middle one, and those of macOS on arm64 wander the most: over seven runs of
+  December 2026 one took three and a half times as long as the middle one.
+- **On .NET 11 the macOS shards take less than half the time they took**: the suite's first run on it had a middle shard of 13 minutes on both
+  macOS runners, where the run before, on .NET 10, had 32 on Intel and 26 on arm64, and Linux took as long as before. The likely cause, not measured by itself:
+  .NET 10 starts each program on macOS by `fork`, which copies the map of the whole process's memory, and .NET 11 by
+  `posix_spawn`. The shards stay as many until three runs on .NET 11 have shown how slow its slowest machine is.

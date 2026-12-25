@@ -706,46 +706,6 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         return await DifferingAsync(git, fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Whether the main checkout of <paramref name="layout"/> may hold what a fold of any of its runs wrote and no commit took: agents' work, until a person commits it. A person's
-    /// own change of such a path is not told from the fold's, so it is taken for it; and so is a ledger that does not read, a fold whose
-    /// write nobody settled, and what git does not say.
-    /// </summary>
-    /// <param name="store">Reads each run's ledger.</param>
-    /// <param name="git">Reads HEAD, and what the files hold: asked only where a run's ledger owes a path.</param>
-    /// <param name="fileSystem">Tells which paths hold a file.</param>
-    /// <param name="layout">The repository.</param>
-    /// <param name="cancellationToken">Stops the reads.</param>
-    public static async Task<bool> AnyStandsAsync(OrchestrationStore store, IGitClient git, IFileSystem fileSystem, HarnessLayout layout, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-        ArgumentNullException.ThrowIfNull(layout);
-
-        var owed = new List<string>();
-
-        try
-        {
-            foreach (var run in store.Orchestrators(layout))
-            {
-                Work.Step();
-                var ledger = store.ReadFolds(run);
-
-                if (ledger?.Folds.Any(entry => entry.Unsettled) == true)
-                {
-                    return true;
-                }
-
-                owed.AddRange(OwedPaths(ledger));
-            }
-
-            return owed.Count > 0 && (await StandingAsync(git, fileSystem, layout.MainCheckoutRoot, owed, cancellationToken).ConfigureAwait(false)).Count > 0;
-        }
-        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
-        {
-            return true;
-        }
-    }
-
     /// <summary>Every path <paramref name="status"/> names - both of a rename's - each once: each change status says the tree holds, staged or not.</summary>
     /// <param name="status">The main tree's status, as <see cref="IGitClient.ReadStatusAsync(string, CancellationToken)"/> reads it.</param>
     public static IReadOnlySet<string> DifferingOf(IEnumerable<GitStatusEntry> status)

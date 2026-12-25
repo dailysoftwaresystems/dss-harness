@@ -2005,18 +2005,61 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
         passing |= !bySet;
 
-        return [.. edges
-            .SelectMany((edge, order) => Work.Each(edge.Side == GraphSide.Out ? _held.Out(id) : _held.In(id))
-                .Where(found => Goes(found, edge.Kind))
-                .SelectMany(found => Through(found, edge))
-                .Where(found => into is null || IsCandidates(found.To) || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
-                .SelectMany(found => Ends(edge.Side == GraphSide.Out ? found.To : found.From, bySet).Select(to => (To: to, edge.Side, edge.Kind, found.Confidence, found.Line, Order: order)))
-                .Concat(Work.Each(OfSets(id, edge, bySet)).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, found.Line, Order: order))))
-            .Where(step => Holds(step.To) || _held.KindOf(step.To) == CodeNodeKinds.Generated || (bySet && _held.KindOf(step.To) == CodeNodeKinds.Files) || (byCandidates && IsCandidates(step.To)))
+        // Its edges of a side are asked of the graph once, however many kinds are followed from it, and most nodes have none of most kinds.
+        IEnumerable<CodeEdge>? leaving = null;
+        IEnumerable<CodeEdge>? reaching = null;
+        List<(string To, GraphSide Side, string Kind, string Confidence, int Line, int Order)>? taken = null;
+
+        for (var order = 0; order < edges.Count; order++)
+        {
+            var edge = edges[order];
+
+            foreach (var found in edge.Side == GraphSide.Out ? leaving ??= _held.Out(id) : reaching ??= _held.In(id))
+            {
+                Work.Step();
+
+                if (!Goes(found, edge.Kind))
+                {
+                    continue;
+                }
+
+                foreach (var one in Through(found, edge))
+                {
+                    if (into is null || IsCandidates(one.To) || string.Equals(SubKindOf(one.To), into, StringComparison.Ordinal))
+                    {
+                        foreach (var to in Ends(edge.Side == GraphSide.Out ? one.To : one.From, bySet))
+                        {
+                            Take(to, edge.Side, edge.Kind, one.Confidence, one.Line, order);
+                        }
+                    }
+                }
+            }
+
+            foreach (var found in Work.Each(OfSets(id, edge, bySet)))
+            {
+                Take(found.To, edge.Side, found.Kind, found.Confidence, found.Line, order);
+            }
+        }
+
+        if (taken is null)
+        {
+            return [];
+        }
+
+        return [.. taken
             .GroupBy(step => (step.To, step.Side, step.Kind, step.Order))
             .Select(group => new GraphStep(group.Key.To, group.Key.Side, group.Key.Kind, group.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Order = group.Key.Order, Lines = lines ? [.. group.Select(step => step.Line)] : [] })
             .OrderBy(step => step.To, StringComparer.Ordinal)
             .ThenBy(step => step.Order)];
+
+        // One step on, where its end is a node this walk takes one for.
+        void Take(string to, GraphSide side, string kind, string confidence, int line, int order)
+        {
+            if (Holds(to) || _held.KindOf(to) is var of && (of == CodeNodeKinds.Generated || (bySet && of == CodeNodeKinds.Files)) || (byCandidates && IsCandidates(to)))
+            {
+                (taken ??= []).Add((to, side, kind, confidence, line, order));
+            }
+        }
 
         // An edge to or from a set of candidates, where it is no node here, as each edge it stands for: what names the set
         // names each member, as sure as its edge to the set, for the set's own edges are exact; and so one to or from a type's

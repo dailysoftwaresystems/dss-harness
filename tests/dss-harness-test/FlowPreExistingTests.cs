@@ -3902,6 +3902,110 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
+    /// What a run says of an older issue once its fix is over holds beside another question nobody answered, wherever the process
+    /// ends, at each write of a step or of the questions in turn: a critical one fixed is told as being fixed no more, and one
+    /// whose fix a person gave up is told as left for a person. Red where the session that takes the run up is refused, for nothing
+    /// else can run, with what it found to say.
+    /// </summary>
+    /// <param name="fixes">Whether the fix holds; else it fails, and a person gives it up.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatIsSaidOfAnIssueWhoseFixIsOver_HoldsBesideAnotherQuestion_WhereverACrashCutsTheRunsWrites(bool fixes)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: ask
+                type: pause
+                question: and now?
+                options: [ok]
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: triage.md
+                outputs: pre-existing.json
+                raised: preExisting
+                onAddress: recover
+                skippable: true
+            """);
+
+        for (var cut = 0; ; cut++)
+        {
+            var answer = Course("fix", "a hole in the parser");
+            answer.Output!["critical"] = true;
+            answer.Output["solution"] = "Parse each line once";
+            answer.Output["days"] = 1;
+            var runner = new FakeRunner()
+                .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser")]))
+                .On("triage", answer)
+                .On("mend", FlowStepResult.Ended(passed: fixes, fixes ? HarnessExit.Success : HarnessExit.CommandFailed));
+            using var flow = new OverSessions(definition, runner);
+
+            if (!fixes)
+            {
+                Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+                OfTheFix("retry");
+                Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+            }
+
+            flow.CutAt(cut, questionsToo: true);
+
+            if (!fixes)
+            {
+                OfTheFix("skip");
+            }
+
+            _ = await flow.SessionAsync();
+            var wasCut = flow.Cut;
+
+            if (wasCut)
+            {
+                flow.Resume();
+
+                if (!fixes && flow.Engine.OpenQuestions.Count > 1)
+                {
+                    // The answer itself never reached the disk: it is the person's to give again.
+                    OfTheFix("skip");
+                }
+
+                // Refused is right where the process ended with everything said: what the records say is what is held here.
+                var ended = await Record.ExceptionAsync(flow.SessionAsync);
+                Assert.True(ended is null or HarnessException { ExitCode: HarnessExit.Refused }, $"cut at write {cut}: {ended}");
+            }
+
+            var critical = FlowBlocker.Critical(flow.Flow).Select(blocker => blocker.Title).ToList();
+            var left = flow.LeftForAPerson.Where(line => line.StartsWith("an older issue is still there, its fix given up by a person after 1 attempt(s) that did not put it right: 'a hole in the parser'", StringComparison.Ordinal)).ToList();
+            Assert.True(
+                critical.Count == 0 && left.Count == (fixes ? 0 : 1) && flow.Engine.OpenQuestions.Single().AskedBy(flow.Engine) == "ask",
+                $"cut at write {cut}: critical [{string.Join(", ", critical)}], left [{string.Join(", ", flow.LeftForAPerson)}], {string.Join(", ", flow.Engine.Instances.Values.Select(step => $"{step.Spelling} {step.State}"))}");
+
+            if (cut > 0 && !wasCut)
+            {
+                Assert.True(cut > 3, $"{cut}");
+                break;
+            }
+
+            void OfTheFix(string given)
+            {
+                var asked = Assert.Single(flow.Engine.OpenQuestions, question => question.AskedBy(flow.Engine) != "ask");
+                Assert.True(flow.Engine.TryAnswer(asked.Id, given, null, out var problem), problem);
+            }
+        }
+    }
+
+    /// <summary>
     /// A step that runs alone waits for the agent that makes the plan of a fix, which may build though it changes no code: the question says so before it is
     /// answered, whether a step waits for the answer or none does. Red where the question says only that the run goes on.
     /// </summary>

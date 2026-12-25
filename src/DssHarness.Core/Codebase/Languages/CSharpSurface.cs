@@ -98,6 +98,7 @@ internal sealed class CSharpSurface
     private readonly HashSet<string> _triedAlone = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CSharpQuestions> _putting = new(StringComparer.Ordinal);
     private CSharpQuestions _puts;
+    private bool _cites;
     private HashSet<string>? _written;
 
     /// <summary>Reads what <paramref name="root"/> shows.</summary>
@@ -227,6 +228,16 @@ internal sealed class CSharpSurface
         }
     }
 
+    /// <summary>Whether an attribute's argument is written by a name, which may stand for a text of another file: of what <see cref="Texts"/> does not say.</summary>
+    public bool Cites
+    {
+        get
+        {
+            _written ??= Writes();
+            return _cites;
+        }
+    }
+
     /// <summary>
     /// Of the names <see cref="Written"/> holds, those the file writes in code the compiler binds more than once, for each type what it is given may be of - a lambda's whose parameters
     /// say no type, a query's -, taking the one that fits: what it bound a name to there where it did not take it, no binding says. So are the members given to a value made of no type
@@ -276,6 +287,15 @@ internal sealed class CSharpSurface
 
     /// <summary>Whether C# looks a member of the name <paramref name="name"/> up where the code writes none (<see cref="Implied"/>).</summary>
     internal static bool IsLookedUp(string name) => LookedUp.Contains(name);
+
+    /// <summary>
+    /// Whether each place that has C# look a member of the name <paramref name="name"/> up writes the name, takes a value apart or is a query's clause: the compiler says of each what it is bound to
+    /// (<see cref="CSharpUntouched"/>).
+    /// </summary>
+    internal static bool IsToldByPlaces(string name) => name is not (Constructor or StaticConstructor or Indexer or Operator) && (name == Deconstruct || IsQueried(name) || (!IsLookedUp(name) && !IsCollecting(name)));
+
+    /// <summary>Whether a query's clause has C# look a member of the name <paramref name="name"/> up.</summary>
+    internal static bool IsQueried(string name) => Queried.Contains(name, StringComparer.Ordinal);
 
     /// <summary>Whether C# looks a member of the name <paramref name="name"/> up to make a collection.</summary>
     internal static bool IsCollecting(string name) => Collected.Contains(name, StringComparer.Ordinal);
@@ -779,6 +799,8 @@ internal sealed class CSharpSurface
                 case AttributeSyntax attribute:
                     names.UnionWith(AttributeNames(LastOf(attribute.Name)));
 
+                    _cites |= attribute.ArgumentList?.Arguments.Any(argument => argument.Expression is not (LiteralExpressionSyntax or TypeOfExpressionSyntax or InvocationExpressionSyntax)) == true;
+
                     foreach (var token in (attribute.ArgumentList?.DescendantTokens() ?? []).Where(token => token.Value is string))
                     {
                         _texts.UnionWith(Words(token.ValueText));
@@ -837,7 +859,7 @@ internal sealed class CSharpSurface
     };
 
     /// <summary>Each run of a name's characters of <paramref name="text"/>.</summary>
-    private static IEnumerable<string> Words(string text)
+    internal static IEnumerable<string> Words(string text)
     {
         for (var at = 0; at < text.Length; at++)
         {

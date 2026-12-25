@@ -31,7 +31,7 @@ namespace DssHarness.Core.Processes;
 /// <para>
 /// The machine's escapes (<see cref="Masked"/>) are places a process inside reaches what runs outside through: WSL's
 /// interoperation sockets and shared directory, which start a Windows program outside every mount, the user's runtime
-/// directory - their service manager, their message bus, their agents' sockets - and the container engines' sockets, which
+/// directory (<see cref="Runtime"/>) - their service manager, their message bus, their agents' sockets - and the container engines' sockets, which
 /// start a container with the machine bound into it. <c>WSL_INTEROP</c> is taken from the child's environment as well.
 /// The profile's own sockets (<see cref="IsolationProfile.Sockets"/>: a commit's or a push's SSH agent's) are each bound
 /// alone at its own path, inside a hidden place or the launch's <c>/tmp</c> among them, so the one socket is reached and
@@ -48,6 +48,12 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
 
     /// <summary>The variable WSL names its interoperation socket by, taken from every child inside.</summary>
     public const string WslInteropVariable = "WSL_INTEROP";
+
+    /// <summary>The variable a session's runtime directory is named by.</summary>
+    public const string RuntimeVariable = "XDG_RUNTIME_DIR";
+
+    /// <summary>The place that stands for a runtime directory where the user has none: in the child's own device directory, where one can be made with nothing there outside.</summary>
+    public const string OwnRuntime = "/dev/shm/dssharness-runtime";
 
     /// <summary>The system's temporary directory, which a child with a temporary directory of its own sees as that one.</summary>
     public const string SystemTemp = "/tmp";
@@ -66,6 +72,17 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
 
     /// <summary>Whether the kernel has Landlock's scope of abstract Unix sockets and signals, which the contained step sets before it becomes bubblewrap.</summary>
     public bool Scoped { get; init; }
+
+    /// <summary>
+    /// The user's runtime directory among <see cref="Masked"/>, hidden as they are but for one thing: the empty place that
+    /// stands there is the child's own to write, reached by this user alone (mode 0700), and gone with it. It is where a program keeps
+    /// what lives as long as a session - .NET its named mutexes, which it can keep nowhere else where <c>XDG_RUNTIME_DIR</c> names it -, so one inside works;
+    /// nothing written there reaches the user's own. Null where there is none.
+    /// </summary>
+    public string? Runtime { get; init; }
+
+    /// <summary>The empty place that stands for the user's runtime directory, else one of the child's own (<see cref="OwnRuntime"/>): without the variable .NET keeps a named mutex below the home, which is read-only inside.</summary>
+    public string? SessionPlace => Runtime ?? OwnRuntime;
 
     /// <inheritdoc/>
     public string? Leaves => Scoped ? null : Unscoped;
@@ -107,6 +124,11 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             "--dev", "/dev",
             "--proc", "/proc",
         ]);
+
+        if (Runtime is null)
+        {
+            line.AddRange(["--perms", "0700", "--dir", OwnRuntime]);
+        }
 
         if (profile.Temp is { } temp)
         {
@@ -179,7 +201,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             }
 
             hiddenDirectories.Add(hidden.Path);
-            line.AddRange(["--tmpfs", hidden.Path]);
+            line.AddRange(hidden.Path == Runtime ? ["--perms", "0700", "--tmpfs", hidden.Path] : ["--tmpfs", hidden.Path]);
 
             foreach (var reopened in profile.Reopened.Where(reopened => reopened != hidden.Path && IsolationProfile.Covers(hidden.Path, reopened)))
             {
@@ -192,7 +214,11 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
                 line.AddRange(["--bind-try", socket, socket]);
             }
 
-            line.AddRange(["--remount-ro", hidden.Path]);
+            if (hidden.Path != Runtime)
+            {
+                line.AddRange(["--remount-ro", hidden.Path]);
+            }
+
             held.Add(hidden.Path);
         }
 

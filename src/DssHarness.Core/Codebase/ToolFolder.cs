@@ -6,7 +6,7 @@ namespace DssHarness.Core.Codebase;
 /// A folder a child of a tree's toolchain writes, as this process acts on it, which no isolation holds: made, emptied, removed and taken
 /// from by handles alone, reached from a folder no child writes with no link on the way followed (<see cref="IFileSystem.Hold"/>), so a link
 /// a child left there, or anywhere above in what it writes, leads nothing of the tool's anywhere. What the tool keeps of it is copied out
-/// (<see cref="TakeInto"/>) into a folder no child writes, and never moved, as its files are the child's to change.
+/// (<see cref="TakeInto(string, CancellationToken)"/>) into a folder no child writes, and never moved, as its files are the child's to change.
 /// </summary>
 /// <param name="fileSystem">Holds it.</param>
 /// <param name="anchor">A folder above it no child writes, whole, or the machine's temporary directory.</param>
@@ -59,6 +59,58 @@ public sealed class ToolFolder(IFileSystem fileSystem, string anchor, string pat
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
 
+        return Take(
+            (held, relative, name) =>
+            {
+                var into = System.IO.Path.Combine(folder, relative, name);
+                fileSystem.CreateDirectory(System.IO.Path.GetDirectoryName(into)!);
+
+                using var opened = held.OpenRead(name);
+                fileSystem.CopyFile(opened, into);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Copies every file of it into <paramref name="folder"/>, which a child writes too, at the same path below it, each opened as itself, written
+    /// in a folder held, and written when its own was.
+    /// </summary>
+    /// <param name="folder">Where they are copied; made where nothing is there.</param>
+    /// <param name="cancellationToken">Stops it between two files.</param>
+    /// <returns>As <see cref="TakeInto(string, CancellationToken)"/>.</returns>
+    public string? TakeInto(ToolFolder folder, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+
+        (string Relative, HeldDirectory Held)? into = null;
+
+        try
+        {
+            return Take(
+                (held, relative, name) =>
+                {
+                    if (into?.Relative != relative)
+                    {
+                        into?.Held.Dispose();
+                        into = null;
+                        into = (relative, folder.Making(relative));
+                    }
+
+                    _ = held.CopyInto(name, into.Value.Held, name, held.StandingOf(name)?.Written);
+                },
+                cancellationToken);
+        }
+        finally
+        {
+            into?.Held.Dispose();
+        }
+    }
+
+    private HeldDirectory Making(string relative) => fileSystem.Hold(anchor, System.IO.Path.Combine(Path, relative), make: true);
+
+    /// <summary>Hands <paramref name="take"/> each ordinary file of it, in the folder it is in, held, whose path below it is the second; ends at any other entry, which it answers with.</summary>
+    private string? Take(Action<HeldDirectory, string, string> take, CancellationToken cancellationToken)
+    {
         if (Held(Path, clear: false) is not { } top)
         {
             return null;
@@ -76,14 +128,7 @@ public sealed class ToolFolder(IFileSystem fileSystem, string anchor, string pat
                     return entry;
 
                 case HeldWalkKind.Met:
-                    var into = System.IO.Path.Combine(folder, entry);
-                    fileSystem.CreateDirectory(System.IO.Path.GetDirectoryName(into)!);
-
-                    using (var opened = step.Directory.OpenRead(step.Entry.Name))
-                    {
-                        fileSystem.CopyFile(opened, into);
-                    }
-
+                    take(step.Directory, step.Relative, step.Entry.Name);
                     break;
             }
         }
@@ -105,6 +150,35 @@ public sealed class ToolFolder(IFileSystem fileSystem, string anchor, string pat
             using var opened = held.OpenRead(name);
             fileSystem.CopyFile(opened, into, overwrite: true);
         }
+    }
+
+    /// <summary>The names of the folders in it, in order; none where it is not there.</summary>
+    public IReadOnlyList<string> Folders() => Names(PathKind.Directory);
+
+    /// <summary>The names of the files in it, in order; none where it is not there.</summary>
+    public IReadOnlyList<string> Files() => Names(PathKind.File);
+
+    private List<string> Names(PathKind kind)
+    {
+        using var held = Held(Path, clear: false);
+        return [.. (held?.Entries() ?? []).Where(entry => entry.Told && entry.Kind == kind).Select(entry => entry.Name).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>The bytes of its file <paramref name="name"/>, opened as itself; null where no ordinary file is there.</summary>
+    /// <param name="name">One name.</param>
+    public byte[]? Read(string name)
+    {
+        using var held = Held(Path, clear: false);
+
+        if (held?.StandingOf(name) is not { Regular: true })
+        {
+            return null;
+        }
+
+        using var opened = held.OpenRead(name);
+        using var bytes = new MemoryStream();
+        opened.CopyTo(bytes);
+        return bytes.ToArray();
     }
 
     /// <summary>Removes its entry <paramref name="name"/>, a link as itself; nothing where nothing is there.</summary>

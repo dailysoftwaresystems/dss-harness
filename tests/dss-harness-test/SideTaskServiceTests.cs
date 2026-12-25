@@ -589,6 +589,36 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
+    /// What a side-task's agent leaves in the main tree is recorded by the harness before its first launch, and as it ends; one that changed nothing leaves no record.
+    /// Red where the next command that asks finds nothing of it.
+    /// </summary>
+    [Fact]
+    public async Task WhatASideTasksAgentLeaves_IsRecorded_FromBeforeItsFirstLaunch()
+    {
+        var (harness, temp, service, stored, _) = await RepoAsync();
+        var layout = (await harness.ContextLoader.LoadAsync(temp.Path, Token)).Layout;
+        var work = new DssHarness.Core.Orchestration.AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, harness.Identity);
+        await harness.CommitAllAsync(temp.Path, "as it stands", Token);
+        var before = 0;
+
+        stored.Script = async (run, events, token) =>
+        {
+            before = Directory.EnumerateFiles(layout.AgentsWorkDirectory, "side-task-*.json").Count();
+            return await StoredClient.Answered(run, events, "nothing to do");
+        };
+        Assert.Equal(0, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "look", Model: "glm-5.4", Json: false), Token)).ExitCode);
+        Assert.Equal((1, 0, false), (before, Directory.EnumerateFiles(layout.AgentsWorkDirectory, "side-task-*.json").Count(), await work.StandsAsync(layout, Token)));
+
+        stored.Script = async (run, events, token) =>
+        {
+            OrchestrationKit.Write(temp.Path, "made.targets", "<Project />\n");
+            return await StoredClient.Answered(run, events, "made");
+        };
+        Assert.Equal(0, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "make it", Model: "glm-5.4", Json: false), Token)).ExitCode);
+        Assert.True(await work.StandsAsync(layout, Token));
+    }
+
+    /// <summary>
     /// A side-task's agent may write .harness-config - a side-task works over the main tree, and is held to none of a
     /// step's protected paths - so an action file it writes there, then runs, would run as though a person had committed
     /// it: its run_runner call is refused, nothing run, naming the file to commit or revert; the tree's own state there, which

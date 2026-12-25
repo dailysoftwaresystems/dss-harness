@@ -349,14 +349,14 @@ and every member of its input.
   whole, or nothing of it is left - save where the harness is killed as it writes: the file it had begun,
   `download.tmp-` and eight digits, is taken away by the run's next download or by its deletion. A file kept has no right to
   be run where a system keeps one, and `run_program` refuses what lies there. The same bytes again are the same path.
-- **How it unpacks:** itself, by .NET's own readers and with no program: a zip, a tar, or a gz of a tar, told by its bytes and
+- **How it unpacks:** itself, with no program: a zip, a tar, or a gz of a tar, told by its bytes and
   not by its name, into a new folder beside it, the file's name and `-files` (`-files-2`, and so on, where one is there). Each
   name is read part by part and made below that folder alone. No link and no device is made, no entry's right to be run is
   kept, and a name Windows can hold none by is said on every system and made where the system holds it. The whole is
   refused, and the folder taken away, where an entry's name leads out of the folder, where one would go where another
-  stands or has a name this system takes for another's (`Docs` and `docs` on Windows and macOS), where an entry is encrypted, and
+  stands or has a name this system takes for another's (`Docs` and `docs` on Windows and macOS) or holds no entry by (one too long), where an entry is encrypted, and
   where the archive is broken, cut short or of another kind. An entry is told by its number and its name's last part, of which only what a kept file's name
-  may hold stays. A gz is first written out as the tar it holds, a file beside it that is removed however the unpacking ends. It has no limit of its own on size, count or depth: it is refused where the disk has no room for it, and the step goes
+  may hold stays. It has no limit of its own on size, count or depth: it is refused where the disk has no room for it, and the step goes
   on. Whatever comes of it the file stays kept, and the answer says why it was not unpacked. A folder a killed harness left
   half filled, told by its mark (`unpack-` and the folder's name), is taken away as a file it had begun is.
 - **Refuses:** what `web_fetch` refuses of an address; an answer that is no file (any status but 200 and 203); a file
@@ -633,19 +633,39 @@ and every member of its input.
     `watch`, `ssh`, `arch`): the call names that program itself;
   - a verb or an option that may start a program its words do not tell (`npm run` and every verb of npm, pnpm and yarn but
     those that keep packages or start a package's program, `go generate`, `sort --compress-program`, `gcc -fplugin`,
-    `find -exec`). One they tell is judged as the one the call names is: `uv run pytest`, `npx eslint` and
+    `find -exec`);
+  - a word that is itself a command, or names a program a build tool starts: an event or a tool's path given `dotnet` or
+    `msbuild` by `-p` (`-p:PostBuildEvent=...`), a value of `make`'s that holds a letter a shell reads, a quote and a
+    backslash among them, or names a program refused here (`CC=clang` and `CFLAGS=-O2 -g` are given), the same after
+    `cmake --build . --`, a launcher of `cmake`'s with words of its own or a launcher or checker that is such a program, `ninja -t msvc`, npm's `--script-shell`, `--git` and `--browser`, a linker given `cargo` or `go`.
+    What the project's own files say is the project's. A program that a verb or an option does tell is judged as the one the call names is: `uv run pytest` and
     `cmake -E env python x.py` run, `uv run git` does not. On Windows `npx`, `poetry run`, `pipenv run` and `conda run` are
     refused, for cmd.exe reads their words;
   - on Windows, a program on a share, a device, a file's stream or relative to a drive's own directory;
   - a file under `.downloads`, which holds what was fetched from the web, as the program, and in any word of one that would
     run, build, load, install or copy it. It is data for a program that only reads (`cat`, `grep`, `jq`, `sort` without
     `-o`; `sed` and `awk` under isolation), and for a script or a program of the agent's own, named by its path, as its
-    arguments. No program lists or unpacks an archive fetched;
+    arguments. No program lists or unpacks an archive fetched:
+    `web_download` does it itself, with `unpack: true`;
   - where the machine has no isolation, a program the agent's tree does not hold and this tool does not know to do its own
     work; a language's program, a compiler, a build, test or package tool, a linter, a formatter, `rg`, `find`, `tar`,
     `cat` and `jq` are known. A runner of `config.json` starts any other;
-    `npm` and `npx` run there without their packages' hooks, which the answer says, and what `pnpm`, `yarn`, `bun` and
-    `composer` install is refused;
+    there a package manager installs only where no script of a package runs, whether it comes from a registry, a git
+    repository, a directory, a tarball or a workspace: `npm` from npm 11 on, told by its own `package.json` beside
+    the file started, by its environment; and `composer` from 2.2.0 on, told by its own file, given `--no-scripts --no-plugins`, so it runs no script
+    of the project's and loads no plugin. The answer says so. An older one, one whose version cannot be read there (a
+    version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
+    `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
+    for their verbs that only read. What is installed already runs: `python`, `pytest`, `bundle exec`, and `uv run`, which
+    runs what is installed and installs nothing;
+  - there too, what fetches a package or an address and runs it (`npx`, `npm exec`, `pnpm dlx`, `uvx`, `pipx run`,
+    `uv run --with`, `go run x@version`, `dnx`, `deno run` of an address, a goal of `mvn` by its coordinates): name the program
+    itself, `node_modules/.bin/<program>`, once it is installed; what installs for the whole machine (`cargo install`,
+    `go install`, `dotnet tool install -g`, `uv tool install`); what writes settings of the user's (`go env -w`, `dotnet nuget add source`,
+    `dotnet dev-certs`, `flutter config`); and a package manager's own script given to `node`, `php` or
+    `python`. `cargo foo` and `dotnet foo` are judged as `cargo-foo` and `dotnet-foo`. **A build runs as ever, and the build
+    code of what the project depends on - a `build.rs`, a NuGet package's targets, a plugin of `mvn` or `gradle` - runs with
+    it**, held by no isolation, as in the project's own legs;
   - `git` and `dssharness`, naming the tools that do their work;
   - an argument that is a path, or holds one after its first `=`, a one-letter option, an `@` or a `file:`, leading where the agent
     may not read - a whole `http` or `https` address is no path; a path inside code or a list is not told;

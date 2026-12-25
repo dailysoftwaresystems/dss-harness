@@ -165,8 +165,9 @@ public sealed class FlowStepsLogTests
     /// <summary>
     /// A reader that follows a run (<see cref="SpeltRun.Follower"/>) reads what the log says past its last reading alone, and
     /// says of the run what a reader of the whole log says: a first line damaged since is not read again by it, and fails the
-    /// whole reading, which is why a run held to its records is read whole as its session ends (<see cref="StepsLogHeld"/>). A
-    /// log made anew, shorter, is read from its start.
+    /// whole reading, which is why a run held to its records is read whole as its session's drive ends
+    /// (<see cref="StepsLogHeld.HoldWhole"/>). A log made anew is read from its start: a shorter one, and one a line of which ends
+    /// where the last reading did.
     /// </summary>
     [Fact]
     public void AFollowerOfARun_ReadsEachLineOnce_AndSaysWhatAWholeReadingSays()
@@ -189,6 +190,9 @@ public sealed class FlowStepsLogTests
         }
 
         var whole = Read(run);
+        Assert.Equal(whole, Said(follower.Now()!));
+
+        // Damaged before the line that ended its last reading, which is the one line it looks at again.
         var bytes = File.ReadAllBytes(run.StepsFile);
         bytes[0] = (byte)'x';
         File.WriteAllBytes(run.StepsFile, bytes);
@@ -206,6 +210,65 @@ public sealed class FlowStepsLogTests
 
         Assert.Equal(Read(run), Said(follower.Now()!));
         Assert.Equal(["four"], follower.Now()!.Steps.Select(step => step.Instance));
+
+        // Made anew again, its first line another of the same length, so a line ends where the last reading did, and one more.
+        var ended = new FileInfo(run.StepsFile).Length;
+        File.Delete(run.StepsFile);
+        File.Delete(run.FlowFile);
+
+        using (var again = Session(run))
+        {
+            var five = Steps(("five", FlowInstanceState.NotStarted));
+            Write(again, Snapshot(five));
+            Assert.Equal(ended, new FileInfo(run.StepsFile).Length);
+            Write(again, Snapshot(five.Put(Step("six", FlowInstanceState.NotStarted))), "six");
+        }
+
+        Assert.Equal(["five", "six"], follower.Now()!.Steps.Select(step => step.Instance));
+        Assert.Equal(Read(run), Said(follower.Now()!));
+    }
+
+    /// <summary>
+    /// A session a row cuts off writes no last record, and its run is read whole as its drive ends all the same: a line of the log
+    /// damaged since it was written fails it. Red where the log is read whole at a session's last record alone.
+    /// </summary>
+    /// <param name="damaged">Whether the log's first line is damaged as the process ends.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASessionCutOff_HasItsRunReadWholeAsItsDriveEnds(bool damaged)
+    {
+        using var temp = new TempDirectory();
+        var run = Run(temp);
+        var records = Session(run);
+        var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (instance, to) =>
+        {
+            if (instance != "one" || to != nameof(FlowInstanceState.Done))
+            {
+                return false;
+            }
+
+            // The process ends here, and lets its log go.
+            records.Dispose();
+
+            if (damaged)
+            {
+                var bytes = File.ReadAllBytes(run.StepsFile);
+                bytes[0] = (byte)'x';
+                File.WriteAllBytes(run.StepsFile, bytes);
+            }
+
+            return true;
+        });
+        var runner = Substitute.For<IFlowStepRunner>();
+        _ = runner.RunAsync(default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+        var engine = TestAdvice.Coordinator(Definition, runner, Substitute.For<IFlowRunnerFacts>(), records: crashing);
+
+        var failed = await Record.ExceptionAsync(async () => _ = await engine.RunAsync(TestContext.Current.CancellationToken));
+
+        Assert.True(crashing.Ended);
+        Assert.Equal(damaged, failed?.Message.StartsWith("as the session ended the run's records read whole say\nno state that reads\n", StringComparison.Ordinal) ?? false);
+        Assert.Equal(damaged, failed is not null);
     }
 
     /// <summary>

@@ -170,7 +170,7 @@ public sealed class CodebaseGraphServiceTests
     public async Task AConfigurationsChangedSettings_ReadTheFilesThatTakeThemAgain_AndNoOther()
     {
         using var graph = await Graph.CreateAsync();
-        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor()).Resolving();
         graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
         graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
         graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
@@ -1027,7 +1027,7 @@ public sealed class CodebaseGraphServiceTests
     public async Task ASyncByPaths_SweepsTheExtractItsOwnReadWrote_ThatAReadUnderTheSettingsMovedReplaced()
     {
         using var graph = await Graph.CreateAsync();
-        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor()).Resolving();
         graph.Write("pytest.ini", "[pytest]\npython_files = test_*.py\npython_functions = check\n");
         graph.Write("tests/test_a.py", "def check_a():\n    assert True\n");
         await graph.CommitAsync();
@@ -6744,6 +6744,48 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((1, 1, 1, 0), (check.Checked, check.Hashed, check.Extracted, check.Removed));
         Assert.Equal((CodeFileStates.Parsed, indexed), (graph.Manifest().Files["a.toy"].State, graph.Manifest().Files["a.toy"].Blob));
         Assert.Equal(0, after.Extracted);
+    }
+
+    /// <summary>
+    /// A base a person has made again whole leaves each view as it is read, and marks itself: a view's next sync, of the whole tree or of a path, in this
+    /// process or another, reads its own files anew and goes by the base's as they were bound again; the one after it reads none. A sync of the base
+    /// that is no rebuild marks nothing. Red where a view keeps what it held before the rebuild, or reads its files at every sync after.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ABaseMadeAgainWhole_HasEachViewReadItsOwnFilesAnew_AtItsNextSync(bool paths, bool restarted)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var worktree = await graph.WorktreeAsync("one");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "a.toy"), "class A\nclass Own\n", TestContext.Current.CancellationToken);
+        await graph.SyncViewAsync("one", worktree);
+        Assert.Null(graph.Manifest().MadeAgain);
+
+        await graph.SyncAsync(rebuild: true);
+        var mark = graph.Manifest().MadeAgain;
+        Assert.NotNull(mark);
+
+        using (var read = (await graph.ReadOnlyAsync("one"))!)
+        {
+            Assert.Contains(read.Extract("a.toy")!.Nodes, node => node.Name == "Own");
+        }
+
+        graph.Write("a.toy", "class A\nclass More\n");
+        await graph.SyncAsync();
+        Assert.Equal(mark, graph.Manifest().MadeAgain);
+
+        var now = restarted ? graph.Restarted() : graph;
+        Assert.Equal(1, await AgainAsync());
+        Assert.Equal(0, await AgainAsync());
+
+        async Task<int> AgainAsync()
+            => paths ? (await now.Service.SyncPathsAsync(now.Request("one", worktree), ["a.toy"], TestContext.Current.CancellationToken))!.Extracted : (await now.SyncViewAsync("one", worktree)).Extracted;
     }
 
     /// <summary>

@@ -549,21 +549,21 @@ public sealed class CSharpReachTests
 
     /// <summary>
     /// A property or a field that is of another type now is found wherever it was, so the files bound to it are asked, and one a text of an attribute may name
-    /// and one that writes its name in a lambda whose parameters say no type, which the compiler tries for several - never each that writes its name of something else, before a dot on no value among them, nor what calls a member written with its name. All that write it are asked where what a member is of may decide which is found: one that may be
-    /// called now, one C# looks up where no code writes it, one of its type's own name, one that is more than of another type.
+    /// and one that writes its name in a lambda whose parameters say no type, which the compiler tries for several - never each that writes its name of something else, before a dot on no value among them, nor what calls a member written with its name. Where what a member is of may decide which is found or
+    /// called now - one that may be called, one of its type's own name, one that is more than of another type -, each that writes its name is asked but one the compiler proves to mean another by it; and all that write it, where C# looks it up and no code writes it.
     /// </summary>
     [Theory]
-    [InlineData("Room Folder { get; set; }", "Hall Folder { get; set; }", "Folder", false)]
-    [InlineData("Room Folder => null!;", "Hall Folder => null!;", "Folder", false)]
-    [InlineData("Room Folder;", "Hall Folder;", "Folder", false)]
-    [InlineData("Room Folder { get; set; }", "System.Action Folder { get; set; }", "Folder", true)]
-    [InlineData("Room Folder { get; set; }", "Hall Folder { get; }", "Folder", true)]
-    [InlineData("Room Folder { get; set; }", "Hall Folder;", "Folder", true)]
-    [InlineData("Room Room { get; set; }", "Hall Room { get; set; }", "Room", true)]
-    [InlineData("Room Hall { get; set; }", "Hall Hall { get; set; }", "Hall", true)]
-    [InlineData("Room Current { get; set; }", "Hall Current { get; set; }", "Current", true)]
-    [InlineData("Room Folder() => null!;", "Hall Folder() => null!;", "Folder", true)]
-    public void AMemberOfAnotherType_IsAskedOfTheFilesBoundToIt(string before, string after, string name, bool every)
+    [InlineData("Room Folder { get; set; }", "Hall Folder { get; set; }", "Folder", "bound")]
+    [InlineData("Room Folder => null!;", "Hall Folder => null!;", "Folder", "bound")]
+    [InlineData("Room Folder;", "Hall Folder;", "Folder", "bound")]
+    [InlineData("Room Folder { get; set; }", "System.Action Folder { get; set; }", "Folder", "looked up")]
+    [InlineData("Room Folder { get; set; }", "Hall Folder { get; }", "Folder", "looked up")]
+    [InlineData("Room Folder { get; set; }", "Hall Folder;", "Folder", "looked up")]
+    [InlineData("Room Room { get; set; }", "Hall Room { get; set; }", "Room", "named")]
+    [InlineData("Room Hall { get; set; }", "Hall Hall { get; set; }", "Hall", "named")]
+    [InlineData("Room Current { get; set; }", "Hall Current { get; set; }", "Current", "written")]
+    [InlineData("Room Folder() => null!;", "Hall Folder() => null!;", "Folder", "looked up")]
+    public void AMemberOfAnotherType_IsAskedOfTheFilesBoundToIt(string before, string after, string name, string by)
     {
         static string House(string member) => $"public class House {{ public {member} }}";
         (string Path, string Text)[] tree =
@@ -593,12 +593,16 @@ public sealed class CSharpReachTests
         var uses = new FileExtract([]) { References = [new ExtractReference("t:Uses.Go", CodeEdgeKinds.Uses, "Of", 1) { Targets = ["t:House.Of"] }] };
 
         var asked = new CSharpReach([new("House.cs", was, Untold: false, [seen[0].Surface], ["House.csproj|net10.0"])])
-            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), path => path == "Uses.cs" ? uses : new FileExtract([]), TestContext.Current.CancellationToken);
+            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), path => path == "Uses.cs" ? uses : new FileExtract([]), tree => tree.FilePath, TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
-        Assert.Equal(every
-            ? ["Alone.cs", "Calls.cs", "Names.cs", "Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"]
-            : ["Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"], asked.Except(["House.cs", "Rooms.cs"]).Order(StringComparer.Ordinal));
+        Assert.Equal(by switch
+        {
+            "written" => ["Alone.cs", "Calls.cs", "Names.cs", "Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"],
+            "looked up" => ["Alone.cs", "Calls.cs", "Patterns.cs", "Said.cs", "Tries.cs", "Uses.cs"],
+            "named" => ["Calls.cs", "Patterns.cs", "Said.cs", "Tries.cs", "Uses.cs"],
+            _ => (IEnumerable<string>)["Patterns.cs", "Said.cs", "Texts.cs", "Tries.cs", "Uses.cs"],
+        }, asked.Except(["House.cs", "Rooms.cs"]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -628,7 +632,7 @@ public sealed class CSharpReachTests
         var was = new FileExtract([]) { Surface = new ExtractSurface(["Made.csproj|net10.0"], Shown(Compiled(before), 0).Rows) };
 
         var asked = new CSharpReach([new("Made.cs", was, Untold: false, [Shown(now, 0)], ["Made.csproj|net10.0"])])
-            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], [new("Made.cs", Shown(now, 0)), new("Other.cs", Shown(now, 1))], ["Made.cs", "Other.cs"], new HashSet<string>(StringComparer.Ordinal) { "Made.cs", "Other.cs" }, _ => new FileExtract([]), TestContext.Current.CancellationToken);
+            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], [new("Made.cs", Shown(now, 0)), new("Other.cs", Shown(now, 1))], ["Made.cs", "Other.cs"], new HashSet<string>(StringComparer.Ordinal) { "Made.cs", "Other.cs" }, _ => new FileExtract([]), tree => tree.FilePath, TestContext.Current.CancellationToken);
 
         Assert.Equal(every, asked is null);
         Assert.DoesNotContain("Other.cs", asked ?? []);
@@ -686,7 +690,7 @@ public sealed class CSharpReachTests
         var was = new FileExtract([]) { Surface = new ExtractSurface(["Inner.csproj|net10.0"], Rows(before)) };
 
         var asked = new CSharpReach([new("Inner.cs", was, Untold: false, [seen[0].Surface], ["Inner.csproj|net10.0"])])
-            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), TestContext.Current.CancellationToken);
+            .Files([compiled], seen, [.. tree.Select(file => file.Path)], tree.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), tree => tree.FilePath, TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
         Assert.Equal(every ? ["Calls.cs", "Makes.cs", "Outer.cs", "Raises.cs"] : [], asked.Except(["Inner.cs"]).Order(StringComparer.Ordinal));
@@ -751,7 +755,7 @@ public sealed class CSharpReachTests
         var paths = Tree(after).Select(file => file.Path).ToList();
 
         var asked = new CSharpReach([new("Moved.cs", was, Untold: false, [seen[0].Surface], ["Moved.csproj|net10.0"])])
-            .Files([new CSharpCompiled("Moved.csproj", "net10.0", now, [], [], null)], seen, paths, paths.ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), TestContext.Current.CancellationToken);
+            .Files([new CSharpCompiled("Moved.csproj", "net10.0", now, [], [], null)], seen, paths, paths.ToHashSet(StringComparer.Ordinal), _ => new FileExtract([]), tree => tree.FilePath, TestContext.Current.CancellationToken);
 
         Assert.NotNull(asked);
         Assert.Contains("Uses.cs", asked);
@@ -776,7 +780,7 @@ public sealed class CSharpReachTests
                 var was = new FileExtract([]) { Surface = new ExtractSurface(["Inner.csproj|net10.0"], Rows(Inner("int"))) };
                 _ = compiled.Compilation!.GlobalNamespace.GetTypeMembers("Outer").Single().GetMembers();
                 return () => Assert.Contains("Outer.cs", new CSharpReach([new("Inner.cs", was, Untold: false, [seen[0].Surface], ["Inner.csproj|net10.0"])])
-                    .Files([compiled], seen, ["Inner.cs", "Outer.cs"], new HashSet<string>(["Inner.cs", "Outer.cs"], StringComparer.Ordinal), _ => new FileExtract([]), CancellationToken.None)!);
+                    .Files([compiled], seen, ["Inner.cs", "Outer.cs"], new HashSet<string>(["Inner.cs", "Outer.cs"], StringComparer.Ordinal), _ => new FileExtract([]), tree => tree.FilePath, CancellationToken.None)!);
             },
             100);
     }
@@ -810,7 +814,7 @@ public sealed class CSharpReachTests
                 {
                     IReadOnlyList<CSharpReach.Seen> seen = [.. trees.Select(file => new CSharpReach.Seen(file.FilePath, new CSharpSurface((Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax)file.GetRoot())))];
                     Assert.Contains("Uses.cs", new CSharpReach([new("Moved.cs", was, Untold: false, [seen[0].Surface], ["Types.csproj|net10.0"])])
-                        .Files([compiled], seen, [.. paths], paths, _ => new FileExtract([]), CancellationToken.None)!);
+                        .Files([compiled], seen, [.. paths], paths, _ => new FileExtract([]), tree => tree.FilePath, CancellationToken.None)!);
                 };
             },
             100);

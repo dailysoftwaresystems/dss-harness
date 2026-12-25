@@ -364,6 +364,8 @@
 6.810 DssHarness.Tests.AgentStreamTests
 0.103 DssHarness.Tests.AgentToolRegistryTests
 31.348 DssHarness.Tests.AgentToolRuntimeMemoryTests
+28.593 DssHarness.Tests.AgentToolRuntimeMemoryTests.AGigabyteFile_IsViewedAndEdited_InBoundedMemory
+2.755 DssHarness.Tests.AgentToolRuntimeMemoryTests.ReadResult_GivesTheLastPageOfATwoHundredMegabyteOutput
 260.844 DssHarness.Tests.AgentToolRuntimeTests
 0.910 DssHarness.Tests.AgentToolServerTests
 0.124 DssHarness.Tests.AgentToolStdioTests
@@ -770,6 +772,8 @@
 1.000 DssHarness.Tests.CodeGraphContractTests
 103.504 DssHarness.Tests.CodeGraphExtractorsTests
 100.580 DssHarness.Tests.CodeGraphHugeFileTests
+43.182 DssHarness.Tests.CodeGraphHugeFileTests.AThreeGigabyteCFile_IsReadByItsReader_InAHeapOfWhatTheReaderKeeps
+57.398 DssHarness.Tests.CodeGraphHugeFileTests.AThreeGigabyteCSharpFile_IsReadByItsReader_InAHeapOfWhatTheCompilersTreeKeeps
 101.464 DssHarness.Tests.CodeGraphLinkerTests
 183.115 DssHarness.Tests.CodeGraphResolverContractTests
 0.132 DssHarness.Tests.CodeGraphSettingsTests

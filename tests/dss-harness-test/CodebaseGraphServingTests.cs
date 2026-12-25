@@ -66,6 +66,43 @@ public sealed partial class CodebaseGraphServingTests
     }
 
     /// <summary>
+    /// The fixture repositories of TypeScript - a page and its scripts, a Vue component's and an Angular one's - are served as the others are, bound by a
+    /// real compiler; skipped where the machine names none. An answer's line names the kinds its files show a sign of, what a framework's
+    /// and a runner's own packages declare, not installed here, among them, which leaves a file unsure and so searched by text too.
+    /// </summary>
+    [Fact]
+    public async Task TypeScriptsFixtureRepositories_AreServedAsTheOthersAre_ForPinnedShares()
+    {
+        AssertPinned(
+            [
+                ("web", "Print a cart's receipt with its total in money", 133.2),
+                ("web", "Add lines to a cart and count them", 274.6),
+                ("vue", "Show a cart's lines with a button that adds one and its total", 153.7),
+                ("vue", "Change what a line of the cart shows", 766.6),
+                ("angular", "Show a cart's lines with a button that adds one and its total", 217.9),
+                ("angular", "Change what a line of the cart shows", 672.3),
+            ],
+            await TasksServedAsync(Scripts));
+
+        AssertPinned(
+            [
+                ("web", "money", 27.6),
+                ("web", "total", 26.6),
+                ("web", ".btn-primary", 27.7),
+                ("web", "\"Your receipt\"", 14.8),
+                ("vue", "total", 28.9),
+                ("vue", "add", 39.2),
+                ("vue", ".btn-primary", 58.3),
+                ("vue", "lineText", 25.8),
+                ("angular", "total", 50.8),
+                ("angular", "app-line", 39.4),
+                ("angular", ".btn-primary", 74.6),
+                ("angular", "lineText", 37.6),
+            ],
+            await SitesServedAsync(Scripts));
+    }
+
+    /// <summary>
     /// For every task and site task of Dart's fixture repository, bound by the analyzer of this machine's own SDK, what the rows
     /// of the other languages hold: the pack and the bodies hold what each task needs, the sites answer every place that decides, each
     /// for its pinned share of the whole files'.
@@ -83,8 +120,24 @@ public sealed partial class CodebaseGraphServingTests
     }
 
     /// <summary>
-    /// For every task of the markup and data fixture repositories - one of HTML, CSS and TypeScript, one of Vue components, one
-    /// of Angular, one of Razor and Blazor, one of JSON, YAML and XML read by C#, one of Python: the pack made from the task's text
+    /// For every task and site task of Python's fixture repository, bound by the real mypy, what the rows of the other languages
+    /// hold: the pack and the bodies hold what each task needs, the sites answer every place that decides, each for its pinned
+    /// share of the whole files'.
+    /// </summary>
+    [Fact]
+    public async Task PythonsFixtureRepository_IsServedAsTheOthersAre_ForPinnedShares()
+    {
+        AssertPinned(
+            [
+                ("python", "Find the largest of the shapes by its area", 179.0),
+                ("python", "Build the report table of the shapes with each described", 261.3),
+            ],
+            await TasksServedAsync(["python"]));
+        AssertPinned([("python", "largest", 20.7), ("python", "describe", 16.1), ("python", "Shape.name", 20.5)], await SitesServedAsync(["python"]));
+    }
+
+    /// <summary>
+    /// For every task of the markup and data fixture repositories - one of Razor and Blazor, one of JSON, YAML and XML read by C#: the pack made from the task's text
     /// holds every declaration the task needs, the bodies of those declarations cost under half the bytes of the whole files that
     /// hold them, the pack stays within its cap, and the bytes the pack and the bodies serve together are a pinned share of the
     /// whole files'.
@@ -98,12 +151,6 @@ public sealed partial class CodebaseGraphServingTests
         // that rose rose by it, each by less than two in a hundred of what it was.
         AssertPinned(
             [
-                ("web", "Print a cart's receipt with its total in money", 133.4),
-                ("web", "Add lines to a cart and count them", 276.5),
-                ("vue", "Show a cart's lines with a button that adds one and its total", 152.6),
-                ("vue", "Change what a line of the cart shows", 761.3),
-                ("angular", "Show a cart's lines with a button that adds one and its total", 211.7),
-                ("angular", "Change what a line of the cart shows", 649.5),
                 // C#, and Razor's views and components with it, is bound by its compiler: a card counts the callers it binds, a
                 // component's markup and its code-behind among them, and each _Imports.razor that reaches a component is packed with it.
                 ("razor-blazor", "Add a Line from a Blazor cart's button", 181.5),
@@ -111,8 +158,6 @@ public sealed partial class CodebaseGraphServingTests
                 ("config", "Read the payment timeout and the retries from the configuration", 125.2),
                 ("config", "Find the most items an order may hold", 133.8),
                 ("config", "Tell whether shipping is free for a cart", 162.5),
-                ("python", "Find the largest of the shapes by its area", 185.3),
-                ("python", "Build the report table of the shapes with each described", 273.0),
             ],
             ratios);
     }
@@ -159,18 +204,6 @@ public sealed partial class CodebaseGraphServingTests
                 ("csharp", "Items", 15.5),
                 ("c", "largest_area", 8.7),
                 ("c", "area_circle", 26.1),
-                ("web", "money", 27.1),
-                ("web", "total", 25.7),
-                ("web", ".btn-primary", 31.0),
-                ("web", "\"Your receipt\"", 14.5),
-                ("vue", "total", 27.7),
-                ("vue", "add", 38.0),
-                ("vue", ".btn-primary", 56.8),
-                ("vue", "lineText", 24.6),
-                ("angular", "total", 31.7),
-                ("angular", "app-line", 36.9),
-                ("angular", ".btn-primary", 62.0),
-                ("angular", "lineText", 32.5),
                 ("razor-blazor", "Total", 62.5),
                 ("razor-blazor", "AddTea", 50.8),
                 ("razor-blazor", "Add", 77.0),
@@ -180,9 +213,6 @@ public sealed partial class CodebaseGraphServingTests
                 ("config", "MaxItems", 31.6),
                 ("config", "freeOverCents", 33.9),
                 ("config", "rules", 29.0),
-                ("python", "largest", 24.7),
-                ("python", "describe", 19.8),
-                ("python", "Shape.name", 22.5),
             ],
             ratios);
     }
@@ -325,8 +355,11 @@ public sealed partial class CodebaseGraphServingTests
         static string Escaped(string text) => text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
     }
 
-    /// <summary>The fixture repositories of markup, frameworks and configuration files, and Python's, beside those of C#, C and Dart.</summary>
-    private static readonly string[] MarkupAndData = ["web", "vue", "angular", "razor-blazor", "config", "python"];
+    /// <summary>The fixture repositories of Razor and configuration files, beside those of C#, C, Dart, Python and TypeScript.</summary>
+    private static readonly string[] MarkupAndData = ["razor-blazor", "config"];
+
+    /// <summary>The repositories that hold TypeScript, bound by the one the machine names (<see cref="TypeScriptTrees.InstallIn"/>).</summary>
+    private static readonly string[] Scripts = ["web", "vue", "angular"];
 
     /// <summary>
     /// Whether the answer's <paramref name="lines"/> hold <paramref name="site"/> as it decides: a literal by the line the
@@ -414,7 +447,20 @@ public sealed partial class CodebaseGraphServingTests
             tree.WithDart("serving");
         }
 
+        // Python is bound by the real mypy of the environment the tests are given.
+        if (language == "python")
+        {
+            tree.Resolving(new PythonTools.Machine(await PythonTools.WithAsync("mypy"), null).Resolver(tree));
+        }
+
         await tree.CommitAsync();
+        // A project's packages are installed beside its sources and are none of them, as its .gitignore says.
+        if (Scripts.Contains(language))
+        {
+            tree.Exclude("node_modules/");
+            TypeScriptTrees.InstallIn(tree.Tree, "7");
+        }
+
         await tree.SyncAsync();
 
         var queries = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);

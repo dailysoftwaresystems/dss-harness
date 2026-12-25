@@ -637,7 +637,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "each one it opened or found is left for a person, by its address, in what the run's end says (leftForAPerson), "
-                + "as is each path its folds changed that git ignores, never committed.",
+                + "as is each path its folds changed that git ignores, never committed, and each read-only agent whose tree a done end could not delete, with why.",
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1059,7 +1059,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "reason works the step's agent: the one its in names or the work it goes on with (resume), or - where it names neither - the engine's own read-only agent, made before the step runs and deleted once no "
-                + "step can go on with its work, its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every step that works as it - each attempt of its first, and of each that goes on "
+                + "step can go on with its work, and at the latest as the run ends done, but for one whose tree then holds a commit or an uncommitted file, which is kept and named among what is left for a person, the run's exit code its own - a run that failed, paused or was stopped keeps it - its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every step that works as it - each attempt of its first, and of each that goes on "
                 + "with its work - brings to the main checkout's HEAD then, or to the commit the step's commit names - a template filled as the step starts, whose value names a commit of the repository or fails the step with "
                 + "nothing changed, and a step that writes or works in an agent's worktree is refused one - whatever it wrote there before discarded, so the step reads exactly what that commit holds, starts in it, and may write "
                 + "it and its work directory, never folded, and is served the graph's view of that tree; an answer that goes on with an attempt finds the tree as the attempt left it, "

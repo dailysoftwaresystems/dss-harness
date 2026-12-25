@@ -13,6 +13,12 @@ public sealed partial class SyncService
     /// <param name="Gone">Where the copy keeps a repository a sync made for a submodule, and the tree has none checked out there: each by its path as the copy spells it.</param>
     private sealed record SubmodulesToCarry(IReadOnlyList<(TreeSubmodule Submodule, HistoryToCarry History, bool There)> Placed, IReadOnlyList<string> Gone)
     {
+        /// <summary>
+        /// The pack of what each of <see cref="Placed"/> lacks, in their order, and the commit it leaves out: made before
+        /// anything is written there (<see cref="PackedAsync"/>), so a history that cannot be packed leaves the copy as it was.
+        /// </summary>
+        public IReadOnlyList<(GitHistoryPack? Pack, string? LeftOut)> Packs { get; init; } = [];
+
         /// <summary>Whether the sync changes any of them, but for writing its index again.</summary>
         public bool Changes => Gone.Count > 0 || Placed.Any(each => !each.There || each.History.Asked is not null);
     }
@@ -52,11 +58,38 @@ public sealed partial class SyncService
             .ConfigureAwait(false);
         List<(string Path, SubmoduleHeld Held)> standing = [.. others.Zip(held.Skip(placed.Count))];
 
+        var notCheckedOut = source.Submodules.All.Where(submodule => submodule.History is null).Select(submodule => submodule.Path).ToHashSet(destination.Names);
+
         return standing.Find(each => each.Held is { Made: false, Recorded: true }).Path is { } theirs
-            ? throw SyncRefusals.Unmade($"{transport.Host}: {LocalSyncTransport.NotMadeByASync(destinationRoot, theirs)}")
+            ? throw SyncRefusals.Unmade($"{transport.Host}: "
+                + (notCheckedOut.Contains(theirs)
+                    ? $"'{theirs}/.git' in '{destinationRoot}' is the repository of a submodule that is not checked out in this tree, and no sync made it: what it holds may be "
+                        + $"nowhere else. Nothing was deleted. Check it out here ('git submodule update --init -- {theirs}'), or move it away there, and sync again."
+                    : LocalSyncTransport.NotMadeByASync(destinationRoot, theirs)))
             : new(
                 [.. placed.Zip(held, (submodule, there) => (submodule, HistoryToCarry.Of(submodule.History, there.Repository), there.Repository is not null))],
                 [.. standing.Where(each => each.Held.Made).Select(each => each.Path)]);
+    }
+
+    /// <summary>
+    /// <paramref name="submodules"/> with the pack of what each lacks there. Before the copy is made, marked or written: git
+    /// that cannot pack one - a repository that is damaged here - refuses the copy with it as it was, and a dry run as the
+    /// sync it previews.
+    /// </summary>
+    private async Task<SubmodulesToCarry> PackedAsync(SyncSource source, SubmodulesToCarry submodules, CancellationToken cancellationToken)
+    {
+        var packs = new List<(GitHistoryPack? Pack, string? LeftOut)>(submodules.Placed.Count);
+
+        foreach (var (submodule, history, _) in submodules.Placed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            packs.Add(history is { Asked: not null, Mismatch: null, Held.Holds: false }
+                ? await PackLackedAsync(submodule.Packs!, Path.Combine(source.Context.Layout.RepositoryRoot, submodule.Path), history.Held, cancellationToken).ConfigureAwait(false)
+                : (null, null));
+        }
+
+        return submodules with { Packs = packs };
     }
 
     /// <summary>
@@ -79,23 +112,17 @@ public sealed partial class SyncService
 
         var executable = source.Executable;
         var place = new List<SubmodulePlaced>(submodules.Placed.Count);
-        var packs = new List<GitHistoryPack?>(submodules.Placed.Count);
         var batch = new List<SubmodulePiece>();
         var gathered = 0L;
 
-        foreach (var (submodule, history, _) in submodules.Placed)
+        foreach (var ((submodule, history, _), (pack, leftOut)) in submodules.Placed.Zip(submodules.Packs))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var format = submodule.History!.ObjectFormat;
-            GitHistoryPack? pack = null;
-            string? leftOut = null;
 
-            if (history is { Asked: not null, Held.Holds: false })
+            if (pack is not null)
             {
-                (pack, leftOut) = await PackLackedAsync(submodule.Packs!, Path.Combine(source.Context.Layout.RepositoryRoot, submodule.Path), history.Held, cancellationToken)
-                    .ConfigureAwait(false);
-
                 await InPiecesAsync(
                         transport,
                         $"{destinationRoot}/{submodule.Path}",
@@ -114,8 +141,6 @@ public sealed partial class SyncService
                         cancellationToken)
                     .ConfigureAwait(false);
             }
-
-            packs.Add(pack);
 
             // Each file by its path from the submodule's own root; one the copy holds beyond a link is outside it.
             List<string> files = [.. submodule.Files.Where(path => !plan.IsBeyondALink(path))];
@@ -141,7 +166,7 @@ public sealed partial class SyncService
         {
             if (moved[at] is { } head && place[at].Taken is { } taken)
             {
-                SayHeadMoved(transport, $"{destinationRoot}/{place[at].Path}", taken.Wanted.Commit!, packs[at], head);
+                SayHeadMoved(transport, $"{destinationRoot}/{place[at].Path}", submodules.Placed[at].Submodule.History!, submodules.Packs[at].Pack, head);
             }
         }
 
@@ -171,7 +196,7 @@ public sealed partial class SyncService
                 ? theirs
                 : null;
 
-        return (await packs.ForAsync(leftOut, cancellationToken).ConfigureAwait(false), leftOut);
+        return (await packs.ForAsync(leftOut, cancellationToken, held.TagsHeld).ConfigureAwait(false), leftOut);
     }
 
     /// <summary>What refuses a copy whose repository at <paramref name="place"/> names its objects another way than the tree's, which can hold no commit of it.</summary>

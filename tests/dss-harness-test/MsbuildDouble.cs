@@ -117,7 +117,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     private readonly TempDirectory _sdk = new();
     private readonly Dictionary<string, ProcessResult> _answers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _after = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Hint, string Said)> _unwritten = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Hint, string Said, string? Framework)> _unwritten = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _removes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<IReadOnlyList<string>, IEnumerable<string>>> _amends = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<Action>> _then = new(StringComparer.Ordinal);
@@ -291,6 +291,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <summary>The folder NuGet keeps the machine's packages in where nothing names one: <c>.nuget/packages</c> in the user's home.</summary>
     public string DefaultPackages => Path.Combine(_sdk.Path, "home", ".nuget", "packages");
 
+    /// <summary>Whether its SDK's Razor generator writes as the 8.0.1xx's does (<see cref="RazorDouble.Of"/>).</summary>
+    public bool OlderRazor { get; set; }
+
     /// <summary>The SDK's Razor generator, which the build of a project of a Razor SDK runs.</summary>
     public string RazorGenerator => Path.Combine(_sdk.Path, "sdk", "Sdks", "Microsoft.NET.Sdk.Razor", "source-generators", RazorDouble.Assembly + ".dll");
 
@@ -324,9 +327,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     /// <summary>
     /// Answers the generators' run for the project at <paramref name="project"/> - for the project its folder holds - as one that
-    /// writes all they make but the file named <paramref name="hint"/>, and fails saying <paramref name="said"/>.
+    /// writes all they make but the file named <paramref name="hint"/>, and fails saying <paramref name="said"/>: each build's, or that of the build for <paramref name="framework"/> alone.
     /// </summary>
-    public void FailWriting(string project, string hint, string said) => _unwritten[Key(MsbuildStep.Generators, project)] = (hint, said);
+    public void FailWriting(string project, string hint, string said, string? framework = null) => _unwritten[Key(MsbuildStep.Generators, project)] = (hint, said, framework);
 
     /// <summary>
     /// Has the generators' run for the project at <paramref name="project"/> - for the project its folder holds - take the
@@ -1336,7 +1339,13 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         var analyzers = lines.Where(line => line.StartsWith("/analyzer:", StringComparison.Ordinal)).Select(line => Unquoted(line["/analyzer:".Length..])).ToList();
         var unwritten = new List<string>();
-        var (kept, said) = _unwritten.GetValueOrDefault(Key(MsbuildStep.Generators, Path.Combine(folder, "-")));
+        var (kept, said, only) = _unwritten.GetValueOrDefault(Key(MsbuildStep.Generators, Path.Combine(folder, "-")));
+
+        if (only is not null && !parsed.AnalyzerConfigPaths.Where(File.Exists).SelectMany(File.ReadAllLines).Contains($"build_property.TargetFramework = {only}"))
+        {
+            kept = null;
+        }
+
 
         void Write(string file, string text)
         {
@@ -1404,7 +1413,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// response file gives, by the path from the project's folder and the root namespace its analyzer configurations say, as
     /// the real one is told them.
     /// </summary>
-    private static void Razors(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
+    private void Razors(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
     {
         var (root, section, placed) = (string.Empty, string.Empty, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
@@ -1430,7 +1439,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         // A file no analyzer configuration places is one the real generator writes nothing of.
         var files = parsed.AdditionalFiles.Select(file => Path.GetFullPath(file.Path)).Where(file => RazorDouble.Is(file) && File.Exists(file) && placed.ContainsKey(file)).Select(file => (file, placed[file], File.ReadAllText(file))).ToList();
 
-        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken)))
+        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken), OlderRazor))
         {
             write(Path.Combine(written, RazorDouble.Assembly, RazorDouble.Type, hint), text);
         }
@@ -2213,11 +2222,15 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         /// <summary>Whether it is of an SDK whose builds compile Razor files.</summary>
         public bool IsRazor => (string?)_document.Root?.Attribute("Sdk") is "Microsoft.NET.Sdk.Razor" or "Microsoft.NET.Sdk.Web";
 
-        /// <summary>The Razor files its build compiles, by their full paths: each below its folder, but what its builds write.</summary>
+        /// <summary>The Razor files its build compiles, by their full paths: each below its folder, but what its builds write, and each elsewhere its <c>Content</c> items name.</summary>
         public IReadOnlyList<string> Razor
             => !IsRazor ? [] : [.. Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories)
                 .Where(file => RazorDouble.Is(file) && !Path.GetRelativePath(Folder, file).Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj" || part.StartsWith('.')))
+                .Concat(Items("Content", "Include").Select(file => Path.GetFullPath(Path.Combine(Folder, file))).Where(RazorDouble.Is)).Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal)];
+
+        /// <summary>The path its build gives the Razor file at <paramref name="file"/> in the project: from its folder, or, of one elsewhere, its name, as a linked item's.</summary>
+        private string Linked(string file) => Path.GetRelativePath(Folder, file) is var from && from.StartsWith("..", StringComparison.Ordinal) ? Path.GetFileName(file) : from;
 
         /// <summary>The files its analyzers and generators are given to read (its <c>AdditionalFiles</c> items), by their full paths.</summary>
         public IReadOnlyList<string> Additional => [.. Items("AdditionalFiles", "Include").Select(file => Path.GetFullPath(Path.Combine(Folder, file)))];
@@ -2362,7 +2375,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             var written = new List<(string Path, string Text)>
             {
-                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{System.Text.RegularExpressions.Regex.Replace(file.Replace('\\', '/'), @"[*?{,;}\[\]#!]", @"\$0")}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(Folder, file)))}\n"))}"),
+                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{System.Text.RegularExpressions.Regex.Replace(file.Replace('\\', '/'), @"[*?{,;}\[\]#!]", @"\$0")}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Linked(file)))}\n"))}"),
             };
 
             if (Property("ImplicitUsings") is "enable" or "true")
@@ -2481,6 +2494,9 @@ internal sealed record MsbuildProject
     /// <summary>Each file its analyzers and generators are given to read (an <c>AdditionalFiles</c> item), by its path from the project's folder.</summary>
     public IReadOnlyList<string> Additional { get; init; } = [];
 
+    /// <summary>Each file its build carries along (a <c>Content</c> item), by its path from the project's folder: a Razor file of another folder among them, which its build compiles.</summary>
+    public IReadOnlyList<string> Content { get; init; } = [];
+
     /// <summary>Each file its build embeds beyond its folder's <c>.resx</c> files (an <c>EmbeddedResource</c> item), by its path from the project's folder or whole.</summary>
     public IReadOnlyList<string> Embedded { get; init; } = [];
 
@@ -2536,6 +2552,7 @@ internal sealed record MsbuildProject
                 .Concat(Included.Select(source => $"    <Compile Include=\"{source}\" />\n"))
                 .Concat(Removed.Select(source => $"    <Compile Remove=\"{source}\" />\n"))
                 .Concat(Additional.Select(file => $"    <AdditionalFiles Include=\"{file}\" />\n"))
+                .Concat(Content.Select(file => $"    <Content Include=\"{file}\" />\n"))
                 .Concat(Embedded.Select(file => $"    <EmbeddedResource Include=\"{file}\" />\n"))
                 .Concat(Protos.Select(file => $"    <Protobuf Include=\"{file}\" />\n"));
             var group = string.Concat(items);

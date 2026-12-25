@@ -286,15 +286,15 @@ public sealed class AffectedTestsTests
 
     /// <summary>
     /// Changed files of no project, of a language whose tool was lacking, leave whole the legs whose project builds the language, or, of one whose type names no
-    /// language, whose folder holds one, and no other, which is told so and chooses nothing; every leg, only where the configuration has none such. It
+    /// language, whose folder holds one, and no other, which is told so and chooses nothing, though the configuration has none such. It
     /// travels with the ask, to be asked where the leg runs. Red where each leaves every leg whole, or a solution at the root takes every file of another language for its own.
     /// </summary>
     [Theory]
     [InlineData("tools/a.c", "c", "native")]
     [InlineData("tools/a.cpp", "cpp", "native")]
     [InlineData("scripts/tools/a.py", "python", "other")]
-    [InlineData("scripting/a.py", "python", "native desk phone other")]
-    [InlineData("mobile/tools/a.py", "python", "native desk phone other")]
+    [InlineData("scripting/a.py", "python", "")]
+    [InlineData("mobile/tools/a.py", "python", "")]
     [InlineData("tools/a.cs", "csharp", "desk")]
     public void ChangedFilesOfNoProject_LeaveWholeTheLegsThatMayRunWhatIsBuiltOnThem_AndNoOther(string path, string language, string whole)
     {
@@ -315,7 +315,7 @@ public sealed class AffectedTestsTests
 
         Assert.Null(ask.Problem());
         Assert.True(ask.SelectsNothing);
-        Assert.Equal(whole.Split(' '), config.Legs.Where(leg => AffectedTests.WholeBy(AffectedRunners.OnLeg(carried, config, leg.Value)) is not null).Select(leg => leg.Key));
+        Assert.Equal(whole.Split(' ', StringSplitOptions.RemoveEmptyEntries), config.Legs.Where(leg => AffectedTests.WholeBy(AffectedRunners.OnLeg(carried, config, leg.Value)) is not null).Select(leg => leg.Key));
         Assert.All(config.Legs.Values, leg => Assert.Equal(said.Why, Assert.Single(AffectedRunners.OnLeg(carried, config, leg).Answer.Doubts).Why));
         Assert.NotNull((ask.Answer with { Unstated = [new AffectedUnstated(1, [path], [language])] }).Problem());
 

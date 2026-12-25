@@ -148,9 +148,14 @@ public sealed partial class CodebaseGraphToolTests
         => "namespace Demo.Kin;\n\npublic class Stem\n{\n}\n" + string.Concat(Enumerable.Range(0, types).Select(at => $"\npublic class K{at} : Stem\n{{\n}}\n"));
 
     /// <summary>A synced tree of <see cref="Demo"/> and <paramref name="more"/>, read by every implementation of this build.</summary>
-    internal static async Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] more)
+    internal static Task<CodebaseGraphTree> TreeAsync(params (string Path, string Text)[] more) => TreeOfAsync(null, more);
+
+    /// <summary>The demo with <paramref name="more"/>, the files of <paramref name="language"/> linked by their names (<see cref="CodebaseGraphTree.ByNamesAsync"/>).</summary>
+    internal static Task<CodebaseGraphTree> ByNamesAsync(string language, params (string Path, string Text)[] more) => TreeOfAsync(language, more);
+
+    private static async Task<CodebaseGraphTree> TreeOfAsync(string? named, (string Path, string Text)[] more)
     {
-        var tree = await CodebaseGraphTree.CreateAsync();
+        var tree = (await CodebaseGraphTree.CreateAsync()).ByNames(named);
         tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
         tree.Project(DemoProject, CodebaseGraphTree.RepositoryBuildOf(more.Select(file => file.Path)));
 
@@ -2690,7 +2695,7 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task AFileOfMostlyCandidateUses_IsNotUnsure()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync("python", 
                 ("app/twin.py", "class Left:\n    def one(self):\n        return 1\n\n\nclass Right:\n    def one(self):\n        return 2\n\n\ndef take(reader):\n    return reader.one\n"));
             var queries = await QueriesAsync(tree);
 

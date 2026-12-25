@@ -1077,7 +1077,7 @@ public sealed class WorktreeService(
 
             if (findings.StopsDeletion)
             {
-                return BesideKept(Refused(Describe(worktreeName, path, layout.MainCheckoutRoot, findings)));
+                return BesideKept(Refused(Describe(worktreeName, path, layout, findings)));
             }
 
             // Nothing but the run or the sweep that holds the worktree, or a copy kept in it, is in the way, so it is all that
@@ -2396,7 +2396,7 @@ public sealed class WorktreeService(
         };
 
         return late.StopsDeletion
-            ? Refused($"{Describe(removal.Name, removal.Path, removal.Layout.MainCheckoutRoot, late)} It changed since it was checked, and nothing of it was removed.")
+            ? Refused($"{Describe(removal.Name, removal.Path, removal.Layout, late)} It changed since it was checked, and nothing of it was removed.")
             : null;
     }
 
@@ -3185,7 +3185,7 @@ public sealed class WorktreeService(
         }
 
         return findings is { StopsDeletion: true }
-            ? (null, Refused(Describe(name, path, layout.MainCheckoutRoot, findings)))
+            ? (null, Refused(Describe(name, path, layout, findings)))
             : (record, null);
     }
 
@@ -3378,9 +3378,33 @@ public sealed class WorktreeService(
             : $"Worktree '{name}' is deleted, but git still has it registered, which keeps the name from being used again, "
                 + $"and could not clear it: {gitFailure}");
 
-    /// <summary>The one-line refusal naming everything that stopped the deletion, each with its remedy.</summary>
-    private static string Describe(string name, string path, string mainCheckoutRoot, WorktreeFindings findings)
+    /// <summary>
+    /// The command that deletes the agent whose worktree <paramref name="name"/> is, where that agent only reads: its changes
+    /// go with it, and are never folded. Null for any other, and where its record cannot be read.
+    /// </summary>
+    private string? ReadingAgentsLine(HarnessLayout layout, string name)
     {
+        if (name.Split('/') is not [var orchestrator, var agent])
+        {
+            return null;
+        }
+
+        try
+        {
+            return new Orchestration.OrchestrationStore(_fileSystem, _output).ReadAgent(Orchestration.OrchestratorLayout.Of(layout, orchestrator), agent) is { Reads: true }
+                ? Orchestration.OrchestrationReports.DeleteAgentLine(orchestrator, agent)
+                : null;
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The one-line refusal naming everything that stopped the deletion, each with its remedy.</summary>
+    private string Describe(string name, string path, HarnessLayout layout, WorktreeFindings findings)
+    {
+        var mainCheckoutRoot = layout.MainCheckoutRoot;
         var reasons = new List<string>();
 
         // An agent's repository is deleted with its own store: a branch or a stash made in it goes with it, so what keeps its
@@ -3389,7 +3413,9 @@ public sealed class WorktreeService(
         {
             reasons.Add(
                 $"it has {ReportText.Counted(findings.Changes.Count, "uncommitted change")} that would be lost: {Names.All([.. findings.Changes.Select(change => change.Shown)])} "
-                + (findings.OwnRepository
+                + (findings.OwnRepository && ReadingAgentsLine(layout, name) is { } deletes
+                    ? $"(copy out what is wanted of them; {deletes} deletes them with the agent, whose work no fold takes)"
+                    : findings.OwnRepository
                     ? "(fold-agent brings them into the main tree, or pass --discard-uncommitted to delete them with the worktree)"
                     : "(commit them to a branch, run 'git stash -u', or pass --discard-uncommitted to delete them with the worktree)"));
         }

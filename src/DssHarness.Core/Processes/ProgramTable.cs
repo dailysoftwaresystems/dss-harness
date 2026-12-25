@@ -1567,6 +1567,10 @@ internal static class ProgramTable
         return BatchFiles.Is(WindowsNames.Trimmed(LastSegment(word))) ? BatchFile : RowNamed(name);
     }
 
+    /// <summary>The first name of the row <paramref name="word"/> has, by which its kind is told (<c>python</c>, of <c>pypy</c>); null where it has none, and where its row names no program: a batch file's, a spec's that names none.</summary>
+    /// <param name="word">The word that names the program, a path to it, its name or a package's spec.</param>
+    internal static string? KindOf(string word) => RowOf(word)?.Names is [var first, ..] ? first : null;
+
     /// <summary>
     /// The row of the program <paramref name="word"/> names as <see cref="RowOf"/> reads it, but a batch file's by the program
     /// it launches - its name, its end folded away (<see cref="Name"/>: <c>npx.cmd</c> is npm's npx, <c>pn.cmd</c> pnpm,

@@ -1,4 +1,6 @@
+using System.Net.Sockets;
 using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 
@@ -423,6 +425,70 @@ public sealed class BubblewrapTests
         await ProvedAsync(platform, temp.Path);
 
         await RealIsolation.KeepsEveryHiddenPlaceAsync(temp, platform, drive);
+    }
+
+    /// <summary>
+    /// The user's runtime directory is an empty place of the child's own inside: a file and a socket that lie there are not
+    /// seen, it is written by the child, for this user alone, and nothing written there reaches the user's own; and a .NET program that keeps
+    /// its named mutex there, as XDG_RUNTIME_DIR tells it, makes one - in a session that names none too, whether or not the user has such a directory. Red where the place was read-only, and .NET refused.
+    /// </summary>
+    [Fact]
+    public async Task TheRuntimeDirectory_IsAnEmptyPlaceOfTheChildsOwn_WhereDotnetKeepsANamedMutex()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        using var runtime = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        var proved = Assert.IsType<Bubblewrap>(await ProvedAsync(platform, temp.Path));
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var isolation = launch.Work with { Mechanism = proved with { Masked = [.. proved.Masked, new IsolatedPath(runtime.Path, Directory: true)], Runtime = runtime.Path } };
+        await File.WriteAllTextAsync(runtime.Combine("canary"), "canary", Token);
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        socket.Bind(new UnixDomainSocketEndPoint(runtime.Combine("bus")));
+        socket.Listen();
+
+        var looked = await RealIsolation.InsideAsync(
+            isolation,
+            launch.Worktree,
+            "/bin/sh",
+            "-c",
+            "ls -A \"$1\"; stat -c %a \"$1\"; cat \"$1/canary\" 2>/dev/null; test -e \"$1/bus\" && echo bus; echo own > \"$1/w\" && cat \"$1/w\"",
+            "sh",
+            runtime.Path);
+
+        Assert.Equal((0, "700\nown\n", string.Empty), (looked.ExitCode, looked.StandardOutput, looked.StandardError));
+
+        var child = TestHost.ChildRequest(MachineWideLockProcessTests.Child, MachineWideMutex.NameFor("test", [temp.Path], ignoreCase: true), MachineWideLockProcessTests.Within, home.Combine("locks"));
+        var environment = new Dictionary<string, string?>(child.Environment, StringComparer.Ordinal) { ["XDG_RUNTIME_DIR"] = runtime.Path };
+        var held = await RealIsolation.InsideAsync(isolation, launch.Worktree, environment, child.FileName, [.. child.Arguments]);
+
+        Assert.True(held.ExitCode == 0, held.StandardError);
+        Assert.Equal("held", held.StandardOutput.TrimEnd('\n').Split('\n')[^1]);
+
+        environment["XDG_RUNTIME_DIR"] = null;
+
+        foreach (var (session, place) in new[] { (isolation, runtime.Path), (launch.Work with { Mechanism = proved with { Runtime = null } }, Bubblewrap.OwnRuntime) })
+        {
+            var named = await RealIsolation.InsideAsync(session, launch.Worktree, environment, "/bin/sh", "-c", "echo $XDG_RUNTIME_DIR; stat -c %a $XDG_RUNTIME_DIR");
+            Assert.Equal((0, $"{place}\n700\n", string.Empty), (named.ExitCode, named.StandardOutput, named.StandardError));
+
+            var unnamed = await RealIsolation.InsideAsync(session, launch.Worktree, environment, child.FileName, [.. child.Arguments]);
+            Assert.True(unnamed.ExitCode == 0, unnamed.StandardError);
+            Assert.Equal("held", unnamed.StandardOutput.TrimEnd('\n').Split('\n')[^1]);
+        }
+
+        Assert.Equal(["bus", "canary"], Directory.GetFileSystemEntries(runtime.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A process of the tool's inside holds a machine-wide mutex alone, said, and reaches no file of a lock (<see cref="RealIsolation.HoldsAMutexAloneInsideAsync"/>).</summary>
+    [Fact]
+    public async Task AToolInside_HoldsAMachineWideMutexAlone_AndReachesNoFileOfALock()
+    {
+        using var temp = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+
+        await RealIsolation.HoldsAMutexAloneInsideAsync(temp, platform);
     }
 
     /// <summary>

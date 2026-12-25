@@ -9,8 +9,8 @@ public sealed partial class ImplementationFlowTests
     /// <summary>How many times a whole run of the shipped flow starts git.</summary>
     public sealed class GitStarts
     {
-        /// <summary>How many times a whole run of one item starts git, at most.</summary>
-        private const int OfOneItem = 210;
+        /// <summary>How many times a whole run of one item starts git, at most, the deletion of the read-only agents its done end finds among them.</summary>
+        private const int OfOneItem = 215;
 
         /// <summary>How many times each item more starts git, at most: its agent's tree and its reviewers', its folds and its commit.</summary>
         private const int OfEachMore = 110;

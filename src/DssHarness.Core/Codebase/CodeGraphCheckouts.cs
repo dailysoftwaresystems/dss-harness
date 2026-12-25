@@ -1,5 +1,7 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Results;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Codebase;
 
@@ -13,7 +15,8 @@ public readonly record struct CodeGraphStand(string Path, string Checkout, bool 
 /// The checkouts of the repository a tree is of, as a language's tool may name their files: the tree itself, and each other one it stands
 /// in or was made from - the main one of a worktree, where a package manager may have installed what the worktree uses, or a configuration
 /// names a package by its whole path. A file of one of those is the tree's own at that path: what an agent changes stands in its worktree, and a
-/// name bound to the main checkout's copy would lead to nothing it changed. The one owner of that rule, whichever tool names the file. A repository that holds the tree
+/// name bound to the main checkout's copy would lead to nothing it changed. An agent's tree is a repository of its own that borrows the main checkout's
+/// objects and bears its mark (<see cref="AgentRepositoryMark"/>): a checkout of that repository too, as git's own worktree is. The one owner of that rule, whichever tool names the file. A repository that holds the tree
 /// as a submodule is another one, and none of its files is the tree's.
 /// </summary>
 public sealed class CodeGraphCheckouts
@@ -45,8 +48,8 @@ public sealed class CodeGraphCheckouts
     /// <param name="fileSystem">Looks for them.</param>
     /// <param name="root">The tree's root, full.</param>
     /// <param name="cancellationToken">Stops the reads.</param>
-    /// <exception cref="IOException">A <c>.git</c> file could not be read, or names no path.</exception>
-    /// <exception cref="UnauthorizedAccessException">This process may not read one.</exception>
+    /// <exception cref="IOException">The tree's own <c>.git</c> file, or what it borrows, could not be read, or names no path.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
     public static async Task<CodeGraphCheckouts> OfAsync(IFileSystem fileSystem, string root, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -60,7 +63,7 @@ public sealed class CodeGraphCheckouts
             {
                 Work.Step();
 
-                if (await RepositoryAsync(fileSystem, folder, cancellationToken).ConfigureAwait(false) is { } held && held.Directory == own.Directory)
+                if (await AboveAsync(fileSystem, folder, cancellationToken).ConfigureAwait(false) is { } held && held.Directory == own.Directory)
                 {
                     others.Add(folder);
                 }
@@ -104,8 +107,36 @@ public sealed class CodeGraphCheckouts
         return Of(_fileSystem.ResolveLinks(file));
     }
 
-    /// <summary>The git directory each checkout of the repository in <paramref name="folder"/> shares, with no link in its path, and whether that checkout is one of its worktrees; null where none stands there.</summary>
+    /// <summary>What <see cref="RepositoryAsync"/> answers of a folder above the tree, which may be anyone's: null of one whose repository cannot be read, as none this tree shares is.</summary>
+    private static async Task<(string Directory, bool Shared)?> AboveAsync(IFileSystem fileSystem, string folder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await RepositoryAsync(fileSystem, folder, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The git directory each checkout of the repository in <paramref name="folder"/> shares, with no link in its path, and whether that checkout is one of its worktrees, or an agent's tree of it; null where none stands there.</summary>
     private static async Task<(string Directory, bool Shared)?> RepositoryAsync(IFileSystem fileSystem, string folder, CancellationToken cancellationToken)
+        => await StandingAsync(fileSystem, folder, cancellationToken).ConfigureAwait(false) is not { } standing ? null
+            : !standing.Shared && AgentRepositoryMark.OfMet(fileSystem, folder) is { } mark && Path.IsPathFullyQualified(mark.MainCheckout)
+                && await StandingAsync(fileSystem, mark.MainCheckout, cancellationToken).ConfigureAwait(false) is { Shared: false } main && Borrows(fileSystem, folder, main.Directory)
+                ? (main.Directory, true) : standing;
+
+    /// <summary>Whether the repository in <paramref name="folder"/> reads the objects of the one whose git directory is <paramref name="lender"/>, as an agent's tree does of the main checkout its mark names: a mark alone proves nothing.</summary>
+    private static bool Borrows(IFileSystem fileSystem, string folder, string lender)
+    {
+        var objects = Path.Combine(folder, GitFile.Name, "objects");
+
+        return GitDirectoryFiles.Read(fileSystem, folder, Path.Combine(objects, GitAlternates.Information, GitAlternates.FileName), workWrites: _ => true) is { } named
+            && Work.Each(GitAlternates.Named(named, objects)).Any(store => PathContainment.AreSame(fileSystem.ResolveLinks(store), Path.Combine(lender, "objects"), PathCase.Compared));
+    }
+
+    private static async Task<(string Directory, bool Shared)?> StandingAsync(IFileSystem fileSystem, string folder, CancellationToken cancellationToken)
     {
         var git = Path.Combine(folder, GitFile.Name);
 

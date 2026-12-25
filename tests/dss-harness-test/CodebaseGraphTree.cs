@@ -127,6 +127,39 @@ internal sealed class CodebaseGraphTree : IDisposable
         return tree;
     }
 
+    /// <summary>
+    /// The tree of <paramref name="files"/> as <see cref="RepositoryAsync"/> makes one, the files of <paramref name="language"/> linked
+    /// by what their reader read alone, as a language with no resolver's are: for a row of what the graph makes of such a file.
+    /// </summary>
+    public static async Task<CodebaseGraphTree> ByNamesAsync(string language, params (string Path, string Text)[] files)
+    {
+        var tree = (await CreateAsync()).ByNames(language);
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+
+        if (files.Any(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)))
+        {
+            tree.Project(RepositoryProject, RepositoryBuild);
+        }
+
+        foreach (var (path, text) in files)
+        {
+            tree.Write(path, text);
+        }
+
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        return tree;
+    }
+
+    /// <summary>This graph with no resolver for <paramref name="language"/>, whose files are linked by what their reader read alone; told before the first sync.</summary>
+    public CodebaseGraphTree ByNames(string? language)
+    {
+        _named = language;
+        return this;
+    }
+
+    private string? _named;
+
     public void Write(string path, string text) => WriteBytes(path, Encoding.UTF8.GetBytes(text));
 
     public void WriteBytes(string path, byte[] bytes)
@@ -159,7 +192,7 @@ internal sealed class CodebaseGraphTree : IDisposable
     }
 
     /// <summary>Keeps <paramref name="patterns"/> out of the tree's listing, each once, as the repository's own ignore file does.</summary>
-    private void Exclude(params string[] patterns)
+    public void Exclude(params string[] patterns)
     {
         var exclude = Path.Combine(Tree, ".git", "info", "exclude");
         var held = File.Exists(exclude) ? File.ReadAllText(exclude) : string.Empty;
@@ -429,8 +462,8 @@ internal sealed class CodebaseGraphTree : IDisposable
 
     private CodebaseGraphService Made()
         => _files is { } files
-            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)), new GraphToolchains(Isolation, files, WindowsDouble.Disks(), Harness.Platform, Output, Store, _git))
-            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store), new GraphToolchains(Isolation, Harness.FileSystem, WindowsDouble.Disks(), Harness.Platform, Output, Store, _git));
+            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)), new GraphToolchains(Isolation, files, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)))
+            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store), new GraphToolchains(Isolation, Harness.FileSystem, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)));
 
     /// <summary>
     /// The resolvers the service is given: those the test chose, or this build's of the languages the implementations it chose
@@ -438,10 +471,10 @@ internal sealed class CodebaseGraphTree : IDisposable
     /// </summary>
     private CodeGraphResolvers Resolvers(IFileSystem files, OrchestrationStore store)
     {
-        var machine = new Machine(_dart, (CSharpProjects.Dotnet, Msbuild), (ToyToolchain.Program, ToyToolchain));
+        var machine = new Machine(Tree, Own ?? Harness.ProcessRunner, _dart, (CSharpProjects.Dotnet, Msbuild), (ToyToolchain.Program, ToyToolchain));
         return _resolvers is { } chosen
             ? new CodeGraphResolvers(chosen, machine)
-            : new CodeGraphResolvers([.. CodeGraphResolvers.OfThisBuild(machine, files, store, TestHost.System).All.Where(resolver => _registry.Find(resolver.Language) is not null)], machine);
+            : new CodeGraphResolvers([.. CodeGraphResolvers.OfThisBuild(machine, files, store, TestHost.System).All.Where(resolver => _registry.Find(resolver.Language) is not null && resolver.Language != _named)], machine);
     }
 
     /// <summary>
@@ -461,12 +494,16 @@ internal sealed class CodebaseGraphTree : IDisposable
 
     private IProcessRunner? _dart;
 
+    /// <summary>What runs the programs the tree itself holds, from the next service made on; this machine's own unless a row gives one.</summary>
+    public IProcessRunner? Own { get; set; }
+
     /// <summary>
     /// The machine the tree's resolvers run on: each program one of <paramref name="toolchains"/> answers sent to it, and any
-    /// other not found, as a machine without it says - never one of the real machine's, but its Dart SDK through
-    /// <paramref name="dart"/>, where the tree is one of Dart's that is bound (<see cref="WithDart"/>).
+    /// other not found, as a machine without it says - never one of the real machine's, but one <paramref name="tree"/> itself holds, a compiler
+    /// a row installed in it, which <paramref name="own"/> runs, with the node a TypeScript there runs on, and its Dart SDK through <paramref name="dart"/>, where the tree is one of Dart's
+    /// that is bound (<see cref="WithDart"/>).
     /// </summary>
-    private sealed class Machine(IProcessRunner? dart, params (string Program, IProcessRunner Runner)[] toolchains) : IProcessRunner
+    private sealed class Machine(string tree, IProcessRunner own, IProcessRunner? dart, params (string Program, IProcessRunner Runner)[] toolchains) : IProcessRunner
     {
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -483,7 +520,13 @@ internal sealed class CodebaseGraphTree : IDisposable
         public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => Of(CSharpProjects.Dotnet)!.Sees(environment);
 
         private IProcessRunner? Of(string program)
-            => toolchains.FirstOrDefault(toolchain => toolchain.Program == program).Runner ?? (Path.GetFileNameWithoutExtension(program) is "dart" or "flutter" ? dart : null);
+            => toolchains.FirstOrDefault(toolchain => toolchain.Program == program).Runner
+                ?? (Path.GetFileNameWithoutExtension(program) is "dart" or "flutter" ? dart
+                    : program == "node" ? (Directory.Exists(Path.Combine(tree, "node_modules", "typescript")) ? own : null)
+                    : Path.IsPathFullyQualified(program) && !Path.GetRelativePath(_real, program).StartsWith("..", StringComparison.Ordinal) ? own : null);
+
+        /// <summary>The tree with no link in its path, as a program it holds is started by.</summary>
+        private readonly string _real = new HarnessFactory().FileSystem.ResolveLinks(tree);
     }
 }
 

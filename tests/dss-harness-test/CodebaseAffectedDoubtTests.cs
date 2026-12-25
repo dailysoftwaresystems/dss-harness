@@ -329,6 +329,11 @@ public sealed class CodebaseAffectedDoubtTests
         var kept = before.Before(before, new GraphAffecting(Cart));
         Assert.Equal(["ShopTests.Shops"], Tests(CodebaseAffected.Of(tree.Queries, [new GraphAffecting(Cart)], [kept])));
 
+        // However many files a project holds, one of them tells it.
+        const string Line = "src/Shop/Line.cs";
+        var many = AffectedTree.Of([.. Projects, (Cart, "public class Cart { public void Add() { } }\n"), (Line, "public class Line { }\n")]).Lacking(Cart, lack).Lacking(Line, lack);
+        Assert.Equal([Cart], Assert.Single(many.Before(many, new GraphAffecting(Line)).Lacking!).Files);
+
         // In no project the graph reads: said as nothing says what is built on it, once a later view binds it too.
         var alone = AffectedTree.Of((Cart, "public class Cart { public void Add() { } }\n"));
         var unread = alone.Lacking(Cart, new ExtractLack("csharp", Sdkless));
@@ -471,6 +476,33 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
+    /// A requirements.txt says of its project what one it takes in with -r installs; and where that is a file of another name, or a path is told by a variable or from the root of the
+    /// disk, that the project may be built on any other of its kind. Another machine's address says neither. Red where such a line is passed over in silence.
+    /// </summary>
+    [Theory]
+    [InlineData("-r ../common/requirements.txt\n", true)]
+    [InlineData("--requirement=../common/requirements.txt\n", true)]
+    [InlineData("-r base.txt\n", true)]
+    [InlineData("${LIBS}/shop\n", true)]
+    [InlineData("-e /srv/shop\n", true)]
+    [InlineData("-r https://example.org/requirements.txt\nrequests\n", false)]
+    public void ARequirementsFileThatTakesInAnother_SaysWhatThatInstalls_OrThatItIsNotTold(string requirements, bool taken)
+    {
+        const string Library = "libs/shop/shoplib/cart.py";
+        var tree = AffectedTree.Of(
+            ("libs/shop/pyproject.toml", "[project]\nname = \"shop-lib\"\n"),
+            ("libs/shop/shoplib/__init__.py", ""),
+            (Library, "def total():\n    return 1\n"),
+            ("common/requirements.txt", "-e ../libs/shop\n"),
+            ("app/pyproject.toml", "[project]\nname = \"app\"\n"),
+            ("app/requirements.txt", requirements),
+            ("app/tests/test_app.py", "def test_app():\n    assert True\n"))
+            .Lacking(Library, new ExtractLack("python", "Python is not installed here: install it") { Project = "libs/shop/pyproject.toml" });
+
+        Assert.Equal(taken ? ["app/tests/test_app.py"] : [], tree.Affected(Library).Tests.Select(test => test.Path));
+    }
+
+    /// <summary>
     /// Of two TypeScript projects under one npm package, one bound to nothing: a change of the other, bound, takes nothing whole, as
     /// the package both are of is not bound to nothing for it; and a change of the first takes the first whole, and what is built on the package, but
     /// not the other. Red where each project that holds a file bound to nothing is taken for one.
@@ -508,7 +540,7 @@ public sealed class CodebaseAffectedDoubtTests
         var affected = tree.Affected("tools/a.py");
 
         Assert.Equal(
-            "lacking tools/a.py: python is bound to nothing here, it changed, and no project file the graph reads says what is built on it, so every test runs of a leg that builds python, or whose project's folder holds it, and of every leg where none is such: Python is not installed here: install it",
+            "lacking tools/a.py: python is bound to nothing here, it changed, and no project file the graph reads says what is built on it, and nothing here tells what uses it: every test runs of a leg that builds python, or whose project's folder holds it, and of no other: Python is not installed here: install it",
             Assert.Single(Doubts(affected)));
         Assert.Empty(affected.Unbounded);
         Assert.Empty(affected.Untested);
@@ -517,6 +549,44 @@ public sealed class CodebaseAffectedDoubtTests
         Assert.Equal(["tools/a.py"], Assert.Single(tree.Affected("tools/a.py").Unstated).Files);
         Assert.Empty(tree.Affected(Cart).Unstated);
         Assert.Empty(tree.Affected(Cart).Lacking);
+    }
+
+    /// <summary>
+    /// A file of a language whose tool is lacking, that a C# project takes in as data and no project of its own builds, leaves that project's own changes as they are: a change of the
+    /// project's code runs the tests that reach it, and none for the lack. A change of the file itself is said, for the legs that may run what is of its language. Red where one script
+    /// embedded in a project runs every test of it, and of each built on it, at each change.
+    /// </summary>
+    [Theory]
+    [InlineData("python", "run.py", "def a():\n    pass\n")]
+    [InlineData("php", "run.php", "<?php\nfunction a() { }\n")]
+    [InlineData("dart", "run.dart", "void a() {}\n")]
+    [InlineData("typescript", "run.ts", "export function a() { }\n")]
+    [InlineData("javascript", "run.js", "export function a() { }\n")]
+    [InlineData("vue", "run.vue", "<script setup>\nconst a = 1\n</script>\n<template><p>{{ a }}</p></template>\n")]
+    [InlineData("cpp", "run.cpp", "void a() {}\n")]
+    [InlineData("c", "run.c", "void a(void) {}\n")]
+    public void AFileOfALanguageThatIsLacking_WhichACSharpProjectEmbeds_LeavesTheProjectsOwnChangesAsTheyAre(string language, string name, string text)
+    {
+        var script = $"src/Shop/Scripts/{name}";
+        var lack = new ExtractLack(language, "its tool is not installed here: install it");
+        var tree = AffectedTree.Of(
+            [
+                .. Projects.Where(file => file.Path is not ("src/Shop/Shop.csproj" or "tests/Shop/ShopTests.cs")),
+                ("src/Shop/Shop.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><EmbeddedResource Include=\"Scripts\\{name}\" /></ItemGroup></Project>\n"),
+                ("tests/Shop/ShopTests.cs", "public class ShopTests { [Fact] public void Shops() { new Cart().Add(); } [Fact] public void Beside() { } }\n"),
+                (Cart, "public class Cart { public void Add() { } }\n"),
+                (script, text),
+            ])
+            .Lacking(script, lack);
+
+        var affected = tree.Affected(Cart, "csharp:Cart.Add()");
+        Assert.Equal(["ShopTests.Shops"], Tests(affected));
+        Assert.Empty(affected.Doubts);
+
+        var changed = tree.Affected(script);
+        Assert.Empty(changed.Lacking);
+        var unstated = Assert.Single(changed.Unstated);
+        Assert.Equal((lack, script, language), (unstated.Lack, Assert.Single(unstated.Files), Assert.Single(unstated.Languages)));
     }
 
     /// <summary>

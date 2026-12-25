@@ -145,6 +145,13 @@ public sealed record FlowSessionEnd(
     /// it, the end's own code otherwise. Null where none was met.
     /// </summary>
     public Exception? MetOnTheWayOut { get; init; }
+
+    /// <summary>
+    /// The read-only agents the run's reason steps made as their own that this session deleted none of, in the order they were
+    /// made: those a step may still go on with, and any an earlier session deleted. What becomes of them once the run's records
+    /// say it is done is its caller's (<see cref="FlowService"/>).
+    /// </summary>
+    public IReadOnlyList<string> ReadOnlyAgents { get; init; } = [];
 }
 
 /// <summary>
@@ -2001,6 +2008,16 @@ public sealed partial class FlowCoordinator
     private bool _starting;
 
     /// <summary>
+    /// Whether a round of decisions the session's start made had the run say anew what it says of an older issue, for the process
+    /// before ended after that turned and before a write said so: which steps stand still for a question's answer
+    /// (<see cref="SayWhatWaitsForAnswers"/>), what is fixed at once (<see cref="SayWhatIsFixedNow"/>), and what is left for a
+    /// person or solved since (<see cref="SayWhatIsLeft"/>). The session goes on for it: refused, its start's writes would be
+    /// dropped, and the run would say what holds no more for as long as another question is open. Each is said only where it
+    /// differs from what the records say, so a run taken up again after says nothing anew.
+    /// </summary>
+    private bool _saidAnewAtStart;
+
+    /// <summary>
     /// The answers handed over as a session starts to a question owing the recommendation the start seeks, in the order
     /// handed over (<see cref="WaitsForTheStartsAdvice"/>): each weighed once the start has sought what the run owes
     /// (<see cref="SeekOwedAdvice"/>), so it meets the advice under way and is taken, ending the asking - and handed back
@@ -3279,6 +3296,8 @@ public sealed partial class FlowCoordinator
             {
                 ExceptionDispatchInfo.Throw(KnownCauses.Together(KnownCauses.EachUnsaid([], [.. failures, .. met])));
             }
+
+            end = end with { ReadOnlyAgents = [.. _kept.OwnAgents.SelectMany(own => own.Agents).OrderBy(made => made.MadeAt).Select(made => made.Made!).Distinct(StringComparer.Ordinal)] };
 
             return met is [] ? end : end with { MetOnTheWayOut = KnownCauses.Together(met) };
         }
@@ -9391,8 +9410,8 @@ public sealed partial class FlowCoordinator
     /// left for this start to apply (<paramref name="stopPending"/>) - it ends the session it begins where the run stands,
     /// stopped, as a stop in a session ends it - no redirect the run owes can be
     /// made, no plan update under way moves on without a step, no open question still owes its recommendation, no fix plan
-    /// was raised or given by the start (<see cref="_followedOfPlansAtStart"/>), no open question was said anew by it
-    /// (<see cref="_askSaidAnewAtStart"/>), and no
+    /// was raised or given by the start (<see cref="_followedOfPlansAtStart"/>), nothing the run says of an older issue was
+    /// said anew by it (<see cref="_saidAnewAtStart"/>), and no
     /// step starts - once the schedule has made its round of decisions over what the start freed
     /// (<see cref="DecideWhatFollows"/>), for what the start runs again is not all drawn by the start itself: a group a
     /// failure's stop ended is opened again as a retry opens it (<see cref="Retry"/>), by the schedule, and its steps are
@@ -9421,7 +9440,7 @@ public sealed partial class FlowCoordinator
                 || OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
                 || _toChange.Any(asked => OwesAdvice(asked) && RunSeeksAdviceFor(asked))
                 || _followedOfPlansAtStart
-                || _askSaidAnewAtStart
+                || _saidAnewAtStart
                 || NextIds().Count > 0
                 || CirclesOfVisits().Count > 0;
     }

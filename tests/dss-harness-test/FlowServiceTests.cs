@@ -2008,6 +2008,128 @@ public sealed class FlowServiceTests
         }
 
         /// <summary>
+        /// The deletion a run's done end makes of an agent that only reads takes a tree as it was made, and is refused, its tree
+        /// kept as it stands and the agent's log saying why, where the tree holds an uncommitted file or a commit of its own.
+        /// </summary>
+        [Theory]
+        [InlineData("nothing")]
+        [InlineData("a file")]
+        [InlineData("a commit")]
+        [InlineData("a commit gone away from")]
+        public async Task TheDoneEndsDeletionOfAReadingAgent_KeepsATreeThatHoldsAChangeOfItsOwn(string holds)
+        {
+            using var temp = new TempDirectory();
+            var kit = await OrchestrationKit.PrepareAsync(temp);
+            await kit.CreateReadingAgentAsync("rd");
+            var tree = kit.Worktree("rd");
+            var written = Path.Combine(tree, "found.txt");
+
+            if (holds != "nothing")
+            {
+                await File.WriteAllTextAsync(written, "what it found\n", Token);
+            }
+
+            if (holds.StartsWith("a commit", StringComparison.Ordinal))
+            {
+                await kit.Harness.CommitAllAsync(tree, "found", Token);
+            }
+
+            if (holds == "a commit gone away from")
+            {
+                await kit.GitAsync(tree, "checkout", "--quiet", "--detach", "HEAD~1");
+            }
+
+            var answered = await FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.OrchestrationLog, Unwarned, kit.Main, kit.Layout, "rd", Token, keepsChanged: true);
+
+            Assert.Equal(holds == "nothing" ? HarnessExit.Success : HarnessExit.Refused, answered.ExitCode);
+            Assert.Equal(holds != "nothing", Directory.Exists(tree));
+
+            if (holds != "nothing")
+            {
+                Assert.Equal(holds != "a commit gone away from", File.Exists(written));
+                Assert.Contains(holds == "a file" ? "found.txt" : "1 commit(s)", answered.Message, StringComparison.Ordinal);
+                Assert.Contains("was not deleted", File.ReadAllText(kit.Layout.LogFile("rd")), StringComparison.Ordinal);
+                Assert.Equal(AgentStates.Live, kit.Record("rd").State);
+
+                // The command its words name deletes it, once a commit is held by the main checkout; and no fold is named, for none takes its work.
+                Assert.Contains($"delete-agent {kit.Layout.Name} rd --apply", answered.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("fold-agent", answered.Message, StringComparison.Ordinal);
+
+                if (holds == "a commit")
+                {
+                    await kit.GitAsync(kit.Main, "fetch", "--quiet", tree, "HEAD:refs/heads/kept");
+                }
+
+                if (holds != "a commit gone away from")
+                {
+                    var named = await kit.Harness.AgentService.DeleteAsync(temp.Path, kit.Layout.Name, "rd", new FoldAllowances(), apply: true, discardUncommitted: false, Token);
+                    Assert.True(named.Succeeded, named.Message);
+                }
+            }
+
+            // One deleted already, as an earlier session of the run deletes one, is done with.
+            if (holds != "a commit gone away from")
+            {
+                Assert.False(Directory.Exists(tree));
+                Assert.Equal(HarnessExit.Success, (await FlowService.DeleteReadingAgentAsync(kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.OrchestrationLog, Unwarned, kit.Main, kit.Layout, "rd", Token, keepsChanged: true)).ExitCode);
+            }
+        }
+
+        /// <summary>
+        /// The read-only agents a run left are deleted only where its records say it is done, one after another, and each that
+        /// is left is said with why: one refused, one whose deletion met a place it could not see past, which ends nothing, and
+        /// those not begun as the command was stopped.
+        /// </summary>
+        [Theory]
+        [InlineData(nameof(FlowRunStatus.Done))]
+        [InlineData(nameof(FlowRunStatus.Paused))]
+        [InlineData(nameof(FlowRunStatus.Failed))]
+        [InlineData(nameof(FlowRunStatus.Stopped))]
+        public async Task TheReadOnlyAgentsOfARun_AreDeletedOneAfterAnother_OnlyWhereItsRecordsSayDone(string status)
+        {
+            using var stopped = new CancellationTokenSource();
+            var asked = new List<string>();
+            var working = 0;
+
+            async Task<CommandOutcome> DeleteAsync(string agent)
+            {
+                Assert.Equal(1, Interlocked.Increment(ref working));
+                asked.Add(agent);
+                await Task.Yield();
+                Interlocked.Decrement(ref working);
+
+                switch (agent)
+                {
+                    case "a2":
+                        return CommandOutcome.Refused("it is held");
+                    case "a3":
+                        throw new UntoldPathException("/behind/x", "/behind", "a link leads round");
+                    case "a4":
+                        await stopped.CancelAsync();
+                        break;
+                }
+
+                return CommandOutcome.Ok("deleted");
+            }
+
+            var left = await FlowService.DeleteReadOnlyAgentsAsync(status, ["a1", "a2", "a3", "a4", "a5"], DeleteAsync, agent => $"delete-agent r1 {agent} --apply", stopped.Token);
+
+            if (status != nameof(FlowRunStatus.Done))
+            {
+                Assert.Empty(asked);
+                Assert.Empty(left);
+                return;
+            }
+
+            Assert.Equal(["a1", "a2", "a3", "a4"], asked);
+            Assert.Equal(3, left.Count);
+            Assert.Equal("agent 'a2', which only read, was not deleted as the run ended: it is held", left[0]);
+            Assert.StartsWith("agent 'a3', which only read,", left[1], StringComparison.Ordinal);
+            Assert.EndsWith("delete-agent r1 a3 --apply deletes it.", left[1], StringComparison.Ordinal);
+            Assert.EndsWith("was not deleted as the run ended: the command was stopped before its deletion. delete-agent r1 a5 --apply deletes it.", left[2], StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// The engine's own deletion of an agent that only reads, which raises an end in a defect's code (70), is answered and
         /// written in the agent's log as every other defect there is, and the run goes on: never let through unlogged, to end
         /// the whole session as a defect. Red where that catch passes an end of this tool's by its type.

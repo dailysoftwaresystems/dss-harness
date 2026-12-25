@@ -51,6 +51,7 @@ public sealed class CSharpRazorTests
                 "4 calls Seed csharp:/App/App.Shared.BasePage.Seed()",
                 "4 instantiates Counter csharp:/App/App.Shared.Counter",
                 "4 uses Added csharp:/App/App.Pages.Index.Added(int)",
+                "4 uses ChildContent csharp:/App/App.Shared.Counter.ChildContent",
                 "4 uses Count csharp:/App/App.Shared.Counter.Count",
                 "4 uses D csharp:/App/App.Shared.BasePage.D",
                 "4 uses OnAdd csharp:/App/App.Shared.Counter.OnAdd",
@@ -143,23 +144,35 @@ public sealed class CSharpRazorTests
         Assert.NotNull(none.Lack);
     }
 
-    /// <summary>The work of binding a page is linear in its tags and its code: twice the page, no more than twice the steps and what a page of none costs.</summary>
-    [Fact]
-    public async Task BindingAPage_IsLinearInWhatItWrites()
+    /// <summary>
+    /// The work of binding a page is linear in its tags and its code: twice the page, no more than twice the steps and what a page of none costs. So is that of one tag
+    /// which sets as many parameters by their names' texts as its component has, of as many tags that each set one of them, and of as many injected properties.
+    /// </summary>
+    [Theory]
+    [InlineData("tags", false)]
+    [InlineData("parameters", true)]
+    [InlineData("both", true)]
+    [InlineData("injected", true)]
+    public async Task BindingAPage_IsLinearInWhatItWrites(string what, bool older)
     {
         var (none, some, twice) = (await StepsAsync(1), await StepsAsync(200), await StepsAsync(400));
         Assert.True(twice - some <= (some - none) * 11 / 10, $"{none}, {some}, {twice} steps");
 
-        static async Task<long> StepsAsync(int size)
+        async Task<long> StepsAsync(int size)
         {
             using var temp = new TempDirectory();
-            using var build = new MsbuildDouble();
-            var entries = CSharpTrees.Write(
-                temp,
-                ("App.csproj", Project([])),
-                ("Row.razor", "<p>@Of</p>\n@code { [Parameter] public int Of { get; set; } }\n"),
-                ("Page.razor", CSharpTrees.Each(size, at => $"<Row Of=\"@M{at}()\" />\n") + "@code {\n" + CSharpTrees.Each(size, at => $"    int M{at}() => {at};\n") + "}\n"));
-            await CSharpTrees.BindAsync(build, temp, entries);
+            using var build = new MsbuildDouble { OlderRazor = older };
+            var given = "@code {\n" + CSharpTrees.Each(size, at => $"    [Parameter] public string? P{at} {{ get; set; }}\n") + "}\n";
+            var (row, page) = what switch
+            {
+                "parameters" => (given, "<Row " + CSharpTrees.Each(size, at => $"P{at}=\"b\" ") + "/>\n"),
+                "both" => (given, CSharpTrees.Each(size, at => $"<Row P{at}=\"b\" />\n")),
+                "injected" => ("<p>row</p>\n", CSharpTrees.Each(size, at => $"@inject App.Row Of{at}\n") + "<p>page</p>\n"),
+                _ => ("<p>@Of</p>\n@code { [Parameter] public int Of { get; set; } }\n", CSharpTrees.Each(size, at => $"<Row Of=\"@M{at}()\" />\n") + "@code {\n" + CSharpTrees.Each(size, at => $"    int M{at}() => {at};\n") + "}\n"),
+            };
+            var entries = CSharpTrees.Write(temp, ("App.csproj", Project([])), ("Row.razor", row), ("Page.razor", page));
+            var bound = await CSharpTrees.BindAsync(build, temp, entries);
+            Assert.True(bound["Page.razor"].Extract.References.Count >= size);
             return await DssHarness.Core.Work.CountedAsync(() => CSharpTrees.BindAsync(build, temp, entries));
         }
     }
@@ -182,6 +195,8 @@ public sealed class CSharpRazorTests
         (string Path, string Text)[] files = [.. App, (Come, "<p>none yet</p>\n")];
         var (doubled, doubledThen) = (await BoundAsync(files), await BoundAsync([.. files.Where(file => texts.All(text => text.Path != file.Path)), .. texts]));
 
+        var otherwise = new List<string>();
+
         foreach (var sdk in await SdksAsync(machine))
         {
             var framework = $"net{sdk[..sdk.IndexOf('.', sdk.IndexOf('.', StringComparison.Ordinal) + 1)]}";
@@ -200,7 +215,7 @@ public sealed class CSharpRazorTests
             var real = await CSharpTrees.BoundByAsync(resolver, machine, temp, entries);
 
             Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
-            Assert.All(real, file => Alike(sdk, doubled[file.Key].Extract, file.Value.Extract));
+            otherwise.AddRange(real.SelectMany(file => Otherwise($"{sdk}, {file.Key}", doubled[file.Key].Extract, file.Value.Extract)));
 
             // The tree as a sync leaves it, each file under the tag it was bound with.
             foreach (var (path, bound) in real)
@@ -226,14 +241,46 @@ public sealed class CSharpRazorTests
                 },
                 TestContext.Current.CancellationToken);
 
-            Assert.All(texts, text => Alike(sdk, doubledThen[text.Path].Extract, version[text.Path]));
+            otherwise.AddRange(texts.SelectMany(text => Otherwise($"{sdk}, a version of {text.Path}", doubledThen[text.Path].Extract, version[text.Path])));
         }
 
-        static void Alike(string sdk, FileExtract expected, FileExtract actual)
-        {
-            Assert.Equal(expected.Nodes.Select(node => $"{sdk}: {node.Id} {node.Start}-{node.End}"), actual.Nodes.Select(node => $"{sdk}: {node.Id} {node.Start}-{node.End}"));
-            Assert.Equal(Said(expected).Prepend(sdk), Said(actual).Prepend(sdk));
-        }
+        // Every SDK's, so one run says what each of them writes otherwise.
+        Assert.True(otherwise.Count == 0, string.Join('\n', otherwise));
+    }
+
+    /// <summary>
+    /// A generator that writes a parameter's name as text, and what a directive names with no line of its own, as the SDK's 8.0.1xx does, binds each of the rows' files as the
+    /// later one's: the parameter a tag's attribute sets, a component's content among them, is used on the attribute's line, and a base, a layout and an injected property are the directive's.
+    /// </summary>
+    [Fact]
+    public async Task AnOlderGenerator_NamesTheParametersByText_AndTheDirectivesTypesWithNoLine_AndBindsAlike()
+    {
+        (string Path, string Text)[] files =
+        [
+            .. App,
+            ("App/Pages/Older.razor", "@inherits BasePage\n@implements IDisposable\n@inject ICart First\n@inject ICart Second\n<Box\n    Title=\"a\"\n    data-x=\"b\"><p>@First.Total()</p></Box>\n<Counter Count=\"1\" />\n@code {\n    public void Dispose() => Second.Total();\n}\n"),
+            ("App/Shared/Box.razor", "<div>@ChildContent</div>\n@code {\n    [Parameter] public string? Title { get; set; }\n    [Parameter] public RenderFragment? ChildContent { get; set; }\n    [Parameter(CaptureUnmatchedValues = true)] public IDictionary<string, object>? Rest { get; set; }\n}\n"),
+        ];
+        var (later, older) = (await BoundAsync(files), await BoundAsync(files, older: true));
+        var otherwise = later.SelectMany(file => Otherwise(file.Key, file.Value.Extract, older[file.Key].Extract)).ToList();
+
+        Assert.True(otherwise.Count == 0, string.Join('\n', otherwise));
+        var said = Said(older["App/Pages/Older.razor"].Extract);
+        Assert.Contains(said, line => line.StartsWith("5 uses ChildContent ", StringComparison.Ordinal) && line.EndsWith(".Box.ChildContent", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("6 uses Title ", StringComparison.Ordinal) && line.EndsWith(".Box.Title", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("7 uses Rest ", StringComparison.Ordinal) && line.EndsWith(".Box.Rest", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("8 uses Count ", StringComparison.Ordinal) && line.EndsWith(".Counter.Count", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("10 ", StringComparison.Ordinal) && line.EndsWith(".Older.Second", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("7 ", StringComparison.Ordinal) && line.EndsWith(".Older.First", StringComparison.Ordinal));
+    }
+
+    /// <summary>What <paramref name="actual"/> declares and references otherwise than <paramref name="expected"/>, each said with <paramref name="of"/>, which reading it is of.</summary>
+    private static IEnumerable<string> Otherwise(string of, FileExtract expected, FileExtract actual)
+    {
+        var (these, those) = (Told(expected), Told(actual));
+        return these.Except(those, StringComparer.Ordinal).Select(line => $"{of}: missing {line}").Concat(those.Except(these, StringComparer.Ordinal).Select(line => $"{of}: besides {line}"));
+
+        static IReadOnlyList<string> Told(FileExtract extract) => [.. extract.Nodes.Select(node => $"{node.Id} {node.Start}-{node.End}"), .. Said(extract)];
     }
 
     /// <summary>The version of each SDK of this machine that <paramref name="machine"/>'s build tool lists.</summary>
@@ -385,10 +432,10 @@ public sealed class CSharpRazorTests
 
     private static Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync() => BoundAsync(App);
 
-    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync((string Path, string Text)[] files)
+    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync((string Path, string Text)[] files, bool older = false)
     {
         using var temp = new TempDirectory();
-        using var build = new MsbuildDouble();
+        using var build = new MsbuildDouble { OlderRazor = older };
         return await CSharpTrees.BindAsync(build, temp, CSharpTrees.Write(temp, files));
     }
 

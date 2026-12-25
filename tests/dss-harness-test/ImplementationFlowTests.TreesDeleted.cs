@@ -1,6 +1,5 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Runtime;
-using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
 
@@ -15,8 +14,9 @@ public sealed partial class ImplementationFlowTests
         /// A run of three items, stopped at an account's limit and resumed, one item's verify put right by a remedy the
         /// recovery builds and takes into its tree, another's builder having committed in its tree and put its HEAD back as the
         /// tool's own refusal says to: every builder's tree is deleted by the run itself, none refused for a commit the run's or
-        /// its builder's moves of HEAD left behind, those of the agents that read go as unforced, and the work of each item is in
-        /// the main tree.
+        /// its builder's moves of HEAD left behind, nor any reading agent's but one: the planner's, which holds a file of its
+        /// own, and is named among what the end leaves for a person, the run as done as any. The work of each item is in the
+        /// main tree.
         /// </summary>
         [Fact]
         public async Task ARunOfSeveralItems_WithARemedyAndAResume_DeletesItsTreesUnrefused_WhateverItsMovesOfHeadLeft()
@@ -25,6 +25,7 @@ public sealed partial class ImplementationFlowTests
             string[] items = ["i1", "i2", "i3"];
             var trees = new HashSet<string>(StringComparer.Ordinal);
             string? red = null;
+            string? noted = null;
             var limited = false;
             Kit? prepared = null;
             var kit = prepared = await PrepareAsync(
@@ -44,6 +45,12 @@ public sealed partial class ImplementationFlowTests
                             {
                                 trees.Add(any);
                             }
+                        }
+
+                        if (step.AgentDefinition == "planner" && step.Workspace.Worktree is { } planned)
+                        {
+                            noted = planned;
+                            File.WriteAllText(Path.Combine(planned, "noted.txt"), "what it found\n");
                         }
 
                         if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
@@ -94,7 +101,7 @@ public sealed partial class ImplementationFlowTests
             var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
             Assert.True(HarnessExit.Cancelled == paused.ExitCode, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])} | {Shown(kit)}");
 
-            var done = await ResumeAsync(kit);
+            var done = await kit.Service.ResumeAsync(kit.Tree.Path, "r1", json: true, cancellationToken: Token).WaitAsync(Bound, Token);
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
 
             Assert.Single(kit.Agents.Of("diagnostician"));
@@ -109,21 +116,15 @@ public sealed partial class ImplementationFlowTests
             Assert.True(released.Count(step => step.Instance.EndsWith("].release", StringComparison.Ordinal)) == items.Length + 1, Shown(kit));
             Assert.All(released, step => Assert.False(Directory.Exists(Path.Combine(temp.Path, ".worktrees", "r1", step.Agent!)), step.Instance));
 
-            // What is left is no refusal's: only the trees of agents that read, which the engine keeps while a step may go on
-            // with their work and never asked to be deleted, each of which goes unforced once it is.
-            foreach (var agent in trees.Where(Directory.Exists).Select(tree => Path.GetFileName(tree)))
-            {
-                var log = File.ReadAllText(kit.RunOf().LogFile(agent));
-                var maker = Assert.Single(flow, step => step.Agent == agent && step.State == nameof(FlowInstanceState.Done));
+            // And the trees of the agents that read, those the recovery might have gone on with among them - but the one that holds
+            // a file nobody took, which the document names alone: those the first session deleted are done with.
+            Assert.Equal([noted!], trees.Where(Directory.Exists));
 
-                Assert.True(maker.Step.EndsWith("plan", StringComparison.Ordinal) || maker.Step.EndsWith("diagnose", StringComparison.Ordinal), $"{agent} of {maker.Instance} was left: {log}");
-                Assert.DoesNotContain("delete-agent", log, StringComparison.Ordinal);
-
-                var deleted = await kit.Harness.AgentService.DeleteAsync(temp.Path, "r1", agent, new FoldAllowances(), apply: true, discardUncommitted: false, Token);
-                Assert.True(deleted.Succeeded, $"{agent}: {deleted.Message}");
-            }
-
-            Assert.All(trees, tree => Assert.False(Directory.Exists(tree), tree));
+            var document = System.Text.Json.Nodes.JsonNode.Parse(Assert.Single(done.Data!))!;
+            var left = Assert.Single(document["leftForAPerson"]!.AsArray(), line => line!.GetValue<string>().Contains("which only read", StringComparison.Ordinal))!.GetValue<string>();
+            Assert.Contains($"agent '{Path.GetFileName(noted)}'", left, StringComparison.Ordinal);
+            Assert.Contains("noted.txt", left, StringComparison.Ordinal);
+            Assert.Contains($"delete-agent r1 {Path.GetFileName(noted)} --apply", left, StringComparison.Ordinal);
         }
     }
 }

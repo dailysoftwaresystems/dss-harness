@@ -131,6 +131,10 @@ internal static class TestHost
     [ModuleInitializer]
     internal static void Initialize()
     {
+        // A machine-wide lock's file goes beside the state every process of the test's is given, a child of it among them:
+        // the account's own place is the machine user's, which no variable moves.
+        MutexOpener.LocksOfTheAccount = () => Environment.GetEnvironmentVariable(UserState.Variable) is { Length: > 0 } state ? Path.Combine(state, "machine-wide-locks") : null;
+
         // A child does its work from the entry point (TestProgram), never from here: while this runs, no other thread can
         // run this assembly's code. It is left as its parent made it.
         // And what this process is given, it is given once: a test that loads this assembly beside another compiler

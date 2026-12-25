@@ -276,11 +276,7 @@ public sealed partial class AgentToolRuntime
                             throw new AgentReadRefusedException(denied);
                         }
                     },
-                    folder => ArchiveUnpacking.IntoAsync(
-                        archive,
-                        folder,
-                        (write, read) => RunDownloads.PassingAsync(held.Directory, write, read),
-                        cancellationToken)).ConfigureAwait(false);
+                    folder => ArchiveUnpacking.IntoAsync(archive, folder, cancellationToken)).ConfigureAwait(false);
 
                 return new Unpacking(
                 [

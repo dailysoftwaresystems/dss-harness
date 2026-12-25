@@ -535,9 +535,43 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <paramref name="language"/>; <see langword="null"/> where nothing is. The shape alone: a node's digest is checked
     /// against the file's lines where the lines are at hand.
     /// </summary>
+    /// <remarks>
+    /// One found sound is not looked over again, whoever asks it of it - its resolver's answer, the write of it, the read of the very bytes
+    /// written (<see cref="KnownSound"/>): it never changes, so it is as sound each time. A copy made of it with anything else in it is another, looked over itself.
+    /// </remarks>
     /// <param name="language">The implementation that made it, whose name prefixes every id.</param>
     /// <param name="lineCount">How many lines the file has (<see cref="CodeFileText.Lines"/>).</param>
     public string? Problem(string language, int lineCount)
+    {
+        if (FoundSound.TryGetValue(this, out var found) && found.Language == language && found.Lines == lineCount)
+        {
+            return null;
+        }
+
+        var problem = ProblemLookedFor(language, lineCount);
+
+        if (problem is null)
+        {
+            KnownSound(language, lineCount);
+        }
+
+        return problem;
+    }
+
+    /// <summary>What an extract was found sound as: of a file of so many lines, made by an implementation.</summary>
+    private sealed record Sound(string Language, int Lines);
+
+    /// <summary>Each extract found sound that anything still holds, by itself and never by what it holds.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FileExtract, Sound> FoundSound = [];
+
+    /// <summary>
+    /// Holds that this extract has nothing wrong with it as one <paramref name="language"/> made of a file of <paramref name="lineCount"/> lines: what
+    /// <see cref="Problem(string, int)"/> found of it, or of the one whose very bytes it was read of.
+    /// </summary>
+    internal void KnownSound(string language, int lineCount) => FoundSound.AddOrUpdate(this, new Sound(language, lineCount));
+
+    /// <summary>What <see cref="Problem(string, int)"/> answers of one it has not found sound: everything it holds looked over.</summary>
+    private string? ProblemLookedFor(string language, int lineCount)
     {
         var ids = new Dictionary<QualifiedName, ExtractNode>();
         var members = new Dictionary<QualifiedName, QualifiedName>();
@@ -1007,6 +1041,10 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         return Lack == lack ? this : UnboundBy(lack.Why) with { Lack = lack };
     }
 
+    /// <summary>Why its resolver bound it to nothing (<see cref="CodeGraphResolverMarks.Unbound"/>); null where it did not.</summary>
+    [JsonIgnore]
+    internal string? Unbound => (Dynamic ?? []).FirstOrDefault(mark => mark?.Kind == CodeGraphResolverMarks.Unbound)?.Why;
+
     /// <summary>
     /// This extract without what its resolver lacked (<see cref="Lack"/>) where it is no more marked bound to nothing for that: one a
     /// resolver binds is made of the extract the graph held of the file, which may be one a tool that was missing left unbound.
@@ -1045,12 +1083,13 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         ArgumentNullException.ThrowIfNull(text);
 
         var count = text.LineIndex.Count;
+        using var digests = new LineDigests();
 
         return this with
         {
             Nodes = [.. (Nodes ?? []).Select(node => node is null ? node! : node with
             {
-                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? CodeGraphIds.Digest(text, node.Start, node.End) : null,
+                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? digests.Of(text, node.Start, node.End) : null,
             })],
         };
     }
@@ -1840,17 +1879,6 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool Entry { get; init; }
 
     /// <summary>
-    /// The names a type's own marks give a value to in each test it holds and in each test of every type built on it, any number
-    /// of levels down, in place of the fixture of that name - a pytest class's <c>parametrize</c> marks, its decorators' and its
-    /// <c>pytestmark</c>'s, which pytest applies to the classes built on it - those a mark routes to the fixture of the name, which
-    /// the test still requires, left out. Its own file reads what it gives its own tests; for a test of a type built on it, a
-    /// reference of one of these names with a fixture qualifier (<see cref="CodeQualifierKinds.Fixture"/>) is none, found nowhere
-    /// and counted nowhere - the linker reads it along the bases it found, each type once. Only a type says it;
-    /// <see langword="null"/> where it gives none.
-    /// </summary>
-    public IReadOnlyList<string>? Parametrizes { get; init; }
-
-    /// <summary>
     /// Whether it says it is one part of a declaration another file holds the rest of - a XAML view whose
     /// <c>x:Class</c> names a C# partial type - which the linker joins as
     /// <see cref="CodeEdgeKinds.PartOf"/> to every other part of the same qualified name that says so.
@@ -2023,7 +2051,6 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             Top = Top || other.Top,
             Textual = Textual || other.Textual,
             Entry = Entry || other.Entry,
-            Parametrizes = FileExtract.UnionOf(Parametrizes, other.Parametrizes),
             Part = Part || other.Part,
             MembersByReceiver = MembersByReceiver || other.MembersByReceiver,
             ValueType = ValueType ?? other.ValueType,
@@ -2068,8 +2095,6 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : TestByType && Kind is not (CodeNodeKinds.Type or CodeNodeKinds.Member) ? $"it is a test by its type, and a node of kind '{Kind}' is neither a type nor a member a type holds"
             : TestByType && Kind == CodeNodeKinds.Member && Parent is null ? "it is a member that is a test by its type, and no type holds it"
             : TestBase && Kind != CodeNodeKinds.Type ? $"it is a type tests are built on, and a node of kind '{Kind}' is no type"
-            : Parametrizes is { } parametrizes && (parametrizes.Count == 0 || parametrizes.Any(string.IsNullOrWhiteSpace)) ? "a name it parametrizes tests by is empty, or it names none"
-            : Parametrizes is not null && Kind != CodeNodeKinds.Type ? $"it parametrizes the tests of the types built on it, and a node of kind '{Kind}' is no type"
             : MembersByReceiver && Kind != CodeNodeKinds.Type && (Kind != CodeNodeKinds.Member || Extends is null) ? $"its members are reached by a receiver alone, and a node of kind '{Kind}' is no type, nor a member that extends one"
             : Selectors is { } selectors && (selectors.Count == 0 || !selectors.All(IsSelector)) ? "a selector it declares names no element with a dash and no pipe after a bar, or it declares none"
             : Templates is { } templates && (templates.Count == 0 || templates.Any(string.IsNullOrWhiteSpace)) ? "a template it names is empty, or it names none"
@@ -3168,6 +3193,13 @@ public sealed record ExtractBuilt(string Language, IReadOnlyList<string> Reaches
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? References { get; init; }
 
+    /// <summary>
+    /// What its language's resolver lacked to bind the project whole, though other projects may compile files of it and bind those: every test of the project then runs where a
+    /// change comes to it, as for a file that says so (<see cref="FileExtract.Lack"/>). <see langword="null"/> where it lacked nothing.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExtractLack? Lack { get; init; }
+
     /// <summary><paramref name="names"/> once each, in order.</summary>
     /// <param name="names">Ids, or paths.</param>
     internal static IReadOnlyList<string> InOrder(IEnumerable<string> names) => [.. names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
@@ -3179,6 +3211,7 @@ public sealed record ExtractBuilt(string Language, IReadOnlyList<string> Reaches
             : Reaches.Select(CodeGraphGeneratedMember.Problem).FirstOrDefault(wrong => wrong is not null) is { } misnamed ? $"it reaches {misnamed}"
             : Files is null || Files.Any(string.IsNullOrWhiteSpace) ? "it is read of a file named by nothing"
             : References?.Any(string.IsNullOrWhiteSpace) == true ? "it references a project named by nothing"
+            : Lack?.Problem() is { } lacking ? lacking
             : Dynamic is { Count: 0 } || Edges is { Count: 0 } || Types is { Count: 0 } ? "it lists no mark, no edge or no type: where there is none, the list is absent"
             : (Edges ?? []).Any(edge => edge is null || !(CodeGraphGeneratedMember.Is(edge.From) || CodeGraphGeneratedMember.Is(edge.To) || edge.Kind == CodeEdgeKinds.Dispatches)) ? "it says an edge between declarations no declaration only generated code declares is an end of"
             : (Dynamic ?? []).Select(mark => FileExtract.MarkProblem(mark, node => CodeGraphGeneratedMember.Is(node.Whole()) && CodeGraphGeneratedMember.Problem(node.Whole()) is null, 1)).FirstOrDefault(wrong => wrong is not null)

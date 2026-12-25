@@ -109,6 +109,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Mutations\MutationLegRunner.cs|Sweep.PlanAsync: DirectoryExists(Worker(number))"] = MoreRoom,
         [@"DssHarness.Core\Mutations\MutationLegRunner.cs|Sweep.PlanAsync: DirectoryExists(worker)"] = MoreRoom,
         [@"DssHarness.Core\Mutations\MutationLegRunner.cs|Sweep.PlanAsync: DirectoryExists(build)"] = MoreRoom,
+        [@"DssHarness.Core\Orchestration\AgentsWork.cs|AgentsWork.Put: FileExists(layout.AgentsWorkIgnoreFile)"] = Written,
         [@"DssHarness.Core\Orchestration\Flow\FlowStepGraph.cs|FlowStepGraph.MapOfAsync: FileExists(layout.GraphMapFileOf(reads))"] = Again,
         [@"DssHarness.Core\Processes\ProgramTable.cs|ProjectWalk.Marks: FileExists(Path.Combine(directory,name))"] = Programs,
         [@"DssHarness.Core\Processes\ProgramTable.cs|ProjectWalk.Marks: DirectoryExists(Path.Combine(directory,name))"] = Programs,

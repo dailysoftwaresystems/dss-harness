@@ -289,6 +289,9 @@ public static partial class HelpTopics
             + "own git under a block from before 0.6.22"),
         ($"{HarnessLayout.HostCopiesDirectoryRelative}/",
             "ignores itself; which hosts hold a copy of which worktree, in the main checkout"),
+        ($"{HarnessLayout.AgentsWorkDirectoryRelative}/",
+            "ignores itself; what the agents of a side-task, or of a run deleted since, left in the main checkout and no commit took, "
+            + "a file each, and which runs' ledgers owe nothing"),
         ($"{HarnessLayout.MutationRecordDirectoryRelative}/",
             "ignores itself; each leg's verdicts of its mutation arms, with what each was judged on, in the main checkout "
             + "('help mutations')"),

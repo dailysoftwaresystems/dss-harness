@@ -23,8 +23,8 @@ namespace DssHarness.Tests;
 /// engine made and tells before it writes it, or one it made after a crash a row stages stopped what reaches the disk - is
 /// such a difference too, owed to the next write, never a failure of the reading.
 /// Each reading follows the log from where the one before ended (<see cref="SpeltRun.Follower"/>), so holding a run costs what
-/// its writes say; the log is read whole, from its first line, as each session ends, so a line an earlier write left otherwise
-/// than it was read is found.
+/// its writes say; the log is read whole, from its first line, as each session's drive ends, in order or not
+/// (<see cref="HoldWhole"/>), so a line an earlier write left otherwise than it was read is found.
 /// </summary>
 /// <param name="kept">The records.</param>
 internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
@@ -33,6 +33,9 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
 
     /// <summary>What reads the run after each write.</summary>
     private readonly SpeltRun.Follower _reader = new(LayoutOf(kept));
+
+    /// <summary>Whether a write reached the records since the log was last read whole (<see cref="HoldWhole"/>).</summary>
+    private bool _written;
 
     /// <summary>What each write and each asking passes one at a time: no write lands between an asking and its reading of the records.</summary>
     private readonly Lock _gate = new();
@@ -86,11 +89,33 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
         lock (_gate)
         {
             Written(() => _kept.Write(kind, snapshot, instance, from, to, attempt, detail));
+            _written = true;
 
             // Read through a store of the disk, whatever stands before it in the row, and counted as no step of what one counts.
-            var (read, holds) = DssHarness.Core.Work.Uncounted(() => (TextOf(kind == FlowChangeKind.SessionEnded ? SpeltRun.StateOf(LayoutOf(kept)) : _reader.Now(), BehindOf(kept).ContainsKey), TextOf(kept.FlowOf(snapshot), BehindOf(kept).ContainsKey)));
+            var (read, holds) = DssHarness.Core.Work.Uncounted(() => (TextOf(_reader.Now(), BehindOf(kept).ContainsKey), TextOf(kept.FlowOf(snapshot), BehindOf(kept).ContainsKey)));
 
             Assert.True(string.Equals(holds, read, StringComparison.Ordinal), $"after a write of a {kind} of '{instance}' the run's records are read as\n{read}\nand its engine holds\n{holds}");
+        }
+    }
+
+    /// <summary>
+    /// Holds the log read whole, from its first line, to what the readings after each write came to, as a session's drive ends -
+    /// in order, cut off by a row, or by a defect, which writes no last record (<see cref="TestAdvice.Looks"/>) - where a write
+    /// reached the records since it was last held.
+    /// </summary>
+    public void HoldWhole()
+    {
+        lock (_gate)
+        {
+            if (!_written)
+            {
+                return;
+            }
+
+            _written = false;
+            var (followed, whole) = DssHarness.Core.Work.Uncounted(() => (TextOf(_reader.Now()), TextOf(SpeltRun.StateOf(LayoutOf(kept)))));
+
+            Assert.True(string.Equals(followed, whole, StringComparison.Ordinal), $"as the session ended the run's records read whole say\n{whole}\nand each write read as it was made said\n{followed}");
         }
     }
 

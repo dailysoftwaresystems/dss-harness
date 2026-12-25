@@ -157,17 +157,25 @@ internal static class GraphNumbers
     /// <summary>The entry that takes out <paramref name="gone"/> and puts in <paramref name="come"/>.</summary>
     public static byte[] Written(IEnumerable<int> gone, IEnumerable<int> come) => GraphBytes.Written(writer =>
     {
-        foreach (var numbers in new[] { gone, come })
-        {
-            var at = -1;
-
-            GraphBytes.List(writer, numbers.Order(), (value, number) =>
-            {
-                value.Write7BitEncodedInt(number - at);
-                at = number;
-            });
-        }
+        Rise(writer, gone);
+        Rise(writer, come);
     });
+
+    /// <summary>Writes <paramref name="numbers"/> as <see cref="Rising"/> reads them.</summary>
+    private static void Rise(BinaryWriter writer, IEnumerable<int> numbers)
+    {
+        int[] rising = [.. numbers];
+        Array.Sort(rising);
+        writer.Write7BitEncodedInt(rising.Length);
+        var at = -1;
+
+        foreach (var number in rising)
+        {
+            Work.Step();
+            writer.Write7BitEncodedInt(number - at);
+            at = number;
+        }
+    }
 
     /// <summary>The numbers <paramref name="alike"/>, the entries of one key, the oldest first, hold together, in their order.</summary>
     public static IReadOnlyList<int> Of(IReadOnlyList<ReadOnlyMemory<byte>> alike)

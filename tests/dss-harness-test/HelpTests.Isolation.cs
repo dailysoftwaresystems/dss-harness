@@ -534,7 +534,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "the user's runtime directory whole - their service manager, message bus and agents' sockets - and the container "
-                + "engines' sockets are hidden; where the kernel has Landlock's scope (Linux 6.12 or newer) the contained step enters "
+                + "engines' sockets are hidden, an empty directory of the child's own standing for the runtime directory, where a "
+                + ".NET program keeps its named mutexes; where the kernel has Landlock's scope (Linux 6.12 or newer) the contained step enters "
                 + "it first, so no abstract Unix socket outside is reached and no process outside signalled, and where it has not, the "
                 + "record says so, and every launch, in its stream, and every leg, on its line, says as it starts what is left "
                 + "reached.",
@@ -599,7 +600,7 @@ public sealed partial class HelpTests
             "on the tree's own file system under its runs directory: a canary in a hidden place unread, by its name and by another "
                 + "case of it, a place written by nobody unwritten by either, a place outside every open one unwritten, an open place "
                 + "written - on Windows after MXC's library says this Windows has the container (Windows 11 24H2 build 26100.9278 or "
-                + "later, or 26H2 build 26300.9550 or later), and followed by each of node, git and Git Bash's sh found on this machine "
+                + "later, or 26H2 build 26300.9550 or later; Windows Server has none), and followed by each of node, git and Git Bash's sh found on this machine "
                 + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.3.0 ends every "
                 + "program of Git Bash's with 0xC0000142, a library that would not start, so where Git Bash is installed Windows has "
                 + "none yet; from WSL 2, bubblewrap isolates. In a session with no desktop - over ssh, or of a service - Windows ends each "

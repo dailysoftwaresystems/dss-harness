@@ -70,6 +70,8 @@
 1.396 DssHarness.Tests.AgentStreamTests
 0.018 DssHarness.Tests.AgentToolRegistryTests
 85.447 DssHarness.Tests.AgentToolRuntimeMemoryTests
+79.864 DssHarness.Tests.AgentToolRuntimeMemoryTests.AGigabyteFile_IsViewedAndEdited_InBoundedMemory
+5.583 DssHarness.Tests.AgentToolRuntimeMemoryTests.ReadResult_GivesTheLastPageOfATwoHundredMegabyteOutput
 38.538 DssHarness.Tests.AgentToolRuntimeTests
 0.065 DssHarness.Tests.AgentToolServerTests
 0.039 DssHarness.Tests.AgentToolStdioTests

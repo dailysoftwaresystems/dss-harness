@@ -244,6 +244,7 @@ public sealed partial class FlowService(
     /// <param name="layout">The run's layout.</param>
     /// <param name="agent">The agent's name.</param>
     /// <param name="cancellationToken">Stops the deletion.</param>
+    /// <param name="keepsChanged">Whether a change of its own keeps it, refused (<see cref="DeleteAgentRequest.KeepsChanged"/>), as at the run's done end.</param>
     /// <exception cref="UntoldPathException">Its deletion raised a place the walk could not see past.</exception>
     /// <exception cref="HarnessException">
     /// Its deletion raised a refusal that carries such a place, or answered one it stopped part way at, in its own words
@@ -258,19 +259,21 @@ public sealed partial class FlowService(
         string mainCheckoutRoot,
         OrchestratorLayout layout,
         string agent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool keepsChanged = false)
     {
         CommandOutcome outcome;
 
         try
         {
-            if (store.ReadAgent(layout, agent) is null)
+            // One an earlier session of the run deleted among them: its record says so once its tree is gone.
+            if (store.ReadAgent(layout, agent) is null or { State: AgentStates.Deleted })
             {
                 return CommandOutcome.Ok($"agent '{agent}' of '{layout.Name}' is deleted already");
             }
 
             outcome = (await agents.DeleteAsync(
-                new DeleteAgentRequest(mainCheckoutRoot, layout.Name, agent, new FoldAllowances(), Apply: true, DiscardUncommitted: false) { ByRun = true },
+                new DeleteAgentRequest(mainCheckoutRoot, layout.Name, agent, new FoldAllowances(), Apply: true, DiscardUncommitted: false) { ByRun = true, KeepsChanged = keepsChanged },
                 cancellationToken).ConfigureAwait(false)).Outcome;
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused) && refused.Untold is null)
@@ -312,6 +315,62 @@ public sealed partial class FlowService(
         }
 
         return outcome;
+    }
+
+    /// <summary>
+    /// Deletes <paramref name="agents"/>, the read-only agents a run left there, once its records say it is done, and says each
+    /// that is left, with why: no session goes on past a done end, so nothing goes on with their work or deletes them after. A
+    /// run whose records say anything else - paused among them, an answer still owed to the disk - keeps each. One after
+    /// another, so the end of a long run starts no more git than one deletion does.
+    /// </summary>
+    /// <remarks>
+    /// Never the run's end: a tree that stays, whatever kept it, is left for a person, and the run is as done as its records
+    /// say. A run killed between its last record and this keeps them too, as its orchestrator's deletion finds them.
+    /// </remarks>
+    /// <param name="status">How the run stands, as its records on the disk say.</param>
+    /// <param name="agents">The agents.</param>
+    /// <param name="delete">Deletes one, refused where its tree holds a change of its own.</param>
+    /// <param name="line">The command that deletes one.</param>
+    /// <param name="cancellationToken">Leaves those not begun: a deletion begun is seen to its end.</param>
+    internal static async Task<IReadOnlyList<string>> DeleteReadOnlyAgentsAsync(
+        string status,
+        IReadOnlyList<string> agents,
+        Func<string, Task<CommandOutcome>> delete,
+        Func<string, string> line,
+        CancellationToken cancellationToken)
+    {
+        if (status != nameof(FlowRunStatus.Done))
+        {
+            return [];
+        }
+
+        var left = new List<string>();
+
+        foreach (var agent in agents)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                left.Add(Left(agent, $"the command was stopped before its deletion. {line(agent)} deletes it."));
+                continue;
+            }
+
+            try
+            {
+                if (await delete(agent).ConfigureAwait(false) is { Succeeded: false } refused)
+                {
+                    // Its words name what is in the way and the command that deletes it then.
+                    left.Add(Left(agent, refused.Message));
+                }
+            }
+            catch (Exception met) when (KnownCauses.Meaning(met) is { Defect: false, Untold: not null })
+            {
+                left.Add(Left(agent, $"{ReportText.Sentence(met.Message)} Once that place can be looked at, {line(agent)} deletes it."));
+            }
+        }
+
+        return left;
+
+        static string Left(string agent, string why) => $"agent '{agent}', which only read, was not deleted as the run ended: {why}";
     }
 
     /// <summary>The command that starts a run.</summary>
@@ -3537,6 +3596,14 @@ public sealed partial class FlowService(
             var flow = _store.ReadFlow(layout)
                 ?? throw new HarnessException(HarnessExit.Refused, $"'{layout.FlowFile}' is not there after the session of run '{layout.Name}', which writes it at every change");
 
+            // Before the run's report is made, which says how each of its agents stands.
+            var kept = await DeleteReadOnlyAgentsAsync(
+                flow.Status,
+                end.ReadOnlyAgents,
+                agent => DeleteReadingAgentAsync(_store, _agents, _log, warn, context.Layout.MainCheckoutRoot, layout, agent, CancellationToken.None, keepsChanged: true),
+                agent => OrchestrationReports.DeleteAgentLine(layout.Name, agent),
+                cancellationToken).ConfigureAwait(false);
+
             FlowStepGraph.PutAwayRunPages(_fileSystem, _output, layout, flow);
             // The session is leaving the run: its report names each open question's next step as no engine running it
             // would, whatever owner the records still name as it is written.
@@ -3545,8 +3612,12 @@ public sealed partial class FlowService(
             // The session's end in its code and words, a place met once its work was whole said after them: 13 where the
             // session ended done or the place ended it, its own code otherwise (KnownCauses.AfterTheEnd).
             var ending = new CommandOutcome(ExitOf(end, flow), end.Summary);
+
             CommandOutcome Closing() => met is null ? ending : KnownCauses.AfterTheEnd(ending, met.Met, byThePlace);
             var (left, unwritten) = WriteReport(source, Closing());
+
+            // The report is of the run's records, which hold nothing of a tree its end could not delete: said with the rest.
+            left = [.. left, .. kept];
 
             // The report's write is the end's last step on its way out, never answered as an end of its own: a place it meets,
             // bare or carried by a refusal, is met as every other on the way is (PlaceMet.With, kept after every one met

@@ -341,6 +341,12 @@ public interface IIsolationMechanism
     string? EndsAfter => null;
 
     /// <summary>
+    /// The directory the child keeps what lives as long as a session in, writable and its own, told it by
+    /// <c>XDG_RUNTIME_DIR</c> where its environment names none (<see cref="Bubblewrap.RuntimeVariable"/>); null where the mechanism gives none.
+    /// </summary>
+    string? SessionPlace => null;
+
+    /// <summary>
     /// Whether the contained step closes the child to what lies outside every path before it becomes the mechanism - on
     /// Linux, Landlock's scope of abstract Unix sockets and signals, where the kernel has it.
     /// </summary>

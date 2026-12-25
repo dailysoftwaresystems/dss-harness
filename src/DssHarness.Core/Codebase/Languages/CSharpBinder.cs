@@ -120,6 +120,7 @@ public static partial class CSharpBinder
         var arguments = new CSharpFixtureArguments(models.Of, bases);
         var sourced = new CSharpSourced(compiled, root, repository, assemblies.Paths);
         var razors = new ConcurrentDictionary<(string Path, string Unit), Lazy<CSharpRazorFile>>();
+        var parameters = new CSharpRazorParameters();
 
         foreach (var path in known.Paths)
         {
@@ -279,36 +280,9 @@ public static partial class CSharpBinder
             fixtures.Add(fixture.Whole());
         }
 
-        // The classes each compilation declares: where a test framework finds a data source's member, a class that runs a test
-        // a class it is built on declares among them.
-        var types = new List<(Compilation Compilation, INamedTypeSymbol Type)>();
-
-        foreach (var compilation in once.Keys)
-        {
-            foreach (var tree in compilation.SyntaxTrees)
-            {
-                Work.Step();
-
-                if (sourced.PathOf(tree) is null)
-                {
-                    continue;
-                }
-
-                SemanticModel? model = null;
-
-                foreach (var syntax in CSharpReach.TypesOf(tree))
-                {
-                    Work.Step();
-
-                    if ((model ??= compilation.GetSemanticModel(tree)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
-                    {
-                        types.Add((compilation, type));
-                    }
-                }
-            }
-        }
-
-        var sources = new CSharpDataSources(types, bases);
+        // Where a test framework finds a data source's member: the classes a compilation declares, a class that runs a test a class it
+        // is built on declares among them, gone through once and only where a file bound asks it of that compilation.
+        var sources = new CSharpDataSources(ClassesOf, tree => sourced.PathOf(tree) is not null, bases);
 
         // Each file read and bound by one model, let go as its binding ends, as its text is: what the compiler bound of a file,
         // and the lines of it, are held while that file is bound alone (CSharpReadSites.LetGo). The files are bound side by
@@ -337,6 +311,32 @@ public static partial class CSharpBinder
             owns.ToDictionary(project => project.Key, project => project.Value.Built(), assemblies.Paths),
             builds.ToDictionary(project => project.Key, project => (IReadOnlyList<CompilerBuild>)project.Value, assemblies.Paths));
 
+        // The types a compilation of the bind declares in files of the repository's, each part of one, in the order of its files.
+        IEnumerable<INamedTypeSymbol> ClassesOf(Compilation compilation)
+        {
+            foreach (var tree in once.ContainsKey(compilation) ? compilation.SyntaxTrees : [])
+            {
+                Work.Step();
+
+                if (sourced.PathOf(tree) is null)
+                {
+                    continue;
+                }
+
+                SemanticModel? model = null;
+
+                foreach (var syntax in CSharpReach.TypesOf(tree))
+                {
+                    Work.Step();
+
+                    if ((model ??= compilation.GetSemanticModel(tree)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
+                    {
+                        yield return type;
+                    }
+                }
+            }
+        }
+
         // One file as each of its builds binds it, joined in the builds' order.
         Made BoundIn(IEnumerable<Heading> builds)
         {
@@ -360,7 +360,7 @@ public static partial class CSharpBinder
             var each = new Read(file.Path, Extracted(file.Path, file.Build, file.Tree, file.Partly, text, sites), sites, file.Without, null);
             Declare(file.Path, DeclaredIn(file, sites));
             var binding = new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[file.Compilation], across);
-            var made = new Made(binding.Bound(), binding.Sites());
+            var made = new Made(binding.Bound(file.Razor?.Set ?? [], parameters), binding.Sites());
 
             if (file.Razor is { } razor)
             {
@@ -1195,9 +1195,22 @@ public static partial class CSharpBinder
         private readonly HashSet<(int Line, string Kind, QualifiedName? Node)> _doubted = [.. read.Extract.Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Node))];
 
         /// <summary>The bound extract of the read: a file of the repository's.</summary>
-        public FileExtract Bound()
+        /// <param name="set">Each parameter a generator's code sets on a component by its name's text, of a Razor file: a use of it, though no name is bound to it.</param>
+        /// <param name="parameters">The parameters of the bind's components.</param>
+        public FileExtract Bound(IReadOnlyList<CSharpRazorSet> set, CSharpRazorParameters parameters)
         {
             BindAll();
+
+            foreach (var given in set)
+            {
+                Work.Step();
+
+                if (FromOf(given.At) is { } from && parameters.Of(_model.GetTypeInfo(given.Component).Type, given.Name) is { } parameter && OwnTargetsOf(parameter).ToList() is { Count: > 0 } targets)
+                {
+                    _madeAt[_references.Count] = given.At;
+                    _references.Add(new ExtractReference(from, CodeEdgeKinds.Uses, NameOf(parameter), LineOf(given.At)) { Targets = targets });
+                }
+            }
 
             return read.Extract with
             {
