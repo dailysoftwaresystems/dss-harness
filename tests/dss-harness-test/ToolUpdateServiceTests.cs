@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -279,6 +280,136 @@ public sealed class ToolUpdateServiceTests
             kit.Said());
         Assert.Equal(TimeSpan.FromTicks(ToolUpdateService.LooksEvery.Ticks * (looks + 1)), kit.Waited);
         Assert.Contains($"dotnet tool update --global DssHarness --version 0.6.13 --source {Source}", kit.Dotnet.Ran);
+    }
+
+    /// <summary>
+    /// The process that keeps this machine awake between commands is no work: its hold is ended by the hold's own owner,
+    /// as 0.7.2 and 0.7.3 leave one, its process waited for as it next reads its state, and the tool updated - asked to
+    /// wait or not. Measured: such an update was refused, or waited, for the hours the hold had left.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUpdateBesideTheHoldThatStands_EndsIt_WaitsForItsProcess_ThenUpdates(bool wait)
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Hold("0a");
+        var hold = Tool(77, "host-hold", "0a");
+
+        kit.Table = new ScriptedTable([[hold], [hold], [hold], []]) { Reading = read => Assert.Equal(read == 0, File.Exists(kit.Holds.Location)) };
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(wait), Token);
+
+        Assert.Equal((HarnessExit.Success, $"updated DssHarness in {Global} from 0.6.12 to 0.6.13, and it is listed there as 0.6.13 since"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(
+            [
+                "update-tool: ended the hold that keeps this machine awake between commands, and waits for pid 77 (dssharness host-hold) to end",
+                $"update-tool: updating DssHarness in {Global} from 0.6.12 to 0.6.13",
+            ],
+            kit.Said());
+        Assert.Equal(HoldAwakeService.PollInterval * 3, kit.Waited);
+    }
+
+    /// <summary>
+    /// Only the hold that stands for this user is passed over: another DssHarness beside it still refuses the update, named
+    /// alone, and the hold is left standing; and a hold that is not this user's own - its state another's - refuses it too.
+    /// </summary>
+    [Fact]
+    public async Task AnUpdateBesideAnyOtherDssHarness_IsStillRefused_AndTheHoldLeftStanding()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Hold("0a");
+        kit.Table = new ScriptedTable([[Tool(77, "host-hold", "0a"), Tool(78, "host-hold", "0b"), Tool(4242, "run", "ci")]]);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Equal(
+            ["  pid 78 (dssharness host-hold)", "  pid 4242 (dssharness run)", "Run again once each has ended, or with --wait to wait for them."],
+            outcome.Details);
+        Assert.Equal("0a", kit.Holds.Read()?.Generation);
+        Assert.Equal(["dotnet tool list --global --format json"], kit.Dotnet.Ran);
+    }
+
+    /// <summary>
+    /// A hold of this user's just replaced, or just ended by a command's own keepAwake, goes at its process's next look: it is
+    /// looked at once more before it is called work. One left between the look and the end is ended with the one that stood.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHoldOnItsWayOut_OrLeftAsTheOneThatStoodWasEnded_KeepsNoUpdate(bool onItsWayOut)
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Hold("0b");
+        var older = Tool(77, "host-hold", "0a");
+        var newer = Tool(78, "host-hold", "0b");
+
+        if (!onItsWayOut)
+        {
+            kit.Hold("0a");
+        }
+
+        kit.Table = onItsWayOut
+            ? new ScriptedTable([[older, newer], [newer], []])
+            : new ScriptedTable([[older], [older, newer], []]);
+        kit.HoldsLookedAt = looks =>
+        {
+            if (!onItsWayOut && looks == 1)
+            {
+                kit.Hold("0b");
+            }
+        };
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.False(File.Exists(kit.Holds.Location));
+    }
+
+    /// <summary>Asked to wait, the update waits for the work to end first, and only then ends the hold.</summary>
+    [Fact]
+    public async Task AnUpdateAskedToWait_EndsTheHold_OnlyOnceNothingElseRuns()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Hold("0a");
+        var hold = Tool(77, "host-hold", "0a");
+
+        kit.Table = new ScriptedTable([[hold, Tool(4242, "run")], [hold], []]) { Reading = read => Assert.Equal(read < 2, File.Exists(kit.Holds.Location)) };
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(Wait: true), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(
+            [
+                $"update-tool: waiting to update DssHarness in {Global} from 0.6.12 to 0.6.13 until 1 DssHarness process on this machine has ended: pid 4242 (dssharness run)",
+                "update-tool: no DssHarness but the one that keeps this machine awake between commands is running on it now",
+                "update-tool: ended the hold that keeps this machine awake between commands, and waits for pid 77 (dssharness host-hold) to end",
+                $"update-tool: updating DssHarness in {Global} from 0.6.12 to 0.6.13",
+            ],
+            kit.Said());
+    }
+
+    /// <summary>A hold that cannot be ended refuses the update, saying why, with nothing changed.</summary>
+    [Fact]
+    public async Task AnUpdateWhoseHoldCannotBeEnded_IsRefused_SayingWhy()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Hold("0a");
+        using var open = new FileStream(kit.Holds.Location, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "elsewhere a file open in another program is removed all the same");
+
+        kit.Table = new ScriptedTable([[Tool(77, "host-hold", "0a")]]);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused,
+                $"DssHarness in {Global} was not updated from 0.6.12 to 0.6.13: pid 77 (dssharness host-hold) keeps this machine awake between commands, "
+                + $"and its hold could not be ended: {kit.Holds.End()}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal(["dotnet tool list --global --format json"], kit.Dotnet.Ran);
     }
 
     /// <summary>
@@ -722,6 +853,37 @@ public sealed class ToolUpdateServiceTests
 
         public IProcessIdentity Identity => _harness.Identity;
 
+        /// <summary>Where this user's hold between commands is kept.</summary>
+        public HoldAwakeStore Holds => new(new LookedAt(new PhysicalFileSystem(FilePermissionsFactory.Create()), looks => HoldsLookedAt?.Invoke(looks)), Path.Combine(Home, "state", "hold-awake.json"));
+
+        /// <summary>Called after each read of the hold, with how many there were.</summary>
+        public Action<int>? HoldsLookedAt { get; set; }
+
+        private sealed class LookedAt(IFileSystem inner, Action<int> looked) : PassThroughFileSystem(inner)
+        {
+            private int _looks;
+
+            public override Stream OpenRead(string path)
+            {
+                using var file = base.OpenRead(path);
+                var read = new MemoryStream();
+                file.CopyTo(read);
+                file.Dispose();
+                read.Position = 0;
+                looked(++_looks);
+                return read;
+            }
+        }
+
+        /// <summary>Leaves the state of the hold <paramref name="generation"/>, as the released 0.7.2 and 0.7.3 write one.</summary>
+        public void Hold(string generation)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Holds.Location)!);
+            File.WriteAllText(
+                Holds.Location,
+                $$"""{"generation":"{{generation}}","until":"2099-12-25T05:39:54+00:00","keepAwake":["caffeinate","-dimsu","-w","{pid}"],"environment":{"RH_HOST":"mac"},"programDirectories":["/usr/bin"]}""");
+        }
+
         /// <summary>How long the service has waited, by its own count.</summary>
         public TimeSpan Waited { get; private set; }
 
@@ -738,6 +900,7 @@ public sealed class ToolUpdateServiceTests
                 Program,
                 HostDoubles.Platform(platform, home: Home),
                 _harness.Output,
+                Holds,
                 (span, _) =>
                 {
                     Waited += span;
@@ -755,11 +918,16 @@ public sealed class ToolUpdateServiceTests
     {
         private int _read;
 
+        /// <summary>Called with how many readings were made before this one.</summary>
+        public Action<int>? Reading { get; init; }
+
         /// <summary>Why every reading is less than it should be, where a test says it is.</summary>
         public string? Degraded { get; init; }
 
         public Task<ProcessTableReading> ReadAsync(CancellationToken cancellationToken = default)
         {
+            Reading?.Invoke(_read);
+
             var reading = readings[Math.Min(_read++, readings.Length - 1)];
 
             return Task.FromResult(new ProcessTableReading(reading, Degraded));

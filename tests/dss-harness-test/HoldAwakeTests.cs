@@ -390,6 +390,58 @@ public sealed class HoldAwakeTests
     }
 
     /// <summary>
+    /// The end of a hold is one line no version refuses: no protocol, and the two members every version that keeps holds
+    /// reads, exactly as they read it. Measured on the released 0.6.12, 0.6.18 and 0.7.3, each of which serves this line and
+    /// refuses the same one naming another protocol than its own. This build serves it too, and ends the hold that stands.
+    /// </summary>
+    [Fact]
+    public async Task TheEndOfAHold_IsOneLineEveryVersionServes()
+    {
+        using var temp = new TempDirectory();
+        var store = Store(temp);
+        store.Write(State("0a", TimeSpan.FromHours(1)));
+
+        var line = HostAgentProtocol.EndOfHold(Nonce).Read();
+        var error = new StringWriter();
+
+        Assert.Equal($$"""{"kind":"hold","nonce":"{{Nonce}}"}""" + "\n", line);
+        Assert.Equal(
+            HarnessExit.Success,
+            await Agent(store, new RecordingLauncher()).ServeAsync(new StringReader(line), new StringWriter(), error, (_, _, _, _) => throw new InvalidOperationException("nothing is run"), TestContext.Current.CancellationToken));
+        Assert.Contains(HostAgentProtocol.CompletionLine(Nonce, HarnessExit.Success), error.ToString(), StringComparison.Ordinal);
+        Assert.Null(store.Read());
+        Assert.False(File.Exists(store.Location));
+    }
+
+    /// <summary>A hold whose state cannot be removed still stands: the host that was asked to end it refuses, saying why, and never answers it ended.</summary>
+    [Fact]
+    public async Task AHoldWhoseStateCannotBeRemoved_IsNeverSaidEnded()
+    {
+        var fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.When(files => files.DeleteFile("hold-awake.json")).Do(_ => throw new UnauthorizedAccessException("access is denied."));
+        var store = new HoldAwakeStore(fileSystem, "hold-awake.json");
+
+        var error = new StringWriter();
+        var code = await Agent(store, new RecordingLauncher()).ServeAsync(
+            new StringReader(HostAgentProtocol.EndOfHold(Nonce).Read()), new StringWriter(), error, (_, _, _, _) => throw new InvalidOperationException("nothing is run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.HostUnavailable, code);
+        Assert.Contains("host-agent: FAIL - the hold here could not be ended: access is denied", error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A hold's process is told by the end of its line, whatever the path of its program holds, and no other command is one.</summary>
+    [Theory]
+    [InlineData("dssharness host-hold 0123", "0123")]
+    [InlineData("\"C:\\Users\\a b\\dssharness.exe\" host-hold 0123", "0123")]
+    [InlineData("/Volumes/My Disk/dssharness host-hold 0123", "0123")]
+    [InlineData("dssharness host-hold", null)]
+    [InlineData("host-hold 0123", null)]
+    [InlineData("dssharness host-agent", null)]
+    [InlineData(null, null)]
+    public void AHoldsProcess_IsToldByTheEndOfItsLine(string? line, string? generation)
+        => Assert.Equal(generation, HoldAwakeService.GenerationOf(line));
+
+    /// <summary>
     /// Every host a hold could not be asked of is said by its own name, each of them: one whose stream went is no more
     /// the first host's failure than the last's, and an await of them all would have thrown the first alone, out of the
     /// command's end, saying nothing of the rest.

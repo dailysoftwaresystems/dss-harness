@@ -598,51 +598,177 @@ public sealed class HostInspectorTests
         Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.Contains("--allow-downgrade"));
     }
 
-    [Fact]
-    public async Task AHostThatIsBehind_IsNotUpdated_WhileDssHarnessRunsThere()
+    /// <summary>
+    /// A host that is behind is not updated while a DssHarness is at work there, each named by its process and what it was
+    /// asked and nothing else of its line - nor while the only one there is another user's hold, or one of a program kept
+    /// under a path with a space, which nothing here can end - and a hold beside one at work is left standing.
+    /// </summary>
+    [Theory]
+    [InlineData("pid 4242 (dssharness test)", "4242 501 dssharness test --input token=s3cret")]
+    [InlineData("pid 4242", "4242 501 /Volumes/My Disk/dssharness")]
+    [InlineData("pid 4242 (dssharness test)", "4242 501 dssharness test", "77 501 dssharness host-hold 0123456789abcdef0123456789abcdef")]
+    [InlineData("pid 78 (dssharness host-hold)", "78 502 dssharness host-hold 0123456789abcdef0123456789abcdef")]
+    public async Task AHostThatIsBehind_IsNotUpdated_WhileDssHarnessWorksThere_EachNamed(string named, params string[] running)
     {
-        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(installed: "1.1.9", processes: "bash\nDssHarness\n"));
+        var asked = new List<string>();
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostRunning("1.1.9", () => running, line =>
+        {
+            asked.Add(line);
+            return null;
+        }));
 
         var report = await fixture.InspectAsync(HostId.Wsl(Distro));
 
-        Assert.Contains("DssHarness is running there, so it was not updated", report.Reason, StringComparison.Ordinal);
+        Assert.Equal($"DssHarness is running there ({named}), so it was not updated to 1.2.0; run again once it has finished", report.Reason);
+        Assert.Empty(asked);
         AssertToolUntouched(fixture);
     }
 
     /// <summary>
-    /// A host that is behind, whose only DssHarness running is the hold a command left there, has the hold ended
-    /// through its DssHarness and is updated: nothing else ends a hold before its seconds run out, and every
-    /// command was otherwise turned away from the host, as though a run were going on there.
+    /// A host that is behind, whose only DssHarness running is the hold a command left there, has the hold ended through
+    /// its own DssHarness, of a version that speaks an older protocol, waits until the hold's process has gone, however
+    /// many looks that takes, and is updated. Measured: the end was asked in this build's own protocol, which every host
+    /// behind refuses unread, so each command was turned away from the host, as though a run were going on there, until
+    /// the hold's hours were up.
     /// </summary>
-    [Fact]
-    public async Task AHostThatIsBehind_WhoseOnlyDssHarnessIsAHold_HasItEnded_AndIsUpdated()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHostThatIsBehind_WhoseOnlyDssHarnessIsAHold_HasItEndedInItsOwnVersion_AndIsUpdatedOnceItHasGone(bool replaced)
     {
-        var ended = false;
-        var info = HostThat(installed: "1.1.9");
+        const string First = "77 501 /Users/a b/.dotnet/tools/dssharness host-hold 0123456789abcdef0123456789abcdef";
+        const string Second = "79 501 dssharness host-hold fedcba9876543210fedcba9876543210";
+        var asked = 0;
+        var looks = 0;
+        var second = false;
 
-        using var fixture = new Fixture(PlatformId.Windows, respond: (connection, command) =>
-        {
-            if (command.Program is "ps" or "tasklist")
+        // Its process goes on for five looks once its state is gone; or, meanwhile, another machine's command leaves
+        // a hold of its own, which is ended in its turn.
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostRunning(
+            "1.1.9",
+            () => asked == 0 ? [First] : ++looks <= 5 ? [First] : replaced && !second ? [Second] : [],
+            _ =>
             {
-                return HostResults.Ok(ended ? "bash\n" : "bash\nDssHarness\n");
-            }
+                asked++;
+                second = looks > 5;
+                return null;
+            }));
 
-            if (command.Arguments.FirstOrDefault() == HostAgentProtocol.CommandName
-                && JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions) is { Kind: HostAgentRequestKind.Hold, HoldAwakeSeconds: 0 } end)
-            {
-                ended = true;
-                command.OnErrorLine?.Invoke(HostAgentProtocol.CompletionLine(end.Nonce!, HarnessExit.Success));
-                return HostResults.Ok(string.Empty);
-            }
-
-            return info(connection, command);
-        });
-
-        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
 
         Assert.True(report.Available, report.Reason);
-        Assert.True(ended);
+        Assert.InRange(asked, replaced ? 2 : 1, int.MaxValue);
         Assert.Equal(["updated DssHarness 1.1.9 to 1.2.0, and it answers as 1.2.0"], report.Actions);
+    }
+
+    /// <summary>
+    /// A host whose release says a hold ended though it could not remove its file - 0.7.3 and those before it do - is asked
+    /// again at each look, so a file held for a moment costs one look more. One that stands past them is waited for, and said:
+    /// when it ends by itself, as its file there says, and what ends it by hand - or what ends it alone where that file could not
+    /// be read, which ends no wait.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "linux", false)]
+    [InlineData(5, "linux", false)]
+    [InlineData(5, "macos", false)]
+    [InlineData(5, "macos", true)]
+    public async Task AHoldSaidEndedThatStands_IsAskedAgain_AndSaidWithWhenItEndsAndHowToEndIt(int endsAt, string os, bool unread)
+    {
+        const string Generation = "0123456789abcdef0123456789abcdef";
+        var asked = 0;
+        var host = HostRunning("1.1.9", () => asked >= endsAt ? [] : ["77 501 dssharness host-hold " + Generation], _ =>
+        {
+            asked++;
+            return null;
+        }, answeredOs: os);
+        var said = new StringWriter();
+        using var fixture = new Fixture(
+            PlatformId.Windows,
+            respond: (connection, command) => command.Program == "sh" && command.StandardInput.Read().Contains("hold-awake.json", StringComparison.Ordinal)
+                ? unread ? throw HostResults.TransportWouldNotStart(connection.Host) : HostResults.Ok($$"""{"generation":"{{Generation}}","until":"2026-12-25T05:39:54+00:00","keepAwake":["caffeinate"],"environment":{},"programDirectories":[]}""")
+                : host(connection, command),
+            output: new ConsoleHarnessOutput(said, said, verbose: false));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.True(report.Available, report.Reason);
+        Assert.Equal(endsAt, asked);
+        Assert.Equal(
+            endsAt > 3
+                ?
+                [
+                    $"dssharness: {HostId.Ssh(SshName)}: waits for pid 77 (dssharness host-hold), which keeps it awake between commands, to end: "
+                    + (unread ? "its hold was ended, and it goes on" : "its file 'hold-awake.json' could not be removed there, so it ends by itself at 2026-12-25 05:39:54 UTC")
+                    + "; to end it now, run 'kill 77' there",
+                ]
+                : [],
+            said.ToString().Split(said.NewLine, StringSplitOptions.RemoveEmptyEntries).Where(sentence => sentence.Contains("pid 77", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Windows says whose each process is, and its line: this one's own, asked of the machine itself.</summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task AWindowsMachine_TellsWhoseEachProcessIs()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell stands on Windows alone.");
+
+        var asked = await new HarnessFactory().ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = WindowsHostProcesses.Program, Arguments = WindowsHostProcesses.Asking(Path.GetFileName(Environment.ProcessPath)!) },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(asked.Succeeded, asked.StandardError);
+        var (process, own) = Assert.Single(WindowsHostProcesses.Read(asked.StandardOutput), one => one.Process.Id == Environment.ProcessId);
+        Assert.True(own);
+        Assert.NotNull(process.CommandLine);
+    }
+
+    /// <summary>A hold the host could not end keeps it from the update, said with why, rather than waited for.</summary>
+    [Fact]
+    public async Task AHoldTheHostCannotEnd_KeepsItFromTheUpdate_SaidWithWhy()
+    {
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostRunning(
+            "1.1.9",
+            () => ["77 501 dssharness host-hold 0123456789abcdef0123456789abcdef"],
+            _ => "the hold here could not be ended: access is denied"));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal(
+            "pid 77 (dssharness host-hold) keeps it awake between commands and could not be ended, so DssHarness there was not updated "
+            + "to 1.2.0: the hold here could not be ended: access is denied",
+            report.Reason);
+        AssertToolUntouched(fixture);
+    }
+
+    /// <summary>
+    /// A Windows host's processes are read with their command lines by the reading this tool makes of its own machine, so a
+    /// hold there is told from a command at work too; one whose line that user is not shown is a command at work.
+    /// </summary>
+    [Theory]
+    [InlineData("own", "\"C:\\Users\\a b\\.dotnet\\tools\\dssharness.exe\" host-hold 0123456789abcdef0123456789abcdef", null)]
+    [InlineData("other", "dssharness.exe host-hold 0123456789abcdef0123456789abcdef", "DssHarness is running there (pid 77 (dssharness host-hold)), so it was not updated to 1.2.0; run again once it has finished")]
+    [InlineData("other", "", "DssHarness is running there (pid 77), so it was not updated to 1.2.0; run again once it has finished")]
+    public async Task AWindowsHostsHold_IsToldByItsUserAndItsCommandLine_AndEnded(string whose, string line, string? reason)
+    {
+        var ended = false;
+        var host = HostRunning("1.1.9", () => [], _ =>
+        {
+            ended = true;
+            return null;
+        }, answeredOs: "windows", sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n");
+
+        using var fixture = new Fixture(PlatformId.Linux, respond: (connection, command) => command.Program switch
+        {
+            "tasklist" => HostResults.Ok("\"dssharness.exe\",\"77\",\"Services\",\"0\",\"9 K\"\r\n"),
+            "powershell" => HostResults.Ok(ended ? "\r\n" : $"77\u001f{whose}\u001f{line}\r\n"),
+            _ => host(connection, command),
+        });
+        fixture.Commands.ShellProbe = HostResults.Ok("C:\\WINDOWS\\system32\\cmd.exe C:\\WINDOWS\\system32\\cmd.exe\r\n");
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal(reason, report.Reason);
+        Assert.Equal(reason is null, ended);
     }
 
     /// <summary>
@@ -1893,6 +2019,77 @@ public sealed class HostInspectorTests
         };
     }
 
+    /// <summary>
+    /// A host whose DssHarness is <paramref name="installed"/>, with each of <paramref name="running"/> running there - its
+    /// id, its user's and its command line, the user asking being 501 - and whose agent answers a request to end its hold as
+    /// the released versions do: refused, unread, where it names another protocol than theirs, and otherwise with what
+    /// <paramref name="ended"/> says went wrong, or nothing.
+    /// </summary>
+    private static Func<HostConnection, HostCommand, ProcessResult> HostRunning(
+        string installed,
+        Func<string[]> running,
+        Func<string, string?> ended,
+        string answeredOs = "linux",
+        string sdks = "10.0.100 [/usr/share/dotnet/sdk]\n")
+    {
+        var host = HostThat(installed: installed, answeredOs: answeredOs, sdks: sdks);
+
+        // The program of a line ends where its last one does, as ps names it apart from what it was asked.
+        static string Column(string process, string columns)
+        {
+            var parts = process.Split(' ', 3);
+            var end = parts[2].IndexOf("dssharness", StringComparison.Ordinal) + "dssharness".Length;
+
+            return columns == "comm=" ? parts[2][..end] : columns == "pid= uid= comm=" ? $" {parts[0]}   {parts[1]} {parts[2][..end]}" : $" {parts[0]} {parts[2]}";
+        }
+
+        return (connection, command) =>
+        {
+            if (command.Program == "ps")
+            {
+                var columns = string.Join(' ', command.Arguments.Where(argument => argument.EndsWith('=')));
+
+                return HostResults.Ok(string.Join('\n', ["bash", .. running().Select(process => Column(process, columns))]) + "\n");
+            }
+
+            if (command.Program == "id")
+            {
+                return HostResults.Ok("501\n");
+            }
+
+            // What its user's state says of the hold is read from its shell's standard input: nothing stands there.
+            if (command.Program == "sh" && command.Arguments is ["-s"])
+            {
+                return HostResults.Ok(string.Empty);
+            }
+
+            if (command.Arguments.FirstOrDefault() == HostAgentProtocol.CommandName
+                && command.StandardInput.Read() is var line
+                && System.Text.Json.Nodes.JsonNode.Parse(line)!.AsObject() is var request
+                && request["kind"]!.GetValue<string>() == "hold")
+            {
+                if (request.ContainsKey("protocol"))
+                {
+                    command.OnErrorLine?.Invoke("host-agent: FAIL - the request speaks protocol 34, and DssHarness 1.1.9 on this host speaks 16");
+                    return HostResults.Failed(HarnessExit.UsageError, string.Empty);
+                }
+
+                var why = ended(line);
+                var nonce = request["nonce"]!.GetValue<string>();
+
+                if (why is not null)
+                {
+                    command.OnErrorLine?.Invoke($"host-agent: FAIL - {why}");
+                }
+
+                command.OnErrorLine?.Invoke(HostAgentProtocol.CompletionLine(nonce, why is null ? HarnessExit.Success : HarnessExit.HostUnavailable));
+                return HostResults.Ok(string.Empty);
+            }
+
+            return host(connection, command);
+        };
+    }
+
     /// <summary>The program a PATH lookup asked about, or <see langword="null"/> when this is not one.</summary>
     private static string? Lookup(HostCommand command) => (command.Program, command.Arguments.FirstOrDefault()) switch
     {
@@ -1956,7 +2153,14 @@ public sealed class HostInspectorTests
             var identity = Substitute.For<IToolIdentityProvider>();
             identity.Current.Returns(Root);
 
-            Commands = new ScriptedHostCommands(respond ?? ((_, command) => throw HostResults.Unexpected(command)));
+            // Each command is made the process that runs it, as the runner makes it: a word no line sent over ssh can carry
+            // is refused here as it is there.
+            Commands = new ScriptedHostCommands((connection, command) =>
+            {
+                _ = HostCommandRunner.BuildRequest(connection, command);
+
+                return respond is null ? throw HostResults.Unexpected(command) : respond(connection, command);
+            });
 
             if (writeItems)
             {

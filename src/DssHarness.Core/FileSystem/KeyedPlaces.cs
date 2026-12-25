@@ -18,9 +18,26 @@ internal sealed class KeyedPlaces<T>
 
     /// <summary>Holds <paramref name="places"/>: for a key given more than once, what is told of it first.</summary>
     /// <param name="places">Each place's key, and what is told of it.</param>
-    public KeyedPlaces(IEnumerable<KeyValuePair<RefusingKey, T>> places)
+    /// <param name="also">
+    /// Directories - each a whole path's key - with another name each goes by in the one above it, keyed: a path is walked
+    /// through one alike by either name, and so is a place's own key. None is a place for it.
+    /// </param>
+    public KeyedPlaces(IEnumerable<KeyValuePair<RefusingKey, T>> places, IEnumerable<(RefusingKey Directory, string Name)>? also = null)
     {
         ArgumentNullException.ThrowIfNull(places);
+
+        // First, so a place whose own key has such a name is held where its other name leads.
+        foreach (var (directory, name) in also ?? [])
+        {
+            var (above, at) = (_top, _top);
+
+            foreach (var part in Parts(directory))
+            {
+                (above, at) = (at, at.Made(directory.Text[part]));
+            }
+
+            above.Also(name, at);
+        }
 
         foreach (var (key, told) in places)
         {
@@ -209,5 +226,10 @@ internal sealed class KeyedPlaces<T>
 
             return node;
         }
+
+        /// <summary>Gives <paramref name="node"/>, one below this, the name <paramref name="name"/> beside its own; nothing where one has it.</summary>
+        /// <param name="name">A name, keyed.</param>
+        /// <param name="node">The node.</param>
+        public void Also(string name, Node node) => _names?.TryAdd(name, node);
     }
 }

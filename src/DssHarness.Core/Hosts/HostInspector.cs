@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
@@ -728,42 +730,213 @@ public sealed class HostInspector(
     /// </summary>
     private async Task<string?> WhyNotUpdateAsync(HostConnection connection, bool windowsHost, CancellationToken cancellationToken)
     {
-        var (busy, running) = await WhyBusyAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
+        var (unlisted, running) = await AnyRunningAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
 
         if (!running)
         {
-            return busy;
+            return unlisted;
         }
 
-        // A hold a command left there, keeping the host awake between commands, is a DssHarness running there
-        // too, and one no command ends until its own keepAwake starts there - which no command gets to while
-        // the host cannot be updated. So it is ended through the DssHarness it runs, which stops it as it next
-        // reads its state, and the host is looked at again once it has had time to.
-        if (!await _holds.EndAsync(connection, ToolPackage.PathFromHome(windowsHost, connection.Shell), cancellationToken).ConfigureAwait(false))
+        var (processes, untold) = await RunningThereAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
+
+        if (untold is not null || Working(processes).Count > 0)
         {
-            return busy;
+            return untold ?? Busy(Working(processes));
         }
 
-        for (var look = 0; look < 3; look++)
+        if (processes.Count == 0)
         {
-            await Task.Delay(_holds.StopsWithin, cancellationToken).ConfigureAwait(false);
-
-            (busy, running) = await WhyBusyAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
-
-            if (!running)
-            {
-                return busy;
-            }
+            return null;
         }
 
-        return busy;
+        // A hold a command left there, keeping the host awake between commands, is a DssHarness running there too, and no
+        // work: nothing ends it before its seconds are up but a command's own keepAwake there, which no command gets to
+        // while the host cannot be updated. So it is ended through the DssHarness there, whatever its version, and its
+        // process waited for as it next reads its state.
+        string? stands = null;
+
+        return await ProgramWait.ToItsEndAsync(
+                token => HoldsEndedAsync(connection, windowsHost, processes, why => stands = why, token),
+                $"{Names(processes)}, which keeps {connection.Host} awake between commands, to end",
+                told => ProgramWait.Told(_output, ToolPackage.Command)(told with { Progress = stands }),
+                _clock,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Why DssHarness on the host must not be replaced now, and whether that is because it is running there
-    /// rather than because that could not be told; no reason where nothing stops it.
+    /// Ends the holds of <paramref name="holds"/> on the host and waits until their processes have gone, or says why
+    /// DssHarness there must not be updated: a hold that could not be ended, or another DssHarness started meanwhile. The end
+    /// is asked again at each look for as long as a process stands: a hold another machine's command leaves while this waits
+    /// is ended in its turn, and 0.7.3 and the releases before it say a hold ended whose file they could not remove, a
+    /// scanner at it for a moment among the reasons. One that stands however often it is asked is waited for, with when it
+    /// ends by itself and how it is ended by hand told as soon as it is known and every time the wait is.
     /// </summary>
-    private async Task<(string? Reason, bool Running)> WhyBusyAsync(HostConnection connection, bool windowsHost, CancellationToken cancellationToken)
+    private async Task<string?> HoldsEndedAsync(HostConnection connection, bool windowsHost, IReadOnlyList<HostProcess> holds, Action<string> stands, CancellationToken cancellationToken)
+    {
+        for (var asked = 1; holds.Count > 0; asked++)
+        {
+            if (await _holds.EndAsync(connection, ToolPackage.PathFromHome(windowsHost, connection.Shell), cancellationToken).ConfigureAwait(false) is { } why)
+            {
+                return $"{Names(holds)} keeps it awake between commands and could not be ended, "
+                    + $"so {ToolPackage.Id} there was not updated to {_identity.Current.Version}: {why}";
+            }
+
+            await Task.Delay(_holds.StopsWithin, cancellationToken).ConfigureAwait(false);
+
+            var (processes, untold) = await RunningThereAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
+
+            if (untold is not null || Working(processes).Count > 0)
+            {
+                return untold ?? Busy(Working(processes));
+            }
+
+            holds = processes;
+
+            // A hold that was ended has gone by its second look: one that has not is said once, with what is known of it.
+            if (asked == AsksBeforeSaid && holds.Count > 0)
+            {
+                var stood = await StandsAsync(connection, windowsHost, holds, cancellationToken).ConfigureAwait(false);
+
+                stands(stood);
+                _output?.Info(ToolPackage.Command, $"{connection.Host}: waits for {Names(holds)}, which keeps it awake between commands, to end: {stood}");
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>How many times a hold is asked to end before the wait for its process is said: a hold that was ended has gone by then, so most updates say nothing.</summary>
+    private const int AsksBeforeSaid = 3;
+
+    /// <summary>
+    /// What is said of the holds of <paramref name="holds"/> that stand though the DssHarness on the host answered that they
+    /// ended: when they end by themselves, where the hold's file still says so there, and what ends them now.
+    /// </summary>
+    private async Task<string> StandsAsync(HostConnection connection, bool windowsHost, IReadOnlyList<HostProcess> holds, CancellationToken cancellationToken)
+    {
+        var state = await HoldThereAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
+        var until = state is not null && holds.Any(hold => hold.Generation == state.Generation)
+            ? $"its file '{HoldAwakeStore.FileName}' could not be removed there, so it ends by itself at {state.Until.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC"
+            : "its hold was ended, and it goes on";
+        var ids = holds.Select(hold => hold.Process.Id.ToString(CultureInfo.InvariantCulture));
+
+        return $"{until}; to end it now, run '{(windowsHost ? $"taskkill /F {string.Join(' ', ids.Select(id => $"/PID {id}"))}" : $"kill {string.Join(' ', ids)}")}' there";
+    }
+
+    /// <summary>
+    /// The hold that stands on the host, as its file there says it; <see langword="null"/> where it says none or could not be
+    /// read, for any reason: what it adds is words, and no reason to end a wait.
+    /// </summary>
+    private async Task<HoldAwakeState?> HoldThereAsync(HostConnection connection, bool windowsHost, CancellationToken cancellationToken)
+    {
+        var (program, arguments, input) = UserState.Printing(HoldAwakeStore.FileName, windowsHost);
+
+        try
+        {
+            var printed = await RunAsync(connection, program, arguments, cancellationToken, input).ConfigureAwait(false);
+
+            return printed.Succeeded ? HoldAwakeStore.Parse(printed.StandardOutput) : null;
+        }
+        catch (Exception ex) when (KnownCauses.Unplaced(ex) || ex is ProgramStartException)
+        {
+            return null;
+        }
+    }
+
+    private static string Names(IReadOnlyList<HostProcess> processes) => string.Join(", ", processes.Select(one => ToolUpdateService.Describe(one.Process)));
+
+    /// <summary>
+    /// Each DssHarness on the host, by its process, what it was asked, and the hold it keeps where it is this user's; or
+    /// why they could not be told apart. Asked only where the plain listing shows one: what each was asked is on the
+    /// command lines, read apart from the names, since a program's path may hold a space.
+    /// </summary>
+    private async Task<(IReadOnlyList<HostProcess> Processes, string? Untold)> RunningThereAsync(HostConnection connection, bool windowsHost, CancellationToken cancellationToken)
+    {
+        if (windowsHost)
+        {
+            var table = await RunAsync(connection, WindowsHostProcesses.Program, WindowsHostProcesses.Asking(ToolPackage.Command + ".exe"), cancellationToken).ConfigureAwait(false);
+
+            // An administrator is shown every user's command line, so whose each is is asked of Windows, not told by its line.
+            return table.Succeeded
+                ? ([.. WindowsHostProcesses.Read(table.StandardOutput)
+                    .Select(one => new HostProcess(one.Process, one.Own ? HoldAwakeService.GenerationOf(one.Process.CommandLine) : null))], null)
+                : ([], Untold(table));
+        }
+
+        // Each column an option of its own: in one, the systems part "pid=,comm=" differently.
+        var named = await RunAsync(connection, "ps", ["-A", "-ww", "-o", "pid=", "-o", "uid=", "-o", "comm="], cancellationToken).ConfigureAwait(false);
+
+        if (!named.Succeeded)
+        {
+            return ([], Untold(named));
+        }
+
+        var running = LineSplitter.LinesOf(named.StandardOutput)
+            .Select(line => ProcessTable.SplitLeading(line, 2))
+            .Where(one => HostProbes.IsProgram(one.Remainder.Trim(), windows: false, ToolPackage.Command)
+                && int.TryParse(one.Fields[0], CultureInfo.InvariantCulture, out _))
+            .Select(one => (Id: int.Parse(one.Fields[0], CultureInfo.InvariantCulture), User: one.Fields[1]))
+            .ToList();
+
+        if (running.Count == 0)
+        {
+            return ([], null);
+        }
+
+        var asked = await RunAsync(connection, "ps", ["-A", "-ww", "-o", "pid=", "-o", "args="], cancellationToken).ConfigureAwait(false);
+
+        if (!asked.Succeeded)
+        {
+            return ([], Untold(asked));
+        }
+
+        var user = await RunAsync(connection, "id", ["-u"], cancellationToken).ConfigureAwait(false);
+
+        if (!user.Succeeded)
+        {
+            return ([], Untold(user));
+        }
+
+        var lines = LineSplitter.LinesOf(asked.StandardOutput)
+            .Select(line => ProcessTable.SplitLeading(line, 1))
+            .Where(one => one.Fields.Count == 1)
+            .GroupBy(one => one.Fields[0], StringComparer.Ordinal)
+            .ToDictionary(one => one.Key, one => one.First().Remainder.Trim(), StringComparer.Ordinal);
+
+        // One the later listing leaves out ended between the two, as a hold just ended does; another may have started by
+        // then, which the names did not show, so both are read again.
+        if (running.Any(one => !lines.ContainsKey(one.Id.ToString(CultureInfo.InvariantCulture))))
+        {
+            return await RunningThereAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Another user's hold is kept among that user's own data, which nothing asked as this one ends.
+        return ([.. running
+            .Select(one => (one.Id, one.User, Line: lines[one.Id.ToString(CultureInfo.InvariantCulture)]))
+            .Select(one => new HostProcess(
+                new SampledProcess(one.Id, null, ToolPackage.Command, null, one.Line),
+                one.User == user.StandardOutput.Trim() ? HoldAwakeService.GenerationOf(one.Line) : null))], null);
+
+        string Untold(ProcessResult failed)
+            => HostProbes.Failure($"{ToolPackage.Id} is running there and what it was asked could not be read, so it was not updated", failed, connection);
+    }
+
+    /// <summary>The DssHarness processes of <paramref name="processes"/> that hold nothing awake for this user: a command at work, which an update would harm.</summary>
+    private static List<SampledProcess> Working(IReadOnlyList<HostProcess> processes)
+        => [.. processes.Where(one => one.Generation is null).Select(one => one.Process)];
+
+    private string Busy(IReadOnlyList<SampledProcess> working)
+        => $"{ToolPackage.Id} is running there ({string.Join(", ", working.Select(ToolUpdateService.Describe))}), so it was not updated to "
+            + $"{_identity.Current.Version}; run again once it has finished";
+
+    /// <summary>A DssHarness on a host, and the hold it keeps where it is one this user's update may end.</summary>
+    private sealed record HostProcess(SampledProcess Process, string? Generation);
+
+    /// <summary>
+    /// Whether DssHarness is running on the host, by the names of its processes; or why that could not be told.
+    /// </summary>
+    private async Task<(string? Unlisted, bool Running)> AnyRunningAsync(HostConnection connection, bool windowsHost, CancellationToken cancellationToken)
     {
         var listing = windowsHost
             ? await RunAsync(connection, "tasklist", ["/FO", "CSV", "/NH"], cancellationToken).ConfigureAwait(false)
@@ -774,9 +947,7 @@ public sealed class HostInspector(
             return (HostProbes.Failure("its running processes could not be listed, so DssHarness there was not updated", listing, connection), false);
         }
 
-        return HostProbes.ListsProcess(listing.StandardOutput, ToolPackage.Command)
-            ? ($"{ToolPackage.Id} is running there, so it was not updated to {_identity.Current.Version}; run again once it has finished", true)
-            : (null, false);
+        return (null, HostProbes.ListsProcess(listing.StandardOutput, ToolPackage.Command));
     }
 
     /// <summary>

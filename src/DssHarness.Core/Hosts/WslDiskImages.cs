@@ -694,7 +694,7 @@ public static class WindowsMountReach
     /// </summary>
     /// <param name="host">The distribution, as the command line names it, for the refusal.</param>
     /// <param name="mounts">What its mount table holds, as it read it, or why it could not.</param>
-    /// <param name="hidden">Each hidden place of the Windows machine by its spellings, as the isolation handed them (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>).</param>
+    /// <param name="hidden">Each hidden place of the Windows machine by its spellings, as the isolation handed them, whole by each short name (<see cref="Agents.Isolation.HiddenSpelt.WholeByShortNames"/>).</param>
     /// <param name="files">This machine's files, which open a place as the system opens it.</param>
     /// <param name="windows">What Windows says of where a place really is.</param>
     /// <exception cref="HarnessException">

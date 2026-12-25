@@ -452,7 +452,8 @@ public static partial class HelpTopics
         builder.AppendLine("own keepAwake takes over: as each command finishes with it, the host starts a");
         builder.AppendLine("DssHarness of its own that runs its keepAwake - {pid} filled in with that process -");
         builder.AppendLine("for that many seconds, and goes on once the connection has ended. The next command's");
-        builder.AppendLine("own keepAwake ends it there, as does an update of DssHarness there, and a newer");
+        builder.AppendLine("own keepAwake ends it there, as does an update of DssHarness there, whatever version");
+        builder.AppendLine("left the hold: the update waits for that process to go. A newer");
         builder.AppendLine("hold replaces an older one. It needs keepAwake, which it runs; a hold that cannot be");
         builder.AppendLine("left is said and fails nothing. On a Windows host, OpenSSH may end that process with");
         builder.AppendLine("the connection.");

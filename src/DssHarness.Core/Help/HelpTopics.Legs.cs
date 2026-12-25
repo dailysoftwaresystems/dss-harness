@@ -251,6 +251,9 @@ public static partial class HelpTopics
         builder.AppendLine("is said with whether the host then answered as this build ('updated DssHarness A to B,");
         builder.AppendLine("and it answers as B'), and what stopped it answering after one is said as coming after");
         builder.AppendLine("it ('updated DssHarness A to B, then the host could not be reached: ...').");
+        builder.AppendLine("A host where DssHarness is at work is not updated, each one named by its process and");
+        builder.AppendLine("command; one that only keeps the host awake between commands (holdAwakeSeconds) is");
+        builder.AppendLine("ended first, whatever version left it, and waited for.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -404,7 +407,8 @@ public static partial class HelpTopics
             + $"{ToolUpdateService.WaitOption} it waits for them to end, saying who it waits for as it starts and every "
             + $"{ToolUpdateService.SaidAgainEvery.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes - but for a wait asked from inside "
             + $"a running {ToolPackage.Id}, which would never end and is refused, as is one where the process table names no "
-            + "process's parent. Two updates of one place never change it together: the change holds a machine-wide lock on the "
+            + "process's parent. The process that only keeps this machine awake between commands (holdAwakeSeconds) keeps no "
+            + "update: once nothing else runs its hold is ended and its process waited for. Two updates of one place never change it together: the change holds a machine-wide lock on the "
             + "directory the tool is kept in, and an update that finds it held - two run beside the installed tool are each the program "
             + $"dotnet, and neither counts the other - changes nothing and is refused ({HarnessExit.Refused}), with "
             + $"{ToolUpdateService.WaitOption} or without, since it read the machine before the other changed it. "

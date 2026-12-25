@@ -15,7 +15,8 @@ dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -
 ```
 
 That runs the newest release beside the installed one and updates it only once no `dssharness`
-process is running on the machine, naming each it waits for. A bare `dotnet tool update` typed
+process is running on the machine, naming each it waits for; the one that only keeps the machine
+awake between commands (`holdAwakeSeconds`) it ends itself. A bare `dotnet tool update` typed
 beside a running command takes the tool away from every command typed meanwhile, and on Windows
 fails. `dssharness update-tool` is the same door typed short, where the system lets a running
 program be replaced; on Windows it changes nothing and says the line above, with the options it
@@ -3141,8 +3142,10 @@ passed over (an entry it will not open is no missing one: where it leads cannot 
 no whole path is never opened, for it would be read against whatever directory is current). Each hidden place is held (`PlaceSpellings`, spelt once for the pull by the isolation that hides it,
 `IAgentIsolation.Hidden`, whose spellings the mounts are judged against and nothing spells again) by its long
 names from each place its volume is mounted at and, for each of its names with a short 8.3 form of its
-own, by the long names before it then that short one, hidden whole - k such names give k + 1 spellings,
-all a short name holds hidden and never more through the long one, a place on another machine's
+own, by the long names before it then that short one, hidden whole for a distribution, which cannot tell
+a short name from another - k such names give k + 1 spellings, all a short name holds hidden and never more
+through the long one; on Windows itself the two are one name, so a place is found by any mixture of them
+and what stands beside it is read by either - a place on another machine's
 share having its short names asked of that machine, over the network - and by both names of a
 distribution's own files, `\\wsl$\<distribution>` and `\\wsl.localhost\<distribution>`. This machine
 then hands the host each place below each mount that holds it and each mount inside one whole

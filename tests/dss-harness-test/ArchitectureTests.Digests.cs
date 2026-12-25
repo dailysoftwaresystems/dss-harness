@@ -207,6 +207,8 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Orchestration\JournaledRecord.cs|MarkProblem: char.IsAsciiHexDigitLower",
                 // A quoted text's \uXXXX escapes, as the one printer of a text writes them.
                 @"DssHarness.Core\Output\ReportText.cs|Unquoted: NumberStyles.AllowHexSpecifier",
+                // macOS' own flag of a spawn that replaces the process asking for it: a bit, no count.
+                @"DssHarness.Core\Processes\Containment.cs|InPlace: = 0x0040",
                 // Git's URL percent-escapes, as its url_decode reads them.
                 @"DssHarness.Core\Processes\HostedOperands.cs|GitDecoded: <= 'F'",
                 @"DssHarness.Core\Processes\HostedOperands.cs|GitDecoded: <= 'f'",

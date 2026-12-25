@@ -10,12 +10,12 @@ namespace DssHarness.Core.Agents.Isolation;
 /// The spellings a place the isolation hides is held by, read by the one owner of what a place really opens
 /// (<see cref="WindowsMountReach.Opened"/>), so a hidden place and what a mount mounts are compared as the same reading: the
 /// place the system opens, by its long names, from each place its volume is mounted at - a drive's root or an NTFS folder
-/// mount point, as the system lists them (<see cref="IWindowsPlaces.VolumeOf"/>) - and, from each, for every name of it
-/// with a short 8.3 form of its own (<see cref="IWindowsPlaces.NamesOf"/>), the long names before it then that short one,
-/// hidden whole. So k names with short forms give k + 1 spellings from each mount point, each name asked once from each:
-/// any spelling by short names passes through its first short name, which one of them hides whole. It hides more only
-/// through short spellings - all a short name holds - never through the long one. A place in a WSL distribution's files is
-/// spelt by both names Windows serves them under (<see cref="WslShares.ByTheOtherName"/>), and has no short names.
+/// mount point, as the system lists them (<see cref="IWindowsPlaces.VolumeOf"/>) - and, beside them, every name of it with
+/// a short 8.3 form of its own (<see cref="IWindowsPlaces.NamesOf"/>), each name asked once from each mount point
+/// (<see cref="HiddenSpelt.Shortened"/>): what a name on the way is called too, and no hidden place. A reader that weighs a
+/// path by both names of each finds a place by any mixture of them, and hides nothing beside it
+/// (<see cref="HiddenPlaces"/>). A place in a WSL distribution's files is spelt by both names Windows serves them under
+/// (<see cref="WslShares.ByTheOtherName"/>), and has no short names.
 /// </summary>
 /// <param name="fileSystem">This machine's files, which open a place as the system opens it.</param>
 /// <param name="windows">What Windows says of where a place really is.</param>
@@ -34,6 +34,7 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
         ArgumentNullException.ThrowIfNull(places);
 
         var spelt = new List<IsolatedPath>();
+        var shortened = new List<ShortenedName>();
         UnplacedPlace? untold = null;
 
         foreach (var place in places)
@@ -41,10 +42,11 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
             var one = Of(place);
 
             spelt.AddRange(one.Places);
+            shortened.AddRange(one.Shortened);
             untold ??= one.Untold;
         }
 
-        return untold is null ? HiddenSpelt.Of([.. spelt.Distinct()]) : HiddenSpelt.Not([.. spelt.Distinct()], untold);
+        return new HiddenSpelt([.. spelt.Distinct()], [.. shortened.Distinct()], untold);
     }
 
     /// <summary>
@@ -65,13 +67,14 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
             // the link that leads back is, until one of them is put right.
             if (Linked(place.Path) is { Round: true, Told.Place: { } link })
             {
-                return HiddenSpelt.Of([.. new[] { place, place with { Path = link } }.Distinct()]);
+                return new HiddenSpelt([.. new[] { place, place with { Path = link } }.Distinct()], [], null);
             }
 
-            return Untold([place], place, $"where the hidden place '{place.Path}' is cannot be told: {opened.Why}");
+            return Untold([place], [], place, $"where the hidden place '{place.Path}' is cannot be told: {opened.Why}");
         }
 
         var spelt = new List<IsolatedPath>();
+        var shortened = new List<ShortenedName>();
 
         foreach (var point in MountPoints(at).Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -97,12 +100,12 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
 
                 if (names.Why is { } why)
                 {
-                    return Untold(spelt, place, $"the short name of '{there}', on the way to the hidden place '{place.Path}', cannot be told: {why}");
+                    return Untold(spelt, shortened, place, $"the short name of '{there}', on the way to the hidden place '{place.Path}', cannot be told: {why}");
                 }
 
                 if (names.Short is { } shortName)
                 {
-                    spelt.Add(new IsolatedPath($@"{head}\{shortName}", Directory: true));
+                    shortened.Add(new ShortenedName(there, shortName));
                 }
 
                 head = there;
@@ -121,21 +124,21 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
 
             if (linked.Told.Place is not { } leads)
             {
-                return Untold(spelt, place, $"where the hidden place '{place.Path}' is cannot be told: {linked.Told.Why}");
+                return Untold(spelt, shortened, place, $"where the hidden place '{place.Path}' is cannot be told: {linked.Told.Why}");
             }
 
             spelt.Add(place with { Path = leads });
         }
 
-        return HiddenSpelt.Of([.. spelt.Distinct()]);
+        return new HiddenSpelt([.. spelt.Distinct()], [.. shortened.Distinct()], null);
     }
 
     /// <summary>
     /// <paramref name="place"/>, whose spellings cannot all be told for <paramref name="why"/>: held by every one
     /// <paramref name="told"/> so far and as it was given, and untold, in words that name it (<see cref="HiddenSpelt.Untold"/>).
     /// </summary>
-    private static HiddenSpelt Untold(IReadOnlyList<IsolatedPath> told, IsolatedPath place, string why)
-        => HiddenSpelt.Not([.. told.Append(place).Distinct()], new UnplacedPlace(place.Path, why, Remedy));
+    private static HiddenSpelt Untold(IReadOnlyList<IsolatedPath> told, IReadOnlyList<ShortenedName> shortened, IsolatedPath place, string why)
+        => new([.. told.Append(place).Distinct()], [.. shortened.Distinct()], new UnplacedPlace(place.Path, why, Remedy));
 
     /// <summary>
     /// Where the links on <paramref name="path"/>'s way lead, by what each says (<see cref="IFileSystem.ResolveLinks(string)"/>);
@@ -201,40 +204,24 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
 /// (<see cref="Untold"/>), which the isolation refuses wherever it would hide it - at its start, so every launch and
 /// execution, and for every pull (<see cref="AgentIsolation"/>).
 /// </summary>
-public sealed record HiddenSpelt
+/// <param name="Places">The spellings told, by long names, and each place whose spellings cannot all be, as it was given.</param>
+/// <param name="Shortened">
+/// Each name on the way to a place, the place's own among them, that has a short form of its own, from each mount point: no
+/// place itself, so nothing is hidden for being below one.
+/// </param>
+/// <param name="Untold">
+/// The first place whose spellings cannot all be told, as it was given, with why and what to do
+/// (<see cref="PlaceSpellings.Remedy"/>); null where every one's are.
+/// </param>
+public sealed record HiddenSpelt(IReadOnlyList<IsolatedPath> Places, IReadOnlyList<ShortenedName> Shortened, UnplacedPlace? Untold)
 {
-    private HiddenSpelt(IReadOnlyList<IsolatedPath> places, UnplacedPlace? untold)
-    {
-        Places = places;
-        Untold = untold;
-    }
-
-    /// <summary>The spellings told, and each place whose spellings cannot all be, as it was given.</summary>
-    public IReadOnlyList<IsolatedPath> Places { get; }
-
     /// <summary>
-    /// The first place whose spellings cannot all be told, as it was given, with why and what to do
-    /// (<see cref="PlaceSpellings.Remedy"/>); null where every one's are.
+    /// The places for a reader on a system that cannot tell a short name from any other, as a WSL distribution reaches this
+    /// machine's files (<see cref="WindowsMountReach"/>): each spelling, then each name on the way by the long names before
+    /// it and its short one, hidden whole. Any spelling by short names passes through its first, which one of them hides, so
+    /// k names with short forms give k + 1 places from each mount point; it hides more only through a short name - all that
+    /// name holds - never through the long one.
     /// </summary>
-    public UnplacedPlace? Untold { get; }
-
-    /// <summary>The spellings <paramref name="places"/>, every one told.</summary>
-    /// <param name="places">The spellings.</param>
-    public static HiddenSpelt Of(IReadOnlyList<IsolatedPath> places)
-    {
-        ArgumentNullException.ThrowIfNull(places);
-
-        return new HiddenSpelt(places, null);
-    }
-
-    /// <summary><paramref name="places"/>, the spellings of <paramref name="untold"/> not all among them.</summary>
-    /// <param name="places">The spellings told, and each place whose are not all, as given.</param>
-    /// <param name="untold">The first place whose spellings cannot all be told.</param>
-    public static HiddenSpelt Not(IReadOnlyList<IsolatedPath> places, UnplacedPlace untold)
-    {
-        ArgumentNullException.ThrowIfNull(places);
-        ArgumentNullException.ThrowIfNull(untold);
-
-        return new HiddenSpelt(places, untold);
-    }
+    public IReadOnlyList<IsolatedPath> WholeByShortNames
+        => [.. Places, .. Shortened.Select(name => new IsolatedPath(PlatformPaths.WindowsPlaceBelow(name.Path[..name.Path.LastIndexOf('\\')], [name.Short]), Directory: true)).Distinct()];
 }

@@ -24,7 +24,8 @@ internal static class UpdateToolCommand
         var command = new Command(
             Name,
             $"Update the {ToolPackage.Id} installed on this machine to the newest release, only while no {ToolPackage.Id} runs here: "
-            + "an update beside one takes the tool away from every command typed meanwhile. On Windows, run it from beside the "
+            + "an update beside one takes the tool away from every command typed meanwhile. A process that only keeps this machine awake "
+            + "between commands is ended first. On Windows, run it from beside the "
             + $"installed tool: {ToolUpdateService.FromBeside(new ToolUpdateRequest())}");
 
         command.Options.Add(WaitOption);
