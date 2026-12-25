@@ -78,7 +78,7 @@ public sealed class CodebaseAffected
         // A record of another build is kept as none: its places may name what this build never made.
         _theirs = [.. before.Where(one => !one.OfThisBuild())];
         _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())]);
-        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. _places.Began(change), .. _places.BeganLacked(change)])]);
+        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. _places.Began(change), .. _places.BeganLacked(change), .. _places.BeganFailed(change)])]);
         _walk = began.Gated(IsListed);
         _files = new(() => Unbounded!.Count > 0 ? ([], []) : FilesOf(began.Gated(place => IsListed(place) || EndOf(place) is not null)));
 
@@ -126,7 +126,7 @@ public sealed class CodebaseAffected
     public IReadOnlyList<GraphAffectedTest> Tests { get; }
 
     /// <summary>
-    /// What could not be told, each once with why, and none of it choosing a test: of the changes themselves first, then of
+    /// What could not be told, each once with why, and none of it choosing a test but a file its language's tool failed on (<see cref="ExtractDynamic.ToolFailed"/>): of the changes themselves first, then of
     /// what changed besides, then each file of the view whose references are not known - one no compiler could bind, one
     /// whose read does not read back.
     /// </summary>
@@ -136,7 +136,8 @@ public sealed class CodebaseAffected
     /// What a language's resolver lacked to bind a project the changes come to - a file of it changed, or one of a project it is
     /// built on, at any remove, as the project files say - each once with every project taken whole for it: which of its tests a
     /// change reaches is not known, so every one is in <see cref="Tests"/>, with every test of each project built on it, or that may be.
-    /// None of a project no change comes to, whose tests none runs for.
+    /// None of a project no change comes to, whose tests none runs for. So too of one bound to nothing as it was before the
+    /// changes and bound now (<see cref="GraphBefore.Lacking"/>): what they came to then, nothing says.
     /// </summary>
     public IReadOnlyList<GraphLackingReached> Lacking { get; }
 
@@ -261,7 +262,11 @@ public sealed class CodebaseAffected
             }
         }
 
-        return new GraphBefore([.. changes.Distinct().Select(Was)], steps) { Revision = CodeGraphLinker.Revision, Extractors = GraphBefore.ThisBuild };
+        return new GraphBefore([.. changes.Distinct().Select(Was)], steps) { Revision = CodeGraphLinker.Revision, Extractors = GraphBefore.ThisBuild, Lacking = Lacking() };
+
+        // What was lacking before, whether or not it is now: what the changes came to through it no later view can say, which may bind it again.
+        IReadOnlyList<GraphLacking>? Lacking()
+            => before.Affecting.Lacking is { Count: > 0 } lacking ? GraphLacking.Together(lacking.Select(lack => lack with { Lack = lack.Lack with { OfASide = true } })) : null;
 
         GraphStep Now(GraphStep step) => now.Named(step.To, then) is var named && named == step.To ? step : step with { To = named };
 
@@ -664,7 +669,9 @@ public sealed class CodebaseAffected
 
     /// <summary>The doubt of the file at <paramref name="path"/> its resolver's mark <paramref name="mark"/> says it did not bind whole, in its resolver's words.</summary>
     private static GraphAffectedDoubt UnboundDoubt(string path, ExtractDynamic mark)
-        => new(GraphAffectedDoubts.Unbound, path, $"it {CodeGraphResolverMarks.Said(mark.Kind)} - {mark.Why} - so what it names that is not bound chooses no test");
+        => new(GraphAffectedDoubts.Unbound, path, $"it {CodeGraphResolverMarks.Said(mark.Kind)} - {mark.Why} - so " + (mark.ToolFailed
+            ? "where a change is in it, or in a file it imports at any remove, every test of each file that imports it runs"
+            : "what it names that is not bound chooses no test"));
 
     /// <summary>
     /// The doubt of <paramref name="change"/> where nothing says what reached what it changed before it, or neither this
@@ -871,7 +878,8 @@ public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDicti
     public IReadOnlyList<string> Extractors { get; init; } = [];
 
     /// <summary>
-    /// What a language's resolver lacked to bind the files compared as a side of the changes held them, with those files; null where each side was bound.
+    /// What a language's resolver lacked to bind the files compared as a side of the changes held them, with those files, and to bind a project of the
+    /// view before them, with each file of it left so, whether or not the view with them binds it; null where each side was bound.
     /// What named what the changes took away of them is then not known, so every test of their projects, and of each project built on one, is taken.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -879,6 +887,9 @@ public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDicti
 
     /// <summary>The extractors of this build, each its language and its version, in order of the languages.</summary>
     internal static IReadOnlyList<string> ThisBuild { get; } = [.. CodeGraphExtractors.OfThisBuild.All.Select(extractor => $"{extractor.Language} {extractor.Version.ToString(CultureInfo.InvariantCulture)}").Order(StringComparer.Ordinal)];
+
+    /// <summary>The record with <paramref name="lacking"/> beside what it says was lacking (<see cref="Lacking"/>).</summary>
+    internal GraphBefore Lacks(IReadOnlyList<GraphLacking> lacking) => lacking.Count == 0 ? this : this with { Lacking = GraphLacking.Together((Lacking ?? []).Concat(lacking)) };
 
     /// <summary>Whether the record was made by this build of the graph: its linker's revision and its extractors.</summary>
     internal bool OfThisBuild() => Revision == CodeGraphLinker.Revision && Extractors.SequenceEqual(ThisBuild);
@@ -1009,7 +1020,7 @@ public sealed record GraphAffectedLink(int? Place, int? Change, IReadOnlyList<Gr
     public const string Before = "\u0001";
 }
 
-/// <summary>The kinds of what could not be told (<see cref="GraphAffectedDoubt.Kind"/>), none of which chooses a test but <see cref="Lacking"/>.</summary>
+/// <summary>The kinds of what could not be told (<see cref="GraphAffectedDoubt.Kind"/>), none of which chooses a test but <see cref="Lacking"/>, and <see cref="Unbound"/> of a file its language's tool failed on.</summary>
 public static class GraphAffectedDoubts
 {
     /// <summary>Nothing says what reached the changed file or declaration before the change, or neither the view nor the one before it holds it.</summary>

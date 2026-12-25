@@ -2111,7 +2111,7 @@ public sealed class WorktreeRemovalTests
         Assert.Equal((HarnessExit.Refused, cause), (deleted.Outcome.ExitCode, deleted.Outcome.Cause));
     }
 
-    private static WorktreeService Service(HarnessFactory harness, IGitClient git, IFileSystem? fileSystem = null)
+    internal static WorktreeService Service(HarnessFactory harness, IGitClient git, IFileSystem? fileSystem = null)
         => new(harness.ContextLoader, git, fileSystem ?? harness.FileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.Local(fileSystem ?? harness.FileSystem), harness.RunLock, harness.ProcessContext);
 
     private static async Task<HarnessFactory> PrepareAsync(TempDirectory temp)
@@ -2164,6 +2164,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 
     /// <summary>Runs before each question of what a work tree changes since a commit, with the directory and the commit.</summary>
     public Action<string, string>? BeforeListChangedSince { get; init; }
+
+    /// <summary>Told the repository whose commits no ref reaches are asked for, before git is.</summary>
+    public Action<string>? BeforeListBeyondEveryRef { get; init; }
 
     /// <summary>Runs before each question of what git would store for a tree's files, with the paths asked for.</summary>
     public Action<IReadOnlyList<string>>? BeforeListStagedIds { get; init; }
@@ -2411,6 +2414,19 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 
     public Task<GitPathHistory> ListHeldInHistoryAsync(string directory, string tip, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
         => Call(() => inner.ListHeldInHistoryAsync(directory, tip, paths, Token(cancellationToken)));
+
+    public Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, CancellationToken cancellationToken = default)
+        => Call(() =>
+        {
+            BeforeListBeyondEveryRef?.Invoke(directory);
+            return inner.ListBeyondEveryRefAsync(directory, tips, Token(cancellationToken));
+        });
+
+    public Task<IReadOnlyList<IReadOnlyList<GitFilePatch>>> ListFilePatchesAsync(string directory, IReadOnlyList<(string Commit, string? Before)> changes, CancellationToken cancellationToken = default)
+        => Call(() => inner.ListFilePatchesAsync(directory, changes, Token(cancellationToken)));
+
+    public Task<IReadOnlySet<string>> ListPatchesAsync(string directory, string tip, IReadOnlyList<string> leftOut, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+        => Call(() => inner.ListPatchesAsync(directory, tip, leftOut, paths, Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitRename>> ListRenamesAsync(string directory, string tip, string path, CancellationToken cancellationToken = default)
         => Call(() => inner.ListRenamesAsync(directory, tip, path, Token(cancellationToken)));

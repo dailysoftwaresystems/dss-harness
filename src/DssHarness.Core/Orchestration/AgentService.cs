@@ -6211,6 +6211,15 @@ public sealed class AgentService(
             return (null, $"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}");
         }
 
+        // What was in the tree is discarded on purpose, a commit made in it too: HEAD's log, which says HEAD went away from it,
+        // is emptied, or the tree's deletion would be kept for it (LeftCommits).
+        var forgotten = await _gitClient.RunAsync(path, ["reflog", "expire", "--expire=all", "HEAD"], cancellationToken: CancellationToken.None).ConfigureAwait(false);
+
+        if (!forgotten.Succeeded)
+        {
+            return (null, $"git could not take what HEAD was moved off out of its log: {forgotten.FailureMessage}");
+        }
+
         var status = await _gitClient.RunAsync(path, ["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all"], cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
         if (!status.Succeeded)

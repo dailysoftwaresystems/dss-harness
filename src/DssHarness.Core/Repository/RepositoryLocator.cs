@@ -36,13 +36,16 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return found;
         }
 
+        // What its files hold is read before anything is asked of it: what is found is kept for as long as they hold it.
+        var stamp = known is null ? null : SessionTrees.StampOf(startDirectory, _fileSystem);
+
         // An agent's tree the session told by its mark and its git directory, as a deletion does before it reads the tree's
         // configuration, is located by those: git would answer its questions the same.
         var layout = known?.AgentTreeOf(startDirectory, _fileSystem) ?? await LocatedAsync(startDirectory, cancellationToken).ConfigureAwait(false);
 
         if (layout is not null)
         {
-            known?.Keep(startDirectory, layout);
+            known?.Keep(startDirectory, layout, stamp);
         }
 
         return layout;
@@ -116,7 +119,11 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
                     + $"and delete '{ReportText.Printable(repositoryRoot)}' once nothing in it is needed.");
             }
 
-            known?.KeepLentMark(repositoryRoot, mark, stamp);
+            if (known is not null && stamp is not null)
+            {
+                known.KeepLentMark(repositoryRoot, mark, await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mark.MainCheckout, cancellationToken).ConfigureAwait(false), stamp);
+            }
+
             return new HarnessLayout(repositoryRoot, mark.MainCheckout);
         }
 

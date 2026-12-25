@@ -322,6 +322,25 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
             : new ResolverCommand.Told(CSharpProjects.Dotnet, [.. restore, .. responded.Restore("RestoreSources", folder)]);
     }
 
+    /// <summary>
+    /// How a person has what the restore <paramref name="ready"/> ran for <paramref name="project"/> did not find, which its
+    /// error names (<see cref="Unfound"/>), after that error; empty where it failed otherwise, or did not. An SDK is among what
+    /// asks for one: it takes the targeting packs of an older framework from beside itself only where the very version it asks for is.
+    /// </summary>
+    /// <param name="ready">What the project's preparation did.</param>
+    /// <param name="project">The project's path from the tree's root.</param>
+    internal static string ToHaveIt(ResolverPrepared ready, string project)
+        => ready is not ResolverPrepared.Ran { Failed: { } failed } || !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
+            : ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
+                ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore {project}' once where its packages can be had, which keeps what it lacks there"
+                : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it";
+
+    /// <summary>
+    /// The codes NuGet says a package it did not find in the sources it asked by: none that satisfies a dependency (NU1100), no
+    /// package of the id (NU1101), and none of the version (NU1102, NU1103).
+    /// </summary>
+    private static readonly string[] Unfound = ["NU1100", "NU1101", "NU1102", "NU1103"];
+
     /// <summary>The nearest NuGet configuration of the repository's at <paramref name="project"/>'s folder or above it, not above <paramref name="root"/>; null where there is none.</summary>
     private string? Configuration(string project, string root)
     {

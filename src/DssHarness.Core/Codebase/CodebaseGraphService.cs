@@ -5781,7 +5781,7 @@ public sealed class CodebaseGraphService(
                     var changes = await CodebaseCodeChanges.OfAsync([.. were.Keys.Select(path => Sides(path, were[path], InBuilds(path, were[path], told), are[path], InBuilds(path, are[path], tells), runs.Contains(path)))], told, tells, Differing(then.Files!, now.Files!), Relinked(then, now), async path => InBuilds(path, await standing(path).ConfigureAwait(false), tells)).ConfigureAwait(false);
 
                     return (
-                        (GraphBefore?)(CodebaseAffected.Before(told, tells, changes) with { Lacking = GraphLacking.Together(then.Lacking.Concat(now.Lacking)) is { Count: > 0 } lacks ? lacks : null }),
+                        (GraphBefore?)CodebaseAffected.Before(told, tells, changes).Lacks([.. then.Lacking, .. now.Lacking]),
                         (string?)null,
                         (IReadOnlySet<string>)were.Keys.Where(path => told.TestFile(path) || tells.TestFile(path)).ToHashSet(StringComparer.Ordinal));
                 },
@@ -6709,15 +6709,16 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// <paramref name="resolvers"/>, each of a language an implementation of <paramref name="extractors"/> reads; refused, its
-    /// language named, where one is of a language none reads - no file of which the graph holds, so it could bind none: wiring
-    /// that cannot be, told where the service is made, never passed over in silence at each sync.
+    /// language named, where none of the languages of one is read - no file of any of which the graph holds, so it could bind none: wiring
+    /// that cannot be, told where the service is made, never passed over in silence at each sync. One that binds several, one of
+    /// which none reads, binds the files of the others.
     /// </summary>
     private static CodeGraphResolvers Readable(CodeGraphResolvers resolvers, CodeGraphExtractors extractors)
     {
         ArgumentNullException.ThrowIfNull(resolvers);
         ArgumentNullException.ThrowIfNull(extractors);
 
-        return resolvers.All.SelectMany(resolver => resolver.Languages).FirstOrDefault(language => extractors.Find(language) is null) is { } unread
+        return resolvers.All.FirstOrDefault(resolver => resolver.Languages.All(language => extractors.Find(language) is null))?.Language is { } unread
             ? throw new ArgumentException($"the resolver of the language '{unread}' binds files no implementation of the graph reads", nameof(resolvers))
             : resolvers;
     }

@@ -27,6 +27,20 @@ internal static class DartPackageFile
         }
     }
 
+    /// <summary>Writes in <paramref name="config"/> the folder of each package <paramref name="folders"/> names in place of the one it says.</summary>
+    /// <param name="config">The file as read.</param>
+    /// <param name="folders">Each package's folder, absolute, by its name.</param>
+    internal static void Moved(JsonNode config, IReadOnlyDictionary<string, string> folders)
+    {
+        foreach (var package in Work.Each((config["packages"] as JsonArray ?? []).OfType<JsonObject>()))
+        {
+            if (Text(package["name"]) is { } name && folders.TryGetValue(name, out var folder))
+            {
+                package["rootUri"] = new Uri(folder).AbsoluteUri;
+            }
+        }
+    }
+
     /// <summary>The text <paramref name="node"/> is; null where it is none.</summary>
     /// <param name="node">A member's value.</param>
     internal static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;

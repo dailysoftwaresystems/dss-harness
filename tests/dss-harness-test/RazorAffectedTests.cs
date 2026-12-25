@@ -1,3 +1,5 @@
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Tests;
@@ -98,6 +100,85 @@ public sealed class RazorAffectedTests
         Assert.Equal("Adds, Clears, Counts, Renders", await ReachedAsync(tree));
     }
 
+    private const string Whole = "namespace Shop;\n\npublic static class Prices\n{\n    public static int Of(int cents) => cents;\n}\n";
+    private const string Broken = "namespace Shop;\n\npublic static class Prices\n{\n    public static int Of(int cents) => ;\n}\n";
+
+    /// <summary>
+    /// Where the generators of a project's build fail, or stop at an error of its C# before the Razor one writes, nothing says
+    /// what its Razor files name: a change of any file of the project chooses every test of what is built on it, said once with
+    /// what the compiler said, and none of a project beside it - whichever side of the change they failed on.
+    /// </summary>
+    [Theory]
+    [InlineData(null, Whole, Changed, false, "its compiler failed")]
+    [InlineData("warning CS8785: Generator 'RazorSourceGenerator' failed to generate source.", Whole, Changed, false, "CS8785")]
+    [InlineData("", Whole, Broken, false, "its compiler stopped before them")]
+    [InlineData("", Broken, Whole, true, "its compiler stopped before them")]
+    public async Task AProjectWhoseRazorWasNotWritten_ChoosesEveryTestBuiltOnIt_OnEitherSide(string? said, string was, string now, bool before, string why)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Shop.csproj", new MsbuildProject { Razor = true });
+        tree.Write("src/Cart.razor", "<p>@Prices.Of(1)</p>\n");
+        tree.Write("src/Prices.cs", was);
+        tree.Project("tests/Shop.Tests.csproj", CodebaseGraphTree.RepositoryBuild with { References = ["../src/Shop.csproj"] });
+        tree.Write("tests/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Carts() => _ = new Shop.Cart();\n\n    [Fact] public void Others() { }\n}\n");
+        tree.Project("beside/Beside.Tests.csproj", CodebaseGraphTree.RepositoryBuild);
+        tree.Write("beside/BesideTests.cs", "using Xunit;\n\npublic class BesideTests\n{\n    [Fact] public void Beside() { }\n}\n");
+
+        if (said is not { Length: 0 })
+        {
+            tree.Msbuild.Fail(Path.Combine(tree.Tree, "src", "Shop.csproj"), MsbuildStep.Generators, said ?? "it was killed");
+        }
+
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        tree.Write("src/Prices.cs", now);
+        var answer = await AskedAsync(tree);
+
+        Assert.Equal("Carts, Others", string.Join(", ", answer.Tests.Select(reach => reach.Test.Name).Order(StringComparer.Ordinal)));
+        var lack = Assert.Single(answer.Lacking);
+        Assert.Equal(("razor in 'src/Shop.csproj'" + (before ? " on a side of the change" : string.Empty), "src/Shop.csproj, tests/Shop.Tests.csproj"), (lack.Of, string.Join(", ", lack.Projects)));
+        Assert.StartsWith(CSharpResolver.NoneWritten, lack.Why, StringComparison.Ordinal);
+        Assert.Contains(why, lack.Why, StringComparison.Ordinal);
+        Assert.DoesNotContain("dssharness-version-", lack.Why, StringComparison.Ordinal);
+        Assert.Single(answer.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Lacking);
+    }
+
+    /// <summary>
+    /// Where a run of a project's generators ended having written the C# of one Razor file and not of another - the compiler killed,
+    /// or a file it could not write - the one not written is lacking, never bound to nothing alone: a change of it chooses every test of
+    /// what is built on the project, and what was written is not taken for all there is.
+    /// </summary>
+    [Theory]
+    [InlineData("it was killed", "its compiler failed")]
+    [InlineData("error CS0016: Could not write to output file 'Badge_razor.g.cs' -- 'There is not enough space on the disk.'", "its compiler could not write all it made")]
+    [InlineData("error CS2012: Cannot open 'Badge_razor.g.cs' for writing -- 'Access is denied.'", "its compiler could not write all it made")]
+    public async Task ARazorFileAFailedRunWroteNothingOf_IsLacking_WhateverElseItWrote(string said, string why)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("src/Shop.csproj", new MsbuildProject { Razor = true });
+        tree.Write("src/Cart.razor", "<p>1</p>\n");
+        tree.Write("src/Badge.razor", "<b>1</b>\n");
+        tree.Project("tests/Shop.Tests.csproj", CodebaseGraphTree.RepositoryBuild with { References = ["../src/Shop.csproj"] });
+        tree.Write("tests/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Carts() => _ = new Shop.Cart();\n\n    [Fact] public void Others() { }\n}\n");
+        tree.Msbuild.FailWriting(Path.Combine(tree.Tree, "src", "Shop.csproj"), "Badge_razor.g.cs", said);
+
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        tree.Write("src/Badge.razor", "<b>2</b>\n");
+        var answer = await AskedAsync(tree);
+
+        Assert.Equal("Carts, Others", string.Join(", ", answer.Tests.Select(reach => reach.Test.Name).Order(StringComparer.Ordinal)));
+        var lack = Assert.Single(answer.Lacking);
+        Assert.Equal("razor in 'src/Shop.csproj'", lack.Of);
+        Assert.Contains(why, lack.Why, StringComparison.Ordinal);
+    }
+
+    private const string Changed = "namespace Shop;\n\npublic static class Prices\n{\n    public static int Of(int cents) => cents + 1;\n}\n";
+
     private static async Task<CodebaseGraphTree> ShopAsync()
     {
         var tree = await CodebaseGraphTree.RepositoryAsync(Shop);
@@ -109,9 +190,10 @@ public sealed class RazorAffectedTests
 
     /// <summary>The tests the tree's uncommitted changes choose, by their own names, in order.</summary>
     private static async Task<string> ReachedAsync(CodebaseGraphTree tree)
-    {
-        var asked = await new CheckoutAffected(tree.Harness.ContextLoader, tree.Service, tree.Harness.GitClient, tree.Harness.FileSystem, tree.Harness.FilePermissions, tree.Harness.Platform, tree.Harness.Output)
-            .AskAsync(tree.Tree, new AffectedSince("HEAD"), programs: false, Token);
-        return string.Join(", ", asked.Ask.Answer.Tests.Select(reach => reach.Test.Name).Order(StringComparer.Ordinal));
-    }
+        => string.Join(", ", (await AskedAsync(tree)).Tests.Select(reach => reach.Test.Name).Order(StringComparer.Ordinal));
+
+    /// <summary>What the tree's uncommitted changes choose.</summary>
+    private static async Task<AffectedAnswer> AskedAsync(CodebaseGraphTree tree)
+        => (await new CheckoutAffected(tree.Harness.ContextLoader, tree.Service, tree.Harness.GitClient, tree.Harness.FileSystem, tree.Harness.FilePermissions, tree.Harness.Platform, tree.Harness.Output)
+            .AskAsync(tree.Tree, new AffectedSince("HEAD"), programs: false, Token)).Ask.Answer;
 }

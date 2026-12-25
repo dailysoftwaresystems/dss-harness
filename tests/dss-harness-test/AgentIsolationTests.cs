@@ -1424,7 +1424,7 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// Every package manager's store a build fills is moved into the isolation's own - pnpm's, Yarn 2 and later's, Bun's
-    /// and pub's among npm's, Yarn 1's, pip's and the rest - and the README names each as the code declares it.
+    /// and pub's among npm's, Yarn 1's, pip's and the rest, and NuGet's locks beside its packages - and the README names each as the code declares it.
     /// </summary>
     [Fact]
     public void EveryStoreABuildFills_IsDeclared_AndTheReadmeNamesEach()
@@ -1432,7 +1432,7 @@ public sealed class AgentIsolationTests
         var declared = IsolationCaches.Declared.Select(cache => cache.Variable).ToList();
         var readme = Prose.Document("README.md");
 
-        Assert.Superset(new HashSet<string> { "npm_config_store_dir", "YARN_GLOBAL_FOLDER", "BUN_INSTALL_CACHE_DIR", "PUB_CACHE", "npm_config_cache", "YARN_CACHE_FOLDER" }, declared.ToHashSet());
+        Assert.Superset(new HashSet<string> { "npm_config_store_dir", "YARN_GLOBAL_FOLDER", "BUN_INSTALL_CACHE_DIR", "PUB_CACHE", "npm_config_cache", "YARN_CACHE_FOLDER", "NUGET_PACKAGES", "NUGET_SCRATCH" }, declared.ToHashSet());
         Assert.All(declared, variable => Assert.Contains($"`{variable}`", readme, StringComparison.Ordinal));
     }
 

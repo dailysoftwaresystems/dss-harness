@@ -234,7 +234,7 @@ public static partial class HelpTopics
         ($"{HarnessLayout.DownloadsDirectoryName}/<run>-<start>/",
             "ignored; the files the agents of one run downloaded, or one side-task (side-task-<task>-<start>), its own for ever: "
             + "<start> is when its record says it began, in UTC, and .run says whose it is; each file named by half its content's sha256 and the "
-            + "name its server gave it, or its address's last part: read by every agent of the run, written by the tool alone"),
+            + "name its server gave it, or its address's last part, an archive's unpacked files in a folder named by it and -files: read by every agent of the run, written by the tool alone"),
         ($"{HarnessLayout.MutationsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the tree's mutation workers, in every tree, never "
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),

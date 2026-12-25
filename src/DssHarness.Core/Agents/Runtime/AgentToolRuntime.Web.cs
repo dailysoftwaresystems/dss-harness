@@ -96,12 +96,18 @@ public sealed partial class AgentToolRuntime
     /// root every agent of the run reads. Its bytes go to a file begun beside its place as they come, hashed on the way and
     /// never held whole, and that file is put in place, whole, under the name its hash begins; the same bytes again are the
     /// file kept already. Whatever ends it before then leaves nothing of it. A disk with no room for it ends the run, once
-    /// the call is answered (<see cref="RaiseMet"/>).
+    /// the call is answered (<see cref="RaiseMet"/>). Asked to, it unpacks the file too (<see cref="UnpackedAsync"/>), which
+    /// stays kept whatever comes of that.
     /// </summary>
     /// <param name="input">The call's input.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<Answer> DownloadAsync(JsonObject input, CancellationToken cancellationToken)
     {
+        if (Text(input, "path") is { } there)
+        {
+            return await UnpackKeptAsync(there, cancellationToken).ConfigureAwait(false);
+        }
+
         var url = Text(input, "url")!;
 
         if (await SecretAskedAsync(AgentTools.WebDownload, url).ConfigureAwait(false) is { } refused)
@@ -109,24 +115,13 @@ public sealed partial class AgentToolRuntime
             return refused;
         }
 
-        if (_run.Workspace.Downloads is not { } downloads)
+        if (await NoDownloadsAsync(cancellationToken).ConfigureAwait(false) is { } none)
         {
-            return Answer.NotRun("this run's record does not say when it began, so it has no folder of its own to keep a file in. Nothing was downloaded.");
+            return Answer.NotRun($"{none}. Nothing was downloaded.");
         }
 
+        var downloads = _run.Workspace.Downloads!;
         var directory = downloads.Directory;
-
-        // Kept in the main checkout, a file git does not ignore would be committed with whatever is folded next.
-        if (await SlotIgnored.RefusalAsync(_host.Git, downloads.MainCheckout, $"{HarnessLayout.DownloadsDirectoryName}/{Path.GetFileName(directory)}/{WebFileName.Probe}", "what an agent downloads", cancellationToken).ConfigureAwait(false) is { } unignored)
-        {
-            return Answer.NotRun($"{unignored} Nothing was downloaded.");
-        }
-
-        if (downloads.Refusal(_host.FileSystem) is { } another)
-        {
-            return Answer.NotRun($"{another}. Nothing was downloaded.");
-        }
-
         (string Path, string Content, long Length, string? Encoding)? kept = null;
         Exception? unplaced = null;
 
@@ -195,6 +190,7 @@ public sealed partial class AgentToolRuntime
         }
 
         var (path, digest, size, encoding) = kept!.Value;
+        var unpacked = Flag(input, "unpack") ? await UnpackedAsync(downloads, Path.GetFileName(path), cancellationToken).ConfigureAwait(false) : null;
 
         return Answer.Done(string.Join('\n',
         [
@@ -202,8 +198,113 @@ public sealed partial class AgentToolRuntime
             $"type: {fetched.Type ?? "not said"}{(encoding is null ? string.Empty : $", kept as it was sent, encoded: {EncodingSaid(encoding)}")}",
             $"size: {size.ToString(CultureInfo.InvariantCulture)} bytes",
             $"sha256: {digest}",
+            .. unpacked is null ? [] : unpacked.Lines ?? [$"not unpacked: {unpacked.Why}"],
         ]));
     }
+
+    /// <summary>Why the run keeps nothing its agents download, as a sentence with no end; null where it does.</summary>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    private async Task<string?> NoDownloadsAsync(CancellationToken cancellationToken)
+    {
+        if (_run.Workspace.Downloads is not { } downloads)
+        {
+            return "this run's record does not say when it began, so it has no folder of its own to keep a file in";
+        }
+
+        // Kept in the main checkout, a file git does not ignore would be committed with whatever is folded next.
+        return await SlotIgnored.RefusalAsync(_host.Git, downloads.MainCheckout, $"{HarnessLayout.DownloadsDirectoryName}/{Path.GetFileName(downloads.Directory)}/{WebFileName.Probe}", "what an agent downloads", cancellationToken).ConfigureAwait(false) is { } unignored
+            ? unignored.TrimEnd('.')
+            : downloads.Refusal(_host.FileSystem);
+    }
+
+    /// <summary><c>web_download</c> of a file it kept already, given by its place: unpacked, and no address asked.</summary>
+    /// <param name="path">The file, as the call gave it.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<Answer> UnpackKeptAsync(string path, CancellationToken cancellationToken)
+    {
+        if (await NoDownloadsAsync(cancellationToken).ConfigureAwait(false) is { } none)
+        {
+            return Answer.NotRun($"{none}. Nothing was unpacked.");
+        }
+
+        var place = ReadPlace(path);
+
+        if (place.Denied is { } denied)
+        {
+            return Answer.Refused(path, denied);
+        }
+
+        var downloads = _run.Workspace.Downloads!;
+
+        if (HeldDirectory.NamesBelow(downloads.Directory, place.Full!) is not [var name] || !WebFileName.Is(name) || _host.FileSystem.KindOf(place.Full!) != PathKind.File)
+        {
+            return Answer.NotRun($"'{path}' is no file web_download kept in this run's '{Said(downloads.Directory)}'. Nothing was unpacked.");
+        }
+
+        var unpacked = await UnpackedAsync(downloads, name, cancellationToken).ConfigureAwait(false);
+
+        return unpacked.Lines is { } lines ? Answer.Done(string.Join('\n', lines))
+            : unpacked.Denied is { } refused ? Answer.Refused(path, refused)
+            : Answer.Failed($"'{path}' was not unpacked: {unpacked.Why}");
+    }
+
+    /// <summary>
+    /// Unpacks a file kept into a new folder beside it (<see cref="ArchiveUnpacking"/>, <see cref="RunDownloads.FolderBesideAsync"/>),
+    /// the run's folder held as a download holds it. Whatever refuses or fails it - a disk with no room among it, which the
+    /// folder's going gives back - takes the folder away and leaves the file; a stop goes on as the stop it is.
+    /// </summary>
+    /// <param name="downloads">Where the run's downloads are kept.</param>
+    /// <param name="file">The file's name there.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<Unpacking> UnpackedAsync(RunDownloads downloads, string file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var held = downloads.Take(_host.FileSystem);
+            var archive = held.Directory.OpenRead(file);
+
+            await using (archive.ConfigureAwait(false))
+            {
+                var (name, made) = await RunDownloads.FolderBesideAsync(
+                    held.Directory,
+                    file,
+                    named =>
+                    {
+                        // A folder the agent may not read is no answer to it, as a file's place is none.
+                        if (ReadPlace(Path.Combine(downloads.Directory, named)).Denied is { } denied)
+                        {
+                            throw new AgentReadRefusedException(denied);
+                        }
+                    },
+                    folder => ArchiveUnpacking.IntoAsync(
+                        archive,
+                        folder,
+                        (write, read) => RunDownloads.PassingAsync(held.Directory, write, read),
+                        cancellationToken)).ConfigureAwait(false);
+
+                return new Unpacking(
+                [
+                    $"unpacked: {Said(Path.Combine(downloads.Directory, name))}",
+                    $"files: {made.Files.ToString(CultureInfo.InvariantCulture)}, {made.Bytes.ToString(CultureInfo.InvariantCulture)} bytes",
+                    .. made.NotMadeSaid is { } left ? [$"not made: {left}"] : Array.Empty<string>(),
+                    .. made.NotOnWindowsSaid is { } unnamed ? [$"names Windows cannot hold: {unnamed}"] : Array.Empty<string>(),
+                ]);
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            var ended = TemporaryBeside.Ending(ex);
+            var why = FileHolds.NoRoom(ended) ? "the disk has no room for what it holds" : ended.Message;
+
+            return new Unpacking(null, TemporaryBeside.Told(why, ex), (ended as AgentReadRefusedException)?.Denied);
+        }
+    }
+
+    /// <summary>What unpacking a file came to.</summary>
+    /// <param name="Lines">What the answer says of what was made; null where nothing was.</param>
+    /// <param name="Why">Why nothing was.</param>
+    /// <param name="Denied">The rule that refused the folder, where one did.</param>
+    private sealed record Unpacking(IReadOnlyList<string>? Lines, string? Why = null, AgentPolicyAnswer.Denied? Denied = null);
 
     /// <summary>
     /// The refusal of <paramref name="url"/> where it holds a secret, held to the mask as it was asked, before the fetch reads

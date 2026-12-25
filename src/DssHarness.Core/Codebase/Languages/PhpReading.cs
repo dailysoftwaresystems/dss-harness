@@ -8,8 +8,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// One PHP file's reading over the structural scanner: its namespaces, its <c>use</c> declarations and the files it
 /// includes; what stands in each namespace - each class, interface, trait, enum, function and constant, a <c>const</c>'s
 /// or a <c>define</c>'s - and in each type - each method, constructor and its promoted properties, property, constant and
-/// enum case - with its lines, signature and summary; and each call a body makes by its name and arity, with what its
-/// receiver is where the file says, each constant it reads and each <c>new</c> it makes.
+/// enum case - with its lines, signature and summary; and each call a body makes by its name, with what its
+/// receiver is where a declaration says, each constant it reads and each <c>new</c> it makes.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -34,6 +34,12 @@ namespace DssHarness.Core.Codebase.Languages;
 /// that name writes - the current one does not apply to it.
 /// </para>
 /// <para>
+/// PHP has no compiler that says what a call reaches, so a call is bound by PHP's own rules and the types its code declares, and by
+/// nothing else (<see cref="FileExtract.ByDeclaration"/>): what a receiver is is a class the code writes, the type around it, a
+/// variable as it stands there (<see cref="PhpVariables"/>), or what the call or the member before it is declared to give, linked to
+/// that one's reference. One no declaration says is a value of nothing said, bound to nothing.
+/// </para>
+/// <para>
 /// What it cannot bind is marked dynamic: a call of a method or a function the code names by a variable, of a value
 /// it computes, a <c>new</c> or a static call of a class the code computes, a property it names by a variable,
 /// <c>call_user_func</c> and <c>eval</c>, PHP's reflection and the functions that list or look for
@@ -42,9 +48,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// string of it names a file again.
 /// </para>
 /// <para>
-/// A class that extends a <c>TestCase</c> - or is named for a test and extends a class - is a test class, and any other
-/// that extends a class is one where the linker finds such a class among its bases (<see cref="ExtractNode.TestByType"/>).
-/// The public methods of either named <c>test...</c>, and its methods marked <c>#[Test]</c> or <c>@test</c>, are tests, and
+/// A class that extends PHPUnit's <c>TestCase</c>, by its whole name, is a test class; so is one that extends a class where the
+/// linker finds that one among its bases (<see cref="ExtractNode.TestByType"/>), and the one PHPUnit runs of a file its suites take
+/// by default, <c>...Test.php</c>, whose name ends with the file's. The public methods of either named <c>test...</c>, and its methods marked <c>#[Test]</c> or <c>@test</c>, are tests, and
 /// a trait's are those of the test classes that use it; each has what its marks say (<see cref="PhpMarks"/>) - its title,
 /// its groups, its data providers and the tests it depends on, each a call of the method named, or a reference of the class
 /// whose every test it depends on. In a file under <c>tests/</c> or <c>test/</c>, each of Pest's <c>test</c>, <c>it</c>,
@@ -146,6 +152,9 @@ internal sealed class PhpReading
     /// <summary>The visibilities a constructor's parameter is promoted to a property by.</summary>
     private static readonly HashSet<string> Visibilities = new(StringComparer.OrdinalIgnoreCase) { "public", "protected", "private", "readonly" };
 
+    /// <summary>Whether the token at <paramref name="at"/> of <paramref name="scan"/> is a word a parameter's type may follow: what promotes it to a property.</summary>
+    internal static bool IsModifier(ScannedText scan, int at) => Visibilities.Contains(scan.Text(at));
+
     /// <summary>Pest's calls that declare a test or a group of them.</summary>
     private static readonly HashSet<string> TestCalls = new(StringComparer.Ordinal) { "test", "it", "todo", "arch", "describe" };
 
@@ -198,10 +207,34 @@ internal sealed class PhpReading
     private readonly ScanStack _walks = new();
 
     /// <summary>
-    /// The reference each member a receiver's chain may go on from is used by, by its text and its token: a member read
-    /// before an arrow (<c>$this-&gt;a-&gt;</c>), whose reference the next member's chain is linked to.
+    /// The reference each function's, method's and member's name was made, by its text and its token: what a member of what it gives
+    /// is linked to (<see cref="ExtractQualifier.Link"/>).
     /// </summary>
-    private readonly Dictionary<(ScannedText Scan, int At), int> _chained = [];
+    private readonly Dictionary<(ScannedText Scan, int At), int> _made = [];
+
+    /// <summary>A value of a type no code says: what a member of it is, nothing binds.</summary>
+    private static readonly ExtractQualifier Untold = new(CodeQualifierKinds.Value);
+
+    /// <summary>What each variable of the file's code is, where the code says.</summary>
+    private readonly PhpVariables _variables;
+
+    /// <summary>The types the file declares, by their whole names.</summary>
+    private readonly HashSet<QualifiedName> _types = [];
+
+    /// <summary>The names <c>class_alias</c> gives, each with the class it names and where.</summary>
+    private readonly List<(QualifiedName Alias, QualifiedName Type, int At, ScannedCall Call)> _aliases = [];
+
+    /// <summary>The class each class of the file extends.</summary>
+    private readonly Dictionary<QualifiedName, QualifiedName> _extended = [];
+
+    /// <summary>The traits the file declares, in which <c>self</c> and a <c>new self</c> are of whichever class uses them.</summary>
+    private readonly HashSet<QualifiedName> _traits = [];
+
+    /// <summary>What each type under way uses of its traits, and declares (<see cref="Adapted"/>).</summary>
+    private readonly Dictionary<QualifiedName, TypeMembers> _members = [];
+
+    /// <summary>The type the code being read is written in, as <see cref="Calls"/> was given it: what <c>self</c> names in it.</summary>
+    private QualifiedName? _owner;
 
     /// <summary>
     /// The brace that opens the body of an anonymous class, by its text and token (<see cref="Instantiated"/>): the body is
@@ -212,7 +245,7 @@ internal sealed class PhpReading
     /// <summary>
     /// The type the code of an anonymous class's body is written in, as <c>$this</c>, <c>self</c>, <c>static</c> and <c>parent</c> name
     /// it there: the anonymous class, which the extract holds no node of - so a member of it is qualified
-    /// <see cref="CodeQualifierKinds.Anonymous"/> and found nowhere (<see cref="Own"/>), and <c>new self</c> makes no node
+    /// <see cref="CodeQualifierKinds.Anonymous"/> and found nowhere (<see cref="Own(QualifiedName?)"/>), and <c>new self</c> makes no node
     /// (<see cref="Made"/>). Known by being the very name.
     /// </summary>
     private static readonly QualifiedName AnonymousClass = QualifiedName.Of("class");
@@ -276,6 +309,7 @@ internal sealed class PhpReading
     {
         _text = PhpLexer.Scan(text);
         _scan = _text.Scan;
+        _variables = new PhpVariables(_text, (from, to) => ValueOf(_scan, from, to, null, _owner), (from, to) => TypeIn(from, to, _owner) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type) { OfValue = true } : null);
         _prefix = $"{language}:";
         _path = path;
         _testFile = path.StartsWith("tests/", StringComparison.Ordinal) || path.Contains("/tests/", StringComparison.Ordinal)
@@ -287,11 +321,32 @@ internal sealed class PhpReading
             written => char.IsUpper(written[0]) && _classes.ContainsKey(written) ? null : WholeName(written, _functions)?.Whole() ?? written,
             ClassName));
 
+        _loaded = LoadedFrom(path) is { } directory ? QualifiedName.Of(directory).Under("(pest)") : null;
+    }
+
+    /// <summary>
+    /// The folder of tests Pest loads the file <paramref name="path"/> from before any test below it, by Pest's own list
+    /// (<c>BootFiles</c>): <c>Pest.php</c>, <c>Helpers.php</c> and <c>Expectations.php</c> in it, and every file of its folders
+    /// <c>Helpers</c> and <c>Expectations</c>; <see langword="null"/> where it loads it from none.
+    /// </summary>
+    private static string? LoadedFrom(string path)
+    {
         var directory = CodeGraphIds.DirectoryOf(path);
 
-        _loaded = PestFiles.Contains(CodeGraphIds.FileName(path)) && CodeGraphIds.FileName(directory) is "tests" or "test"
-            ? QualifiedName.Of(directory).Under("(pest)")
-            : null;
+        if (PestFiles.Contains(CodeGraphIds.FileName(path)) && CodeGraphIds.FileName(directory) is "tests" or "test")
+        {
+            return directory;
+        }
+
+        for (var at = path.IndexOf('/', StringComparison.Ordinal); at >= 0; at = path.IndexOf('/', at + 1))
+        {
+            if (CodeGraphIds.FileName(path[..at]) is "tests" or "test" && (path.AsSpan(at + 1).StartsWith("Helpers/", StringComparison.Ordinal) || path.AsSpan(at + 1).StartsWith("Expectations/", StringComparison.Ordinal)))
+            {
+                return path[..at];
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The file's extract, which says of PHP that it keeps its names' kinds apart and writes its class names whole.</summary>
@@ -307,12 +362,32 @@ internal sealed class PhpReading
             }
         }
 
+        // class_alias, of a name no type the file writes has: the stub beside one says its type itself.
+        foreach (var (alias, named, at, call) in _aliases.Where(alias => !_types.Contains(alias.Alias)))
+        {
+            var whole = alias.Whole();
+            var scope = whole.LastIndexOf('.') is var dot and > 0 ? QualifiedName.Of(whole[..dot]) : null;
+            var (line, end) = (_scan[at].Line, _scan[_scan.LastOf(call.Close)].EndLine);
+            var key = _extract.Add(new ExtractNode(Id(alias), CodeNodeKinds.Type, Simple(whole), alias, line, end, _scan.Signature(at, call.Close + 1)) { SubKind = "class", Scope = scope, Parent = NamespaceOf(scope, line, end) });
+
+            _extract.Scope(alias, open: true, parent: scope);
+            Mention(key, CodeEdgeKinds.Inherits, named, line);
+        }
+
         UnclosedMarks.Add(_extract, _scan, Unclosed);
         _extract.Generated = ScanComments.Generated(_scan);
 
         // PHP keeps its functions, its constants and its classes apart, and every class name a reference or a type writes is
         // written out whole by the file's use declarations and its namespace: said here, by the reader alone, of the extract it built.
-        return _extract.Build() with { KindsApart = true, WrittenWhole = true };
+        return _extract.Build() with
+        {
+            KindsApart = true,
+            WrittenWhole = true,
+            ByDeclaration = true,
+            Changes = _variables.Changes is { Count: > 0 } changes ? changes : null,
+            Unless = _variables.Unless is { Count: > 0 } unless ? unless : null,
+            Globals = _variables.Globals is { Count: > 0 } globals ? [.. globals] : null,
+        };
     }
 
     // ---- Statements ----
@@ -388,6 +463,9 @@ internal sealed class PhpReading
     /// </summary>
     private int Namespace(int at, int end)
     {
+        // What the code before it gave its variables is read by the names it had.
+        _variables.Reach(at);
+
         var next = _scan.Next(at);
         var name = _scan.IsName(next) ? Dotted(_scan.Text(next).TrimStart('\\')) : null;
         var open = name is null ? next : _scan.Next(next);
@@ -505,7 +583,7 @@ internal sealed class PhpReading
             }
             else
             {
-                Calls(_text, from, to, null, new Locals(), null);
+                Calls(_text, from, to, null, null);
             }
 
             return piece + 1;
@@ -543,7 +621,7 @@ internal sealed class PhpReading
     private int Code(int start, int end)
     {
         var stop = _scan.StatementEnd(start, end);
-        Calls(_text, start, stop, null, new Locals(), null);
+        Calls(_text, start, stop, null, null);
         return stop;
     }
 
@@ -839,7 +917,7 @@ internal sealed class PhpReading
 
         foreach (var attribute in attributes)
         {
-            Calls(text, attribute.From, attribute.To, key, new Locals(), owner);
+            Calls(text, attribute.From, attribute.To, key, owner);
         }
 
         return past;
@@ -854,7 +932,7 @@ internal sealed class PhpReading
     {
         if (ScanCalls.TopLevel(_scan, start, end, "=", null) is var assign && assign < end)
         {
-            Calls(_text, assign + 1, end, key, new Locals(), owner);
+            Calls(_text, assign + 1, end, key, owner);
         }
     }
 
@@ -921,10 +999,17 @@ internal sealed class PhpReading
 
         _extract.Scope(qualified, open: true, parent: frame.Scope);
 
-        var (extends, implements, testCase) = Clauses(key, _scan.Next(nameAt), open);
+        _types.Add(qualified);
+
+        if (subKind == "trait")
+        {
+            _traits.Add(qualified);
+        }
+
+        var (extends, implements, testCase) = Clauses(key, _scan.Next(nameAt), open, qualified);
         var testing = subKind == "trait" ? Testing.Mixed
             : subKind != "class" || !extends ? Testing.None
-            : testCase || name.EndsWith("Test", StringComparison.Ordinal) ? Testing.Case
+            : testCase || IsRunByName(name) ? Testing.Case
             : Testing.ByType;
 
         if (testing is Testing.Case or Testing.ByType)
@@ -939,15 +1024,25 @@ internal sealed class PhpReading
         return close;
     }
 
+    /// <summary>The class every test class of PHPUnit's is built on, as the model names it.</summary>
+    private const string PhpUnitCase = "PHPUnit.Framework.TestCase";
+
+    /// <summary>
+    /// Whether the class <paramref name="name"/> is the one PHPUnit runs of its file, by PHPUnit's own rule of the files a directory
+    /// of tests holds: the file's name ends with <c>Test.php</c>, and the class's name with the file's up to its first dot.
+    /// </summary>
+    private bool IsRunByName(string name)
+        => CodeGraphIds.FileName(_path) is var file && file.EndsWith("Test.php", StringComparison.Ordinal) && name.EndsWith(file[..file.IndexOf('.', StringComparison.Ordinal)], StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The marks of the declaration at <paramref name="start"/>, whose attributes end at <paramref name="head"/>.</summary>
     private PhpMarks MarksOf(int start, int head) => new(_scan, start, head, AttributesOf(_scan, start, head).Attributes, ClassName, IsSaid);
 
     /// <summary>
     /// A type's clauses from <paramref name="at"/> to <paramref name="end"/>: a class's <c>extends</c> an <c>inherits</c>
     /// edge, an interface's an <c>inherits</c> edge each, <c>implements</c> an <c>implements</c> edge each; answers
-    /// whether it extends anything, whether it implements anything, and whether what it extends is a <c>TestCase</c>.
+    /// whether it extends anything, whether it implements anything, and whether what it extends is PHPUnit's test case.
     /// </summary>
-    private (bool Extends, bool Implements, bool TestCase) Clauses(QualifiedName key, int at, int end)
+    private (bool Extends, bool Implements, bool TestCase) Clauses(QualifiedName key, int at, int end, QualifiedName type)
     {
         string? kind = null;
         var (extends, implements, test) = (false, false, false);
@@ -972,7 +1067,12 @@ internal sealed class PhpReading
                 Mention(key, kind, named, _scan[at].Line);
                 extends |= kind == CodeEdgeKinds.Inherits;
                 implements |= kind == CodeEdgeKinds.Implements;
-                test |= kind == CodeEdgeKinds.Inherits && named.PastLastDot().EndsWith("TestCase", StringComparison.Ordinal);
+                test |= kind == CodeEdgeKinds.Inherits && NameCase.Comparer.Equals(named.Whole(), PhpUnitCase);
+
+                if (kind == CodeEdgeKinds.Inherits)
+                {
+                    _extended.TryAdd(type, named);
+                }
             }
         }
 
@@ -1002,7 +1102,68 @@ internal sealed class PhpReading
 
     /// <summary>The members of the body <paramref name="open"/> opens, read in <paramref name="frame"/>, the type's own, whose type says <paramref name="holder"/>.</summary>
     private void Members(int open, int inner, ScanFrame frame, Holder holder)
-        => _walks.Walk(open + 1, inner, next => Member(next, inner, frame, holder));
+    {
+        _members[frame.Prefix!] = new TypeMembers();
+        _walks.Walk(open + 1, inner, next => Member(next, inner, frame, holder), end: () => Adapted(frame, holder));
+    }
+
+    /// <summary>What a type under way holds, told once its last member is read.</summary>
+    private sealed class TypeMembers
+    {
+        /// <summary>The methods it declares, by their names as PHP compares them.</summary>
+        public HashSet<string> Declared { get; } = new(NameCase.Comparer);
+
+        /// <summary>Each method it declares that may be one its bases or its traits declare too.</summary>
+        public List<(QualifiedName Key, string Name, int Line)> Overriding { get; } = [];
+
+        /// <summary>Whether it uses a trait.</summary>
+        public bool Mixes { get; set; }
+
+        /// <summary>Each method its use of its traits gives it by a rule of its own: by the name it is reached by, the trait it is of - none where the rule names none - its name there, and where the rule is written.</summary>
+        public List<(string Name, QualifiedName? Trait, string Method, int From, int To)> Rules { get; } = [];
+    }
+
+    /// <summary>
+    /// Once every member of the type of <paramref name="frame"/> is read: each method it declares asked for among its bases and its
+    /// traits, since PHP overrides by the name alone; and each its rules for its traits give it - <c>A::m insteadof B</c>, whose
+    /// <c>m</c> is A's and never B's, <c>B::m as n</c> - a method of its own, that calls the trait's: what calls it runs that one.
+    /// None where the type declares a method of that name, which is the one PHP takes.
+    /// </summary>
+    private void Adapted(ScanFrame frame, Holder holder)
+    {
+        if (!_members.Remove(frame.Prefix!, out var members))
+        {
+            return;
+        }
+
+        foreach (var (name, trait, method, from, to) in members.Rules)
+        {
+            if (!members.Declared.Add(name))
+            {
+                continue;
+            }
+
+            var qualified = frame.Qualify(name);
+            var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[from].Line, _scan[_scan.LastOf(to)].EndLine, _scan.Signature(from, to))
+            {
+                SubKind = "method",
+                Scope = frame.Scope,
+                Parent = frame.Parent,
+                MinArity = 0,
+
+                // Another name of the trait's method, whose parameters another file may hold: it may take any by reference.
+                ByReferenceFrom = name == method ? null : 0,
+            });
+
+            _extract.Reference(key, CodeEdgeKinds.Calls, method, _scan[from].Line, qualifier: trait is null ? new ExtractQualifier(CodeQualifierKinds.Base) : new ExtractQualifier(CodeQualifierKinds.Type, trait));
+            members.Overriding.Add((key, name, _scan[from].Line));
+        }
+
+        foreach (var (key, name, line) in holder.Built || members.Mixes ? members.Overriding : [])
+        {
+            _extract.Reference(key, CodeEdgeKinds.Overrides, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base), probe: true);
+        }
+    }
 
     /// <summary>A member at <paramref name="at"/>: a trait's use, an enum's case, constants, a method, or properties; answers where the next begins.</summary>
     private int Member(int at, int end, ScanFrame frame, Holder holder)
@@ -1085,25 +1246,57 @@ internal sealed class PhpReading
         return -1;
     }
 
-    /// <summary>A trait's use in a type at <paramref name="at"/>: a <c>mixesIn</c> edge to each trait it names, what its block adapts passed over.</summary>
+    /// <summary>
+    /// A trait's use in a type at <paramref name="at"/>: a <c>mixesIn</c> edge to each trait it names; and in its block, the rules
+    /// that say whose a method is, or give it one more name (<see cref="TypeMembers.Rules"/>) - one that says a visibility alone none.
+    /// </summary>
     private int Traits(int at, int end, ScanFrame frame)
     {
         var stop = TopLevelOf(at, end);
+        var members = _members[frame.Prefix!];
+
+        members.Mixes = true;
 
         for (var index = _scan.Next(at); index < stop; index = _scan.Next(index))
         {
-            if (_scan.Is(index, "{"))
-            {
-                break;
-            }
-
             if (_scan.IsName(index) && ClassName(_scan.Text(index)) is { } trait)
             {
                 Mention(frame.Parent!, CodeEdgeKinds.MixesIn, trait, _scan[index].Line);
             }
         }
 
-        return _scan.StatementEnd(at, end);
+        if (stop >= end || !_scan.Is(stop, "{"))
+        {
+            return _scan.StatementEnd(at, end);
+        }
+
+        var (inner, past) = _scan.Bounds(stop, end);
+
+        for (var rule = stop + 1; rule < inner;)
+        {
+            var next = _scan.StatementEnd(rule, inner);
+            var to = Ending(next);
+            var named = _scan.Next(rule);
+            var trait = _scan.Is(named, "::") ? ClassName(_scan.Text(rule)) : null;
+            var method = trait is null ? rule : _scan.Next(named);
+            var word = _scan.Next(method);
+
+            if (method < to && _scan.IsName(method))
+            {
+                if (IsWord(_scan, word, "insteadof"))
+                {
+                    members.Rules.Add((_scan.Text(method), trait, _scan.Text(method), rule, to));
+                }
+                else if (IsWord(_scan, word, "as") && _scan.LastOf(to) is var alias && alias > word && _scan.IsName(alias) && !MemberModifiers.Contains(_scan.Text(alias)))
+                {
+                    members.Rules.Add((_scan.Text(alias), trait, _scan.Text(method), rule, to));
+                }
+            }
+
+            rule = Math.Max(next, rule + 1);
+        }
+
+        return past;
     }
 
     /// <summary>Where a trait's use from <paramref name="at"/> ends its names: at its <c>;</c>, or at the brace of its adaptations.</summary>
@@ -1344,25 +1537,23 @@ internal sealed class PhpReading
         at = HookHead(_scan, at, end);
 
         var next = _scan.Next(at);
-        var locals = new Locals();
 
         if (_scan.IsName(at) && _scan.Is(next, "(") && _scan.Match(next) is var close and > 0 && close < end)
         {
-            locals = new Locals(ParametersOf(next, close, frame));
             next = _scan.Next(close);
         }
 
         if (_scan.IsName(at) && _scan.Is(next, "=>"))
         {
             var stop = _scan.StatementEnd(next, end);
-            Calls(_text, next + 1, Ending(stop), key, locals, frame.Prefix);
+            Calls(_text, next + 1, Ending(stop), key, frame.Prefix);
             return stop;
         }
 
         if (_scan.IsName(at) && _scan.Is(next, "{"))
         {
             var (inner, past) = _scan.Bounds(next, end);
-            Calls(_text, next + 1, inner, key, locals, frame.Prefix);
+            Calls(_text, next + 1, inner, key, frame.Prefix);
             return past;
         }
 
@@ -1526,7 +1717,7 @@ internal sealed class PhpReading
 
         // A test is run where its class is a test class, whichever declares it; a method with no body is run by none.
         var runs = holder is { Testing: not Testing.None } && subKind == "method" && body >= 0
-            && (said.Test || (name.StartsWith("test", StringComparison.OrdinalIgnoreCase) && !modifiers.Contains("private", StringComparer.Ordinal) && !modifiers.Contains("protected", StringComparer.Ordinal)));
+            && (said.Test || (name.StartsWith("test", StringComparison.Ordinal) && !modifiers.Contains("private", StringComparer.Ordinal) && !modifiers.Contains("protected", StringComparer.Ordinal)));
 
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[last].EndLine, _scan.Signature(head, body >= 0 ? body : last))
         {
@@ -1538,6 +1729,10 @@ internal sealed class PhpReading
             Modifiers = [.. modifiers.Distinct(StringComparer.Ordinal), .. marks],
             MinArity = parameters.Least,
             MaxArity = parameters.Most,
+            Returns = returnStart >= 0 ? Returned(returnStart, returnEnd, frame) : null,
+            ByReference = parameters.ByReference is { Count: > 0 } places ? places : null,
+            ByReferenceFrom = parameters.ByReferenceFrom,
+            Rebinds = body >= 0 ? Rebound(parameters, body, last) : null,
             Prototype = body < 0,
             Test = runs && (holder!.Testing == Testing.Case || (holder.Testing == Testing.Mixed && said.Test)),
             TestByType = runs && holder!.Testing == Testing.ByType,
@@ -1584,14 +1779,23 @@ internal sealed class PhpReading
             Valued(variable, parameterEnd, key, owner);
         }
 
-        if (said.Overrides)
+        if (holder is not null && _members.TryGetValue(frame.Prefix!, out var members))
         {
-            _extract.Reference(key, CodeEdgeKinds.Overrides, name, _scan[nameAt].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base));
+            members.Declared.Add(name);
+
+            if (said.Overrides)
+            {
+                _extract.Reference(key, CodeEdgeKinds.Overrides, name, _scan[nameAt].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base));
+            }
+            else if (subKind == "method" && !modifiers.Contains("private", StringComparer.Ordinal))
+            {
+                members.Overriding.Add((key, name, _scan[nameAt].Line));
+            }
         }
 
         if (body >= 0)
         {
-            Calls(_text, body + 1, last, key, new Locals(parameters), owner);
+            Calls(_text, body + 1, last, key, owner);
         }
 
         return last + 1;
@@ -1634,10 +1838,17 @@ internal sealed class PhpReading
 
     /// <summary>
     /// A callable's parameters: how many a call gives - those with no default and no spread the fewest, none the most where
-    /// one spreads - the spans of their types, the type each binds, those promoted, and where each is written: its start,
+    /// one spreads - the spans of their types, those promoted, and where each is written: its start,
     /// the end of its attributes, its variable and its end, what its attributes and its default hold read from there.
     /// </summary>
-    private sealed record Parameters(int? Least, int? Most, IReadOnlyList<(int Start, int End)> TypeSpans, IReadOnlyDictionary<string, QualifiedName?> Locals, IReadOnlyList<PromotedParameter> Promoted, IReadOnlyList<(int Start, int Attributed, int Variable, int End)> Written);
+    private sealed record Parameters(int? Least, int? Most, IReadOnlyList<(int Start, int End)> TypeSpans, IReadOnlyList<PromotedParameter> Promoted, IReadOnlyList<(int Start, int Attributed, int Variable, int End)> Written)
+    {
+        /// <summary>The places of those taken by reference.</summary>
+        public required IReadOnlyList<int> ByReference { get; init; }
+
+        /// <summary>The place of one that takes all the rest by reference.</summary>
+        public int? ByReferenceFrom { get; init; }
+    }
 
     /// <summary>The parameters between the parentheses at <paramref name="open"/> and <paramref name="close"/>: each with its attributes, its modifiers, its type, a reference's <c>&amp;</c>, a spread's <c>...</c> and its default.</summary>
     private Parameters ParametersOf(int open, int close, ScanFrame frame)
@@ -1646,9 +1857,10 @@ internal sealed class PhpReading
         var most = 0;
         var spread = false;
         var spans = new List<(int, int)>();
-        var locals = new Dictionary<string, QualifiedName?>();
         var promoted = new List<PromotedParameter>();
         var written = new List<(int, int, int, int)>();
+        var byReference = new List<int>();
+        int? byReferenceFrom = null;
 
         foreach (var (start, end) in ScanCalls.Split(_scan, open + 1, close, null))
         {
@@ -1670,11 +1882,22 @@ internal sealed class PhpReading
 
             var typeEnd = variable;
             var spreads = false;
+            var referred = false;
 
             while (_scan.Previous(typeEnd) is var before && before >= at && (_scan.Is(before, "...") || _scan.Is(before, "&")))
             {
                 spreads |= _scan.Is(before, "...");
+                referred |= _scan.Is(before, "&");
                 typeEnd = before;
+            }
+
+            if (referred && spreads)
+            {
+                byReferenceFrom = most;
+            }
+            else if (referred)
+            {
+                byReference.Add(most);
             }
 
             var defaulted = ScanCalls.TopLevel(_scan, variable, end, "=", null) < end;
@@ -1684,7 +1907,6 @@ internal sealed class PhpReading
 
             var type = TypeKey(at, typeEnd, frame);
             spans.Add((at, typeEnd));
-            locals[_scan.Text(variable)] = type;
             written.Add((start, attributed, variable, end));
 
             if (modifiers.Count > 0)
@@ -1693,7 +1915,15 @@ internal sealed class PhpReading
             }
         }
 
-        return new Parameters(least, spread ? null : most, spans, locals, promoted, written);
+        return new Parameters(least, spread ? null : most, spans, promoted, written) { ByReference = byReference, ByReferenceFrom = byReferenceFrom };
+    }
+
+    /// <summary>The places of the <paramref name="parameters"/> the body from the token at <paramref name="from"/> to <paramref name="to"/> binds, as closures, to another <c>$this</c>; none where it binds none.</summary>
+    private IReadOnlyList<int>? Rebound(Parameters parameters, int from, int to)
+    {
+        var rebound = _variables.ReboundIn(from, to).ToHashSet(StringComparer.Ordinal);
+        var places = rebound.Count == 0 ? [] : parameters.Written.Select((parameter, at) => rebound.Contains(_variables.Kept(_scan.Text(parameter.Variable))) ? at : -1).Where(at => at >= 0).ToList();
+        return places.Count > 0 ? places : null;
     }
 
     // ---- Types written in a signature ----
@@ -1703,7 +1933,13 @@ internal sealed class PhpReading
     /// is one class alone - nullable or with <c>null</c> - <c>self</c> and <c>static</c> the type it is written in;
     /// <see langword="null"/> where it is none, a union of classes, or one of PHP's own types.
     /// </summary>
-    private QualifiedName? TypeKey(int start, int end, ScanFrame frame)
+    private QualifiedName? TypeKey(int start, int end, ScanFrame frame) => TypeIn(start, end, frame.Owner is null ? null : frame.Prefix);
+
+    /// <inheritdoc cref="TypeKey"/>
+    /// <param name="start">Where the type begins.</param>
+    /// <param name="end">Where it ends.</param>
+    /// <param name="owner">The type it is written in; none where it is written in none.</param>
+    private QualifiedName? TypeIn(int start, int end, QualifiedName? owner)
     {
         QualifiedName? found = null;
 
@@ -1724,7 +1960,8 @@ internal sealed class PhpReading
                 continue;
             }
 
-            found = IsWord(_scan, index, "self") || IsWord(_scan, index, "static") ? (frame.Owner is null ? null : frame.Prefix)
+            // self in a trait is whichever class uses it.
+            found = IsWord(_scan, index, "self") || IsWord(_scan, index, "static") ? (owner is null || ReferenceEquals(owner, AnonymousClass) || _traits.Contains(owner) ? null : owner)
                 : Builtins.Contains(_scan.Text(index)) ? null
                 : ClassName(_scan.Text(index));
 
@@ -1735,6 +1972,20 @@ internal sealed class PhpReading
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// What a function declared to return the type from <paramref name="start"/> to <paramref name="end"/> returns
+    /// (<see cref="ExtractNode.Returns"/>): the one class it is, or <see cref="ExtractNode.ReturnsItsOwn"/> where that is
+    /// <c>static</c> - or a trait's <c>self</c>, the class that uses it; <see langword="null"/> where it says no one class.
+    /// </summary>
+    private string? Returned(int start, int end, ScanFrame frame)
+    {
+        var named = _scan.Code(start, end).Where(index => !_scan.Is(index, "?") && !_scan.Is(index, "|") && !IsWord(_scan, index, "null")).Take(2).ToList();
+
+        return named.Count == 1 && frame.Owner is not null && (IsWord(_scan, named[0], "static") || (IsWord(_scan, named[0], "self") && _traits.Contains(frame.Prefix!)))
+            ? ExtractNode.ReturnsItsOwn
+            : TypeKey(start, end, frame)?.Whole();
     }
 
     /// <summary>A <c>references</c> edge from the node of <paramref name="key"/> to each class the type of <paramref name="scan"/> from <paramref name="start"/> to <paramref name="end"/> names that is none of PHP's own.</summary>
@@ -1751,24 +2002,6 @@ internal sealed class PhpReading
 
     // ---- What a body calls ----
 
-    /// <summary>The variables a body binds, each with the class it is of where the code says: a parameter's type, a <c>new</c>'s class, a caught exception's.</summary>
-    private sealed class Locals
-    {
-        public Locals()
-        {
-        }
-
-        public Locals(Parameters parameters)
-        {
-            foreach (var (name, type) in parameters.Locals)
-            {
-                Types[name] = type;
-            }
-        }
-
-        public Dictionary<string, QualifiedName?> Types { get; } = new(StringComparer.Ordinal);
-    }
-
     /// <summary>
     /// Each call the tokens of <paramref name="text"/> from <paramref name="from"/> to <paramref name="to"/> make, from the
     /// node of <paramref name="key"/> - the file's <c>(script)</c> node where none is given: a reference by its name and
@@ -1781,10 +2014,11 @@ internal sealed class PhpReading
     /// - is a run on a stack of the reading's own (<see cref="CodeRun"/>), read before the run it stands in goes on: in the
     /// order the text writes it, and never a call into the reading, so no nesting of them reaches past its stack.
     /// </remarks>
-    private void Calls(InterpolatedText text, int from, int to, QualifiedName? key, Locals locals, QualifiedName? owner)
+    private void Calls(InterpolatedText text, int from, int to, QualifiedName? key, QualifiedName? owner)
     {
+        _owner = owner;
         var runs = new Stack<CodeRun>();
-        runs.Push(new CodeRun(text, from, to, key, locals));
+        runs.Push(new CodeRun(text, from, to, key, Itself));
 
         while (runs.TryPeek(out var run))
         {
@@ -1798,23 +2032,38 @@ internal sealed class PhpReading
         }
     }
 
+    /// <summary>What <see cref="CodeRun.Within"/> is of the file's own text.</summary>
+    private const int Itself = -1;
+
     /// <summary>
     /// One run of code <see cref="Calls"/> reads (<see cref="ScanRun{TKey, TLocals}"/>), with where the type of each
     /// parameter of a closure or a function it writes begins and ends.
     /// </summary>
-    private sealed class CodeRun : ScanRun<QualifiedName?, Locals>
+    private sealed class CodeRun : ScanRun<QualifiedName?, int>
     {
         /// <summary>A run of <paramref name="text"/> from <paramref name="from"/> to <paramref name="to"/>.</summary>
-        public CodeRun(InterpolatedText text, int from, int to, QualifiedName? key, Locals locals)
-            : base(text, from, to, key, locals)
+        public CodeRun(InterpolatedText text, int from, int to, QualifiedName? key, int within)
+            : base(text, from, to, key, within)
         {
         }
 
         /// <summary>A run of the whole of the text <paramref name="scanned"/> scans, once it is reached.</summary>
-        public CodeRun(Func<InterpolatedText> scanned, QualifiedName? key, Locals locals)
-            : base(scanned, key, locals)
+        public CodeRun(Func<InterpolatedText> scanned, QualifiedName? key, int within)
+            : base(scanned, key, within)
         {
         }
+
+        /// <summary>The token of the file's own text the run's code stands in, a string's; <see cref="Itself"/> where it is that text's.</summary>
+        public int Within => Locals;
+
+        /// <summary>
+        /// Whether a string's code gives variables of its own - a closure's or an arrow function's in it, a value given in it - so
+        /// none of its variables is told by the code around the string.
+        /// </summary>
+        public bool Binds => _binds ??= Within != Itself
+            && Enumerable.Range(0, Text.Scan.Count).Any(at => IsWord(Text.Scan, at, "fn") || IsWord(Text.Scan, at, "function") || Text.Scan.Is(at, "=") || Text.Scan.Is(at, "??="));
+
+        private bool? _binds;
 
         public Dictionary<int, int>? Typed { get; set; }
 
@@ -1824,7 +2073,7 @@ internal sealed class PhpReading
         /// </summary>
         public QualifiedName? Owner { get; init; }
 
-        /// <summary>The tokens that name what the code declares - a constant's, a hook's, an enum's case - which no use reads.</summary>
+        /// <summary>The tokens that name what the code declares - a constant, a hook, an enum's case - which no use reads.</summary>
         public HashSet<int>? Declared { get; set; }
 
         /// <summary>
@@ -1853,10 +2102,10 @@ internal sealed class PhpReading
         var at = run.At;
         var to = run.To;
         var key = run.Key;
-        var locals = run.Locals;
 
         // The code of an anonymous class's body is the anonymous class's, not the type the reading stands in.
         owner = run.Owner ?? owner;
+        _owner = owner;
 
         QualifiedName From() => key ?? ScriptKey();
 
@@ -1888,7 +2137,7 @@ internal sealed class PhpReading
             var matched = scan.Match(at);
             var close = matched > at ? matched : to;
 
-            runs.Push(new CodeRun(text, at + 1, close, key, locals) { Owner = AnonymousClass, Describes = run.Describes });
+            runs.Push(new CodeRun(text, at + 1, close, key, run.Within) { Owner = AnonymousClass, Describes = run.Describes });
             return close;
         }
 
@@ -1912,7 +2161,7 @@ internal sealed class PhpReading
 
                     if (!PhpLexer.NamesVariable(scan.Source, spanStart, spanEnd))
                     {
-                        runs.Push(new CodeRun(() => PhpLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key, locals) { Owner = run.Owner, Describes = run.Describes });
+                        runs.Push(new CodeRun(() => PhpLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key, run.Within == Itself ? at : run.Within) { Owner = run.Owner, Describes = run.Describes });
                     }
                 }
             }
@@ -1930,7 +2179,7 @@ internal sealed class PhpReading
 
                 for (var index = attributes.Count - 1; index >= 0; index--)
                 {
-                    runs.Push(new CodeRun(text, attributes[index].From, attributes[index].To, key, new Locals()) { Owner = run.Owner, Describes = run.Describes });
+                    runs.Push(new CodeRun(text, attributes[index].From, attributes[index].To, key, run.Within) { Owner = run.Owner, Describes = run.Describes });
                 }
 
                 return Math.Min(past, to) - 1;
@@ -1952,10 +2201,8 @@ internal sealed class PhpReading
             {
                 // A closure's, an arrow function's or a function's parameters: what it calls is the body's own, their
                 // types the classes they name.
-                foreach (var (name, type, head, typeStart, typeEnd) in ClosureParameters(scan, at, close))
+                foreach (var (head, typeStart, typeEnd) in ClosureParameters(scan, at, close))
                 {
-                    locals.Types[name] = type;
-
                     // Its modifiers are the declaration's own, read already: the run passes over them to its type.
                     if (head < typeStart)
                     {
@@ -2077,6 +2324,7 @@ internal sealed class PhpReading
         if (!member && StartsStatement(scan, at) && IsVisibility(scan, at) && PropertyType(scan, at, to) is (var propertyType and >= 0, var variable) && propertyType < variable)
         {
             (run.Typed ??= [])[propertyType] = variable;
+
             PropertyHooks(run, scan, variable, to);
             return propertyType - 1;
         }
@@ -2089,12 +2337,12 @@ internal sealed class PhpReading
 
         if (!member && IsWord(scan, at, "new"))
         {
-            return Instantiated(scan, at, From(), locals, owner) - 1;
+            return Instantiated(scan, at, From(), owner) - 1;
         }
 
         if (!member && IsWord(scan, at, "catch") && scan.Is(next, "(") && scan.Match(next) is var caught and > 0)
         {
-            Caught(scan, next, caught, From(), locals);
+            Caught(scan, next, caught, From());
             return caught;
         }
 
@@ -2102,12 +2350,6 @@ internal sealed class PhpReading
         {
             Mention(From(), CodeEdgeKinds.References, tested, line);
             return next;
-        }
-
-        // $v = new X(...): the variable is of that class.
-        if (IsVariable(scan, at) && scan.Is(next, "=") && IsWord(scan, scan.Next(next), "new") && Made(scan, scan.Next(next), owner) is { } made)
-        {
-            locals.Types[word] = made;
         }
 
         if (!scan.Is(next, "("))
@@ -2119,7 +2361,7 @@ internal sealed class PhpReading
             }
             else
             {
-                Used(scan, at, previous, member, From, locals, owner, line);
+                Used(run, at, previous, member, From, owner, line);
             }
 
             return at;
@@ -2127,7 +2369,7 @@ internal sealed class PhpReading
 
         if (member)
         {
-            MemberCall(scan, at, previous, From(), locals, owner, line);
+            MemberCall(run, at, previous, From(), owner, line);
             return at;
         }
 
@@ -2168,8 +2410,8 @@ internal sealed class PhpReading
         if (_testFile && !run.Describes && (TestCalls.Contains(word) || word == "dataset") && (key is null || _extract.Node(key) is { Test: true } or { SubKind: "function" or "method" })
             && Test(scan, at, to, call, key) is { } test)
         {
-            runs.Push(new CodeRun(text, test.From, test.To, test.Key, locals) { Owner = run.Owner });
-            runs.Push(new CodeRun(text, test.Described, test.From, test.Key, locals) { Owner = run.Owner, Describes = true });
+            runs.Push(new CodeRun(text, test.From, test.To, test.Key, run.Within) { Owner = run.Owner });
+            runs.Push(new CodeRun(text, test.Described, test.From, test.Key, run.Within) { Owner = run.Owner, Describes = true });
             return test.To - 1;
         }
 
@@ -2179,12 +2421,37 @@ internal sealed class PhpReading
             Define(scan, defined, at, call);
         }
 
+        // class_alias(X::class, 'Y'): a type of the second name, that is the first.
+        if (ReferenceEquals(scan, _scan) && global.Equals("class_alias", StringComparison.OrdinalIgnoreCase) && ScanCalls.Split(scan, call.Open + 1, call.Close, null).ToList() is [var aliased, var alias, ..])
+        {
+            if (Class(aliased.Start, aliased.End) is { } type && Class(alias.Start, alias.End) is { } named)
+            {
+                _aliases.Add((named, type, at, call));
+            }
+            else
+            {
+                _extract.Dynamic(line, "a class_alias of a class or a name the code computes", VariableCall);
+            }
+
+            QualifiedName? Class(int start, int end)
+                => scan.IsName(start) && scan.Is(scan.Next(start), "::") && IsWord(scan, scan.Next(scan.Next(start)), "class") && scan.Next(scan.Next(scan.Next(start))) >= end
+                    ? Bounded(start) : Written(text, start, end);
+
+            QualifiedName? Bounded(int start)
+                => IsWord(scan, start, "self") || IsWord(scan, start, "static") || IsWord(scan, start, "parent") || IsVariable(scan, start) ? null : ClassName(scan.Text(start));
+        }
+
         if (Reflected(scan, global, call) is { } reflected)
         {
             _extract.Dynamic(line, reflected, Reflection);
         }
 
-        NonClassName(From(), CodeEdgeKinds.Calls, word, line, call.Arity, _functions);
+        if (run.Within == Itself)
+        {
+            _variables.Calls(at, WholeName(word, _functions)?.Whole() ?? _namespace?.Under(word).Whole() ?? word);
+        }
+
+        _made[(scan, at)] = NonClassName(From(), CodeEdgeKinds.Calls, word, line, call.Arity, _functions);
         return at;
     }
 
@@ -2198,8 +2465,9 @@ internal sealed class PhpReading
     /// <c>::</c> - a class a member is reached through - is none; one a <c>case</c> or a conditional writes before its colon is a value
     /// the code reads, and is.
     /// </summary>
-    private void Used(ScannedText scan, int at, int accessor, bool member, Func<QualifiedName> key, Locals locals, QualifiedName? owner, int line)
+    private void Used(CodeRun run, int at, int accessor, bool member, Func<QualifiedName> key, QualifiedName? owner, int line)
     {
+        var scan = run.Text.Scan;
         var word = scan.Text(at);
 
         if ((!member && (NoUses.Contains(word) || IsVariable(scan, at) || ScanCalls.NamesLabel(scan, at, caseless: true)
@@ -2219,44 +2487,12 @@ internal sealed class PhpReading
                 return;
             }
 
-            var before = scan.Previous(accessor);
-
-            if (!scan.Is(accessor, "::"))
-            {
-                var made = _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: Receiver(scan, accessor, locals, owner));
-
-                // A member a chain goes on from: the next member's chain is linked to this use.
-                if (made >= 0 && (scan.Is(scan.Next(at), "->") || scan.Is(scan.Next(at), "?->")))
-                {
-                    _chained[(scan, at)] = made;
-                }
-
-                return;
-            }
-
-            if (IsWord(scan, before, "self") || IsWord(scan, before, "static") || IsWord(scan, before, "$this"))
-            {
-                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: Own(owner));
-            }
-            else if (IsWord(scan, before, "parent"))
-            {
-                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base));
-            }
-            else if (scan.IsName(before) && !IsVariable(scan, before) && !NoCalls.Contains(scan.Text(before)) && ClassName(scan.Text(before)) is { } type)
-            {
-                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Type, type));
-            }
-            else
-            {
-                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Value));
-            }
-
+            _made[(scan, at)] = _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: On(run, scan, accessor, owner));
             return;
         }
 
         if ((scan.Is(scan.Next(at), ":") && !IsWord(scan, scan.Previous(at), "case") && !ScanCalls.IsConditionalColon(scan, scan.Next(at))) || scan.Is(scan.Next(at), "::")
-            || scan.Is(scan.Previous(at), "\\") || IsWord(scan, scan.Previous(at), "use") || IsWord(scan, scan.Previous(at), "namespace")
-            || locals.Types.ContainsKey(word))
+            || scan.Is(scan.Previous(at), "\\") || IsWord(scan, scan.Previous(at), "use") || IsWord(scan, scan.Previous(at), "namespace"))
         {
             return;
         }
@@ -2384,17 +2620,16 @@ internal sealed class PhpReading
     /// namespace's and then the global one (<see cref="CodeQualifierKinds.Scope"/>) - never a member of the class the code is
     /// written in, which PHP reaches through <c>$this-&gt;</c>, <c>self::</c>, <c>static::</c> and <c>parent::</c> alone.
     /// </summary>
-    private void NonClassName(QualifiedName key, string kind, string written, int line, int? arity, Dictionary<string, QualifiedName> imported)
+    private int NonClassName(QualifiedName key, string kind, string written, int line, int? arity, Dictionary<string, QualifiedName> imported)
     {
         if (WholeName(written, imported) is not { } named)
         {
-            _extract.Reference(key, kind, written, line, arity, new ExtractQualifier(CodeQualifierKinds.Scope, _namespace));
-            return;
+            return _extract.Reference(key, kind, written, line, arity, new ExtractQualifier(CodeQualifierKinds.Scope, _namespace));
         }
 
         var text = named.Whole();
         var dot = text.LastIndexOf('.');
-        _extract.Reference(key, kind, text[(dot + 1)..], line, arity, dot > 0 ? new ExtractQualifier(CodeQualifierKinds.Type, text[..dot]) : new ExtractQualifier(CodeQualifierKinds.Scope));
+        return _extract.Reference(key, kind, text[(dot + 1)..], line, arity, dot > 0 ? new ExtractQualifier(CodeQualifierKinds.Type, text[..dot]) : new ExtractQualifier(CodeQualifierKinds.Scope));
     }
 
     /// <summary>
@@ -2413,8 +2648,9 @@ internal sealed class PhpReading
     /// <c>::</c> at <paramref name="accessor"/>: a reference qualified by that receiver; one the code names by a variable, or
     /// of a class the code computes, marked dynamic.
     /// </summary>
-    private void MemberCall(ScannedText scan, int at, int accessor, QualifiedName key, Locals locals, QualifiedName? owner, int line)
+    private void MemberCall(CodeRun run, int at, int accessor, QualifiedName key, QualifiedName? owner, int line)
     {
+        var scan = run.Text.Scan;
         var word = scan.Text(at);
         var close = scan.CloseOf(scan.Next(at));
         var arity = ScanCalls.CallArity(scan, scan.Next(at), close, PhpMemberCalls);
@@ -2425,110 +2661,170 @@ internal sealed class PhpReading
             return;
         }
 
+        var on = On(run, scan, accessor, owner);
         var before = scan.Previous(accessor);
 
-        if (scan.Is(accessor, "::"))
+        // Of whichever class the value names: no code says which.
+        if (scan.Is(accessor, "::") && ReferenceEquals(on, Untold) && IsVariable(scan, before))
         {
-            if (IsWord(scan, before, "self") || IsWord(scan, before, "static") || IsWord(scan, before, "$this"))
-            {
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, Own(owner));
-            }
-            else if (IsWord(scan, before, "parent"))
-            {
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.Base));
-            }
-            else if (IsVariable(scan, before) && !scan.Is(scan.Previous(before), "->") && !scan.Is(scan.Previous(before), "?->") && !scan.Is(scan.Previous(before), "::"))
-            {
-                // Of whichever class it is, the member its name names: found by that name alone, as a value's is.
-                _extract.Dynamic(line, $"a static call on the class the code names by {scan.Text(before)}", VariableCall);
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.Value));
-            }
-            else if (scan.IsName(before) && !IsVariable(scan, before) && ClassName(scan.Text(before)) is { } type)
-            {
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.Type, type));
-            }
-            else
-            {
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.Value));
-            }
-
-            return;
+            _extract.Dynamic(line, $"a static call on the class the code names by {scan.Text(before)}", VariableCall);
         }
 
-        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, Receiver(scan, accessor, locals, owner));
+        _made[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, on);
     }
 
     /// <summary>
     /// What <c>$this</c>, <c>self</c> and <c>static</c> qualify a member by where the code stands in the type
     /// <paramref name="owner"/>: that type's own; in the body of an anonymous class (<see cref="AnonymousClass"/>) a member of
     /// the anonymous class, which the extract holds no node of (<see cref="CodeQualifierKinds.Anonymous"/>); outside every type
-    /// - a Pest test's closure, which <c>uses()</c> binds a test case to - a value of no type the file says, so the member is
-    /// found by its name, a trait's among them.
+    /// - a Pest test's closure, which <c>uses()</c> binds a test case to - a value of no type the file says (<see cref="Untold"/>).
     /// </summary>
     private static ExtractQualifier Own(QualifiedName? owner)
-        => owner is null ? new ExtractQualifier(CodeQualifierKinds.Value)
+        => owner is null ? Untold
             : ReferenceEquals(owner, AnonymousClass) ? new ExtractQualifier(CodeQualifierKinds.Anonymous)
             : new ExtractQualifier(CodeQualifierKinds.This);
 
     /// <summary>
-    /// What a call on the receiver before the arrow at <paramref name="arrow"/> is qualified by, where the code stands in the
-    /// type <paramref name="owner"/>: <c>$this</c> (<see cref="Own"/>); a chain of its properties, by their names - one
-    /// property its name, two or more linked to the use of the last (<see cref="ExtractQualifier.Link"/>), which says the
-    /// rest; the class a variable is of where the code says; a value by no name the code types, else. Each member of a
-    /// chain is read once, from the use of the member before it, so a chain of any length is read in a time of its length
-    /// and written in its names once.
+    /// What the word at <paramref name="at"/> - <c>$this</c>, <c>static</c>, <c>self</c> - is there: what the type around it says (<see cref="Own(QualifiedName?)"/>),
+    /// but in a closure the code binds to another (<see cref="PhpVariables.BoundAt"/>).
     /// </summary>
-    private ExtractQualifier Receiver(ScannedText scan, int arrow, Locals locals, QualifiedName? owner)
+    private ExtractQualifier Own(CodeRun? run, ScannedText scan, int at, QualifiedName? owner)
+        => Bound(run, at) is not { } bound ? Own(owner)
+            : (IsWord(scan, at, "self") ? bound.Class : bound.This) is { } said ? said
+            : Own(owner) is var own && (bound.Unless is null || ReferenceEquals(own, Untold)) ? own
+            : own with { Unless = bound.Unless };
+
+    private PhpVariables.Bound? Bound(CodeRun? run, int at) => _variables.BoundAt(run is null || run.Within == Itself ? at : run.Within);
+
+    /// <summary>
+    /// What a member reached through the arrow or the colons at <paramref name="accessor"/> is qualified by, where the code stands in
+    /// the type <paramref name="owner"/>: before <c>::</c> the class a name names - <c>self</c> and <c>static</c> the type's own
+    /// (<see cref="Own(QualifiedName?)"/>), <c>parent</c> the class it extends - and else what the value before it is (<see cref="ValueAt"/>);
+    /// <see cref="Untold"/> where the code says neither.
+    /// </summary>
+    private ExtractQualifier On(CodeRun? run, ScannedText scan, int accessor, QualifiedName? owner)
     {
-        var at = scan.Previous(arrow);
+        var at = scan.Previous(accessor);
 
-        // A receiver that is no name - a call's result, an element's, a parenthesis's - is a value of no type the file says.
-        if (!scan.IsName(at))
+        if (!scan.Is(accessor, "::") || !scan.IsName(at) || IsVariable(scan, at) || IsAccessor(scan, scan.Previous(at)))
         {
-            return new ExtractQualifier(CodeQualifierKinds.Value);
+            return ValueAt(run, scan, at, owner) ?? Untold;
         }
 
-        var before = scan.Previous(at);
+        return IsWord(scan, at, "self") || IsWord(scan, at, "static") ? Own(run, scan, at, owner)
+            : IsWord(scan, at, "parent") ? (owner is not null && _extended.TryGetValue(owner, out var parent) && Bound(run, at) is null or { Class: null, Unless: null } ? new ExtractQualifier(CodeQualifierKinds.Type, parent!) { OfThis = true } : Untold)
+            : !NoCalls.Contains(scan.Text(at)) && ClassName(scan.Text(at)) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type)
+            : Untold;
+    }
 
-        if (IsVariable(scan, at))
+    /// <summary>
+    /// What the value whose expression the token at <paramref name="at"/> ends is, as a member of it is qualified: what a variable is
+    /// there (<see cref="PhpVariables"/>), what a <c>new</c> makes, what a call or a member of declared type gives - a link to the
+    /// reference made for it, whose declaration says (<see cref="ExtractQualifier.Link"/>) - or what a parenthesis holds;
+    /// <see langword="null"/> where no code says: an element, what an operator gives, a closure called.
+    /// </summary>
+    private ExtractQualifier? ValueAt(CodeRun? run, ScannedText scan, int at, QualifiedName? owner)
+    {
+        if (scan.IsName(at))
         {
-            var variable = scan.Text(at);
-
-            // self::$x, static::$x: a static property of the type's own.
-            if (scan.Is(before, "::") && (IsWord(scan, scan.Previous(before), "self") || IsWord(scan, scan.Previous(before), "static")))
+            if (IsAccessor(scan, scan.Previous(at)))
             {
-                return new ExtractQualifier(CodeQualifierKinds.Value, variable);
+                return _made.TryGetValue((scan, at), out var member) && member >= 0 ? new ExtractQualifier(CodeQualifierKinds.Value) { Link = member } : null;
             }
 
-            // $a->$b, X::$y: a member the code names by a variable, or one of a class it holds.
-            if (scan.Is(before, "->") || scan.Is(before, "?->") || scan.Is(before, "::"))
-            {
-                return new ExtractQualifier(CodeQualifierKinds.Value);
-            }
-
-            if (variable == "$this")
-            {
-                return Own(owner);
-            }
-
-            return locals.Types.TryGetValue(variable, out var type) && type is not null
-                ? new ExtractQualifier(CodeQualifierKinds.Type, type)
-                : new ExtractQualifier(CodeQualifierKinds.Value);
+            return !IsVariable(scan, at) ? null
+                : scan.Text(at) == "$this" ? (Own(run, scan, at, owner) is var self && ReferenceEquals(self, Untold) ? null : self)
+                : run is { Binds: true } ? null
+                : _variables.At(run is null || run.Within == Itself ? at : run.Within, scan.Text(at));
         }
 
-        if (!(scan.Is(before, "->") || scan.Is(before, "?->")) || !_chained.TryGetValue((scan, at), out var link))
+        if (!scan.Is(at, ")") || scan.Match(at) is not (var open and >= 0))
         {
-            return new ExtractQualifier(CodeQualifierKinds.Value);
+            return null;
         }
 
-        // A member of a chain: what the use of it was qualified by says what the chain is - $this's member a chain of its
-        // one name, a chain of names one more, and a chain from anything else no chain the file types.
-        return _extract.ReferenceAt(link).Qualifier switch
+        var head = scan.Previous(open);
+
+        if (scan.IsName(head) && (IsAccessor(scan, scan.Previous(head)) || !NoCalls.Contains(scan.Text(head))))
         {
-            { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, MemberName(scan, before, scan.Text(at))),
-            { Kind: CodeQualifierKinds.Value, WritesNames: true } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link },
-            _ => new ExtractQualifier(CodeQualifierKinds.Value),
-        };
+            if (IsWord(scan, scan.Previous(head), "new"))
+            {
+                return Made(scan, scan.Previous(head), owner) is { } made ? new ExtractQualifier(CodeQualifierKinds.Type, made) : null;
+            }
+
+            // f(...) makes a closure of f, and calls it not.
+            return !(scan.Is(scan.Next(open), "...") && scan.Next(scan.Next(open)) == at) && _made.TryGetValue((scan, head), out var called) && called >= 0
+                ? new ExtractQualifier(CodeQualifierKinds.Value) { Link = called }
+                : null;
+        }
+
+        // new self(), new static(): no call, though a keyword before a parenthesis.
+        if (IsWord(scan, scan.Previous(head), "new"))
+        {
+            return Made(scan, scan.Previous(head), owner) is { } own ? new ExtractQualifier(CodeQualifierKinds.Type, own) : null;
+        }
+
+        return scan.Is(head, ")") || scan.Is(head, "]") || scan.Is(head, "}") && IsAccessor(scan, scan.Previous(scan.Match(head))) ? null : ValueOf(scan, scan.Next(open), at, run, owner);
+    }
+
+    /// <summary>
+    /// What the expression from the token at <paramref name="from"/> up to <paramref name="to"/> gives, where it is one value and
+    /// the members and calls reached through it, and nothing joined to it by an operator: what its last gives
+    /// (<see cref="ValueAt"/>); the same of a <c>clone</c> of it, and in parentheses.
+    /// </summary>
+    private ExtractQualifier? ValueOf(ScannedText scan, int from, int to, CodeRun? run, QualifiedName? owner)
+    {
+        while (from < to && (IsWord(scan, from, "clone") || (scan.Is(from, "(") && scan.Match(from) is var held and > 0 && scan.Next(held) >= to)))
+        {
+            (from, to) = scan.Is(from, "(") ? (scan.Next(from), scan.Match(from)) : (scan.Next(from), to);
+        }
+
+        var at = from;
+
+        if (scan.Is(at, "("))
+        {
+            at = scan.Past(at);
+        }
+        else if (IsWord(scan, at, "new") && scan.IsName(scan.Next(at)) && !IsWord(scan, scan.Next(at), "class") && !IsWord(scan, scan.Next(at), "readonly"))
+        {
+            at = scan.Next(scan.Next(at));
+
+            // new X, with no parentheses, is a value of X as it stands.
+            if (at >= to)
+            {
+                return Made(scan, from, owner) is { } made ? new ExtractQualifier(CodeQualifierKinds.Type, made) : null;
+            }
+
+            at = scan.Is(at, "(") ? scan.Past(at) : to + 1;
+        }
+        else if (scan.IsName(at) && (scan.Is(scan.Next(at), "::") || !NoCalls.Contains(scan.Text(at))))
+        {
+            at = scan.Next(at);
+            at = scan.Is(at, "(") ? scan.Past(at) : at;
+        }
+        else
+        {
+            return null;
+        }
+
+        while (at < to)
+        {
+            if (IsAccessor(scan, at) && scan.IsName(scan.Next(at)))
+            {
+                at = scan.Next(scan.Next(at));
+                at = at < to && scan.Is(at, "(") ? scan.Past(at) : at;
+            }
+            else if (scan.Is(at, "["))
+            {
+                at = scan.Past(at);
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return at == to || at == scan.Next(scan.Previous(to)) ? ValueAt(run, scan, scan.Previous(to), owner) : null;
     }
 
     /// <summary>
@@ -2539,7 +2835,7 @@ internal sealed class PhpReading
     /// <c>$this</c>, <c>self</c>, <c>static</c> and <c>parent</c> are the anonymous class's, not the code around's. Answers where
     /// reading goes on.
     /// </summary>
-    private int Instantiated(ScannedText scan, int at, QualifiedName key, Locals locals, QualifiedName? owner)
+    private int Instantiated(ScannedText scan, int at, QualifiedName key, QualifiedName? owner)
     {
         var name = scan.Next(at);
         var line = scan[at].Line;
@@ -2584,11 +2880,17 @@ internal sealed class PhpReading
             _extract.Dynamic(line, $"a new {whole}, which looks into what is declared", Reflection);
         }
 
+        // new static is of whichever class built on it runs, whose constructor may be its own.
+        if (ReferenceEquals(scan, _scan) && !IsWord(scan, name, "static"))
+        {
+            _variables.Calls(name, made.Whole());
+        }
+
         Mention(key, CodeEdgeKinds.Instantiates, made, line);
         return name + 1;
     }
 
-    /// <summary>The class a <c>new</c> at <paramref name="at"/> makes, as the model names it - <c>self</c> and <c>static</c> the type it is written in, none where that is an anonymous class, which the extract holds no node of (<see cref="AnonymousClass"/>); <see langword="null"/> where it names none the reader knows.</summary>
+    /// <summary>The class a <c>new</c> at <paramref name="at"/> makes, as the model names it - <c>self</c> and <c>static</c> the type it is written in, none where that is an anonymous class, which the extract holds no node of (<see cref="AnonymousClass"/>), or a trait, whose is whichever class uses it; <see langword="null"/> where it names none the reader knows.</summary>
     private QualifiedName? Made(ScannedText scan, int at, QualifiedName? owner)
     {
         var name = scan.Next(at);
@@ -2598,41 +2900,37 @@ internal sealed class PhpReading
             return null;
         }
 
-        return IsWord(scan, name, "self") || IsWord(scan, name, "static") ? ReferenceEquals(owner, AnonymousClass) ? null : owner
+        if (ReferenceEquals(scan, _scan) && (IsWord(scan, name, "self") || IsWord(scan, name, "static")) && _variables.BoundAt(at) is { } bound
+            && (IsWord(scan, name, "self") ? bound.Class : bound.This) is { } said)
+        {
+            return said is { Kind: CodeQualifierKinds.Type, Or: null, Unless: null } ? said.Name : null;
+        }
+
+        return IsWord(scan, name, "self") || IsWord(scan, name, "static") ? ReferenceEquals(owner, AnonymousClass) || (owner is not null && _traits.Contains(owner)) ? null : owner
             : IsWord(scan, name, "parent") || IsWord(scan, name, "class") ? null
             : ClassName(scan.Text(name));
     }
 
-    /// <summary>A <c>catch</c>'s parentheses at <paramref name="open"/> and <paramref name="close"/>: the classes it catches referenced from the node of <paramref name="key"/>, and its variable of the one class where it catches one.</summary>
-    private void Caught(ScannedText scan, int open, int close, QualifiedName key, Locals locals)
+    /// <summary>A <c>catch</c>'s parentheses at <paramref name="open"/> and <paramref name="close"/>: the classes it catches referenced from the node of <paramref name="key"/>.</summary>
+    private void Caught(ScannedText scan, int open, int close, QualifiedName key)
     {
-        QualifiedName? one = null;
-        var count = 0;
-
         foreach (var index in scan.Code(open + 1, close))
         {
-            if (IsVariable(scan, index))
-            {
-                locals.Types[scan.Text(index)] = count == 1 ? one : null;
-            }
-            else if (scan.IsName(index) && ClassName(scan.Text(index)) is { } caught)
+            if (!IsVariable(scan, index) && scan.IsName(index) && ClassName(scan.Text(index)) is { } caught)
             {
                 Mention(key, CodeEdgeKinds.References, caught, scan[index].Line);
-                one = caught;
-                count++;
             }
         }
     }
 
     /// <summary>
     /// The parameters of a closure, an arrow function or a function a body declares, whose parentheses are at
-    /// <paramref name="open"/> and <paramref name="close"/>: each variable with the class its type is, where it writes one
-    /// alone, and where its type is written - from past its attributes (<see cref="Attributes"/>) and its modifiers
+    /// <paramref name="open"/> and <paramref name="close"/>: where the type of each is written - from past its attributes (<see cref="Attributes"/>) and its modifiers
     /// (<see cref="Modifier"/>, a visibility of setting's <c>(set)</c> one with them) to its <c>&amp;</c>, its <c>...</c> or
     /// its variable, <c>Foo|Bar</c>, <c>?Baz</c> - an empty span where it writes none; and where its modifiers begin, which the run
     /// passes over (<see cref="CodeRun.Passed"/>), they being the declaration's own and no code.
     /// </summary>
-    private IEnumerable<(string Name, QualifiedName? Type, int Modifiers, int TypeStart, int TypeEnd)> ClosureParameters(ScannedText scan, int open, int close)
+    private static IEnumerable<(int Modifiers, int TypeStart, int TypeEnd)> ClosureParameters(ScannedText scan, int open, int close)
     {
         foreach (var (start, end) in ScanCalls.Split(scan, open + 1, close, null))
         {
@@ -2660,15 +2958,7 @@ internal sealed class PhpReading
                 typeEnd = scan.Next(typeEnd);
             }
 
-            QualifiedName? type = null;
-            var names = scan.Code(typeStart, typeEnd).Where(index => scan.IsName(index)).ToList();
-
-            if (names.Count == 1 && !Builtins.Contains(scan.Text(names[0])))
-            {
-                type = ClassName(scan.Text(names[0]));
-            }
-
-            yield return (scan.Text(variable), type, head, typeStart, typeEnd);
+            yield return (head, typeStart, typeEnd);
         }
     }
 
@@ -2922,9 +3212,14 @@ internal sealed class PhpReading
             return null;
         }
 
-        var (start, end) = pieces[0];
+        return Written(text, pieces[0].Start, pieces[0].End);
+    }
 
-        // One token, a text with no hole in it: its value is the name.
+    /// <summary>The name the argument from <paramref name="start"/> to <paramref name="end"/> writes as one text with no hole in it; none for any other.</summary>
+    private static QualifiedName? Written(InterpolatedText text, int start, int end)
+    {
+        var scan = text.Scan;
+
         if (scan.Next(start) < end || scan[start].Kind != ScanTokenKind.Text || text.Interpolations.ContainsKey(scan[start].Start) || WrittenStrings.Of(scan, start, end) is not { } value)
         {
             return null;
@@ -2949,23 +3244,30 @@ internal sealed class PhpReading
         var line = scan[at].Line;
         var end = scan[scan.LastOf(call.Close)].EndLine;
 
-        // The namespace its name writes, a part of the file's node of it - the file's own namespace node where it is that one - so a name
-        // written whole finds the constant in it (FileExtract.WrittenWhole), whichever file declares the namespace, or none does.
-        QualifiedName? holder = null;
-
-        if (scope is not null)
-        {
-            holder = _extract.Part(new ExtractNode(Id(scope), CodeNodeKinds.Namespace, Simple(scope.Whole()), scope, line, end, $"namespace {scope.Whole().Replace('.', '\\')}") { SubKind = "namespace" });
-            _extract.Scope(scope, open: true, parent: null);
-        }
-
         _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, whole[(dot + 1)..], qualified, line, end, scan.Signature(at, call.Close + 1))
         {
             SubKind = "constant",
             Scope = scope,
-            Parent = holder,
+            Parent = NamespaceOf(scope, line, end),
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
         });
+    }
+
+    /// <summary>
+    /// The namespace <paramref name="scope"/> a name written as a text is of, a part of the file's node of it - the file's own namespace node
+    /// where it is that one - so a name written whole finds what is declared in it (<see cref="FileExtract.WrittenWhole"/>), whichever file declares the
+    /// namespace, or none does.
+    /// </summary>
+    private QualifiedName? NamespaceOf(QualifiedName? scope, int line, int end)
+    {
+        if (scope is null)
+        {
+            return null;
+        }
+
+        var holder = _extract.Part(new ExtractNode(Id(scope), CodeNodeKinds.Namespace, Simple(scope.Whole()), scope, line, end, $"namespace {scope.Whole().Replace('.', '\\')}") { SubKind = "namespace" });
+        _extract.Scope(scope, open: true, parent: null);
+        return holder;
     }
 
     /// <summary>The key of the node what the file's top does outside its declarations is the calls of: made the first time it is needed.</summary>

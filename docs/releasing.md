@@ -177,6 +177,31 @@ promoted. A run a person starts publishes its release branch as it stands, with 
 against it there: start one for a commit Deploy promoted, as when finishing a publish that
 stopped.
 
+## A release that needs a newer .NET
+
+The tool is built for one .NET (`TargetFramework`, `global.json`, `ToolPackage.MinimumSdkMajor`, the
+workflows' `dotnet-version`), and moves to the next in one commit. `dotnet tool update` with an older
+SDK changes nothing: it ends 1 and keeps the installed version, but says only that
+`DotnetToolSettings.xml` was not found in the package. An installed version cannot say more than
+was built into it, so the release notes of such a release open with what to do. For the first on .NET 11:
+
+> **Needs .NET 11.** Install the .NET 11 SDK with your system's installer, here and on every host,
+> before you update. With .NET 10 alone the update is refused with "Settings file
+> 'DotnetToolSettings.xml' was not found in the package", and your installed version stays and still
+> runs. Run the update where no `global.json` names an SDK 10, with this line:
+> `dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --wait`.
+> The one 0.8.0 and the versions before it print has no `--no-http-cache`, and with the .NET 11 SDK it runs
+> the newest version already downloaded, not the newest there is. In CI, ask for `11.0.x` beside the
+> versions your repository builds with. A repository on .NET 8, 9 or 10 whose `global.json` keeps its
+> SDK builds as before; one that lets the SDK roll forward to the newest major, or has no `global.json`,
+> is built by the .NET 11 SDK from then on. That SDK takes the older framework's packs
+> (`Microsoft.NETCore.App.Ref`, `Microsoft.AspNetCore.App.Ref`, `Microsoft.NETCore.App.Host.<rid>`)
+> from beside it where the very version it asks for is installed there, and from your package sources
+> otherwise: offline, or with sources that do not have them, the restore fails with NU1100 or NU1101.
+> Restore once online, or pin the SDK. The codebase graph restores offline where the repository has no
+> `nuget.config`, so there it needs that restore too: until then it names the pack it lacks and the command
+> to run, and every test of that project runs.
+
 ## Refusals worth knowing
 
 The pipelines fail loudly rather than reporting a green run that shipped nothing, or a
@@ -276,6 +301,12 @@ directory every build writes to and git ignores.
   builds. *Re-run failed jobs* then builds on that runner alone and goes on to the deal and the shards. A failed shard run
   again takes the build and the deal of the attempt before it, while the repository keeps the run's artifacts (see
   *Artifact and log retention* in its settings); once they are gone, *Re-run all jobs* makes them again.
+
+- **A download the network failed is tried again.** Every job of `test.yml` takes an artifact by one action,
+  `.github/actions/take-artifact`, which tries a second and a third time, after 15 seconds and a minute: the action of GitHub's
+  it takes them by asks again where GitHub answers with an error, and gives up at once where it finds no connection. An artifact the
+  run does not hold fails at once, by its name. The two jobs of `pipeline-pkg.yml` that take the package check out nothing, so they
+  have no action of this repository's and take it by GitHub's own; that pipeline started again goes on where it stopped.
 
 ### How the suite is dealt
 

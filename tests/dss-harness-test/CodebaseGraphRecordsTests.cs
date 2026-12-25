@@ -28,6 +28,9 @@ public sealed class CodebaseGraphRecordsTests
 
     private static readonly ExtractNode Node = new("toy:A", CodeNodeKinds.Type, "A", "A", 1, 3, "class A") { BodyStart = 2, Summary = "An A.", MinArity = 0, MaxArity = 1 };
 
+    /// <summary>What a value is said to be where a test proves its class, beside the one it is declared of.</summary>
+    private static readonly ExtractQualifier Proved = new(CodeQualifierKinds.Type, "Loud") { OfValue = true, Or = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true } };
+
     /// <summary>What a package's exports give the names under it: a key with a target, one with a <c>*</c> and several, one with none; and how the lookup takes each path.</summary>
     private static ExtractAddressRoot Given => new("p/", "packages/p")
     {
@@ -256,6 +259,24 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node with { MinArity = null, MaxArity = 1 }] }, "its arity is no range"),
             (sound with { Nodes = [Node with { Digest = "ABC" }] }, "its digest is no SHA-256"),
             (sound with { Nodes = [Node with { ValueType = " " }] }, "its value's type is empty"),
+            (sound with { Nodes = [Node with { MinArity = 0, Returns = " " }] }, "the type it returns is empty, or it is called by none"),
+            (sound with { Nodes = [Node with { MinArity = null, MaxArity = null, Returns = "A" }] }, "the type it returns is empty, or it is called by none"),
+            (sound with { Nodes = [Node with { MinArity = 0, ByReference = [] }] }, "an argument it takes by reference is before its first, or it is called by none"),
+            (sound with { Nodes = [Node with { MinArity = 0, ByReference = [-1] }] }, "an argument it takes by reference is before its first, or it is called by none"),
+            (sound with { Nodes = [Node with { MinArity = null, MaxArity = null, ByReferenceFrom = 0 }] }, "an argument it takes by reference is before its first, or it is called by none"),
+            (sound with { Nodes = [Node with { MinArity = 0, Rebinds = [] }] }, "an argument it binds is before its first, or it is called by none"),
+            (sound with { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Value) { OfThis = true } }] }, "its qualifier is reached as a base, and names no type"),
+            (sound with { Changes = [] }, "it lists no change of a variable, no condition or no global"),
+            (sound with { Changes = [new ExtractChange("other", "f")] }, "is of no kind there is, or names nothing"),
+            (sound with { Changes = [new ExtractChange(CodeChangeKinds.Method, "f") { Next = 0 }] }, "is followed by one that is not after it"),
+            (sound with { Unless = [new ExtractUnless(0, 1)] }, "is of no change it holds, or of a condition not before it"),
+            (sound with { Unless = [new ExtractUnless(0, 0) { Before = 0 }] }, "is of no change it holds, or of a condition not before it"),
+            (sound with { Globals = ["$x", "$x"] }, "a global its functions name is empty, or named twice"),
+            (sound with { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved }] }, "and only a file bound by its declarations does"),
+            (sound with { ByDeclaration = true, References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved with { Unless = 0 } }] }, "is said on a condition the extract does not hold"),
+            (sound with { ByDeclaration = true, References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved with { Kind = CodeQualifierKinds.Value, OfValue = false } }] }, "names no type it is proved to be"),
+            (sound with { ByDeclaration = true, References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved with { Or = Proved } }] }, "or more than one thing more"),
+            (sound with { ByDeclaration = true, References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved with { Or = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 0 } } }] }, "what no reference before it gives"),
             (sound with { Nodes = [Node with { Extends = "" }] }, "the type it extends is empty"),
             (sound with { Nodes = [Node with { SeenIn = " " }] }, "the scope it is seen in is empty"),
             (sound with { Nodes = [Node with { SeenIn = "lib\uD83D" }] }, "a surrogate cut from its pair"),
@@ -549,7 +570,7 @@ public sealed class CodebaseGraphRecordsTests
     /// the roots of, the lookup it is what its target's directory is loaded as by, and whether it is an address read
     /// from the file's own; what a directory is loaded as; the roots a configuration gives; what a package's exports give, and how a lookup takes each path they give; a reference that is a probe, one made around its node, and one to a generator's mark; the names a file publishes, whether what its imports take
     /// is among them, whether its names are bound within it, whether it keeps its names' kinds apart, whether it writes its type names whole,
-    /// what its path mappings say, whether its directory is a unit of its layout and the roots it declares, the build units it sees; a mark's kind, the node it is in, and whether it is code
+    /// whether it binds by its declarations alone, what a member of it returns, what its path mappings say, whether its directory is a unit of its layout and the roots it declares, the build units it sees; a mark's kind, the node it is in, and whether it is code
     /// nothing reads; what a runner lists each test by, each group once, however many tests are in it, one code names among them; what
     /// runs a node besides what names it; whether a literal is part of a path, and the paths its code makes; what its project takes in; and
     /// that its language is one nothing reads. Written again, the extract read back is the very text it was read from; renamed,
@@ -562,7 +583,7 @@ public sealed class CodebaseGraphRecordsTests
         var extract = new FileExtract(
         [
             Node with { Selectors = ["app-cart", "cart-view"], Templates = ["cart.html"], MembersByReceiver = true, TestByType = true, TestBase = true, Parametrizes = ["db", "user"] },
-            Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", Extends = "Shape", Joined = true, MembersByReceiver = true },
+            Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", Extends = "Shape", Joined = true, MembersByReceiver = true, MinArity = 0, Returns = "Shape", ByReference = [0, 2], ByReferenceFrom = 3, Rebinds = [1] },
         ])
         {
             Imports =
@@ -584,7 +605,13 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractReference("toy:A.b", CodeEdgeKinds.Overrides, "b", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Base), Probe = true },
                 new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Shape", 2) { Around = true, At = 17 },
                 new ExtractReference("toy:A", CodeEdgeKinds.References, "GeneratedRegexAttribute", 1) { Generator = true },
+                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "log", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true } },
+                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "log", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true, Unless = 1, Or = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 3, Unless = 0 } } },
+                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "make", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfThis = true } },
             ],
+            Changes = [new ExtractChange(CodeChangeKinds.Function, "swap") { Argument = 1, Closure = true, Next = 1 }, new ExtractChange(CodeChangeKinds.Global, "$x")],
+            Unless = [new ExtractUnless(0, 1), new ExtractUnless(1, 2) { Before = 0, Also = 0 }],
+            Globals = ["$x", "*"],
             AddressRoots = [Given, Given with { Prefix = "q/", Endings = null, Either = true, Sequences = false }, new ExtractAddressRoot("p", "x.js") { Whole = true, Local = true, AsCode = true }, new ExtractAddressRoot("g", "g.js") { Whole = true, AsCode = true, Either = true, Group = 1 }, new ExtractAddressRoot("p/", ".") { Mappings = Maps, NestedFirst = true }, new ExtractAddressRoot("q/", ".") { Mappings = Maps, Index = "tsconfig" }, new ExtractAddressRoot("r/", ".") { Mappings = Maps, MappedIndex = "tsconfig", DirectoryLookup = CodeDirectoryLookups.Configuration }],
             PathMappings = Maps,
             Published = ["A", "b"],
@@ -592,6 +619,7 @@ public sealed class CodebaseGraphRecordsTests
             BoundWithin = true,
             KindsApart = true,
             WrittenWhole = true,
+            ByDeclaration = true,
             FolderUnit = true,
             TestsBelow = true,
             Gives = new ExtractSettings("pytest", 2, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["python_files"] = ["check_*.py", "tests.py"], ["python_classes"] = [] }),
@@ -633,6 +661,11 @@ public sealed class CodebaseGraphRecordsTests
 
         Assert.Equal(text, Json(back));
         Assert.Equal(extract.DirectoryFiles!, back.DirectoryFiles!);
+        Assert.Equal(extract.References[4], back.References[4]);
+        Assert.Equal((extract.Changes, extract.Unless, extract.Globals), (back.Changes, back.Unless, back.Globals), (one, other) => one.Item1!.SequenceEqual(other.Item1!) && one.Item2!.SequenceEqual(other.Item2!) && one.Item3!.SequenceEqual(other.Item3!));
+        Assert.Equal([1], back.Nodes[1].Rebinds!);
+        Assert.True(back.References[5].Qualifier!.OfThis);
+        Assert.Equal(([0, 2], 3), (back.Nodes[1].ByReference!.ToArray(), back.Nodes[1].ByReferenceFrom!.Value), (one, other) => one.Item1.SequenceEqual(other.Item1) && one.Item2 == other.Item2);
         Assert.Equal(extract.OwnNames!, back.OwnNames!);
         Assert.Empty(JsonSerializer.Deserialize<FileExtract>(Json(extract with { OwnNames = [] }), JsonStateFile.LineOptions)!.OwnNames!);
         Assert.Equal(extract.LoadRoots!, back.LoadRoots!);
@@ -640,7 +673,7 @@ public sealed class CodebaseGraphRecordsTests
             extract.Imports.Select(import => (import.Form, import.Target, import.Under, import.RootFrom, import.Through)),
             back.Imports.Select(import => (import.Form, import.Target, import.Under, import.RootFrom, import.Through)));
         Assert.Equal(extract.Lack, back.Lack);
-        Assert.Equal([null, 17, null], back.References.Select(reference => reference.At));
+        Assert.Equal([null, 17, null, null, null, null], back.References.Select(reference => reference.At));
         Assert.Equal(["app-cart", "cart-view"], back.Nodes[0].Selectors!);
         Assert.Equal(["cart.html"], back.Nodes[0].Templates!);
         Assert.Equal(("Shape", true), (back.Nodes[1].Extends, back.Nodes[1].Joined));
@@ -695,14 +728,16 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(
             [(null, null), (null, null), (null, null), (null, null), (null, null), (null, null), (null, null), ("../vite.config.ts", null), (null, CodeDirectoryLookups.Main), (null, null), ((string?)null, (string?)null)],
             back.Imports.Select(import => (import.RootFrom, import.Through)));
-        Assert.Equal([(true, false, false), (false, true, false), (false, false, true)], back.References.Select(reference => (reference.Probe, reference.Around, reference.Generator)));
+        Assert.Equal([(true, false, false), (false, true, false), (false, false, true), (false, false, false), (false, false, false), (false, false, false)], back.References.Select(reference => (reference.Probe, reference.Around, reference.Generator)));
         Assert.Equal([Given, Given with { Prefix = "q/", Endings = null, Either = true, Sequences = false }, new ExtractAddressRoot("p", "x.js") { Whole = true, Local = true, AsCode = true }, new ExtractAddressRoot("g", "g.js") { Whole = true, AsCode = true, Either = true, Group = 1 }, new ExtractAddressRoot("p/", ".") { Mappings = Maps, NestedFirst = true }, new ExtractAddressRoot("q/", ".") { Mappings = Maps, Index = "tsconfig" }, new ExtractAddressRoot("r/", ".") { Mappings = Maps, MappedIndex = "tsconfig", DirectoryLookup = CodeDirectoryLookups.Configuration }], back.AddressRoots);
         Assert.Equal(Maps, back.PathMappings);
         Assert.Equal(["A", "b"], back.Published!);
         Assert.Equal((true, true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit, back.TestsBelow));
         Assert.Equal(("pytest", 2), (back.Gives!.Kind, back.Gives.Rank));
         Assert.Equal(["python_classes:", "python_files:check_*.py,tests.py"], back.Gives.Values.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}"));
-        Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
+        Assert.Equal(new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true }, back.References[3].Qualifier);
+        Assert.Equal([null, "Shape"], back.Nodes.Select(node => node.Returns));
+        Assert.Equal((true, true, true), (back.KindsApart, back.WrittenWhole, back.ByDeclaration));
         Assert.Equal(["src", "."], back.LayoutRoots!);
         Assert.Equal(["../lib"], back.ProjectsAt!);
         Assert.Equal(["Retail", "Shared"], back.Sees!);

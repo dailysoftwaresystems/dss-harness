@@ -70,7 +70,7 @@ public static partial class HelpTopics
         builder.AppendLine("whose survey cannot run - one a dry run finds with no SDK yet - has every tool");
         builder.AppendLine("unknown, saying why, and nothing is installed there.");
         builder.AppendLine();
-        builder.AppendLine("Every WSL distribution and ssh host gets the .NET 10 SDK when it has none, under");
+        builder.AppendLine($"Every WSL distribution and ssh host gets the .NET {ToolPackage.MinimumSdkMajor} SDK when no dotnet of it has one, under");
         builder.AppendLine("the home directory, where no login-free PATH names it - which is why every command");
         builder.AppendLine("the harness runs there spells the resolved absolute path rather than a bare name.");
         builder.AppendLine("The package manager an install runs is started the same way, where the search found");

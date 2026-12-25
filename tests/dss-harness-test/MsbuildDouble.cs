@@ -117,6 +117,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     private readonly TempDirectory _sdk = new();
     private readonly Dictionary<string, ProcessResult> _answers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _after = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Hint, string Said)> _unwritten = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _removes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<IReadOnlyList<string>, IEnumerable<string>>> _amends = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<Action>> _then = new(StringComparer.Ordinal);
@@ -320,6 +321,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <paramref name="said"/>.
     /// </summary>
     public void FailAfterGenerators(string project, string said) => _after[Key(MsbuildStep.Generators, project)] = said;
+
+    /// <summary>
+    /// Answers the generators' run for the project at <paramref name="project"/> - for the project its folder holds - as one that
+    /// writes all they make but the file named <paramref name="hint"/>, and fails saying <paramref name="said"/>.
+    /// </summary>
+    public void FailWriting(string project, string hint, string said) => _unwritten[Key(MsbuildStep.Generators, project)] = (hint, said);
 
     /// <summary>
     /// Has the generators' run for the project at <paramref name="project"/> - for the project its folder holds - take the
@@ -1287,7 +1294,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             File.Delete(taken);
         }
 
-        var ran = Generate(response, folder, cancellationToken);
+        var ran = Generate(response, folder, stops: !_after.ContainsKey(Key(MsbuildStep.Generators, Path.Combine(folder, "-"))), cancellationToken);
         return ran.Succeeded && _after.TryGetValue(Key(MsbuildStep.Generators, Path.Combine(folder, "-")), out var said) ? Result(1, said + "\n") : ran;
     }
 
@@ -1300,13 +1307,23 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// source a generator makes are made only where the folder the run says is there; else the source cannot be written, an
     /// error CS0016 of each.
     /// </summary>
-    private ProcessResult Generate(string response, string folder, CancellationToken cancellationToken)
+    private ProcessResult Generate(string response, string folder, bool stops, CancellationToken cancellationToken)
     {
         var parsed = CSharpCommandLineParser.Default.Parse(["/noconfig", $"@{response}"], folder, sdkDirectory: null);
 
         if (parsed.MetadataReferences.FirstOrDefault(reference => !File.Exists(Path.GetFullPath(reference.Reference, folder))) is { Reference: { } missing })
         {
             return Result(1, $"error CS0006: Metadata file '{missing}' could not be found\n");
+        }
+
+        // As the compiler stops at an error of a source's syntax before it runs a generator, but where a row says it failed after them.
+        var unparsed = parsed.SourceFiles.Where(source => stops && File.Exists(source.Path))
+            .SelectMany(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken).GetDiagnostics(cancellationToken))
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Select(diagnostic => diagnostic + "\n").ToList();
+
+        if (unparsed.Count > 0)
+        {
+            return Result(1, string.Concat(unparsed));
         }
 
         var lines = File.ReadAllLines(response).Select(line => line.Trim()).ToList();
@@ -1319,9 +1336,16 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         var analyzers = lines.Where(line => line.StartsWith("/analyzer:", StringComparison.Ordinal)).Select(line => Unquoted(line["/analyzer:".Length..])).ToList();
         var unwritten = new List<string>();
+        var (kept, said) = _unwritten.GetValueOrDefault(Key(MsbuildStep.Generators, Path.Combine(folder, "-")));
 
         void Write(string file, string text)
         {
+            if (Path.GetFileName(file) == kept)
+            {
+                unwritten.Add(said + "\n");
+                return;
+            }
+
             if (!Directory.Exists(written))
             {
                 unwritten.Add($"error CS0016: Could not write to output file '{file}' -- 'Could not find a part of the path '{file}'.'\n");
@@ -1388,7 +1412,10 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             if (line.StartsWith('['))
             {
-                section = Path.GetFullPath(line[1..^1]);
+                // As the compiler reads one: a character it reads as a pattern's, not written after a backslash, names no file.
+                section = System.Text.RegularExpressions.Regex.Replace(line[1..^1], @"\\[*?{,;}\[\]#!]", string.Empty).IndexOfAny(['*', '?', '{', ',', '}', '[']) >= 0
+                    ? string.Empty
+                    : Path.GetFullPath(System.Text.RegularExpressions.Regex.Replace(line[1..^1], @"\\([*?{,;}\[\]#!])", "$1"));
             }
             else if (line.StartsWith("build_property.RootNamespace = ", StringComparison.Ordinal))
             {
@@ -2335,7 +2362,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             var written = new List<(string Path, string Text)>
             {
-                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{file.Replace('\\', '/')}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(Folder, file)))}\n"))}"),
+                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{System.Text.RegularExpressions.Regex.Replace(file.Replace('\\', '/'), @"[*?{,;}\[\]#!]", @"\$0")}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(Folder, file)))}\n"))}"),
             };
 
             if (Property("ImplicitUsings") is "enable" or "true")

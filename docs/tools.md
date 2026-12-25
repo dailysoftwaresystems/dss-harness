@@ -334,10 +334,13 @@ and every member of its input.
 ### `web_download`
 
 - **Names:** `web_download`; Claude Code: `mcp__dssharness__web_download`. **Capability:** web.
-- **For:** keeping one public file of any type and size: an archive, an image, a specification.
-- **Input:** `url` (required).
+- **For:** keeping one public file of any type and size: an archive, an image, a specification; and unpacking an archive.
+- **Input:** `url` (required unless `path` is given), `unpack` (whether the file is unpacked too), `path` (with
+  `unpack: true`, in place of `url`: a file it kept already in this run, unpacked with no address asked).
 - **Answers:** `path`, which the agent's other tools take as it is; `type`, as the server said it; `size`, in bytes;
-  `sha256`. Never the bytes.
+  `sha256`. Never the bytes. Unpacked, `unpacked`, the folder; `files`, how many and their bytes together; and, where there
+  are any, `not made`, the links, the files only a hard link holds, the devices and the kinds of entry not read, by count, and `names Windows cannot hold`.
+  With `path`, these alone.
 - **Touches:** the web, as `web_fetch` does, and the main checkout's `.downloads/<run>-<start>/` (`.downloads/side-task-<task>-<start>/` for a
   side-task), `<start>` being when its record says it began, in UTC: a folder of its own for ever, which git ignores and every agent of the run reads. The file's name is half its content's sha256, a dash
   and the name the server gave it, else its address's last part, only letters, digits, `.`, `_` and `-` kept.
@@ -346,6 +349,16 @@ and every member of its input.
   whole, or nothing of it is left - save where the harness is killed as it writes: the file it had begun,
   `download.tmp-` and eight digits, is taken away by the run's next download or by its deletion. A file kept has no right to
   be run where a system keeps one, and `run_program` refuses what lies there. The same bytes again are the same path.
+- **How it unpacks:** itself, by .NET's own readers and with no program: a zip, a tar, or a gz of a tar, told by its bytes and
+  not by its name, into a new folder beside it, the file's name and `-files` (`-files-2`, and so on, where one is there). Each
+  name is read part by part and made below that folder alone. No link and no device is made, no entry's right to be run is
+  kept, and a name Windows can hold none by is said on every system and made where the system holds it. The whole is
+  refused, and the folder taken away, where an entry's name leads out of the folder, where one would go where another
+  stands or has a name this system takes for another's (`Docs` and `docs` on Windows and macOS), where an entry is encrypted, and
+  where the archive is broken, cut short or of another kind. An entry is told by its number and its name's last part, of which only what a kept file's name
+  may hold stays. A gz is first written out as the tar it holds, a file beside it that is removed however the unpacking ends. It has no limit of its own on size, count or depth: it is refused where the disk has no room for it, and the step goes
+  on. Whatever comes of it the file stays kept, and the answer says why it was not unpacked. A folder a killed harness left
+  half filled, told by its mark (`unpack-` and the folder's name), is taken away as a file it had begun is.
 - **Refuses:** what `web_fetch` refuses of an address; an answer that is no file (any status but 200 and 203); a file
   the step's `Read(...)` restrictions keep from the agent; every download where git does not ignore `.downloads`, naming
   `init`; and every one where the run's folder is there and is another's. A disk with no room for the file ends the step (16).

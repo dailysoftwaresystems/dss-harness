@@ -79,12 +79,21 @@ internal sealed class DartSdks(IProcessRunner runner, IFileSystem fileSystem, Pl
                 continue;
             }
 
-            return _found[folder] = PinOf(path, member) is { } version ? OfPin(folder, version, path)
+            return _found[folder] = PinOf(path, member) is { } version
+                ? IsVersion(version) ? OfPin(folder, version, path)
+                    : new(null, $"'{path}' pins the Flutter '{version}', which is no version's name FVM keeps one by: run 'fvm use' with the version the project is built with")
                 : new(null, $"'{path}' is where FVM pins a project's Flutter, and it names none: run 'fvm use' with the version the project is built with");
         }
 
         return null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="version"/> is a name FVM keeps a Flutter by, below the folder of its versions: words of letters, digits and <c>. _ - + @</c>, a
+    /// fork's before its version's (<c>acme/3.24.0</c>), none of dots alone. Any other would make a path that leads elsewhere, to a program the project's own files choose.
+    /// </summary>
+    private static bool IsVersion(string version)
+        => version.Split('/').All(word => word.Any(char.IsAsciiLetterOrDigit) && word.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '.' or '_' or '-' or '+' or '@'));
 
     /// <summary>The version the file at <paramref name="path"/> pins by <paramref name="member"/>; null where it does not read, or names none.</summary>
     private string? PinOf(string path, string member)

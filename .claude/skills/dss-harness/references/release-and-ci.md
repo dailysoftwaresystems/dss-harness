@@ -47,7 +47,10 @@ emulation is unsupported, so no leg is emulated. The `build` job restores and bu
 runner (warnings are errors and the NuGet audit is on, from
 [`Directory.Build.props`](../../../../Directory.Build.props)) and hands on the suite, the CLI and the solution as it is
 restored (what the restore wrote, and its packages) in tars, which keep the programs' modes; the deal and every shard take them by
-[`.github/actions/take-test-build`](../../../../.github/actions/take-test-build/action.yml). A shard builds and
+[`.github/actions/take-test-build`](../../../../.github/actions/take-test-build/action.yml). Every
+artifact of `test.yml` is taken by [`.github/actions/take-artifact`](../../../../.github/actions/take-artifact/action.yml),
+never by `actions/download-artifact` itself, which gives up at once where it finds no connection: it tries three times, and fails
+at once where the run holds no such artifact. A shard builds and
 restores nothing - a test that builds a project of other packages restores them itself, and fails where that fails -, installs
 `ninja` if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of

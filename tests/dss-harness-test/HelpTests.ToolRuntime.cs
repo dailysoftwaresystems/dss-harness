@@ -72,7 +72,11 @@ public sealed partial class HelpTests
                 + "is put in place whole or not at all, with no right to be run where a system keeps one; the same bytes again are the file kept already. It "
                 + "answers with the path to give the other tools as it is, the type, the size and the sha256, never the bytes; it is "
                 + "refused, nothing asked, where git does not ignore .downloads, naming init, and a disk with no room for the file ends "
-                + "the step (16), naming the directory.",
+                + "the step (16), naming the directory. With unpack: true it unpacks the file too - or, by path in place of url, one it kept already - "
+                + "itself, with no program: a zip, tar, or gz of a tar, told by its bytes, into a new folder beside it, named by the file and -files, and "
+                + "answers with the folder, how many files and their size; an archive with an entry whose name leads out of the folder or whose place "
+                + "another took, an encrypted one, a broken or cut one and one the disk has no room for is refused whole, the folder taken away and the file "
+                + "kept, saying why; links and devices are not made and are counted, no file has a right to be run, and names Windows cannot hold are said.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The operating system's isolation run for real, as this machine's mechanism gives it: the probe's mechanism - the test
 /// skipped where the mechanism is not this system's, and where none proves itself here, saying why and the remedy, or
-/// failed instead where the machine says it holds every build tool - and a step's launch over a real repository, a
+/// failed instead where the machine says it holds every build tool and could hold this (<see cref="CouldProve"/>) - and a step's launch over a real repository, a
 /// credential slot holding a canary, the isolation of the agents' work over its tree built by the one owner of a profile.
 /// </summary>
 internal static class RealIsolation
@@ -50,11 +50,21 @@ internal static class RealIsolation
 
         if (found.Mechanism is null)
         {
-            BuildTools.Lacks($"This machine has no {mechanism} that proves itself: {found.Unavailable}; {found.Remedy}.");
+            BuildTools.Lacks(
+                $"This machine has no {mechanism} that proves itself: {found.Unavailable}; {found.Remedy}.",
+                couldHold: CouldProve(OperatingSystem.IsWindows() ? WindowsContainerHost.ThisMachine.Support() : null));
         }
 
         return found.Mechanism;
     }
+
+    /// <summary>
+    /// Whether a machine whose isolation proved nothing could be made to hold one: Linux and macOS by installing it, and a
+    /// Windows that has no container of MXC's. One that has it, and whose container does not run a program there, is what
+    /// that Windows is, and nothing installed changes it.
+    /// </summary>
+    /// <param name="windows">What Windows says of its container; null on any other system.</param>
+    internal static bool CouldProve(WindowsContainerSupport? windows) => windows is not { Unavailable: null };
 
     /// <summary>
     /// A step's launch in its worktree over a real repository: a canary in a credential slot of the main checkout, a Claude

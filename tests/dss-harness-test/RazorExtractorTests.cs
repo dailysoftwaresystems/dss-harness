@@ -213,6 +213,11 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
         Assert.Equal([("razor:App", CodeNodeKinds.Type, 1, 5), ("razor:App.Start()", CodeNodeKinds.Member, 2, 4)], extract.Nodes.Select(node => (node.Id.Whole(), node.Kind, node.Start, node.End)));
     }
 
+    /// <summary>The namespace a file gives itself is what it names, with the <c>;</c> Razor lets it end with or without.</summary>
+    [Fact]
+    public void ANamespaceWrittenWithItsSemicolon_IsTheNamespace()
+        => Assert.Contains("razor:Shop.Web.Cart", Read("Shared/Cart.razor", "@namespace Shop.Web;\n<p>cart</p>\n").Nodes.Select(node => node.Id.Whole()));
+
     /// <summary>
     /// The namespace a component's directory gives is made of C# names as Razor makes them, so the class the C# reader
     /// reads and the component are one node, its members in it.
@@ -224,6 +229,7 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
 
         Assert.Equal(["razor:src.my_app.Pages.Index"], extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Type).Select(node => node.Id.Whole()));
         Assert.Equal("razor:src.my_app.Pages.Index", Assert.Single(extract.Nodes, node => node.Name == "Select").Parent);
+        Assert.Contains("razor:_drafts_._2024._Item_", Read("(drafts)/2024/{Item}.razor", Braces).Nodes.Select(node => node.Id.Whole()));
     }
 
     /// <summary>

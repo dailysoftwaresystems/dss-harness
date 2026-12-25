@@ -41,6 +41,12 @@ internal sealed class DartTree : IDisposable
 
     /// <summary>A tree of the package <see cref="Name"/>, resolved, bound over <paramref name="runner"/>; over this machine's own Dart where none is given, which the row then needs.</summary>
     public DartTree(IProcessRunner? runner = null, params IReadOnlyList<(string Path, string Text)> files)
+        : this(runner, Files, files)
+    {
+    }
+
+    /// <summary>A tree as the other makes one, whose resolver looks at the disk through <paramref name="fileSystem"/>.</summary>
+    public DartTree(IProcessRunner? runner, IFileSystem fileSystem, params IReadOnlyList<(string Path, string Text)> files)
     {
         _runner = runner ?? new HarnessFactory().ProcessRunner;
 
@@ -49,7 +55,7 @@ internal sealed class DartTree : IDisposable
             Need(_runner);
         }
 
-        Resolver = new DartResolver(_runner, Files, new HarnessFactory().OrchestrationStore, TestHost.System);
+        Resolver = new DartResolver(_runner, fileSystem, new HarnessFactory().OrchestrationStore, TestHost.System);
         _resolvers = new CodeGraphResolvers([Resolver], _runner);
         _test = WriteTestPackage(_beside.Path);
         Write((DartPackages.Pubspec, $"name: {Name}\nenvironment: {{sdk: ^3.5.0}}\n"));
@@ -87,6 +93,15 @@ internal sealed class DartTree : IDisposable
 
     /// <summary>The resolver.</summary>
     public DartResolver Resolver { get; }
+
+    /// <summary>The packages of the tree, looked for over <paramref name="runner"/>.</summary>
+    /// <param name="runner">Finds the SDKs.</param>
+    public async Task<DartPackages> PackagesAsync(IProcessRunner runner)
+        => new(Tree(), runner, Files, TestHost.System, await CodeGraphCheckouts.OfAsync(Files, Root, TestContext.Current.CancellationToken));
+
+    /// <summary>The text of the file at <paramref name="path"/> as it was last written.</summary>
+    /// <param name="path">A file of the tree.</param>
+    public string TextOf(string path) => _texts[path];
 
     /// <summary>Where the tree stands.</summary>
     public string Root => _temp.Path;

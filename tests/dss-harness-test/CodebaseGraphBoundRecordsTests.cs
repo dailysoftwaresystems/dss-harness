@@ -308,7 +308,7 @@ public sealed class CodebaseGraphBoundRecordsTests
     }
 
     /// <summary>
-    /// An extract bound to nothing (<see cref="FileExtract.UnboundBy(string)"/>) says of no reference that it names only the type a
+    /// An extract bound to nothing (<see cref="FileExtract.UnboundBy(string, bool)"/>) says of no reference that it names only the type a
     /// declaration is of (<see cref="ExtractReference.MakesNone"/>), as none is bound to a type: it stays sound. Red where the
     /// word is kept on a reference bound to nothing, which is refused.
     /// </summary>

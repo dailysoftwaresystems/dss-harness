@@ -44,6 +44,11 @@ internal static class WebFileName
         return $"{FileContentHash.HalfOf(content)}-{name ?? Unnamed}";
     }
 
+    /// <summary>Whether <paramref name="name"/> is of the form every file is kept by: half a hash, a dash, and a name.</summary>
+    /// <param name="name">A file's name.</param>
+    public static bool Is(string name)
+        => name.Length > FileContentHash.HalfLength + 1 && name[FileContentHash.HalfLength] == '-' && FileContentHash.SpellsPrefix(name.AsSpan(0, FileContentHash.HalfLength));
+
     /// <summary>What is kept of a name given by a stranger; empty where nothing of it is.</summary>
     /// <param name="given">The name, as it was given.</param>
     internal static string Kept(string given)

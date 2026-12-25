@@ -1054,7 +1054,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// with the compiler (<see cref="NotBound"/>), one tagged with the
     /// service's own tag or none (<see cref="NotOwnTag"/>) or one its own checks refuse
     /// (<see cref="FileExtract.Problem"/>: a reference of it the compiler did not bind among them), bound to nothing with why
-    /// (<see cref="FileExtract.UnboundBy(string)"/>), tagged so it is bound again at the next sync; where it fails as it runs (anything
+    /// (<see cref="FileExtract.UnboundBy(string, bool)"/>), tagged so it is bound again at the next sync; where it fails as it runs (anything
     /// but a stop, or a place it could not see past, which passes as an extractor's does and ends the sync naming it -
     /// <see cref="UntoldPathException"/>), each such file is bound to nothing with what it said (<see cref="Unbound"/>). A file the graph keeps out - generated code under <c>generated: exclude</c> - is never asked: it keeps
     /// the extract its implementation read - one the graph linked before is read again by it as the graph comes to keep it

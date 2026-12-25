@@ -2331,6 +2331,7 @@ public sealed class FlowPauseTests
         var bound = Assert.Throws<HarnessException>(() => FlowRunBudget.Bound(own: null, left: 1.26e29));
         Assert.Equal((HarnessExit.ConfigInvalid, Past), (bound.ExitCode, bound.Message));
         Assert.Equal(7.9e28m, FlowRunBudget.Bound(own: null, left: 7.9e28));
+        Assert.Equal(2.1m, FlowRunBudget.Bound(own: null, left: 2.1));
     }
 
     /// <summary>

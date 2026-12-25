@@ -152,6 +152,18 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool WrittenWhole { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ByDeclaration { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<ExtractChange>? Changes { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<ExtractUnless>? Unless { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<string>? Globals { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool InstancesByValue { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -255,6 +267,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         : null,
                     RunsNone = node.RunsNone,
                     WithHolder = node.WithHolder,
+                    TitledByCaller = node.TitledByCaller,
+                    MadeBy = node.MadeBy,
                     Initialized = node.Initialized,
                     InitializedBy = node.InitializedBy,
                     WithProject = node.WithProject,
@@ -266,6 +280,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Part = node.Part,
                     MembersByReceiver = node.MembersByReceiver,
                     ValueType = node.ValueType,
+                    Returns = node.Returns,
+                    ByReference = node.ByReference,
+                    ByReferenceFrom = node.ByReferenceFrom,
+                    Rebinds = node.Rebinds,
                     Extends = node.Extends,
                     Joined = node.Joined,
                     SeenIn = node.SeenIn is { } seenIn ? Name("scope", seenIn) : null,
@@ -304,7 +322,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Generator = reference.Generator,
                     Qualifier = reference.Qualifier is not { } qualifier ? null
                         : qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } ? new StoredQualifier(qualifier.Kind) { Node = Place(own, $"a reference to '{reference.Name}' names the node") }
-                        : new StoredQualifier(qualifier.Kind) { Name = qualifier.Name?.Whole(), Link = qualifier.Link },
+                        : StoredQualifier.Of(qualifier),
                     Targets = reference.Targets,
                     Perhaps = reference.Perhaps,
                     Constructor = reference.Constructor,
@@ -344,6 +362,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 BoundWithin = extract.BoundWithin,
                 KindsApart = extract.KindsApart,
                 WrittenWhole = extract.WrittenWhole,
+                ByDeclaration = extract.ByDeclaration,
+                Changes = extract.Changes,
+                Unless = extract.Unless,
+                Globals = extract.Globals,
                 InstancesByValue = extract.InstancesByValue,
                 NodesByValue = extract.NodesByValue is { } byValue ? [.. byValue.Select(id => Place(id, "it says the code binds a value's members as C# does of")).Order()] : null,
                 FolderUnit = extract.FolderUnit,
@@ -464,6 +486,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                             : null,
                         RunsNone = stored.RunsNone,
                         WithHolder = stored.WithHolder,
+                        TitledByCaller = stored.TitledByCaller,
+                        MadeBy = stored.MadeBy,
                         Initialized = stored.Initialized,
                         InitializedBy = stored.InitializedBy,
                         WithProject = stored.WithProject,
@@ -475,6 +499,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         Part = stored.Part,
                         MembersByReceiver = stored.MembersByReceiver,
                         ValueType = stored.ValueType,
+                        Returns = stored.Returns,
+                        ByReference = stored.ByReference,
+                        ByReferenceFrom = stored.ByReferenceFrom,
+                        Rebinds = stored.Rebinds,
                         Extends = stored.Extends,
                         Joined = stored.Joined,
                         SeenIn = stored.SeenIn is { } seenIn ? Name(seenIn, "scope") : null,
@@ -556,7 +584,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                             ? qualifier.Kind == CodeQualifierKinds.Own && qualifier.Name is null && qualifier.Link is null
                                 ? new ExtractQualifier(qualifier.Kind, IdAt(own, $"reference {at.ToString(CultureInfo.InvariantCulture)} names"))
                                 : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"reference {at}'s qualifier names a node by its place, and only one of its own file does, alone"))
-                            : new ExtractQualifier(qualifier.Kind, qualifier.Name is { } named ? QualifiedName.Of(named) : null) { Link = qualifier.Link },
+                            : qualifier.Read(),
                 })],
                 Bound = Bound,
                 Edges = Edges,
@@ -585,6 +613,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 BoundWithin = BoundWithin,
                 KindsApart = KindsApart,
                 WrittenWhole = WrittenWhole,
+                ByDeclaration = ByDeclaration,
+                Changes = Changes,
+                Unless = Unless,
+                Globals = Globals,
                 InstancesByValue = InstancesByValue,
                 NodesByValue = NodesByValue?.Select(at => IdAt(at, "it says the code binds a value's members as C# does of")).ToHashSet(),
                 FolderUnit = FolderUnit,
@@ -701,6 +733,12 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool WithHolder { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TitledByCaller { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MadeBy { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Initialized { get; init; }
 
         public IReadOnlyList<string>? InitializedBy { get; init; }
@@ -729,6 +767,17 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool MembersByReceiver { get; init; }
 
         public string? ValueType { get; init; }
+
+        public string? Returns { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<int>? ByReference { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int? ByReferenceFrom { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<int>? Rebinds { get; init; }
 
         public string? Extends { get; init; }
 
@@ -794,7 +843,31 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public int? Link { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool OfValue { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool OfThis { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public StoredQualifier? Or { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int? Unless { get; init; }
+
         public int? Node { get; init; }
+
+        /// <summary><paramref name="qualifier"/>, which names no node of its file, as the record holds it.</summary>
+        public static StoredQualifier Of(ExtractQualifier qualifier)
+            => One(qualifier) with { Or = qualifier.Or is { } or ? One(or) : null };
+
+        /// <summary>The qualifier it holds.</summary>
+        public ExtractQualifier Read() => Alone() with { Or = Or?.Alone() };
+
+        private static StoredQualifier One(ExtractQualifier qualifier)
+            => new(qualifier.Kind) { Name = qualifier.Name?.Whole(), Link = qualifier.Link, OfValue = qualifier.OfValue, OfThis = qualifier.OfThis, Unless = qualifier.Unless };
+
+        private ExtractQualifier Alone() => new(Kind, Name is { } named ? QualifiedName.Of(named) : null) { Link = Link, OfValue = OfValue, OfThis = OfThis, Unless = Unless };
     }
 
     /// <summary>One literal as its record holds it.</summary>
@@ -809,6 +882,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Unread { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ToolFailed { get; init; }
+
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? Node { get; init; }
 
@@ -820,12 +896,14 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public static StoredDynamic Of(ExtractDynamic mark, int? node) => new(mark.Line, mark.Why, mark.Kind)
         {
             Unread = mark.Unread,
+            ToolFailed = mark.ToolFailed,
             Node = node,
         };
 
         /// <summary>The mark it holds, which stands in <paramref name="node"/>.</summary>
         public ExtractDynamic Mark(QualifiedName? node) => new(Line, Why, Kind)
         {
+            ToolFailed = ToolFailed,
             Unread = Unread,
             Node = node,
         };

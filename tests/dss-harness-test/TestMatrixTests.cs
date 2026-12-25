@@ -103,6 +103,72 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// Each artifact a job of the suite's takes is taken by the one action that tries again where the network failed it, and by
+    /// nothing else: GitHub's own ends at the first request that finds no connection, and a shard with it, its tests never run.
+    /// The three tries ask alike, each later one only where the one before failed, and by a pattern: by a name, one the run does
+    /// not hold fails GitHub's action as a lost connection does, and would be asked for three times. The last one's failure is the job's.
+    /// </summary>
+    [Fact]
+    public void EachArtifact_IsTakenByTheOneActionThatTriesAgain()
+    {
+        const string Action = "take-artifact.yml";
+        const string Taken = "uses: ./.github/actions/take-artifact";
+        const string Failed = "outcome == 'failure'";
+
+        Assert.DoesNotContain(WorkflowFiles.Lines("test.yml").Concat(WorkflowFiles.Lines("take-test-build.yml")), line => line.Contains("actions/download-artifact", StringComparison.Ordinal));
+        Assert.Contains(Taken, WorkflowFiles.StepNamed("take-test-build.yml", "Download the build"));
+        Assert.Equal([Taken, "with:", "name: test-deal"], WorkflowFiles.Job("test.yml", "test").SkipWhile(line => line != Taken).Take(3));
+
+        // A job has this repository's actions only where it checks it out first.
+        var times = WorkflowFiles.Job("test.yml", "times");
+        Assert.Equal(["name: test-deal", "pattern: test-report-*"], times.Index().Where(line => line.Item == Taken).Select(line => times[line.Index + 2]));
+        Assert.Contains(times.TakeWhile(line => line != Taken), line => line.StartsWith("uses: actions/checkout@", StringComparison.Ordinal));
+
+        var tries = new[] { "First try", "Second try", "Third try" }.Select(name => WorkflowFiles.StepNamed(Action, name)).ToList();
+        var asked = tries[0].SkipWhile(line => !line.StartsWith("uses: actions/download-artifact@", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains("pattern: ${{ inputs.name || inputs.pattern }}", asked);
+        Assert.DoesNotContain(asked, line => line.StartsWith("name:", StringComparison.Ordinal));
+        Assert.All(tries, one => Assert.Equal(asked, one.SkipWhile(line => !line.StartsWith("uses:", StringComparison.Ordinal))));
+
+        Assert.Equal([true, true, false], tries.Select(one => one.Contains("continue-on-error: true")));
+        Assert.Contains("id: first", tries[0]);
+        Assert.Contains("id: second", tries[1]);
+        Assert.DoesNotContain(tries[0], line => line.StartsWith("if:", StringComparison.Ordinal));
+        Assert.All(new[] { "Wait before the second", "Second try" }, name => Assert.Contains($"if: steps.first.{Failed}", WorkflowFiles.StepNamed(Action, name)));
+        Assert.All(new[] { "Wait before the third", "Third try" }, name => Assert.Contains($"if: steps.second.{Failed}", WorkflowFiles.StepNamed(Action, name)));
+        Assert.Contains("if: inputs.name != ''", WorkflowFiles.StepNamed(Action, "Say what is missing"));
+    }
+
+    /// <summary>An artifact asked for by its name that the run does not hold fails the job at once, by that name, and one that is there does not.</summary>
+    [Fact]
+    public async Task AnArtifactTheRunDoesNotHold_FailsByItsName()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("A bash of Windows may be another system's.");
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("taken/build.tar.gz", "of the build");
+        Directory.CreateDirectory(temp.Combine("empty"));
+
+        Assert.Equal(0, (await TakeAsync("taken")).ExitCode);
+
+        foreach (var none in new[] { "empty", "never made" })
+        {
+            var missing = await TakeAsync(none);
+
+            Assert.Equal(1, missing.ExitCode);
+            Assert.StartsWith("::error::This run holds no artifact 'test-deal': ", missing.StandardOutput, StringComparison.Ordinal);
+        }
+
+        Task<ProcessResult> TakeAsync(string into)
+            => RunAsync(temp, "Say what is missing", shards: 1, workflow: "take-artifact.yml", more: [("NAME", "test-deal"), ("TAKEN", temp.Combine(into))]);
+    }
+
+    /// <summary>
     /// What the build job packs is, where a job takes it, what was built: the suite and the CLI under <c>build/</c> of another
     /// checkout, each file's contents and its mode, by which a program starts; what the restore wrote of each project beside
     /// them; and, where NuGet keeps the machine's packages, each the restore names, less the archive it was unpacked from. What
@@ -677,20 +743,22 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>Runs the script of the step <paramref name="step"/> of <paramref name="workflow"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
-    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards, string workflow = "test.yml")
+    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards, string workflow = "test.yml", params IEnumerable<(string Name, string Value)> more)
         => new HarnessFactory().ProcessRunner.RunAsync(
             new ProcessRequest
             {
                 FileName = "bash",
                 Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script(workflow, step))],
                 WorkingDirectory = temp.Path,
-                Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    ["RUNNER_TEMP"] = temp.Combine("runner"),
-                    ["HOME"] = temp.Combine("home"),
-                    ["RUNNERS"] = $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n",
-                    ["GITHUB_OUTPUT"] = temp.Combine("output"),
-                },
+                Environment = new Dictionary<string, string?>(
+                    [
+                        new("RUNNER_TEMP", temp.Combine("runner")),
+                        new("HOME", temp.Combine("home")),
+                        new("RUNNERS", $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n"),
+                        new("GITHUB_OUTPUT", temp.Combine("output")),
+                        .. more.Select(one => new KeyValuePair<string, string?>(one.Name, one.Value)),
+                    ],
+                    StringComparer.Ordinal),
             },
             TestContext.Current.CancellationToken);
 

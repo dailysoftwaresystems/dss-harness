@@ -2258,6 +2258,21 @@ public static partial class CSharpBinder
 
                     break;
 
+                // No operation nor question of the compiler's says what a fixed statement pins a value by: it is asked to bind the call it is.
+                case { Kind: OperationKind.None, Syntax: FixedStatementSyntax pinned }:
+                    foreach (var value in pinned.Declaration.Variables.Select(variable => variable.Initializer?.Value).OfType<ExpressionSyntax>().Where(value => !value.IsKind(SyntaxKind.AddressOfExpression)))
+                    {
+                        Work.Step();
+
+                        if (_model.GetTypeInfo(value).Type is { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface or TypeKind.TypeParameter } type
+                            && _model.GetSpeculativeSymbolInfo(value.SpanStart, SyntaxFactory.ParseExpression($"default({type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}).GetPinnableReference()"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol pins)
+                        {
+                            Reaches(operation, CodeEdgeKinds.Calls, pins.ReducedFrom ?? pins);
+                        }
+                    }
+
+                    break;
+
                 case IAwaitOperation { Syntax: AwaitExpressionSyntax awaited }:
                     var info = _model.GetAwaitExpressionInfo(awaited);
                     Reaches(operation, CodeEdgeKinds.Calls, info.GetAwaiterMethod, info.IsCompletedProperty, info.GetResultMethod);

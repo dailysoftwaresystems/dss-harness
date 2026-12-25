@@ -26,7 +26,8 @@ internal sealed record DartListedPackage(string Name, string Folder, string Libr
 /// <param name="Packages">Each package it lists, by its name.</param>
 /// <param name="FlutterRoot">The Flutter it was resolved with; null where it names none.</param>
 /// <param name="Cache">Pub's cache, whose packages never change where they stand; null where it does not say.</param>
-internal sealed record DartPackageConfig(string File, string Digest, IReadOnlyDictionary<string, DartListedPackage> Packages, string? FlutterRoot, string? Cache)
+/// <param name="Given">The text the analyzer is given in its place, where it names a package of the tree by another checkout's copy; null where it is read as it stands.</param>
+internal sealed record DartPackageConfig(string File, string Digest, IReadOnlyDictionary<string, DartListedPackage> Packages, string? FlutterRoot, string? Cache, string? Given)
 {
     /// <summary>The file the address <paramref name="uri"/> (<c>package:shop/cart.dart</c>) names, absolute; null where it lists no such package.</summary>
     /// <param name="uri">The address.</param>
@@ -76,6 +77,7 @@ internal sealed class DartPackages
     private readonly Dictionary<string, DartPackageConfig?> _configs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _own = new(StringComparer.Ordinal);
     private readonly CodeGraphTreeRoot _root;
+    private readonly CodeGraphCheckouts _checkouts;
     private readonly ILookup<string, string> _options;
 
     /// <summary>The packages of <paramref name="tree"/>.</summary>
@@ -83,9 +85,11 @@ internal sealed class DartPackages
     /// <param name="runner">Finds the SDKs.</param>
     /// <param name="fileSystem">Reads what pub wrote.</param>
     /// <param name="system">The system this machine is.</param>
-    public DartPackages(CodeGraphTree tree, IProcessRunner runner, IFileSystem fileSystem, PlatformId system)
+    /// <param name="checkouts">The checkouts of the tree's repository: a package pub resolved to another one's copy is the tree's own.</param>
+    public DartPackages(CodeGraphTree tree, IProcessRunner runner, IFileSystem fileSystem, PlatformId system, CodeGraphCheckouts checkouts)
     {
         _tree = tree;
+        _checkouts = checkouts;
         _fileSystem = fileSystem;
         _root = new CodeGraphTreeRoot(tree.Root, () => PathCase.Nearest(fileSystem, tree.Root));
         _sdks = new DartSdks(runner, fileSystem, system);
@@ -166,7 +170,7 @@ internal sealed class DartPackages
         var config = ConfigOf(folder);
         var found = _sdks.Of(_tree.Root, folder, config);
         var experiments = _options[folder].Append(CodeGraphIds.In(folder, Options)).Distinct(StringComparer.Ordinal)
-            .ToDictionary(path => path, path => (IReadOnlyList<string>)[.. ExperimentsOf(Whole(path), config, []).Order(StringComparer.Ordinal).Distinct(StringComparer.Ordinal)], StringComparer.Ordinal);
+            .ToDictionary(path => path, path => (IReadOnlyList<string>)[.. ExperimentsOf(Whole(Nearest(path)), config, []).Order(StringComparer.Ordinal).Distinct(StringComparer.Ordinal)], StringComparer.Ordinal);
         var why = found.Lacks ?? (named ? Unready(folder, config) : null);
 
         if (why is not null)
@@ -187,6 +191,25 @@ internal sealed class DartPackages
         }
 
         return new DartPackage(folder, named, found.Sdk, config, null, experiments, StateOf(state.ToString()));
+    }
+
+    /// <summary>The analyzer's configuration at <paramref name="path"/>, or, where none is there, the nearest in a folder above it up to the tree's root, as the analyzer looks for one; <paramref name="path"/> itself where there is none.</summary>
+    private string Nearest(string path)
+    {
+        for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+        {
+            Work.Step();
+
+            if (_fileSystem.IsFileOrUnlooked(Whole(CodeGraphIds.In(folder, Options))))
+            {
+                return CodeGraphIds.In(folder, Options);
+            }
+
+            if (folder.Length == 0)
+            {
+                return path;
+            }
+        }
     }
 
     /// <summary>Why the package in <paramref name="folder"/> is not prepared; null where it is: its dependencies resolved, it among them, each there.</summary>
@@ -249,17 +272,36 @@ internal sealed class DartPackages
             var read = JsonDepth.ParseStream(held);
             var beside = new Uri(file);
             var packages = new Dictionary<string, DartListedPackage>(StringComparer.Ordinal);
+            var moved = new Dictionary<string, string>(StringComparer.Ordinal);
 
             foreach (var (name, written, under) in DartPackageFile.Listed(read))
             {
                 var root = new Uri(beside, Folder(written));
+
+                // A package of the tree named by another checkout's copy, as pub writes a dependency given by its whole path. What the tree holds none of there is
+                // no source of it: a cache kept in that checkout, or an SDK.
+                if (_checkouts.Of(Path.Combine(Path.GetFullPath(root.LocalPath), Pubspec)) is { Here: false } stand && _tree.Entries.ContainsKey(stand.Path))
+                {
+                    moved[name] = Whole(CodeGraphIds.DirectoryOf(stand.Path));
+                    root = new Uri(Path.TrimEndingDirectorySeparator(moved[name]) + Path.DirectorySeparatorChar);
+                }
+
                 var library = under is null ? root : new Uri(root, Folder(under));
                 packages[name] = new DartListedPackage(name, Path.GetFullPath(root.LocalPath), Path.GetFullPath(library.LocalPath));
             }
 
             // A Flutter package names the Flutter it was resolved with, by a member of its own or as the package it takes from it.
             var flutter = Place("flutterRoot") ?? (packages.TryGetValue("flutter", out var framework) ? Path.GetFullPath(Path.Combine(framework.Folder, "..", "..")) : null);
-            return new DartPackageConfig(file, digest, packages, flutter, Place("pubCache"));
+            var cache = Place("pubCache");
+
+            if (moved.Count == 0)
+            {
+                return new DartPackageConfig(file, digest, packages, flutter, cache, null);
+            }
+
+            DartPackageFile.Moved(read!, moved);
+            var given = read!.ToText();
+            return new DartPackageConfig(file, FileContentHash.HalfOf(FileContentHash.OfText(given)), packages, flutter, cache, given);
 
             string? Place(string member) => DartPackageFile.Text((read as JsonObject)?[member]) is { } uri && Uri.TryCreate(uri, UriKind.Absolute, out var place) && place.IsFile ? Path.GetFullPath(place.LocalPath) : null;
         }

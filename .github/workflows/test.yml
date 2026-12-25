@@ -61,7 +61,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: Restore
         run: dotnet restore DssHarness.slnx
@@ -128,7 +128,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: The build
         # Taken here only to be listed: the deal runs none of the suite.
@@ -379,7 +379,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: The build
         # What the build job built on this runner, and restored: nothing is restored here. A test that builds a project of
@@ -545,7 +545,7 @@ jobs:
       - name: The deal
         # The run's deal, which every shard of it runs by: an earlier attempt's, where this one runs a
         # failed shard again. Kept outside the checkout, which some tests read.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
@@ -629,19 +629,24 @@ jobs:
     timeout-minutes: 10
 
     steps:
+      - name: Checkout
+        # For the action the two downloads below are made by.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: The deal
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
 
       - name: The shards' reports
         # Each shard's latest attempt's, all in one directory.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           pattern: test-report-*
           path: ${{ runner.temp }}/test-report
-          merge-multiple: true
 
       - name: Keep test times
         shell: bash

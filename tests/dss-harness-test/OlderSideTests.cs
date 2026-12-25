@@ -8,7 +8,7 @@ namespace DssHarness.Tests;
 /// <summary>
 /// What a language gives the shared row of a change's older side (<see cref="OlderSideTests"/>): a small project whose test, in a file of its own that no
 /// change touches, reaches a declaration of another file, and that file with the declaration taken out, renamed and retyped. One a language a
-/// registered resolver binds, found by this type.
+/// registered resolver binds, and one a language whose own rules bind it with no tool, found by this type.
 /// </summary>
 internal abstract class OlderSide
 {
@@ -90,8 +90,8 @@ internal sealed class RazorOlderSide : OlderSide
 }
 
 /// <summary>
-/// The older side of a change is bound by the language's own tool, as the newer is, in every language a resolver is registered for: what an unchanged test
-/// named of a declaration that is gone, or is another now, is a link of the compiler's, never a name; and where no tool binds that side, the
+/// The older side of a change is bound by the language's own tool, as the newer is, in every language a resolver is registered for, and by the
+/// language's rules where those bind it: what an unchanged test named of a declaration that is gone, or is another now, is a link of the compiler's or the rules', never a name; and where no tool binds that side, the
 /// projects of the files it is of are taken whole, said.
 /// </summary>
 public sealed class OlderSideTests
@@ -217,7 +217,7 @@ public sealed class OlderSideTests
     private static CodeGraphResolvers Registered() => CodeGraphResolvers.OfThisBuild(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
     /// <summary>What the change of <paramref name="path"/> since the last commit asks for, by the tree's own graph.</summary>
-    private static async Task<AffectedAsk> AskAsync(CodebaseGraphTree tree, string path)
+    internal static async Task<AffectedAsk> AskAsync(CodebaseGraphTree tree, string path)
     {
         var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
         var sides = new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))));

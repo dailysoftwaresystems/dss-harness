@@ -48,6 +48,13 @@ public sealed class BuildToolsTests
             Failure(failed).Message);
     }
 
+    /// <summary>An isolation that proves nothing is wanting on Linux, on macOS and on a Windows without MXC's container, which a machine could be made to hold; a container that is there and does not run a program is what that Windows is.</summary>
+    [Fact]
+    public void AnIsolationThatProvesNothing_IsWanting_ButWhereWindowsHasTheContainer()
+        => Assert.Equal(
+            (true, true, false),
+            (RealIsolation.CouldProve(null), RealIsolation.CouldProve(Core.Platform.WindowsContainerSupport.None("this Windows has none")), RealIsolation.CouldProve(new Core.Platform.WindowsContainerSupport("1.3.0", null))));
+
     /// <summary>
     /// What a machine of its kind could never hold - Visual Studio, anywhere but Windows - is skipped whatever the
     /// machine says of itself; what it could hold is failed for where it says it is meant to.

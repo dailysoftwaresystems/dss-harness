@@ -165,7 +165,7 @@ internal sealed class AffectedTree
 
     /// <summary>
     /// The tree with the file at <paramref name="path"/> bound to nothing with <paramref name="why"/>, as the graph's service
-    /// binds one its resolver cannot bind (<see cref="FileExtract.UnboundBy(string)"/>): its declarations kept, no reference of it linked.
+    /// binds one its resolver cannot bind (<see cref="FileExtract.UnboundBy(string, bool)"/>): its declarations kept, no reference of it linked.
     /// </summary>
     public AffectedTree Unbound(string path, string why) => Rebound(path, extract => extract.UnboundBy(why));
 

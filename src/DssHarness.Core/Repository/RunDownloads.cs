@@ -21,6 +21,9 @@ public sealed record RunDownloads
     /// <summary>What the file a download begins is named beside: no name a file is kept by, which begins with a digest.</summary>
     internal const string Begun = "download";
 
+    /// <summary>What the mark of a folder being filled begins with, the folder's own name after it: no name a file is kept by begins so.</summary>
+    internal const string Filling = "unpack-";
+
     /// <summary>The longest name a file system holds, in the characters names are made of here.</summary>
     internal const int LongestName = 255;
 
@@ -211,6 +214,133 @@ public sealed record RunDownloads
         }
     }
 
+    /// <summary>
+    /// A new folder beside the file <paramref name="file"/> kept in the folder held, named by it and <c>-files</c> - and a number,
+    /// from 2, where one is there - and filled by <paramref name="fill"/>, whole or not at all: whatever ends it before then
+    /// takes the folder away. A mark beside it names it while it fills, so what a process ended as it filled one left is told
+    /// from a folder filled whole, and taken away as a file begun is.
+    /// </summary>
+    /// <param name="held">The folder downloads are kept in, held (<see cref="Take"/>).</param>
+    /// <param name="file">The file's name.</param>
+    /// <param name="asked">Asked of the folder's name before anything is made; raises where it may not be.</param>
+    /// <param name="fill">Fills it.</param>
+    /// <returns>The folder's name, and what it was filled with.</returns>
+    /// <exception cref="IOException">It could not be made or filled; it is taken away, or what the failure says is left of it.</exception>
+    internal static async Task<(string Name, T Filled)> FolderBesideAsync<T>(HeldDirectory held, string file, Action<string> asked, Func<HeldDirectory, Task<T>> fill)
+    {
+        var name = NewFolder(held, file, asked);
+
+        try
+        {
+            T filled;
+
+            using (var folder = held.Below(name, make: true))
+            {
+                filled = await fill(folder).ConfigureAwait(false);
+            }
+
+            held.DeleteFile(Filling + name);
+
+            return (name, filled);
+        }
+        catch (Exception ex)
+        {
+            TemporaryBeside.TakeBackMade(ex, left => TemporaryBeside.UnremovedAs(Path.Combine(held.Path, name), "a folder made to unpack into", left), () => TakeFolder(held, name));
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// What <paramref name="read"/> makes of a file <paramref name="write"/> wrote in the folder held, which is there only
+    /// meanwhile: begun as a download is (<see cref="Begun"/>), so one a process ended with is taken away as a download's is.
+    /// </summary>
+    /// <param name="held">The folder downloads are kept in, held (<see cref="Take"/>).</param>
+    /// <param name="write">Writes it.</param>
+    /// <param name="read">Reads it, once it is whole.</param>
+    /// <exception cref="IOException">It could not be written, read or taken away.</exception>
+    internal static async Task<T> PassingAsync<T>(HeldDirectory held, Func<Stream, Task> write, Func<Stream, Task<T>> read)
+    {
+        var name = TemporaryBeside.For(Begun);
+        T made;
+
+        try
+        {
+            using (var written = held.CreateNew(name))
+            {
+                await write(written).ConfigureAwait(false);
+            }
+
+            using var whole = held.OpenRead(name);
+            made = await read(whole).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            TemporaryBeside.TakeBackMade(ex, left => TemporaryBeside.UnremovedAs(Path.Combine(held.Path, name), "the tar a gz held", left), () => Remove(held, name));
+            throw;
+        }
+
+        held.DeleteFile(name);
+
+        return made;
+    }
+
+    /// <summary>Removes a file, nothing where it was never made.</summary>
+    private static void Remove(HeldDirectory held, string name)
+    {
+        if (held.KindOf(name) != PathKind.None)
+        {
+            held.DeleteFile(name);
+        }
+    }
+
+    /// <summary>The name of a folder that is not there, its mark made: whoever makes the mark, which one alone can, has the name.</summary>
+    private static string NewFolder(HeldDirectory held, string file, Action<string> asked)
+    {
+        var taken = held.Entries().Select(static entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var number = 1; ; number++)
+        {
+            var ending = number == 1 ? "-files" : string.Create(CultureInfo.InvariantCulture, $"-files-{number}");
+            var longest = LongestName - Filling.Length - ending.Length;
+            var name = (file.Length <= longest ? file : file[..longest]) + ending;
+
+            if (taken.Contains(name) || taken.Contains(Filling + name))
+            {
+                continue;
+            }
+
+            asked(name);
+
+            try
+            {
+                held.CreateNew(Filling + name).Dispose();
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) && FileHolds.MadeAlready(ex))
+            {
+                continue;
+            }
+
+            if (held.KindOf(name) == PathKind.None)
+            {
+                return name;
+            }
+
+            // Filled by another since the names were read.
+            held.DeleteFile(Filling + name);
+        }
+    }
+
+    /// <summary>Takes away a folder that was not filled whole, then its mark: never the mark first, which alone tells it.</summary>
+    private static void TakeFolder(HeldDirectory held, string name)
+    {
+        if (held.KindOf(name) != PathKind.None)
+        {
+            held.DeleteDirectory(name);
+        }
+
+        held.DeleteFile(Filling + name);
+    }
+
     /// <summary>Why the folder held is another's; null where it is this one's, or nobody's yet.</summary>
     private string? Another(HeldDirectory held)
     {
@@ -235,9 +365,14 @@ public sealed record RunDownloads
         return reader.ReadToEnd() is [.. var owner, '\n'] ? owner : null;
     }
 
-    /// <summary>Takes away every file a download begun and never put in place left, while nobody else holds the folder.</summary>
+    /// <summary>Takes away every file a download begun and never put in place left, and every folder never filled whole, while nobody else holds the folder.</summary>
     private static void Sweep(HeldDirectory held)
     {
+        foreach (var entry in held.Entries().Where(entry => entry.Kind == PathKind.File && entry.Name.StartsWith(Filling, StringComparison.Ordinal) && entry.Name.Length > Filling.Length))
+        {
+            TakeFolder(held, entry.Name[Filling.Length..]);
+        }
+
         foreach (var entry in held.Entries().Where(entry => TemporaryBeside.Is(entry.Name) && entry.Name.StartsWith(Begun, StringComparison.Ordinal)))
         {
             held.DeleteFile(entry);

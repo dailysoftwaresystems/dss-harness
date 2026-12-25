@@ -274,6 +274,33 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public bool WrittenWhole { get; init; }
 
     /// <summary>
+    /// Whether what the file's code names is bound by its language's rules and the types its declarations write alone, as PHP's
+    /// reader binds it: a member of a value whose type no declaration says is bound to nothing (<see cref="CodeGraphLimit.Untyped"/>),
+    /// never looked for by its name; what a call gives is of the type its declaration returns (<see cref="ExtractNode.Returns"/>); and a
+    /// callable is found by its name, whatever arguments it is given, since the language has one of a name in a type. Of a reference
+    /// of it, a link may be to one whose qualifier writes no name (<see cref="ExtractQualifier.Link"/>).
+    /// </summary>
+    public bool ByDeclaration { get; init; }
+
+    /// <summary>
+    /// What may give a variable of the file's another value than its code shows (<see cref="ExtractChange"/>), in the order the code
+    /// meets them: what the conditions its qualifiers are said on are of (<see cref="Unless"/>). <see langword="null"/> where there is none.
+    /// </summary>
+    public IReadOnlyList<ExtractChange>? Changes { get; init; }
+
+    /// <summary>
+    /// The conditions what the file's code says a value is depends on (<see cref="ExtractQualifier.Unless"/>), each after those it is made
+    /// of: said by a file bound by its declarations (<see cref="ByDeclaration"/>). <see langword="null"/> where there is none.
+    /// </summary>
+    public IReadOnlyList<ExtractUnless>? Unless { get; init; }
+
+    /// <summary>
+    /// The variables of a file's top the functions of this one name as globals, and so may change whichever file declares them, each once;
+    /// <c>*</c> where the code computes the name, which may be any. <see langword="null"/> where there is none.
+    /// </summary>
+    public IReadOnlyList<string>? Globals { get; init; }
+
+    /// <summary>
     /// Whether what the file's code reaches through a value by a member's name alone - a value whose type the code does not
     /// say - is an instance's member, and one a type keeps to itself only from inside that type: never one its type holds
     /// alone (<see cref="CodeModifiers.Static"/>, <see cref="CodeModifiers.Constant"/>), which the type's name alone reaches,
@@ -372,7 +399,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// the resolver bound it to and to nothing else, none found by its name, and what the resolver says of declarations of
     /// other files - which member answers an interface's for a type - is given as edges (<see cref="Edges"/>), never derived
     /// by names. A file of such a language that no project of it binds, or whose resolver failed, is bound too: to nothing,
-    /// every reference's targets none, with an unbound mark that says why (<see cref="UnboundBy(string)"/>,
+    /// every reference's targets none, with an unbound mark that says why (<see cref="UnboundBy(string, bool)"/>,
     /// <see cref="CodeGraphResolverMarks.Unbound"/>). A file of a language no resolver reads is not.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -626,9 +653,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : !ids.ContainsKey(reference.From) ? $"a reference to '{reference.Name}' is made from '{reference.From}', which it holds no node of"
                 : reference.Problem(lineCount) is { } wrong ? $"a reference to '{reference.Name}': {wrong}"
                 : reference.Qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } && !ids.ContainsKey(own) ? $"a reference to '{reference.Name}' names the node '{own}' of its own file, which it holds no node of"
+                : reference.Qualifier is { } said && (said.Unless is not null || said.Or is not null) && !ByDeclaration ? $"a reference to '{reference.Name}' says what its value is on a condition, or beside another, and only a file bound by its declarations does"
+                : (reference.Qualifier?.Unless ?? 0) is var unless && (reference.Qualifier?.Or?.Unless ?? 0) is var other && (unless < 0 || other < 0 || Math.Max(unless, other) > Math.Max(0, (Unless?.Count ?? 0) - 1) || (Unless is null && (reference.Qualifier?.Unless ?? reference.Qualifier?.Or?.Unless) is not null)) ? $"a reference to '{reference.Name}' is said on a condition the extract does not hold"
                 : reference.Targets is not null && !Bound ? $"a reference to '{reference.Name}' is bound by a compiler, and the extract is not read with one"
                 : reference.Targets is null && Bound && !reference.Styles ? $"a reference to '{reference.Name}' is bound by no compiler, and the extract is read with one"
                 : null).FirstOrDefault(found => found is not null)
+            ?? ChangeProblem()
             ?? (Edges is { Count: 0 } ? "it lists no edge the compiler says: where there is none, the list is absent" : null)
             ?? (Edges is not null && !Bound ? "it holds edges a compiler says, and is not read with one" : null)
             ?? (Edges ?? []).Select(edge => edge?.Problem(lineCount) is { } wrong ? $"an edge the compiler says: {wrong}" : edge is null ? "it holds an edge the compiler says that is null" : null).FirstOrDefault(found => found is not null)
@@ -685,6 +715,38 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Texts().FirstOrDefault(text => !IsWhole(text)) is { } cut ? $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'" : null);
     }
 
+    /// <summary>What is wrong with what may change its variables, and with the conditions made of those; none where nothing is.</summary>
+    private string? ChangeProblem()
+    {
+        var changes = Changes ?? [];
+
+        for (var at = 0; at < changes.Count; at++)
+        {
+            if (changes[at] is not { } change || !CodeChangeKinds.All.Contains(change.Kind, StringComparer.Ordinal) || string.IsNullOrWhiteSpace(change.Name) || change.Argument is < 0)
+            {
+                return "what may change a variable of its is of no kind there is, or names nothing";
+            }
+
+            if (change.Next is { } next && (next <= at || next >= changes.Count))
+            {
+                return $"what may change a variable of its by '{change.Name}' is followed by one that is not after it";
+            }
+        }
+
+        for (var at = 0; at < (Unless?.Count ?? 0); at++)
+        {
+            if (Unless![at] is not { } unless || unless.From < 0 || unless.To < unless.From || unless.To > changes.Count
+                || unless.Before is < 0 || unless.Before >= at || unless.Also is < 0 || unless.Also >= at)
+            {
+                return "a condition it says a value on is of no change it holds, or of a condition not before it";
+            }
+        }
+
+        return Changes is { Count: 0 } || Unless is { Count: 0 } || Globals is { Count: 0 } ? "it lists no change of a variable, no condition or no global: where there is none, the list is absent"
+            : (Globals ?? []).Any(string.IsNullOrWhiteSpace) || (Globals ?? []).Distinct(StringComparer.Ordinal).Count() < (Globals?.Count ?? 0) ? "a global its functions name is empty, or named twice"
+            : null;
+    }
+
     /// <summary>
     /// The names <paramref name="qualifier"/>, the qualifier of one of this extract's references, writes, joined by dots:
     /// its own name, or - where it is a chain written as links (<see cref="ExtractQualifier.Link"/>) - the names of each
@@ -730,7 +792,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// What is wrong with the chains its references write as links (<see cref="ExtractQualifier.Link"/>); none where
     /// nothing is. A link names a reference made before its own, so following links always ends; a linked qualifier is a
     /// chain's - of a value, a name or a type - and names nothing itself; and the reference it links writes names of its own or
-    /// links on, so the chain's names are read whole.
+    /// links on, so the chain's names are read whole - but in a file bound by its declarations (<see cref="ByDeclaration"/>), where a
+    /// link is to what that reference is bound to, and no chain of names.
     /// </summary>
     private string? LinkProblem()
     {
@@ -738,6 +801,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         for (var at = 0; at < references.Count; at++)
         {
+            if (references[at]?.Qualifier is { Or: { } or } && (or.Or is not null || or.Link < 0 || or.Link >= at || (or.Link is not null && (or.Name is not null || or.Kind != CodeQualifierKinds.Value))))
+            {
+                return $"a reference to '{references[at].Name}' says beside what its value is that it is what no reference before it gives, or more than one thing more";
+            }
+
             if (references[at]?.Qualifier is not { Link: { } link } qualifier)
             {
                 continue;
@@ -760,7 +828,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 return $"{named} links its qualifier and names '{qualifier.Name}' too: a linked chain's names are its links'";
             }
 
-            if (references[link]?.Qualifier is not { WritesNames: true })
+            if (!ByDeclaration && references[link]?.Qualifier is not { WritesNames: true })
             {
                 return $"{named} links its qualifier to the reference to '{references[link]?.Name}', whose qualifier writes no name";
             }
@@ -946,9 +1014,10 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     internal FileExtract LackAsMarked()
         => Lack is { } lack && !(Dynamic ?? []).Any(mark => mark?.Kind == CodeGraphResolverMarks.Unbound && mark.Why == lack.Why) ? this with { Lack = null } : this;
 
-    /// <summary>This extract bound to nothing as <see cref="UnboundBy(ExtractLack)"/> binds it, for what is wrong with it alone, its project's other files bound or not: no test runs for it.</summary>
+    /// <summary>This extract bound to nothing as <see cref="UnboundBy(ExtractLack)"/> binds it, for what is wrong with it alone, its project's other files bound or not: no test runs for it, but where its tool failed.</summary>
     /// <param name="why">Why it is not bound.</param>
-    public FileExtract UnboundBy(string why)
+    /// <param name="toolFailed">Whether its language's tool failed on it (<see cref="ExtractDynamic.ToolFailed"/>).</param>
+    public FileExtract UnboundBy(string why, bool toolFailed = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
 
@@ -959,7 +1028,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             References = [.. References.Select(reference => reference.Styles ? reference : reference with { Targets = [], Perhaps = null, Constructor = reference.Constructor is null ? null : [], MakesNone = false, Implied = false })],
             Edges = null,
             Lack = null,
-            Dynamic = [new ExtractDynamic(1, why, CodeGraphResolverMarks.Unbound), .. Dynamic.Where(mark => !CodeGraphResolverMarks.IsOne(mark.Kind))],
+            Dynamic = [new ExtractDynamic(1, why, CodeGraphResolverMarks.Unbound) { ToolFailed = toolFailed }, .. Dynamic.Where(mark => !CodeGraphResolverMarks.IsOne(mark.Kind))],
         };
     }
 
@@ -1029,7 +1098,16 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         return this with
         {
-            References = [.. References.Select(made => made.Qualifier is { Link: { } link } qualifier ? made with { Qualifier = qualifier with { Link = reference(link) } } : made)],
+            References = [.. References.Select(made => made.Qualifier is { } qualifier && (qualifier.Link ?? qualifier.Or?.Link) is not null
+                ? made with
+                {
+                    Qualifier = qualifier with
+                    {
+                        Link = qualifier.Link is { } link ? reference(link) : null,
+                        Or = qualifier.Or is { Link: { } beside } or ? or with { Link = reference(beside) } : qualifier.Or,
+                    },
+                }
+                : made)],
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place.Binds is { } binds ? place with { Binds = binds with { Reference = reference(binds.Reference) } } : place)] })],
             Paths = Paths is null ? null : [.. Paths.Select(path => path.Binds is { } binds ? path with { Binds = binds with { Reference = reference(binds.Reference) } } : path)],
         };
@@ -1119,6 +1197,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     internal FileExtract Joined(FileExtract other, IReadOnlyList<int?>? pairs = null)
     {
         ArgumentNullException.ThrowIfNull(other);
+
+        // What a value is said on the condition of is said by the one reading of a file bound by its declarations.
+        if (other.Unless is not null)
+        {
+            throw new ArgumentException("the other reading says what a value is on a condition, which a joined extract holds of its first reading alone", nameof(other));
+        }
 
         pairs ??= Alike(other);
 
@@ -1405,13 +1489,16 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// is its type and its own part, as a store writes them, and is not joined.
     /// </summary>
     private IEnumerable<string> Texts()
-        => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), .. HeaderOf(node), node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
+        => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), .. HeaderOf(node), node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Returns, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
             .Concat((Scopes ?? []).SelectMany(scope => (string?[])[scope.Name.ToString(), scope.Parent?.ToString()]))
             .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Under, import.RootFrom, import.Through, import.Prefix, import.Serves, import.Of, .. import.Show ?? [], .. import.Hide ?? []]))
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory, .. (root.Exports ?? []).SelectMany(export => (string[])[export.Key, .. export.Targets]), .. (root.Endings ?? []).SelectMany(ending => ending.Ends.Concat(ending.Becomes)), .. root.Mappings?.Texts() ?? [], root.Index, root.MappedIndex, root.DirectoryLookup]))
             .Concat(PathMappings?.Texts() ?? [])
             .Concat((OwnNames ?? []).SelectMany(name => (string[])[name.Key, .. name.Targets]))
             .Concat(Published ?? [])
+            .Concat((Changes ?? []).SelectMany(change => (string?[])[change?.Kind, change?.Name]))
+            .Concat(Globals ?? [])
+            .Concat((References ?? []).Select(reference => reference?.Qualifier?.Or).OfType<ExtractQualifier>().SelectMany(or => (string?[])[or.Kind, or.Name?.ToString()]))
             .Concat(LayoutRoots ?? [])
             .Concat(ProjectsAt ?? [])
             .Concat(Sees ?? [])
@@ -1680,6 +1767,20 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool WithHolder { get; init; }
 
     /// <summary>
+    /// Whether its name is the first argument, by place and as it is given, of the call of the function that makes it: of the test or the group a function
+    /// of the project's own makes of a framework's, handing its caller's title on.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TitledByCaller { get; init; }
+
+    /// <summary>
+    /// The function of the repository that makes this test or group where it is called, by id, the call bound to it: that function runs a test framework's own
+    /// with what it is given, so the call declares the test, and what else that function makes for its other callers is none of this one's.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MadeBy { get; init; }
+
+    /// <summary>
     /// Whether it is a field or a property a value of its type is made with a value of, by its own initializer: what makes a
     /// value of the type runs that, so a change of it, or of what it calls, is one for what makes the type too - but never one
     /// of the rest of the member, an attribute or an accessor of it (<see cref="GraphAffecting.Own"/>). Never a static one,
@@ -1774,6 +1875,36 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     /// (<see cref="FileExtract.WrittenWhole"/>), the type or scope of that whole qualified name alone.
     /// </summary>
     public string? ValueType { get; init; }
+
+    /// <summary>What <see cref="Returns"/> says of a member that returns a value of the very type it is called on, as PHP's <c>static</c> does.</summary>
+    public const string ReturnsItsOwn = "static";
+
+    /// <summary>
+    /// The type a call of it gives a value of, where it is declared to return one type - a function's, a method's - as a type
+    /// qualifier names it, or <see cref="ReturnsItsOwn"/>: what a member of what the call gives is looked for in, from a file whose
+    /// code is bound by its declarations (<see cref="FileExtract.ByDeclaration"/>). <see langword="null"/> where it says none, or its
+    /// implementation tells none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Returns { get; init; }
+
+    /// <summary>
+    /// The arguments it takes by reference, each by its place from 0: a variable given to it there may hold anything after the call.
+    /// <see langword="null"/> where it takes none so, or its reader does not say.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<int>? ByReference { get; init; }
+
+    /// <summary>The first of the arguments it takes by reference however many there are; <see langword="null"/> where it takes none so.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ByReferenceFrom { get; init; }
+
+    /// <summary>
+    /// The arguments, each by its place from 0, its body binds to another object or class, as closures: what <c>$this</c> is in one given there
+    /// is what that says, not what is around it. <see langword="null"/> where it binds none, or its reader does not say.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<int>? Rebinds { get; init; }
 
     /// <summary>
     /// The type it is declared to be called on though that type does not declare it - an extension method's receiver - as a
@@ -1896,6 +2027,10 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             Part = Part || other.Part,
             MembersByReceiver = MembersByReceiver || other.MembersByReceiver,
             ValueType = ValueType ?? other.ValueType,
+            Returns = Returns ?? other.Returns,
+            ByReference = ByReference is null ? other.ByReference : other.ByReference is null ? ByReference : [.. ByReference.Union(other.ByReference).Order()],
+            ByReferenceFrom = ByReferenceFrom ?? other.ByReferenceFrom,
+            Rebinds = Rebinds is null ? other.Rebinds : other.Rebinds is null ? Rebinds : [.. Rebinds.Union(other.Rebinds).Order()],
             Extends = Extends ?? other.Extends,
             Joined = Joined || other.Joined,
             SeenIn = SeenIn ?? other.SeenIn,
@@ -1920,6 +2055,9 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : Summary is { } summary && summary.AsSpan().IndexOfAny('\r', '\n') >= 0 ? "its summary is not one line"
             : MinArity is < 0 || (MaxArity is { } most && (MinArity is not { } least || most < least)) ? "its arity is no range of argument counts"
             : ValueType is { } valueType && string.IsNullOrWhiteSpace(valueType) ? "its value's type is empty"
+            : Returns is { } returns && (string.IsNullOrWhiteSpace(returns) || MinArity is null) ? "the type it returns is empty, or it is called by none"
+            : (ByReference is { } places && (places.Count == 0 || places.Any(place => place < 0) || MinArity is null)) || (ByReferenceFrom is { } rest && (rest < 0 || MinArity is null)) ? "an argument it takes by reference is before its first, or it is called by none"
+            : Rebinds is { } rebinds && (rebinds.Count == 0 || rebinds.Any(place => place < 0) || MinArity is null) ? "an argument it binds is before its first, or it is called by none"
             : Extends is { } extends && string.IsNullOrWhiteSpace(extends) ? "the type it extends is empty"
             : Joined && Extends is null ? "it is the own member of the type it extends, and it extends none"
             : SeenIn is { } seenIn && seenIn.WhitespaceOnly() ? "the scope it is seen in is empty"
@@ -2757,6 +2895,9 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
             : Qualifier is { } qualifier && !CodeQualifierKinds.All.Contains(qualifier.Kind, StringComparer.Ordinal) ? $"its qualifier's kind is '{qualifier.Kind}', which is none of {string.Join(", ", CodeQualifierKinds.All)}"
             : Qualifier is { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type or CodeQualifierKinds.Prefix or CodeQualifierKinds.Own or CodeQualifierKinds.Module } named && (named.Name is not { } namedName || namedName.WhitespaceOnly())
                 && named is not { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type, Name: null, Link: not null } ? "its qualifier names nothing"
+            : Qualifier is { OfThis: true, Kind: not CodeQualifierKinds.Type } or { OfThis: true, OfValue: true } ? "its qualifier is reached as a base, and names no type"
+            : Qualifier is { Or: not null, Kind: not CodeQualifierKinds.Type } ? "its qualifier is another thing beside, and names no type it is proved to be"
+            : Qualifier is { OfValue: true, Kind: not CodeQualifierKinds.Type } ? "its qualifier is of a value, and names no type"
             : Qualifier is { Kind: CodeQualifierKinds.Value or CodeQualifierKinds.This or CodeQualifierKinds.Scope or CodeQualifierKinds.Key, Name: { } value } && value.WhitespaceOnly() ? "its qualifier's name is empty"
             : Targets is { } targets && targets.Any(string.IsNullOrWhiteSpace) ? "a declaration it is bound to is named by nothing"
             : (Targets ?? []).Select(CodeGraphGeneratedMember.Problem).FirstOrDefault(wrong => wrong is not null) is { } misnamed ? $"it is bound to {misnamed}"
@@ -3094,11 +3235,95 @@ public sealed record ExtractQualifier(string Kind, QualifiedName? Name = null)
     public int? Link { get; init; }
 
     /// <summary>
+    /// Whether the type it names (<see cref="CodeQualifierKinds.Type"/>) is the one a value is declared to be of - a parameter's, a
+    /// property's - and not the type itself, written before its member, or one just made: so a type outside the repository may have been
+    /// given one of the repository's built on it, which answers what it declares of the name. Said by a file that names both alike.
+    /// </summary>
+    public bool OfValue { get; init; }
+
+    /// <summary>
+    /// Whether the type named is reached as the base of the code's own object, <c>parent::</c>: what it calls is called on that object, and
+    /// gives what is of its class where it gives its own (<see cref="ExtractNode.ReturnsItsOwn"/>).
+    /// </summary>
+    public bool OfThis { get; init; }
+
+    /// <summary>
+    /// What the value is besides, where the code proves it to be of the type named (<see cref="OfValue"/>) by a test, <c>instanceof</c>: what
+    /// it is declared to be, or was given. A member is the one of the more derived of the two that declares it, a class's before an
+    /// interface's. Itself beside nothing: of several types proved, the last is named.
+    /// </summary>
+    public ExtractQualifier? Or { get; init; }
+
+    /// <summary>
+    /// The place, among its extract's conditions (<see cref="FileExtract.Unless"/>), of the one it is said on: where that does not hold,
+    /// the code does not say what the value is. <see langword="null"/> where it is said on none.
+    /// </summary>
+    public int? Unless { get; init; }
+
+    /// <summary>
     /// Whether it writes names - a name of its own, or a link to a reference whose qualifier writes them in turn - so a chain
     /// may go on as a link to the reference it qualifies: the one rule the extract holds every link to, and every reader asks
     /// before it writes one, so no reader writes a link the extract refuses.
     /// </summary>
     internal bool WritesNames => Link is not null || Name is not null;
+}
+
+/// <summary>
+/// What may give a variable another value than the code that has it shows, which only another file says: a call it is given to, where
+/// what is called takes it by reference (<see cref="ExtractNode.ByReference"/>); or, of a variable of the file's top, a function that names
+/// it as a global (<see cref="FileExtract.Globals"/>).
+/// </summary>
+/// <param name="Kind">One of <see cref="CodeChangeKinds"/>.</param>
+/// <param name="Name">The function's or the class's whole name, or the method's or the variable's own.</param>
+public sealed record ExtractChange(string Kind, string Name)
+{
+    /// <summary>The place among the call's arguments it is given at, from 0; <see langword="null"/> where it is given by a parameter's name, or is no call's.</summary>
+    public int? Argument { get; init; }
+
+    /// <summary>
+    /// Whether it is of a closure given to the call, whose <c>$this</c> and class what is called may bind to others
+    /// (<see cref="ExtractNode.Rebinds"/>), and of no variable.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Closure { get; init; }
+
+    /// <summary>The place of the next change of the same variable among the file's; <see langword="null"/> past the last.</summary>
+    public int? Next { get; init; }
+}
+
+/// <summary>What may change a variable (<see cref="ExtractChange.Kind"/>).</summary>
+public static class CodeChangeKinds
+{
+    /// <summary>A call of a function by its name.</summary>
+    public const string Function = "function";
+
+    /// <summary>A call of a method of whichever type.</summary>
+    public const string Method = "method";
+
+    /// <summary>A value made of a class, by its whole name.</summary>
+    public const string Constructor = "constructor";
+
+    /// <summary>A function that names a variable of the top as a global.</summary>
+    public const string Global = "global";
+
+    /// <summary>Every kind.</summary>
+    public static IReadOnlyList<string> All { get; } = [Function, Method, Constructor, Global];
+}
+
+/// <summary>
+/// A condition what a value is said to be depends on (<see cref="ExtractQualifier.Unless"/>): that no change of one variable, from the one at
+/// <paramref name="From"/> among the file's (<see cref="FileExtract.Changes"/>) on, before the one at <paramref name="To"/>, is made; and that those it is
+/// made of hold. A run of a variable's changes is so named by two numbers, however many they are.
+/// </summary>
+/// <param name="From">The first of the variable's changes it is of.</param>
+/// <param name="To">The place past the last it may be of; <paramref name="From"/> where it is of none.</param>
+public sealed record ExtractUnless(int From, int To)
+{
+    /// <summary>A condition before it that must hold too.</summary>
+    public int? Before { get; init; }
+
+    /// <summary>Another.</summary>
+    public int? Also { get; init; }
 }
 
 /// <summary>The kinds of qualifier.</summary>
@@ -3311,6 +3536,13 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unread { get; init; }
+
+    /// <summary>
+    /// Whether a file is marked unbound (<see cref="CodeGraphResolverMarks.Unbound"/>) because its language's tool failed on it alone: what it imports is
+    /// still what its text says, so a change of it, or of a file it imports at any remove, takes the tests of each file that imports it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ToolFailed { get; init; }
 
     /// <summary>
     /// The declaration the code it marks is part of, by id, where its reader binds it - a call in a member, outside each lambda

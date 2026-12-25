@@ -149,7 +149,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         // namespace the file itself gives is its own either way.
         var told = input.Type is { } type ? QualifiedName.Of(type) : null;
         var className = told is null ? Identifier(name.LastIndexOf('.') is var dot and > 0 ? name[..dot] : name) : Simple(told.Whole());
-        var ownNamespace = razor.Directives.FirstOrDefault(directive => directive.Name == "namespace" && directive.Rest.Length > 0)?.Rest;
+        var ownNamespace = razor.Directives.FirstOrDefault(directive => directive.Name == "namespace" && Named(directive).Length > 0) is { } space ? Named(space) : null;
         var scope = ownNamespace ?? (told is null ? FolderNamespace(input.Path) : SpaceOf(told.Whole()));
         var scopeName = scope is null ? null : QualifiedName.Of(scope);
 
@@ -423,7 +423,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
 
         foreach (var directive in razor.Directives)
         {
-            var written = directive.Rest.TrimEnd(';').Trim();
+            var written = Named(directive);
 
             if (directive.Name switch
             {
@@ -464,7 +464,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
 
         foreach (var directive in usings)
         {
-            written.Write(directive.Start, $"using {directive.Rest.TrimEnd(';').Trim()};");
+            written.Write(directive.Start, $"using {Named(directive)};");
         }
 
         return written.Text();
@@ -494,7 +494,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// <paramref name="name"/> made a C# name as Razor makes a file's or a folder's one: each character no name may hold an
-    /// underscore, and an underscore before a first one that may not begin a name - <c>my-app</c> is <c>my_app</c>.
+    /// underscore, and an underscore before a first one a name may hold and not begin with - <c>my-app</c> is <c>my_app</c>.
     /// </summary>
     private static string Identifier(string name)
     {
@@ -505,7 +505,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
 
         var built = new StringBuilder(name.Length + 1);
 
-        if (!SyntaxFacts.IsIdentifierStartCharacter(name[0]))
+        if (!SyntaxFacts.IsIdentifierStartCharacter(name[0]) && SyntaxFacts.IsIdentifierPartCharacter(name[0]))
         {
             built.Append('_');
         }
@@ -530,6 +530,9 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         /// <summary>The ranges of it that are C# as written: the rest its markup, and the expressions its markup holds.</summary>
         public List<(long Start, long End)> CSharp { get; } = [];
     }
+
+    /// <summary>What <paramref name="directive"/> names, a type or a namespace: its rest without the <c>;</c> Razor lets it end with.</summary>
+    private static string Named(Directive directive) => directive.Rest.TrimEnd(';').Trim();
 
     /// <summary>A directive a line of Razor begins with.</summary>
     /// <param name="Name">Its name: <c>using</c>, <c>inject</c>.</param>

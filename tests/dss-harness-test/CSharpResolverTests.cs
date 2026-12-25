@@ -1438,9 +1438,38 @@ public sealed class CSharpResolverTests
 
         Assert.Equal(["msbuild", "restore"], build.Started.Select(request => request.Arguments[0]));
         Assert.Equal(
-            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline", CodeGraphResolverMarks.Unbound),
+            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
             bound["App/Shop.cs"].Extract.Dynamic[0]);
         Assert.All(bound["App/Shop.cs"].Extract.References, reference => Assert.Equal([], reference.Targets!));
+    }
+
+    /// <summary>
+    /// A restore that lacks a package where the repository names no source - a targeting pack of an older framework, which a
+    /// newer SDK asks for, among them - names it and what a person runs to have it, and its project is lacking whole, for which
+    /// every test of it runs. One that failed otherwise names nothing to run.
+    /// </summary>
+    [Theory]
+    [InlineData("error NU1101: Unable to find package Microsoft.NETCore.App.Ref. No packages exist with this id in source(s): offline", true)]
+    [InlineData("error NU1102: Unable to find package Microsoft.NETCore.App.Ref with version (= 10.0.15)", true)]
+    [InlineData("error MSB4019: The imported project was not found", false)]
+    public async Task ARestoreThatLacksAPackage_WithNoSourceNamed_NamesItAndHowToHaveIt_AndItsProjectIsLackingWhole(string error, bool unfound)
+    {
+        using var temp = new TempDirectory();
+        using var build = new MsbuildDouble();
+        var (project, entries) = Project(temp, restored: false);
+        build.Fail(project, MsbuildStep.Restore, error);
+
+        var lack = (await CSharpTrees.BindAsync(build, temp, entries))["App/Shop.cs"].Extract.Lack;
+
+        Assert.NotNull(lack);
+        Assert.Equal("App/App.csproj", lack.Project);
+        Assert.StartsWith("its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore ", lack.Why, StringComparison.Ordinal);
+        Assert.EndsWith(
+            $" failed: {error}" + (unfound
+                ? " - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore App/App.csproj' once where its packages can be had, which keeps what it lacks there"
+                : string.Empty),
+            lack.Why,
+            StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -9,13 +9,10 @@ namespace DssHarness.Tests;
 /// Razor files bound by their build's compiler (<see cref="CSharpRazor"/>): each component and each view the class its build
 /// compiles it to, every reference of its markup and its code given back on the line of the file that makes it, both ways
 /// between C# and Razor, and nothing linked by a name alone. The rows' generator is a stand-in of the SDK's
-/// (<see cref="RazorDouble"/>); one row binds the same files by the machine's own.
+/// (<see cref="RazorDouble"/>); one row binds the same files by each of the machine's own.
 /// </summary>
 public sealed class CSharpRazorTests
 {
-    /// <summary>The framework this process runs on, whose targeting packs the machine's SDK holds: nothing is downloaded.</summary>
-    private static readonly string Framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
-
     private static readonly (string Path, string Text)[] App =
     [
         ("Lib/Lib.csproj", new MsbuildProject().Text),
@@ -168,42 +165,231 @@ public sealed class CSharpRazorTests
     }
 
     /// <summary>
-    /// The machine's own SDK writes the C# of the rows' files with its own Razor generator, and binds them as the double's
-    /// does: each file's declarations and each reference of the repository's alike, on the same lines. Needs the targeting pack
-    /// of ASP.NET Core, which the SDK holds; no package.
+    /// Each SDK of this machine writes the C# of the rows' files with its own Razor generator, and binds them as the double's
+    /// does: each file's declarations and each reference of the repository's alike, on the same lines. And a version of them no
+    /// disk holds - a component's text another, a page come - binds as a tree of those texts does, by its generator run over
+    /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package.
     /// </summary>
     [Fact]
-    public async Task TheMachinesRazorGenerator_BindsTheRowsFiles_AsTheDoublesDoes()
+    public async Task EachSdkOfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes_AndAVersionOfThemAsATreeOfIt()
     {
         var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
-        using var temp = new TempDirectory();
-        (string Path, string Text)[] files = [.. App.Select(file => file.Path switch
-        {
-            "App/App.csproj" => (file.Path, $"<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>\n"),
-            "Lib/Lib.csproj" => (file.Path, new MsbuildProject { Frameworks = [Framework] }.Text),
-            _ => file,
-        })];
-        var real = await CSharpTrees.BindAsync(machine, temp, CSharpTrees.Write(temp, files));
-        var doubled = await BoundAsync();
+        const string Counter = "App/Shared/Counter.razor", Come = "App/Pages/{Come}.razor";
+        var changed = App.Single(file => file.Path == Counter).Text.Replace("<h1>", "\n<h1>", StringComparison.Ordinal).Replace("n.ToString()", "new Other().Total().ToString()", StringComparison.Ordinal);
+        (string Path, string Text)[] texts = [(Counter, changed), (Come, "@inject ICart Goods\n<p>@Goods.Total()</p>\n<Counter Count=\"2\" />\n")];
+        (string Path, string Text)[] files = [.. App, (Come, "<p>none yet</p>\n")];
+        var (doubled, doubledThen) = (await BoundAsync(files), await BoundAsync([.. files.Where(file => texts.All(text => text.Path != file.Path)), .. texts]));
 
-        Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
-        Assert.All(real, file =>
+        foreach (var sdk in await SdksAsync(machine))
         {
-            Assert.Equal(doubled[file.Key].Extract.Nodes.Select(node => $"{node.Id} {node.Start}-{node.End}"), file.Value.Extract.Nodes.Select(node => $"{node.Id} {node.Start}-{node.End}"));
-            Assert.Equal(Said(doubled[file.Key].Extract), Said(file.Value.Extract));
-        });
+            var framework = $"net{sdk[..sdk.IndexOf('.', sdk.IndexOf('.', StringComparison.Ordinal) + 1)]}";
+            using var temp = new TempDirectory();
+            var entries = CSharpTrees.Write(temp,
+            [
+                ("global.json", $"{{ \"sdk\": {{ \"version\": \"{sdk}\", \"rollForward\": \"disable\" }} }}\n"),
+                .. files.Select(file => file.Path switch
+                {
+                    "App/App.csproj" => (file.Path, $"<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>\n"),
+                    "Lib/Lib.csproj" => (file.Path, new MsbuildProject { Frameworks = [framework] }.Text),
+                    _ => file,
+                }),
+            ]);
+            var resolver = new CSharpResolver(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, []);
+            var real = await CSharpTrees.BoundByAsync(resolver, machine, temp, entries);
+
+            Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
+            Assert.All(real, file => Alike(sdk, doubled[file.Key].Extract, file.Value.Extract));
+
+            // The tree as a sync leaves it, each file under the tag it was bound with.
+            foreach (var (path, bound) in real)
+            {
+                entries[path] = entries[path] with { Settings = bound.Tag };
+            }
+
+            var tree = new CodeGraphTree(temp.Path, temp.Combine(".resolved"), entries);
+
+            // Its side holds each file of the version as the version does, its lines among that.
+            var side = new Dictionary<string, CodeGraphFileEntry>(entries, StringComparer.Ordinal);
+
+            foreach (var (path, text) in texts)
+            {
+                side[path] = side[path] with { Lines = CodeText.Of(text).Lines.Count };
+            }
+
+            var version = await CodeGraphResolvers.BindVersionAsync(
+                resolver,
+                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), path => real.GetValueOrDefault(path)?.Extract)
+                {
+                    Was = path => real.GetValueOrDefault(path)?.Extract,
+                },
+                TestContext.Current.CancellationToken);
+
+            Assert.All(texts, text => Alike(sdk, doubledThen[text.Path].Extract, version[text.Path]));
+        }
+
+        static void Alike(string sdk, FileExtract expected, FileExtract actual)
+        {
+            Assert.Equal(expected.Nodes.Select(node => $"{sdk}: {node.Id} {node.Start}-{node.End}"), actual.Nodes.Select(node => $"{sdk}: {node.Id} {node.Start}-{node.End}"));
+            Assert.Equal(Said(expected).Prepend(sdk), Said(actual).Prepend(sdk));
+        }
     }
+
+    /// <summary>The version of each SDK of this machine that <paramref name="machine"/>'s build tool lists.</summary>
+    private static async Task<IReadOnlyList<string>> SdksAsync(ProcessRunner machine)
+    {
+        var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"], WorkingDirectory = Path.GetTempPath() }, TestContext.Current.CancellationToken);
+        Assert.True(listed.Succeeded, listed.StandardError);
+        return [.. listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(line => line.Split(' ')[0])];
+    }
+
+    /// <summary>
+    /// What a member's code uses and writes no name of - an operator, a conversion, what a <c>foreach</c>, a <c>using</c>, an
+    /// <c>await</c>, a deconstruction, a collection, a range, a query or a <c>new()</c> runs - is that member's, whatever another
+    /// member of the file uses: of two members alike each names it, in a Razor file as in a C# one.
+    /// </summary>
+    [Fact]
+    public async Task WhatCodeUsesByNoName_IsOfEachMemberThatUsesIt_InRazorAsInCSharp()
+    {
+        (string Name, string Kept, string Code)[] uses =
+        [
+            ("Walk", "", "foreach (var x in Bag) { }"),
+            ("Operator", "", "_ = Coin + Coin;"),
+            ("Unary", "", "_ = -Coin;"),
+            ("Compound", "", "var c = Coin; c += Coin;"),
+            ("Raise", "", "var c = Coin; c++;"),
+            ("Compare", "", "_ = Coin == Coin;"),
+            ("Truth", "", "if (Coin) { }"),
+            ("Convert", "", "int n = Coin;"),
+            ("Cast", "", "_ = (string)Coin;"),
+            ("Dispose", "", "using (Hold) { }"),
+            ("Declared", "", "using var h = Hold;"),
+            ("DisposeLater", "async Task", "await using (Later) { }"),
+            ("Wait", "async Task", "await Wait;"),
+            ("Apart", "", "var (a, b) = Pair;"),
+            ("Pattern", "", "_ = Pair is (1, 2);"),
+            ("Collection", "", "Lines l = [1, 2];"),
+            ("Built", "", "Stack s = [1, 2];"),
+            ("Filled", "", "Lines l = new() { 1 };"),
+            ("Made", "", "Order o = new();"),
+            ("Given", "", "Take(new());"),
+            ("Range", "", "_ = Row[1..2];"),
+            ("Last", "", "_ = Row[^1];"),
+            ("Query", "", "_ = from x in Asked where x > 1 select x;"),
+            ("Copied", "", "_ = Copy with { N = 2 };"),
+            ("Told", "", "Log($\"{1} of\");"),
+            ("Pinned", "unsafe void", "fixed (int* p = Pin) { }"),
+        ];
+        const string Values = "    Bag Bag = null!; Coin Coin = null!; Hold Hold = null!; Later Later = null!; Wait Wait = null!; Pair Pair = null!; Row Row = null!; Asked Asked = null!; Copy Copy = null!; Pin Pin = null!;\n    void Take(Order o) { }\n    void Log(Told t) { }\n";
+        var members = Values + string.Concat(uses.Select(use => string.Concat(new[] { "A", "B" }.Select(which => $"    {(use.Kept.Length == 0 ? "void" : use.Kept)} {which}{use.Name}() {{ {use.Code} }}\n"))));
+
+        using var temp = new TempDirectory();
+        using var build = new MsbuildDouble();
+        var bound = await CSharpTrees.BindAsync(build, temp, CSharpTrees.Write(
+            temp,
+            ("App.csproj", new MsbuildProject { Razor = true }.Text),
+            ("Used.cs", Used),
+            ("InRazor.razor", $"@using System.Threading.Tasks\n<p>x</p>\n@code {{\n{members}}}\n"),
+            ("InCode.cs", $"using System.Threading.Tasks;\nnamespace App;\npublic class InCode\n{{\n{members}}}\n")));
+
+        var (razor, code) = (Uses("InRazor"), Uses("InCode"));
+        Assert.All(uses, use =>
+        {
+            Assert.True(code[$"A{use.Name}"].Count > 0, $"{use.Name} names nothing");
+            Assert.Equal((use.Name, string.Join(' ', code[$"A{use.Name}"])), (use.Name, string.Join(' ', code[$"B{use.Name}"])));
+            Assert.Equal((use.Name, string.Join(' ', code[$"A{use.Name}"])), (use.Name, string.Join(' ', razor[$"A{use.Name}"])));
+            Assert.Equal((use.Name, string.Join(' ', code[$"A{use.Name}"])), (use.Name, string.Join(' ', razor[$"B{use.Name}"])));
+        });
+
+        // What each member of the file names of the file of what is used, by the member's name.
+        Dictionary<string, List<string>> Uses(string type)
+        {
+            var extract = bound[$"{type}.{(type == "InCode" ? "cs" : "razor")}"].Extract;
+            var types = uses.SelectMany(use => new[] { $"A{use.Name}", $"B{use.Name}" }).ToDictionary(name => name, _ => new SortedSet<string>(StringComparer.Ordinal));
+
+            foreach (var reference in extract.References.Where(reference => reference.Targets is not null))
+            {
+                if (types.TryGetValue(reference.From.Whole().Split('.', '(')[^(reference.From.Whole().EndsWith(')') ? 2 : 1)], out var its))
+                {
+                    its.UnionWith([.. (reference.Targets ?? []).Concat(reference.Constructor ?? []).Where(target => !target.Contains(type, StringComparison.Ordinal) && !CodeGraphOutside.Is(target))]);
+                }
+            }
+
+            return types.ToDictionary(each => each.Key, each => each.Value.ToList());
+        }
+    }
+
+    /// <summary>What the rows' code uses by no name of it.</summary>
+    private const string Used = """
+        using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        using System.Runtime.CompilerServices;
+        using System.Threading.Tasks;
+
+        namespace App;
+
+        public class Bag { public Walk GetEnumerator() => new(); }
+
+        public class Walk { public int Current => 1; public bool MoveNext() => false; }
+
+        public class Coin
+        {
+            public static Coin operator +(Coin a, Coin b) => a;
+            public static Coin operator -(Coin a) => a;
+            public static Coin operator ++(Coin a) => a;
+            public static bool operator ==(Coin a, Coin b) => true;
+            public static bool operator !=(Coin a, Coin b) => false;
+            public static bool operator true(Coin a) => true;
+            public static bool operator false(Coin a) => false;
+            public static implicit operator int(Coin a) => 1;
+            public static explicit operator string(Coin a) => "";
+            public override bool Equals(object? o) => true;
+            public override int GetHashCode() => 1;
+        }
+
+        public class Hold : IDisposable { public void Dispose() { } }
+
+        public class Later : IAsyncDisposable { public ValueTask DisposeAsync() => default; }
+
+        public class Wait { public Waiter GetAwaiter() => new(); }
+
+        public class Waiter : INotifyCompletion { public bool IsCompleted => true; public void GetResult() { } public void OnCompleted(Action next) { } }
+
+        public class Pair { public void Deconstruct(out int a, out int b) => (a, b) = (1, 2); }
+
+        public class Lines : IEnumerable<int> { public void Add(int n) { } public IEnumerator<int> GetEnumerator() => null!; IEnumerator IEnumerable.GetEnumerator() => null!; }
+
+        [CollectionBuilder(typeof(Stacks), nameof(Stacks.Of))]
+        public class Stack : IEnumerable<int> { public IEnumerator<int> GetEnumerator() => null!; IEnumerator IEnumerable.GetEnumerator() => null!; }
+
+        public static class Stacks { public static Stack Of(ReadOnlySpan<int> all) => new(); }
+
+        public class Order { public Order() { } }
+
+        public class Row { public int Length => 3; public int this[int at] => at; public Row Slice(int from, int count) => this; }
+
+        public class Asked { public Asked Where(Func<int, bool> which) => this; public Asked Select(Func<int, int> what) => this; }
+
+        public record Copy { public int N { get; init; } }
+
+        public class Pin { public ref int GetPinnableReference() => throw new Exception(); }
+
+        [InterpolatedStringHandler]
+        public ref struct Told { public Told(int literal, int holes) { } public void AppendLiteral(string s) { } public void AppendFormatted(int n) { } }
+        """;
 
     /// <summary>The project the rows' Razor files are of, which references <paramref name="references"/>, the library beside it where none are given.</summary>
     private static string Project(IReadOnlyList<string>? references = null) => new MsbuildProject { Razor = true, References = references ?? ["../Lib/Lib.csproj"] }.Text;
 
-    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync()
+    private static Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync() => BoundAsync(App);
+
+    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync((string Path, string Text)[] files)
     {
         using var temp = new TempDirectory();
         using var build = new MsbuildDouble();
-        return await CSharpTrees.BindAsync(build, temp, CSharpTrees.Write(temp, App));
+        return await CSharpTrees.BindAsync(build, temp, CSharpTrees.Write(temp, files));
     }
 
     /// <summary>Each reference of <paramref name="extract"/> to a declaration of the repository's, or to none: its line, its kind, its name and what it is to, each once, in order.</summary>

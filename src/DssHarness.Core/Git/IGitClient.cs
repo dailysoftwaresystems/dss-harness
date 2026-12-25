@@ -229,6 +229,49 @@ public interface IGitClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The commits <paramref name="tips"/> reach that no ref does, neither one of this repository's, its HEAD among them, nor
+    /// one of a repository it borrows objects from, each with its parents. A tip the store holds no more is passed over.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="tips">Commit ids, any number of them.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not list them.</exception>
+    Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What each of <paramref name="changes"/> changed, file by file, in their order: a commit against the one it is told to be
+    /// compared with, or against the one it was made on. One that changed no file answers none.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="changes">Each commit's id - no merge's, unless compared with one - and the commit it is compared with; null for the one it was made on, or for nothing where it began a history.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <exception cref="HarnessException">git could not compare them, or answered in a shape this build cannot read.</exception>
+    Task<IReadOnlyList<IReadOnlyList<GitFilePatch>>> ListFilePatchesAsync(
+        string directory,
+        IReadOnlyList<(string Commit, string? Before)> changes,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The change each commit of the history of <paramref name="tip"/> made to each of <paramref name="paths"/>, but those the
+    /// history of any of <paramref name="leftOut"/> holds, as <see cref="GitFilePatch.Patches"/> tells one: the same where the
+    /// file, its modes, and the lines before and after are, spaces among them, whatever else the file holds; and, of a file git
+    /// writes no lines of, where the blobs are. One walk of it. A merge's own change is not among them, nor one of a path that
+    /// holds a line break.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="tip">A commit id.</param>
+    /// <param name="leftOut">Commit ids, any number of them.</param>
+    /// <param name="paths">Paths from the repository's root, with forward separators, as git names them, each read literally.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not walk the history.</exception>
+    Task<IReadOnlySet<string>> ListPatchesAsync(
+        string directory,
+        string tip,
+        IReadOnlyList<string> leftOut,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Every rename of the file at <paramref name="path"/> in the history of <paramref name="tip"/>, newest first: the
     /// file followed back across each, as <c>git log --follow</c> follows one file, so the path it had before a rename is
     /// where its older history is read. A path-limited walk (<see cref="ListHeldInHistoryAsync"/>) stops where the file was

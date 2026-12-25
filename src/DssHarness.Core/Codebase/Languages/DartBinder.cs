@@ -23,7 +23,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
     private static readonly HashSet<string> Within = new(StringComparer.Ordinal) { "LOCAL_VARIABLE", "PARAMETER", "TYPE_PARAMETER", "PREFIX", "LABEL", "LIBRARY", "COMPILATION_UNIT" };
 
     /// <summary>The packages whose <c>test</c>, <c>group</c> and the like declare a test that a runner lists.</summary>
-    private static readonly HashSet<string> Frameworks = new(StringComparer.Ordinal) { "package:test", "package:test_api", "package:test_core", "package:flutter_test", "package:bloc_test", "package:golden_toolkit" };
+    private static readonly HashSet<string> Frameworks = new(StringComparer.Ordinal) { "test", "test_api", "test_core", "flutter_test", "bloc_test", "golden_toolkit" };
 
     /// <summary>What code finds declarations by as it runs, by the outside id of each, with what it does.</summary>
     private static readonly Dictionary<string, string> Finders = new(StringComparer.Ordinal)
@@ -34,6 +34,15 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
         [CodeGraphOutside.Of("dart:mirrors", "reflectType")] = "reflectType of dart:mirrors, which looks into what is declared",
         [CodeGraphOutside.Of("dart:isolate", "Isolate.spawnUri")] = "Isolate.spawnUri, which runs the program an address names",
     };
+
+    /// <summary>Each call by a test framework's name that is bound to a function that is none of a framework's, of the files bound (<see cref="DartWrappers"/>).</summary>
+    public List<DartWrapped> Wrapped { get; } = [];
+
+    /// <summary>
+    /// Each reference of the files bound that changes in place what its own type declares the writing half of alone, with that type and the reading half's
+    /// name: which one it reads is told once every file's types are.
+    /// </summary>
+    public List<(string Path, ExtractReference Reference, string Type, string Member)> Halves { get; } = [];
 
     private readonly CodeGraphPlaces _places = new(root, linked, extractOf);
 
@@ -159,9 +168,22 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
             // Changed in place, it is read there too: by the getter, or the operator, its type declares beside the one the analyzer names.
             if (reference is { Probe: true, Kind: CodeEdgeKinds.Uses })
             {
-                if (declared.Node.Name.EndsWith('=') && Beside(target, declared) is { } getter)
+                if (!declared.Node.Name.EndsWith('='))
+                {
+                    return;
+                }
+
+                if (Beside(target, declared) is { } getter)
                 {
                     Add(reference, CodeEdgeKinds.Uses, getter.Id);
+                }
+                else if (declared.Type is { } type && !CodeGraphOutside.Is(type))
+                {
+                    Halves.Add((path, Stripped(reference), type, declared.Node.Name[..^1]));
+                }
+                else
+                {
+                    marks.Add(Unread(reference));
                 }
 
                 return;
@@ -336,20 +358,28 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
         string? Unnamed(string type)
             => answerOf.GetValueOrDefault(type) is { } file && extractOf(file)?.Nodes.FirstOrDefault(node => node.SubKind == CodeSubKinds.Constructor && node.Name == DartReading.Unnamed && node.Parent?.Whole() == type) is { } constructor ? constructor.Id.Whole() : null;
 
-        // A call by a test framework's name that the analyzer binds to another's function declares no test.
+        // A call by a test framework's name that the analyzer binds to another's function declares what that function makes.
         void Tests()
         {
             foreach (var node in read.Nodes.Where(node => node is { Test: true, SubKind: "test" or "testGroup", At: not null }))
             {
                 Work.Step();
 
-                if (answer.Links.TryGetValue(node.At!.Value, out var targets) && !targets.Any(target => Of(target) is { } declared && Frameworks.Any(framework => declared.Id.StartsWith($"{CodeGraphOutside.Prefix}{framework}:", StringComparison.Ordinal))))
+                if (answer.Links.TryGetValue(node.At!.Value, out var targets) && !targets.Any(target => IsFrameworks(target.Place.File)))
                 {
-                    changed[node.Id] = changed.GetValueOrDefault(node.Id, node) with { Test = false, Listed = null, SubKind = "call" };
+                    var own = targets.Select(target => (File: _places.PathOf(target.Place.File), Declared: Of(target))).FirstOrDefault(one => one is { File: not null, Declared: not null });
+                    Wrapped.Add(new DartWrapped(path, node.Id, node.SubKind!, own.File, own.Declared?.Id));
                 }
             }
         }
     }
+
+    /// <summary>What says of <paramref name="reference"/>, which changes a member in place, that what it reads there is not told.</summary>
+    internal static ExtractDynamic Unread(ExtractReference reference)
+        => new(reference.Line, $"{Shown(reference.Name)} is read there too, as it is changed in place, and what reads it is not told: its type declares the writing half alone", CodeGraphResolverMarks.Unplaced) { Node = reference.From };
+
+    /// <summary>Whether <paramref name="file"/> is of a library of a test framework's package, wherever that stands: a repository may hold the framework itself.</summary>
+    private bool IsFrameworks(string file) => PackageOf(file) is { } package && Frameworks.Contains(package.Name) && Below(file, package.Library) is not null;
 
     /// <summary>The file each type of the tree a place named is declared in, by the type's id.</summary>
     private readonly Dictionary<string, string> answerOf = new(StringComparer.Ordinal);
@@ -454,8 +484,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
             return $"dart:{library.Split('/')[0]}";
         }
 
-        // The packages of any file asked would name it alike: those of the first that lists it do.
-        var package = _listed.Where(package => Below(file, package.Folder) is not null).MaxBy(package => package.Folder.Length);
+        var package = PackageOf(file);
 
         if (root.PathOf(file) is not null && (package is null || isOwn(package)))
         {
@@ -463,13 +492,36 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
         }
 
         return package is null ? $"file:{Path.GetFileName(file)}" : package.Name == "sky_engine" && Below(file, package.Library) is { } engine ? $"dart:{engine.Split('/')[0]}" : $"{DartPackageFile.Scheme}{package.Name}";
-
-        string? Below(string of, string folder)
-            => Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar is var under && of.StartsWith(under, paths) ? CodeGraphIds.Slashed(of[under.Length..]) : null;
     }
 
-    /// <summary>Each package the packages of the files linked were resolved to, each folder once.</summary>
-    private readonly IReadOnlyList<DartListedPackage> _listed = [.. linked.Select(configOf).OfType<DartPackageConfig>().Distinct().SelectMany(config => config.Packages.Values).DistinctBy(package => package.Folder)];
+    /// <summary>The package that holds <paramref name="file"/>, the nearest above it: those of any file asked would name it alike, so those of the first that lists it do. Each folder is asked once.</summary>
+    private DartListedPackage? PackageOf(string file)
+    {
+        var asked = new List<string>();
+        DartListedPackage? package = null;
+
+        for (var folder = Path.GetDirectoryName(file); folder is not null && !_holding.TryGetValue(folder, out package); folder = Path.GetDirectoryName(folder))
+        {
+            Work.Step();
+            asked.Add(folder);
+        }
+
+        foreach (var folder in asked)
+        {
+            _holding[folder] = package;
+        }
+
+        return package;
+    }
+
+    /// <summary>The path of <paramref name="of"/> below <paramref name="folder"/>, with forward separators; null where it is not below it.</summary>
+    private string? Below(string of, string folder)
+        => Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar is var under && of.StartsWith(under, paths) ? CodeGraphIds.Slashed(of[under.Length..]) : null;
+
+    /// <summary>The package each folder is in, by the folder: at first its own of each package the packages of the files linked were resolved to, and of each folder asked since.</summary>
+    private readonly Dictionary<string, DartListedPackage?> _holding = linked.Select(configOf).OfType<DartPackageConfig>().Distinct().SelectMany(config => config.Packages.Values)
+        .DistinctBy(package => Path.TrimEndingDirectorySeparator(package.Folder), StringComparer.FromComparison(paths))
+        .ToDictionary(package => Path.TrimEndingDirectorySeparator(package.Folder), DartListedPackage? (package) => package, StringComparer.FromComparison(paths));
 
     /// <summary>An operator as code writes it, of the name it is declared by.</summary>
     private static string Shown(string name) => name.StartsWith("operator", StringComparison.Ordinal) ? $"the operator {name["operator".Length..]}" : name;

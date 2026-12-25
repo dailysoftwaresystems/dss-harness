@@ -56,14 +56,14 @@ public sealed partial class ArchitectureTests
 
     /// <summary>
     /// A node, an element or a document of JSON is read, written, copied and compared at any depth, by the one owner of each
-    /// (<c>JsonDepth</c>, <c>JsonWalk</c>): no other source of the tool's core asks .NET's own - a node made text by
+    /// (<c>JsonDepth</c>, <c>JsonWalk</c>): no other source of the tool, its core's, its C# reader's or its command line's, asks .NET's own - a node made text by
     /// <c>ToJsonString</c>, by <c>ToString</c> or within an interpolated text or a sum of texts, one cloned, compared or read as a record one call
     /// per level, a record made a node, or a text parsed, whose children .NET makes in time quadratic in the depth - and no writer is opened but with <c>JsonDepth.Writer</c>. The one other call names the place of a
     /// number a call's schema let by, which nests no deeper than that schema, and one reads a string alone. A text is read as a document by <c>JsonText</c>
     /// alone, so .NET's own document and element are named, as any type at all, only by the owner and by the files listed whose members are
     /// the configuration's own, read by its serializer, whose depth is what the repository's people write. Not looked for: a node
     /// handed to what makes text of any object, as <c>string.Join</c> does, and one within a record written with options
-    /// <c>JsonDepth.Serializer</c> did not make. Read from every source of the core as the
+    /// <c>JsonDepth.Serializer</c> did not make. Read from every source of the tool as the
     /// compiler binds it; each member that walks a tree is found (<see cref="EachMemberThatWalksATreeOfJson_IsFound"/>).
     /// </summary>
     [Fact]
@@ -71,7 +71,7 @@ public sealed partial class ArchitectureTests
     {
         var found = new List<string>();
 
-        foreach (var tree in ToolCompiled.Value.SyntaxTrees.Where(tree => tree.FilePath.Contains("DssHarness.Core", StringComparison.Ordinal)))
+        foreach (var tree in ToolCompiled.Value.SyntaxTrees)
         {
             foreach (var (node, asked) in JsonWalked(ToolCompiled.Value, tree))
             {

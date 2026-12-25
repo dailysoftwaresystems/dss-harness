@@ -163,6 +163,13 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     private static readonly FrozenSet<string> GeneratorFailures = new[] { "CS8032", "CS8034", "CS8040", "CS8784", "CS8785", "CS8850", "CS9057" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// The ids of the errors the compiler says where it could not write a file, as Roslyn's <c>ErrorCode</c> names them:
+    /// <c>ERR_OutputWriteFailed</c> (CS0016) and <c>ERR_CantOpenFileWrite</c> (CS2012). What the run writes is its own alone, so
+    /// neither is the build's: a source its generators made may be the one that is not there.
+    /// </summary>
+    private static readonly FrozenSet<string> WriteFailures = new[] { "CS0016", "CS2012" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// A line of the compiler's output that is a diagnostic, as Roslyn's command-line formatter writes one and MSBuild's
     /// canonical form of a tool's message reads it: where it is, if anywhere, then its severity and its id, then a colon -
     /// <c>App.cs(3,5): error CS1002: ; expected</c>, <c>CSC : warning CS8785: ...</c>, <c>error CS2001: ...</c>. The severity's
@@ -661,7 +668,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// and run again; a run that failed at errors - each an <c>error</c> line of its - ran its generators where it wrote any
     /// file, or where the compiler does not stop before them (<see cref="Stops"/>): what they wrote is all they write, and
     /// the errors the build's own, which its binding says; else they did not run (<see cref="CSharpGenerated.Stopped"/>).
-    /// Neither is a failure: what the run read holds each, so it is kept while that holds. Any other failure - the compiler
+    /// Neither is a failure: what the run read holds each, so it is kept while that holds. An error of writing a file
+    /// (<see cref="WriteFailures"/>) is the run's failure, whatever else it wrote. Any other failure - the compiler
     /// not started, not ended in time, or ended saying no error - is said and run again.
     /// </summary>
     /// <param name="read">The project <paramref name="build"/> is of, which names its compiler.</param>
@@ -757,6 +765,11 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         if (result is not { TimedOut: false } || errors.Count == 0)
         {
             return new CSharpGenerated(files, $"its compiler failed: {failed}");
+        }
+
+        if (said.Any(one => WriteFailures.Contains(one.Id)))
+        {
+            return new CSharpGenerated(files, $"its compiler could not write all it made: {ReportText.Apart(errors)}");
         }
 
         // It failed at errors: its generators ran where they wrote a file, or where the compiler goes on past those errors to

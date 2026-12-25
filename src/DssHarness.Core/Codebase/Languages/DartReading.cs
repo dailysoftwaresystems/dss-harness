@@ -190,6 +190,15 @@ internal sealed class DartReading
     /// <summary>The bodies of the file's functions, by where each begins and ends: what no other file's binding reads (<see cref="Surface"/>).</summary>
     private readonly List<(int Start, int Last)> _hidden = [];
 
+    /// <summary>What each function hands on as it is given, by its key: its first parameter, where it is given by its place and its body writes that name once.</summary>
+    private readonly Dictionary<QualifiedName, string> _handed = [];
+
+    /// <summary>Each test and group a function makes for its caller, as text: what a call of that function declares is told by it (<see cref="Surface"/>).</summary>
+    private readonly List<string> _made = [];
+
+    /// <summary>Where the last name or index stands of each target a sign before it changes in place: <c>++grid[0]</c>.</summary>
+    private readonly HashSet<(ScannedText Scan, int At)> _incremented = [];
+
     /// <summary>The scope the file's declarations are put in: its library's, by the library's path or, for a part that names it so, its name.</summary>
     private QualifiedName _library;
 
@@ -240,7 +249,8 @@ internal sealed class DartReading
 
     /// <summary>
     /// What the file shows the files that import it, as one digest: all its code but the bodies of its functions, which no type
-    /// of another file is read of - Dart reads a function's type from its head alone, and a variable's from its initializer.
+    /// of another file is read of - Dart reads a function's type from its head alone, and a variable's from its initializer - and
+    /// each test a function makes for its caller, which a call of it in another file declares.
     /// </summary>
     private ExtractSurface Surface()
     {
@@ -263,6 +273,7 @@ internal sealed class DartReading
             }
         }
 
+        shown.AppendJoin('\n', _made);
         return new ExtractSurface([], [new ExtractSurfaceRow(ExtractSurfaceKinds.Project, string.Empty, string.Empty, FileContentHash.HalfOf(FileContentHash.OfText(shown.ToString())), 0)]);
     }
 
@@ -1267,6 +1278,11 @@ internal sealed class DartReading
         if (body >= 0)
         {
             _hidden.Add((body, last));
+
+            if (_testFile && _scan.Is(signatureEnd - 1, ")") && Handed(_scan.Match(signatureEnd - 1), body, last) is { } handed)
+            {
+                _handed[key] = handed;
+            }
         }
 
         // Its annotations, its type, its parameters and its body: all its code but its own name.
@@ -1803,9 +1819,13 @@ internal sealed class DartReading
                 _extract.Reference(key, CodeEdgeKinds.Calls, symbol, token.Line, probe: true, at: PlaceOf(scan, at));
 
                 // What is indexed to be changed in place is read there too: list[0] += 1.
-                if (symbol == Index && Compounds(scan, scan.Past(at)))
+                if (symbol == Index && (_incremented.Contains((scan, at)) || Compounds(scan, scan.Past(at))))
                 {
                     _extract.Reference(key, CodeEdgeKinds.Uses, symbol, token.Line, probe: true, at: PlaceOf(scan, at));
+                }
+                else if (symbol is "operator+" or "operator-" && at + 1 < scan.Count && scan[at].Start + 1 == scan[at + 1].Start && scan.Text(at) == scan.Text(at + 1) && Incremented(scan, scan.Next(at + 1)) is var target and >= 0)
+                {
+                    _incremented.Add((scan, target));
                 }
             }
 
@@ -1851,7 +1871,7 @@ internal sealed class DartReading
             _extract.Reference(key, CodeEdgeKinds.Uses, word, token.Line, qualifier: on, at: PlaceOf(scan, at));
 
             // What is changed in place is read there too, which the analyzer says of the write alone: count += 1, count++.
-            if (Compounds(scan, scan.Next(at)) || (!IsMember(scan, scan.Next(at)) && IsIncremented(scan, at)))
+            if (Compounds(scan, scan.Next(at)) || _incremented.Contains((scan, at)))
             {
                 _extract.Reference(key, CodeEdgeKinds.Uses, word, token.Line, probe: true, at: PlaceOf(scan, at));
             }
@@ -1920,19 +1940,93 @@ internal sealed class DartReading
     /// <summary>The length of Dart's longest operator that changes a value in place, <c>&gt;&gt;&gt;=</c>.</summary>
     private const int LongestCompound = 4;
 
-    /// <summary>Whether the last name of a chain, at <paramref name="at"/>, is incremented or decremented by what stands before the chain: <c>++cart.count</c>.</summary>
-    private static bool IsIncremented(ScannedText scan, int at)
+    /// <summary>
+    /// Where the last name or index stands of the target that begins at <paramref name="at"/>, after <c>++</c> or <c>--</c>: what is changed in place, and
+    /// so read too. -1 where none is: a call's answer, or no target at all, as after <c>count++</c>.
+    /// </summary>
+    private static int Incremented(ScannedText scan, int at)
     {
-        var first = at;
+        var target = -1;
 
-        while (IsMember(scan, scan.Previous(first)) && scan.IsName(scan.Previous(scan.Previous(first))))
+        if (at < scan.Count && scan.Is(at, "("))
         {
-            first = scan.Previous(scan.Previous(first));
+            at = scan.Past(at);
+        }
+        else if (at < scan.Count && scan.IsName(at))
+        {
+            target = scan.Is(at, "this") || scan.Is(at, "super") ? -1 : at;
+            at = scan.Next(at);
+        }
+        else
+        {
+            return -1;
         }
 
-        var sign = scan.Previous(first);
-        return sign > 0 && scan.Text(sign) is "+" or "-" && sign > 0 && scan.Text(sign) == scan.Text(sign - 1) && scan[sign - 1].Start + 1 == scan[sign].Start;
+        while (at < scan.Count)
+        {
+            if (IsMember(scan, at) && scan.IsName(scan.Next(at)))
+            {
+                target = scan.Next(at);
+                at = scan.Next(target);
+            }
+            else if (scan.Is(at, "["))
+            {
+                target = at;
+                at = scan.Past(at);
+            }
+            else if (scan.Is(at, "("))
+            {
+                target = -1;
+                at = scan.Past(at);
+            }
+            else if (scan.Is(at, "!") && !scan.Is(at + 1, "=") || (scan.Is(at, "?") && scan.Is(scan.Next(at), "[")))
+            {
+                at = scan.Next(at);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return target;
     }
+
+    /// <summary>
+    /// The name of the first parameter of the function whose parameters open at <paramref name="open"/>, where it is given by its place and the body, from
+    /// <paramref name="body"/> to <paramref name="last"/>, writes that name once: what it is there is what its caller gives, neither set anew nor hidden by
+    /// another of its name. Null where it is none.
+    /// </summary>
+    private string? Handed(int open, int body, int last)
+    {
+        if (open < 0 || Arguments(_scan, open) is not [var (start, end), ..] || _scan.Is(start, "{") || _scan.Is(start, "["))
+        {
+            return null;
+        }
+
+        var name = -1;
+
+        for (var at = start; at < end && !_scan.Is(at, "="); at = _scan.Next(at))
+        {
+            name = _scan.IsName(at) ? at : name;
+        }
+
+        if (name < 0)
+        {
+            return null;
+        }
+
+        var written = 0;
+
+        for (var at = body; at <= last && written < 2; at++)
+        {
+            Work.Step();
+            written += _scan.Is(at, _scan.Text(name)) ? 1 : 0;
+        }
+
+        return written == 1 ? _scan.Text(name) : null;
+    }
+
 
     /// <summary>
     /// Where the pattern the <c>var</c> or <c>final</c> at <paramref name="at"/> declares by ends - <c>var Point(:x) = p</c>,
@@ -1972,7 +2066,8 @@ internal sealed class DartReading
         return scan.Text(at) switch
         {
             // An index, where what it is of stands before it: a list's begins a value.
-            "[" => previous >= 0 && ((scan.IsName(previous) && !IsWord(scan, previous)) || scan.Is(previous, ")") || scan.Is(previous, "]") || scan.Is(previous, "?") || scan.Is(previous, "!")) ? Index : null,
+            "[" => previous >= 0 && ((scan.IsName(previous) && !IsWord(scan, previous)) || scan.Is(previous, ")") || scan.Is(previous, "]") || scan.Is(previous, "?") || scan.Is(previous, "!")
+                || scan.Is(previous, "this") || scan.Is(previous, "super") || scan.Is(previous, "..") || scan.Is(previous, "?..")) ? Index : null,
             "*" => scan.Is(previous, "sync") || scan.Is(previous, "async") || scan.Is(previous, "yield") ? null : "operator*",
             "=" => Follows("=") ? "operator==" : null,
             "!" => Follows("=") ? "operator==" : null,
@@ -2187,6 +2282,13 @@ internal sealed class DartReading
         var listed = group ? null : TitledGroup.Test([CodeTestFrameworks.Dart], around, title, cases, tags);
 
         var qualified = _extract.Node(parent).Qualified.Under(name);
+        var titled = first == 0 && scan == _scan && scan.Next(begins) >= ends && _handed.TryGetValue(parent, out var handed) && scan.Is(begins, handed);
+
+        if (!IsMain(place.Function))
+        {
+            _made.Add($"{qualified}\n{string.Join('.', Written(scan, at) ?? [word])}\n{titled}\n{cases}");
+        }
+
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, line, scan[call.Close].EndLine, ExtractText.Signature($"{word}({name})"))
         {
             SubKind = group ? "testGroup" : "test",
@@ -2202,6 +2304,7 @@ internal sealed class DartReading
             // Declared by another function than main, it runs where that function is called: each test of a file whose
             // main calls checksStore(make) runs the tests checksStore declares.
             WithHolder = !IsMain(place.Function),
+            TitledByCaller = titled,
         });
 
         if (group)

@@ -107,6 +107,16 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// </summary>
     public const string Every = "every";
 
+    /// <summary>
+    /// A file that changed, or that imports one that did at any remove, asked only where a language's tool failed on a file alone
+    /// (<see cref="CodebaseAffectedIndex.Failed"/>): it leads to nothing but each file that imports it, and, of one the tool failed on, to
+    /// what may be reached through that (<see cref="Beyond"/>).
+    /// </summary>
+    public const string Imported = "imported";
+
+    /// <summary>A file its language's tool failed on, or that imports one at any remove, where a change may be reached through that one: the tests of the file, and each file that imports it.</summary>
+    public const string Beyond = "beyond";
+
     /// <summary>The tests below a folder, by its path.</summary>
     public const string Under = "under";
 
@@ -163,6 +173,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>It is bound to nothing, and what changed is of it, or of what it is built on.</summary>
     private const string Lacks = "lacks";
+
+    /// <summary>It is a file its language's tool failed on, and what changed is in it, or in what it imports.</summary>
+    private const string Fails = "fails";
 
     /// <summary>It is a project something says is built on it (<see cref="CodebaseAffectedIndex.BuiltOn"/>).</summary>
     private const string BuildsOn = "buildsOn";
@@ -384,6 +397,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         BuildsOn => $"is built on {from}",
         MayBuildOn => $"may be built on {from}, as its project files do not tell the whole of what it is built on",
         Lacks => $"is bound to nothing here, so what of it reaches {from} is not known",
+        Fails => $"is a file its language's tool failed on, so what of it reaches {from} is not known",
         Answers => $"declares {from}, which a call of what it answers for comes to on a value of it",
         AnsweredBy => $"is answered by {from}, which a call of it comes to on a value of a type that declares {from}",
         PastGate => $"calls what {from} answers for and makes a value of a type that declares {from}, itself or by what it runs",
@@ -414,6 +428,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             MayDepend => _index.Unseen(of).Select(project => Step(DependedAt(project), MayBuildOn)),
             EveryUnseen => _index.Unseen(of).Select(project => Step(Key(Every, project), MayBuildOn)),
             Every => OfEvery(of),
+            Imported => (CodeGraphIds.PathOf(of) is { } file && _index.Failed.Contains(file) ? [Step(Key(Beyond, of), Fails)] : Enumerable.Empty<GraphStep>())
+                .Concat(Follow(of, Importing, step => Key(Imported, step.To))),
+            Beyond => Follow(of, Importing, step => Key(Beyond, step.To)).Prepend(Step(Key(Runs, of), Held)),
             Under => OfFolder(of),
             Tested when Parsed(of) is var (what, by) => OfTested(what, by),
             Below when Parsed(of) is var (what, by) => OfLanguage(what, by),
@@ -440,6 +457,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     public IEnumerable<GraphStep> BeganLacked(GraphAffecting change)
         => Lacked.Lacking.Count == 0 || change.Rebound || !_index.IsBuiltOf(change.Path) ? []
             : _index.ProjectsOf(change.Path).Select(project => Lacked.IsLacked(project) ? Step(Key(Every, project), Lacks) : Step(Key(Depended, project), Holds));
+
+    /// <summary>
+    /// What <paramref name="change"/> begins at besides (<see cref="Began"/>) where a language's tool failed on a file alone: the file changed, as what
+    /// imports it finds it (<see cref="Imported"/>). Nothing where none failed, and for a change whose own file did not change.
+    /// </summary>
+    /// <param name="change">A change.</param>
+    public IEnumerable<GraphStep> BeganFailed(GraphAffecting change)
+        => _index.Failed.Count > 0 && !change.Rebound && CodeGraphIds.FileId(change.Path) is var file && queries.Holds(file) ? [Step(Key(Imported, file), Holds)] : [];
 
     /// <summary>The step to every test the tree holds: those below its root (<see cref="Under"/>), as each test's that is in no project.</summary>
     public static GraphStep OfEveryTest() => Step(Key(Under, string.Empty), Holds);

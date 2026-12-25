@@ -10,24 +10,29 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 /// <param name="Schema">The version of this shape and of what is read into it.</param>
 /// <param name="Files">What is kept of each file, by its path.</param>
-/// <param name="Unlisted">How each file of the tree the graph does not link that a binding read stood, by its path: one a generator writes and git ignores.</param>
-internal sealed record DartTreeIndex(int Schema, IReadOnlyDictionary<string, DartFileFacts> Files, IReadOnlyDictionary<string, FileStanding?> Unlisted) : ICodeGraphResolvedRecord
+/// <param name="Unlisted">Each file of the tree the graph does not link that a binding read, by its path: one a generator writes and git ignores.</param>
+internal sealed record DartTreeIndex(int Schema, IReadOnlyDictionary<string, DartFileFacts> Files, IReadOnlyDictionary<string, DartUnlistedFile> Unlisted) : ICodeGraphResolvedRecord
 {
     /// <summary>What the record is called where it does not read.</summary>
     internal const string What = "the Dart resolver's record of a tree's files";
 
     /// <summary>The schema this build writes, and alone reads.</summary>
-    internal const int CurrentSchema = 1;
+    internal const int CurrentSchema = 2;
 
     /// <summary>An index of nothing.</summary>
-    internal static DartTreeIndex None { get; } = new(CurrentSchema, new Dictionary<string, DartFileFacts>(StringComparer.Ordinal), new Dictionary<string, FileStanding?>(StringComparer.Ordinal));
+    internal static DartTreeIndex None { get; } = new(CurrentSchema, new Dictionary<string, DartFileFacts>(StringComparer.Ordinal), new Dictionary<string, DartUnlistedFile>(StringComparer.Ordinal));
 
     /// <inheritdoc/>
     public string? Problem()
         => new SchemaAlone(Schema).Problem(CurrentSchema)
-            ?? (Files is null || Unlisted is null || Files.Values.Any(file => file is null || string.IsNullOrEmpty(file.Blob) || file.Shows is null || file.Imports is null || file.Types is null) ? "it holds a file of no blob, or one it keeps nothing of"
+            ?? (Files is null || Unlisted is null || Unlisted.Values.Any(file => file is null) || Files.Values.Any(file => file is null || string.IsNullOrEmpty(file.Blob) || file.Shows is null || file.Imports is null || file.Types is null) ? "it holds a file of no blob, or one it keeps nothing of"
             : null);
 }
+
+/// <summary>A file the graph does not link, as a binding read it: read again where it stands otherwise, and never else.</summary>
+/// <param name="Standing">How it stood; null where it did not.</param>
+/// <param name="Facts">What it showed and imported; null where none was there.</param>
+internal sealed record DartUnlistedFile(FileStanding? Standing, DartFileFacts? Facts);
 
 /// <summary>What is kept of a Dart file.</summary>
 /// <param name="Blob">The content it is true of.</param>
@@ -255,6 +260,13 @@ internal sealed class DartAnswers(Func<string, DartTypeFacts?> typeOf)
         // A type further along the chain than what runs may be one it hides alone, never one built on it.
         bool Before(DartTypeFacts run, DartTypeFacts called) => !Built(called).Contains(run.Id) || !chain.Contains(called);
     }
+
+    /// <summary>The member named <paramref name="name"/> a value of the type <paramref name="type"/> names is read by, by id: what it takes from the types it is built on, then what an interface of theirs says; null where none of the tree's declares one.</summary>
+    /// <param name="type">A type, by id.</param>
+    /// <param name="name">A member's name.</param>
+    public string? Named(string type, string name)
+        => typeOf(type) is not { } of ? null
+            : Chain(of).Concat(Under(of.Supers)).SelectMany(held => Work.Each(held.Members)).FirstOrDefault(member => member.Name == name)?.Id;
 
     /// <summary>What a member of <paramref name="type"/> is found in after the type itself: its mixins from the last, what it extends, and so on up.</summary>
     private List<DartTypeFacts> Chain(DartTypeFacts type)

@@ -2379,7 +2379,7 @@ public sealed class WorktreeService(
 
         try
         {
-            late = await removal.Inspector.LookAgainAsync(removal.Path, removal.Identity, removal.HostCopies, CancellationToken.None).ConfigureAwait(false);
+            late = await removal.Inspector.LookAgainAsync(removal.Layout.MainCheckoutRoot, removal.Path, removal.Identity, removal.HostCopies, CancellationToken.None).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
@@ -3394,15 +3394,27 @@ public sealed class WorktreeService(
                     : "(commit them to a branch, run 'git stash -u', or pass --discard-uncommitted to delete them with the worktree)"));
         }
 
-        if (findings.Commits > 0 && findings.Head is { } head)
+        var offHead = findings.OffHead;
+
+        if (findings.Commits - offHead is > 0 and var atHead && findings.Head is { } head)
         {
             var shortHead = ReportText.Commit(head);
 
             reasons.Add(findings.OwnRepository
-                ? $"{ReportText.Counted(findings.Commits, "commit")} up to {shortHead} were made in its own repository, and no ref of the main checkout's reaches them "
+                ? $"{ReportText.Counted(atHead, "commit")} up to {shortHead} were made in its own repository, and no ref of the main checkout's reaches them "
                     + $"(run 'git -C {ReportText.Printable(mainCheckoutRoot)} fetch {ReportText.Printable(path)} HEAD' and branch FETCH_HEAD there, or push them)"
                 : $"{ReportText.Counted(findings.Commits, "commit")} up to {shortHead} are on no branch, tag, remote-tracking ref, newest stash or other worktree's HEAD "
                     + $"(run 'git branch <name> {shortHead}', or push them)");
+        }
+
+        if (offHead > 0)
+        {
+            var there = ReportText.Printable(path);
+
+            reasons.Add(
+                $"{ReportText.Counted(offHead, "commit")} its HEAD does not reach were made in its own repository, and no ref of the main checkout's reaches them "
+                + $"(run 'git -C {there} log --all --reflog --not --alternate-refs' to see them, then 'git -C {there} branch <name> <commit>' and "
+                + $"'git -C {ReportText.Printable(mainCheckoutRoot)} fetch {there} <name>:<name>' for each to keep)");
         }
 
         foreach (var submodule in findings.Submodules)

@@ -195,6 +195,20 @@ public interface IHostProgramResolver
         IReadOnlyList<string> directories,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Every copy of <paramref name="program"/> in <paramref name="directories"/> but the one already found, by its path, in
+    /// their order: for a program whose first copy does not do. None where they cannot be listed, as on a host whose shell is
+    /// Windows's own.
+    /// </summary>
+    /// <param name="connection">The connection to measure on, which carries where the program was found.</param>
+    /// <param name="program">The program's name.</param>
+    /// <param name="directories">Where to look, <c>~</c> being the host's home.</param>
+    /// <param name="cancellationToken">Stops the lookups.</param>
+    Task<IReadOnlyList<string>> OthersAsync(
+        HostConnection connection,
+        string program,
+        IReadOnlyList<string> directories,
+        CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc cref="IHostProgramResolver"/>
@@ -240,6 +254,36 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
             Programs = found,
             Home = measured is not null && PlatformPaths.IsAbsoluteOn(measured, PlatformNames.Linux) ? measured : connection.Home,
         };
+    }
+
+    public async Task<IReadOnlyList<string>> OthersAsync(
+        HostConnection connection,
+        string program,
+        IReadOnlyList<string> directories,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(program);
+        ArgumentNullException.ThrowIfNull(directories);
+
+        var found = connection.Located(program)?.Path;
+
+        if (connection.Host.Kind == HostKind.Local)
+        {
+            return [.. _local.Copies(program, directories).Copies.Where(copy => copy != found)];
+        }
+
+        if (RemoteCommandLine.IsWindows(connection.Shell))
+        {
+            return [];
+        }
+
+        var home = connection.Home ?? (await HomeAsync(connection, cancellationToken).ConfigureAwait(false)).Directory;
+        var (candidates, _) = Candidates(program, directories, home, connection);
+
+        return candidates.Count == 0
+            ? []
+            : [.. (await ListAsync(connection, candidates, cancellationToken).ConfigureAwait(false)).Existing.Where(copy => copy != found)];
     }
 
     /// <summary>Whether <paramref name="path"/> can be named in a command line sent over <paramref name="connection"/>.</summary>

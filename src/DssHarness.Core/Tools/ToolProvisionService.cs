@@ -304,9 +304,11 @@ public sealed class ToolProvisionService(
             return (new ToolOutcome(Name, ToolState.Unknown, null, unreadable.WhyUnestablished()), connection);
         }
 
-        if (await HighestSdkAsync(connection, cancellationToken).ConfigureAwait(false) is { } current)
+        var (current, with) = await HighestSdkAsync(connection, cancellationToken).ConfigureAwait(false);
+
+        if (current is not null)
         {
-            return (new ToolOutcome(Name, ToolState.AlreadyCurrent, current), connection);
+            return (new ToolOutcome(Name, ToolState.AlreadyCurrent, current), with);
         }
 
         // The installer is a shell script, and a Windows host has no shell to run it. Said plainly
@@ -351,38 +353,36 @@ public sealed class ToolProvisionService(
             .ResolveAsync(connection.Forget(Name), [Name], ToolSearchDirectories.Posix, cancellationToken)
             .ConfigureAwait(false);
 
-        var installed = await HighestSdkAsync(connection, cancellationToken).ConfigureAwait(false);
+        (var installed, connection) = await HighestSdkAsync(connection, cancellationToken).ConfigureAwait(false);
 
         return installed is null
             ? (new ToolOutcome(Name, ToolState.Failed, null,
-                $"the {needed} SDK installer reported success, and '{Name}' still does not list an SDK "
+                $"the {needed} SDK installer reported success, and no '{Name}' found there lists an SDK "
                 + $"{ToolPackage.MinimumSdkMajor} or newer there"), connection)
             : (new ToolOutcome(Name, ToolState.Installed, installed), connection);
     }
 
     /// <summary>
     /// The newest SDK on the host that is new enough to run DssHarness, or <see langword="null"/> when
-    /// there is none, <c>dotnet</c> is not there, or it would not run.
+    /// there is none, <c>dotnet</c> is not there, or it would not run; and the connection, spelling the <c>dotnet</c> that
+    /// lists it (<see cref="HostInspector.DotnetSdksAsync"/>).
     /// </summary>
-    private async Task<string?> HighestSdkAsync(HostConnection connection, CancellationToken cancellationToken)
+    private async Task<(string? Sdk, HostConnection Connection)> HighestSdkAsync(HostConnection connection, CancellationToken cancellationToken)
     {
         if (connection.Located(HostInspector.DotnetProgram) is not { Present: true })
         {
-            return null;
+            return (null, connection);
         }
 
-        var sdks = await RunAsync(
+        var chosen = await HostInspector.DotnetSdksAsync(
             connection,
-            connection.Spell(HostInspector.DotnetProgram),
-            ["--list-sdks"],
+            _programs,
+            on => RunAsync(on, on.Spell(HostInspector.DotnetProgram), ["--list-sdks"], cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
-        return sdks.Succeeded
-            ? HostProbes.ReadSdks(sdks.StandardOutput)
-                .Where(sdk => sdk.Major >= ToolPackage.MinimumSdkMajor)
-                .Select(sdk => sdk.Version)
-                .LastOrDefault()
-            : null;
+        return chosen.Enough
+            ? (chosen.Sdks.Last(sdk => sdk.Major >= ToolPackage.MinimumSdkMajor).Version, chosen.Dotnet)
+            : (null, connection);
     }
 
     /// <summary>

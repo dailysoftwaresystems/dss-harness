@@ -165,6 +165,11 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>): one read of each such file.</summary>
     public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;
 
+    /// <summary>Each file its language's tool failed on alone (<see cref="ExtractDynamic.ToolFailed"/>), by path.</summary>
+    public IReadOnlySet<string> Failed => _failed ??= Unbound.Where(file => file.Mark.ToolFailed).Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+
+    private IReadOnlySet<string>? _failed;
+
     private readonly Lazy<IReadOnlyList<GraphLacking>> _lacking;
 
     private List<(string Path, ExtractDynamic Mark)> UnboundFiles()
@@ -718,14 +723,21 @@ internal sealed class CodebaseAffectedIndex
     /// tests or groups to run where it is called (<see cref="CalledIn"/>) is reached - such a function, or one that calls such
     /// a function in turn - by id, each once: none where it calls none. What each makes is its own place of the walk of what
     /// changes affect, so each function is gone through once however many call it, and a caller steps to the functions it
-    /// calls alone (<see cref="MadeBy"/>).
+    /// calls alone (<see cref="MadeBy"/>). Never the function a test or a group is itself made by (<see cref="ExtractNode.MadeBy"/>): what that makes
+    /// for this call is this one.
     /// </summary>
     /// <param name="id">A declaration's id, the view's: a group, a test, a file's top or such a function.</param>
     public IEnumerable<string> MakingCalled(string id)
     {
         var making = _making.Value;
 
-        return making.Count == 0 ? [] : Sure(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
+        if (making.Count == 0)
+        {
+            return [];
+        }
+
+        var by = _queries.PartsOf(id).Select(part => part.Node.MadeBy).OfType<string>().FirstOrDefault();
+        return Sure(id, Called).Select(step => step.To).Where(to => to != by && making.Contains(to)).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>

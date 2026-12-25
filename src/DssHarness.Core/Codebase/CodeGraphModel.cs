@@ -95,7 +95,7 @@ public static class CodeEdgeKinds
     /// <summary>A member to a member it calls.</summary>
     public const string Calls = "calls";
 
-    /// <summary>An interface's member to each member that implements it: derived when linking.</summary>
+    /// <summary>An interface's member to each member that implements it, and a base's or a mixin's to the one that stands in its place for a type that takes both: derived when linking.</summary>
     public const string Dispatches = "dispatches";
 
     /// <summary>A member to a type it makes: a call that names a type.</summary>
@@ -159,7 +159,7 @@ public static class CodeEdgeKinds
         (MixesIn, "a type to a mixin it takes"),
         (Overrides, "a member to the base type's member it overrides"),
         (Calls, "a member to a member it calls"),
-        (Dispatches, "an interface's member to each member that answers it for a type"),
+        (Dispatches, "an interface's member, or one a type's mixins give or stand in the place of, to each member that answers it for a type"),
         (Instantiates, "a member to a type it makes"),
         (References, "a member or a type to a type it names"),
         (Uses, "a declaration to what it reads, writes or names without calling it: a member, a style rule its markup names, a configuration key its code names"),

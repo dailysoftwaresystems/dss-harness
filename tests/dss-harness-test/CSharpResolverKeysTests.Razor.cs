@@ -102,6 +102,26 @@ public sealed partial class CSharpResolverKeysTests
         Assert.Equal("App.Page", units("App/Page.razor").Type);
     }
 
+    /// <summary>
+    /// A version of a Razor file whose path holds what an analyzer configuration's section reads as a pattern's is written by the
+    /// generator as any other's, its class named as the tree's build names it.
+    /// </summary>
+    [Fact]
+    public async Task AVersionOfAFileWhosePathReadsAsAPattern_IsBound()
+    {
+        const string Path = "App/{Kept}, [1]/Report{0}!.razor";
+        using var temp = new TempDirectory();
+        using var tree = RazorTree(temp);
+        tree.Edit(Path, Counter);
+        await tree.BindAsync();
+        var held = tree.HeldOf(Path)!;
+        Assert.DoesNotContain(held.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.Unbound);
+
+        var version = (await tree.VersionAsync((Path, Counter.Replace("<p>", "<p>of ", StringComparison.Ordinal))))[Path];
+        Assert.DoesNotContain(version.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.Unbound);
+        Assert.Equal(held.Nodes.Select(node => node.Id), version.Nodes.Select(node => node.Id));
+    }
+
     private static Tree RazorTree(TempDirectory temp)
     {
         var tree = new Tree(temp, []);

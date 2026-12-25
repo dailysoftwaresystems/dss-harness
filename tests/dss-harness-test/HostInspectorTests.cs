@@ -214,7 +214,7 @@ public sealed class HostInspectorTests
 
         var report = await fixture.InspectAsync(HostId.Wsl(Distro));
 
-        Assert.StartsWith("the .NET 10 SDK is not installed there", report.Reason, StringComparison.Ordinal);
+        Assert.StartsWith("the .NET 11 SDK is not installed there", report.Reason, StringComparison.Ordinal);
         Assert.Contains("install-missing-tools", report.Reason, StringComparison.Ordinal);
         Assert.Equal("linux", report.Os);
     }
@@ -530,7 +530,73 @@ public sealed class HostInspectorTests
 
         var report = await fixture.InspectAsync(HostId.Wsl(Distro));
 
-        Assert.Equal("DssHarness needs the .NET 10 SDK there, and it has 8.0.414", report.Reason);
+        Assert.Equal($"DssHarness needs the .NET 11 SDK there, and it has 8.0.414; nothing was changed there: {InstallNet}", report.Reason);
+        AssertToolUntouched(fixture);
+    }
+
+    private const string InstallNet =
+        "install the .NET 11 SDK or newer (https://dotnet.microsoft.com/download) with the system's own installer, or in the directory DOTNET_ROOT names";
+
+    /// <summary>
+    /// A host whose first dotnet is older than the tool runs on - Homebrew's, ahead of the .NET installer's on a Mac - has the
+    /// tool listed, tried and updated with the first after it that is new enough, by its path; one with none new enough is
+    /// refused, naming every SDK it has.
+    /// </summary>
+    [Theory]
+    [InlineData("11.0.101", null)]
+    [InlineData("9.0.300", "DssHarness needs the .NET 11 SDK there, and it has 10.0.105, 9.0.300; nothing was changed there: " + InstallNet)]
+    public async Task AHostWhoseFirstDotnetIsTooOld_IsUpdatedWithTheFirstNewEnough(string second, string? refused)
+    {
+        const string Second = "/usr/local/share/dotnet/dotnet";
+        var host = HostThat(installed: "1.1.9", sdks: "10.0.105 [/opt/homebrew/dotnet/sdk]\n");
+        using var fixture = new Fixture(PlatformId.Windows, respond: (connection, command) => command.Program switch
+        {
+            "ls" => HostResults.Ok(string.Join('\n', command.Arguments.Where(path => path is "/usr/bin/dotnet" or Second)) + "\n"),
+            Second when command.Arguments[0] == "--list-sdks" => HostResults.Ok($"{second} [/usr/local/share/dotnet/sdk]\n"),
+            Second => host(connection, command with { Program = "dotnet" }),
+            _ => host(connection, command),
+        });
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal((refused is null, refused ?? string.Empty), (report.Available, report.Reason ?? string.Empty));
+
+        var tools = fixture.Commands.Calls.Where(call => call.Command.Arguments.FirstOrDefault() == "tool").Select(call => call.Command.Program).Distinct();
+        Assert.Equal(refused is null ? [Second] : [], tools);
+    }
+
+    /// <summary>
+    /// A release that does not start on a host - its program finds no .NET it runs on, though the dotnet that put it there has
+    /// one in the home directory - replaces nothing there: refused in .NET's own words with what to install, and taken away.
+    /// </summary>
+    [Fact]
+    public async Task AReleaseThatDoesNotStartOnAHost_ReplacesNothingThere()
+    {
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(
+            installed: "1.1.9",
+            started: HostResults.Failed(131, "You must install or update .NET to run this application.")));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+        Assert.Equal(
+            $"DssHarness 1.2.0 does not run there, so DssHarness 1.1.9 there was left as it is; {InstallNet} (exit 131): You must install or update .NET to run this application.",
+            report.Reason);
+        Assert.Single(fixture.Commands.Calls, call => call.Command.Arguments is ["tool", "uninstall", ..]);
+        Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.Contains("--global") && call.Command.Arguments.Contains("update"));
+    }
+
+    /// <summary>A release an SDK there is too old for is told by the file it names as not found, and replaces nothing.</summary>
+    [Fact]
+    public async Task AReleaseBuiltForANewerNetThanAHostsSdk_ReplacesNothingThere()
+    {
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(
+            installed: "1.1.9",
+            put: HostResults.Failed(1, "Settings file 'DotnetToolSettings.xml' was not found in the package.")));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+        Assert.Equal($"DssHarness 1.2.0 is built for a newer .NET than the SDKs there, so DssHarness 1.1.9 there was left as it is: {InstallNet}", report.Reason);
+        Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.Contains("--global") && call.Command.Arguments.Contains("update"));
     }
 
     [Fact]
@@ -594,7 +660,20 @@ public sealed class HostInspectorTests
         // package under the same name.
         Assert.Equal(
             ["tool", "update", "--global", "DssHarness", "--version", "1.2.0", "--source", "https://api.nuget.org/v3/index.json"],
-            fixture.Commands.Single("tool", "update").Arguments);
+            fixture.Commands.Single("tool", "update", "--global").Arguments);
+
+        // Put in a directory of its own there and started from it first, and taken away before the update.
+        string[] trial = [".dotnet/dssharness-trial/1.2.0"];
+        Assert.Equal(
+            [
+                $"dotnet tool update --tool-path {trial[0]} DssHarness --version 1.2.0 --source https://api.nuget.org/v3/index.json",
+                $"{trial[0]}/dssharness --version",
+                $"dotnet tool uninstall --tool-path {trial[0]} DssHarness",
+                "dotnet tool update --global DssHarness --version 1.2.0 --source https://api.nuget.org/v3/index.json",
+            ],
+            fixture.Commands.Calls
+                .Select(call => string.Join(' ', [call.Command.Program, .. call.Command.Arguments]))
+                .Where(ran => ran.Contains("-trial", StringComparison.Ordinal) || ran.StartsWith("dotnet tool update", StringComparison.Ordinal)));
         Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.Contains("--allow-downgrade"));
     }
 
@@ -755,7 +834,7 @@ public sealed class HostInspectorTests
         {
             ended = true;
             return null;
-        }, answeredOs: "windows", sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n");
+        }, answeredOs: "windows", sdks: "11.0.100 [C:\\Program Files\\dotnet\\sdk]\n");
 
         using var fixture = new Fixture(PlatformId.Linux, respond: (connection, command) => command.Program switch
         {
@@ -861,7 +940,7 @@ public sealed class HostInspectorTests
         // Through the one door a machine's own tool is updated by, never a bare update typed beside whatever is running.
         Assert.EndsWith(
             "Versions only move up, so update this machine first, once no DssHarness runs on it: "
-            + "dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool",
+            + "dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool",
             exception.Message,
             StringComparison.Ordinal);
         AssertToolUntouched(fixture);
@@ -1761,7 +1840,7 @@ public sealed class HostInspectorTests
         using var fixture = new Fixture(
             PlatformId.Linux,
             respond: windows
-                ? HostThat(sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows", agent: _ => HostResults.Ok("Welcome\n"))
+                ? HostThat(sdks: "11.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows", agent: _ => HostResults.Ok("Welcome\n"))
                 : HostThat(agent: _ => HostResults.Ok("Welcome\n")));
 
         if (windows)
@@ -1909,7 +1988,7 @@ public sealed class HostInspectorTests
     {
         using var fixture = new Fixture(
             PlatformId.Linux,
-            respond: HostThat(sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows"));
+            respond: HostThat(sdks: "11.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows"));
         fixture.Commands.ShellProbe = HostResults.Ok("C:\\WINDOWS\\system32\\cmd.exe\r\n");
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
@@ -1935,7 +2014,7 @@ public sealed class HostInspectorTests
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
 
-        Assert.StartsWith("the .NET 10 SDK is not installed there", report.Reason, StringComparison.Ordinal);
+        Assert.StartsWith("the .NET 11 SDK is not installed there", report.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1946,7 +2025,7 @@ public sealed class HostInspectorTests
         // shell says only how a command line is written.
         using var fixture = new Fixture(
             PlatformId.Linux,
-            respond: HostThat(installed: "1.1.9", sdks: "10.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows"));
+            respond: HostThat(installed: "1.1.9", sdks: "11.0.100 [C:\\Program Files\\dotnet\\sdk]\n", answeredOs: "windows"));
         fixture.Commands.ShellProbe = HostResults.Ok("%COMSPEC%\r\n%COMSPEC%\r\n");
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
@@ -1954,7 +2033,11 @@ public sealed class HostInspectorTests
         Assert.True(report.Available, report.Reason);
         Assert.Equal(RemoteShell.PowerShell, report.Session?.Connection.Shell);
         Assert.Equal(".dotnet/tools/dssharness.exe", report.Session?.ToolPath);
-        Assert.Equal("tasklist", fixture.Commands.Single("/FO").Program);
+
+        // Before the update, and once more after the release was tried beside the installed one.
+        Assert.Equal(
+            ["tasklist", "tasklist"],
+            fixture.Commands.Calls.Where(call => call.Command.Arguments.FirstOrDefault() == "/FO").Select(call => call.Command.Program));
     }
 
     /// <summary>Where a host keeps <c>dotnet</c>, which decides how a command there has to spell it.</summary>
@@ -1965,19 +2048,21 @@ public sealed class HostInspectorTests
         Nowhere,
     }
 
-    /// <summary>A host with the .NET 10 SDK that answers each probe as scripted.</summary>
+    /// <summary>A host with the .NET 11 SDK that answers each probe as scripted.</summary>
     private static Func<HostConnection, HostCommand, ProcessResult> HostThat(
         string? installed = "1.2.0",
         Where dotnet = Where.OnPath,
         ProcessResult? listSdks = null,
-        string sdks = "10.0.100 [/usr/lib/dotnet/sdk]\n",
+        string sdks = "11.0.100 [/usr/lib/dotnet/sdk]\n",
         ProcessResult? toolList = null,
         string processes = "bash\nsshd\n",
         ProcessResult? listProcesses = null,
         string answeredHash = "roothash",
         string answeredOs = "linux",
         ProcessResult? install = null,
-        Func<HostCommand, ProcessResult>? agent = null)
+        Func<HostCommand, ProcessResult>? agent = null,
+        ProcessResult? put = null,
+        ProcessResult? started = null)
     {
         var dotnetPath = dotnet == Where.OffPath ? $"{Home}/.dotnet/dotnet" : "dotnet";
 
@@ -2003,6 +2088,17 @@ public sealed class HostInspectorTests
             }
 
             var program = command.Program == dotnetPath ? "dotnet" : command.Program;
+
+            // A release put in a directory of its own to be started there, before it replaces the one installed.
+            if (program.Contains("dssharness-trial", StringComparison.Ordinal))
+            {
+                return started ?? HostResults.Ok(Root.Version + "\n");
+            }
+
+            if (command.Arguments.Any(argument => argument.Contains("dssharness-trial", StringComparison.Ordinal)))
+            {
+                return command.Arguments[1] == "uninstall" ? HostResults.Ok("done") : put ?? HostResults.Ok("done");
+            }
 
             return (program, command.Arguments.FirstOrDefault()) switch
             {
@@ -2030,7 +2126,7 @@ public sealed class HostInspectorTests
         Func<string[]> running,
         Func<string, string?> ended,
         string answeredOs = "linux",
-        string sdks = "10.0.100 [/usr/share/dotnet/sdk]\n")
+        string sdks = "11.0.100 [/usr/share/dotnet/sdk]\n")
     {
         var host = HostThat(installed: installed, answeredOs: answeredOs, sdks: sdks);
 
@@ -2226,7 +2322,7 @@ public sealed class HostInspectorTests
                 output);
 
             Holds = new HoldAwakeRegistry(commands, new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false), stopsWithin: TimeSpan.Zero);
-            _inspector = new HostInspector(commands, connector, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output);
+            _inspector = new HostInspector(commands, connector, programs, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output);
         }
 
         private readonly StringWriter _copyNotices = new();

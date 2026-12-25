@@ -998,7 +998,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         // What the build tool answers of a project, prepared as ready says: its restore's failure said, else asked.
         async Task<CSharpProjectRead> AskedAsync(string project, string full, ResolverPrepared? ready)
             => ready?.Doubt is { } failed
-                ? CSharpProjectRead.Unread(full, $"{CSharpProjects.NotRestored}: {failed}")
+                ? CSharpProjectRead.Unread(full, $"{CSharpProjects.NotRestored}: {failed}{CSharpPreparation.ToHaveIt(ready, project)}")
                 : await _asker.AskAsync(full, IntermediatePlace(place, project), restoreRan: ready is not null, root, Kept(listing, judged.Stored(project)), listing.Holds, cancellationToken).ConfigureAwait(false);
 
         // What a restore of a project writes beside the assets its build names (CSharpPreparation.Outputs), read before it is
@@ -1135,6 +1135,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             state.AssemblyParts[project] = parts[project];
             state.Key(full, keys[full], edges.GetValueOrDefault(full));
             state.Uncompile(project, UncompiledOf(records[project], builds));
+            state.Ungenerate(project, UngeneratedOf(records[project], compilations.CommandLines(records[project].Read), listing, []));
             state.Compile(full, builds.GetValueOrDefault(full) ?? [], listing, entries);
         }
 
@@ -1288,6 +1289,11 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             state.Key(full, keys[full], edges.GetValueOrDefault(full));
             IReadOnlyList<string> compiles = [.. state.FilesOf.GetValueOrDefault(full) ?? [], .. state.Compile(full, builds.GetValueOrDefault(full) ?? [], listing, entries)];
             files.UnionWith(compiles);
+
+            // What kept a run of its generators from writing a Razor file may be another now, and the file is compiled by none either way.
+            var ungenerated = UngeneratedOf(records[project], compilations.CommandLines(records[project].Read), listing, []);
+            state.Ungenerate(project, ungenerated);
+            files.UnionWith(ungenerated.Keys.Where(linked.Contains));
 
             if ((asked.ContainsKey(project) && !asItWas) || state.UncompiledOf(project) != UncompiledOf(records[project], builds))
             {
@@ -2028,6 +2034,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         // The Razor files the version's generators write otherwise than the tree's.
         var rewritten = new HashSet<string>(paths);
 
+        // The projects whose generators were run again for the version, by their full paths.
+        var run = new HashSet<string>(paths);
+
         // What the generators of the projects that compile Razor files write of the version, kept while it is bound.
         var made = $"dssharness-version-{Guid.NewGuid():N}";
         var generating = Path.Combine(GraphToolchain.AskedIn(fileSystem), made);
@@ -2057,20 +2066,23 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var (side, linked) = (new Listing(root, entries, paths) { Place = place }, version.Side.Linked(Bindings));
             state.Link(version.Texts.Keys.ToHashSet(StringComparer.Ordinal), linked);
 
-            foreach (var full in moved)
+            foreach (var full in moved.Union(run, paths))
             {
                 Work.Step();
                 state.Uncompile(state.ProjectAt[full], UncompiledOf(state.Records[state.ProjectAt[full]], plans));
                 state.Compile(full, plans[full], side, entries);
             }
 
+            // The Razor files whose own text the version holds as the tree does, and the generator writes otherwise.
+            var otherwise = Work.Each(rewritten).Select(full => CSharpBinder.PathOf(root, state.Repository, full, paths)).OfType<string>().Where(path => !version.Texts.ContainsKey(path)).ToList();
+
             var bound = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
 
-            foreach (var (path, text) in version.Texts)
+            foreach (var (path, text) in version.Texts.Select(text => (text.Key, text.Value.Read)).Concat(otherwise.Select(path => (path, Text(Path.Combine(root, path))))))
             {
                 Work.Step();
 
-                if (text.Read is { } read && linked.Contains(path) && !state.ProjectsOf.ContainsKey(path))
+                if (text is { } read && linked.Contains(path) && !state.ProjectsOf.ContainsKey(path))
                 {
                     var why = UnboundWhy(path, state);
                     bound[path] = CSharpBinder.UnboundOf(new CodeFileInput(path, CodeText.Of(read)), why.Why, why.Lack);
@@ -2102,12 +2114,16 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                 }
             }
 
-            // And each Razor file whose own text the version holds as the tree does, where the generator writes it otherwise.
-            foreach (var path in Work.Each(rewritten).Select(full => CSharpBinder.PathOf(root, state.Repository, full, paths)).OfType<string>().Where(path => !version.Texts.ContainsKey(path) && state.ProjectsOf.ContainsKey(path)))
+            foreach (var path in otherwise)
             {
+                Work.Step();
                 var was = version.Held(path);
                 binding.Moved.Add((path, was, was is null || IsUntold(was)));
-                binding.Files.Add(path);
+
+                if (state.ProjectsOf.ContainsKey(path))
+                {
+                    binding.Files.Add(path);
+                }
             }
 
             var made = BoundAgain(state, binding, plans, null, root, compiling, plans.ContainsKey, version.Held, path => version.Texts.TryGetValue(path, out var text) ? text.Read : Text(Path.Combine(root, path)), cancellationToken)
@@ -2134,8 +2150,13 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var record = state.Records[state.ProjectAt[full]];
-                each[full] = [.. made.Take(new CSharpProjectSources(record.Read, (await WrittenAsync(record, full).ConfigureAwait(false)).Made()))];
+                var record = await WrittenAsync(state.Records[state.ProjectAt[full]], full).ConfigureAwait(false);
+                each[full] = [.. made.Take(new CSharpProjectSources(record.Read, record.Made()))];
+
+                if (reached.Contains(full))
+                {
+                    state.Ungenerate(record.Project, UngeneratedOf(record, by.CommandLines(record.Read), listing, views.GetValueOrDefault(full) ?? []));
+                }
             }
 
             return (made, each);
@@ -2206,6 +2227,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                         var now = await writing.OfAsync(record.Read, build, line, [.. those, .. added.GetValueOrDefault(full) ?? []], given, cancellationToken).ConfigureAwait(false);
                         generated[at] = generated[at] with { Generated = now with { Without = before.Without } };
                         rewritten.UnionWith(Differing(before.Razor, now.Razor));
+                        run.Add(full);
                     }
                 }
 
@@ -3243,31 +3265,33 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         /// <summary>The project <see cref="UncompiledAt"/> answers of, with its why; null where that is.</summary>
         public (string Project, string Why)? UncompiledIn(string folder) => _uncompiled.TryGetValue(folder, out var at) ? (at.First().Key, at.First().Value) : null;
 
-        /// <summary>
-        /// What kept the generators of the project nearest above the file at <paramref name="path"/> from writing all they write
-        /// (<see cref="CSharpProjectRecord.Made"/>); null where nothing did. Asked of a Razor file no build compiles alone.
-        /// </summary>
-        public string? UngeneratedAt(string path)
-        {
-            _projectsIn ??= Work.Each(ProjectAt.Values).Order(StringComparer.Ordinal).ToLookup(CodeGraphIds.DirectoryOf, StringComparer.Ordinal);
+        /// <summary>Each Razor file a run of a project's generators was given and that failed or stopped wrote nothing of, by its path, with each such project (<see cref="Ungenerate"/>).</summary>
+        private readonly Dictionary<string, SortedDictionary<string, string?>> _ungenerated = new(StringComparer.Ordinal);
 
-            for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+        private readonly Dictionary<string, IReadOnlyCollection<string>> _ungeneratedOf = new(StringComparer.Ordinal);
+
+        /// <summary>Holds <paramref name="files"/> as the Razor files the generators of <paramref name="project"/> were given and wrote nothing of (<see cref="UngeneratedOf"/>), in place of what it held.</summary>
+        public void Ungenerate(string project, IReadOnlyDictionary<string, string?> files)
+        {
+            foreach (var path in _ungeneratedOf.GetValueOrDefault(project) ?? [])
             {
                 Work.Step();
+                _ungenerated[path].Remove(project);
+            }
 
-                if (_projectsIn[folder].ToList() is [_, ..] projects)
-                {
-                    return projects.SelectMany(project => Records.Of(project)?.Made() ?? []).Select(made => made.Why).OfType<string>().FirstOrDefault();
-                }
+            _ungeneratedOf[project] = [.. files.Keys];
 
-                if (folder.Length == 0)
-                {
-                    return null;
-                }
+            foreach (var (path, ungenerated) in files)
+            {
+                Work.Step();
+                (_ungenerated.TryGetValue(path, out var by) ? by : _ungenerated[path] = new SortedDictionary<string, string?>(StringComparer.Ordinal))[project] = ungenerated;
             }
         }
 
-        private ILookup<string, string>? _projectsIn;
+        /// <summary>The project whose generators were given the Razor file at <paramref name="path"/>, which no build compiles, and wrote nothing of it, with what of their run is said: one whose run wrote of no Razor file first; null where none is.</summary>
+        public (string Project, string? Why)? UngeneratedAt(string path)
+            => (_ungenerated.GetValueOrDefault(path) ?? []).OrderByDescending(each => each.Value is not null)
+                .Select(each => ((string, string?)?)(each.Key, each.Value)).FirstOrDefault();
 
         /// <summary>Why the files below <paramref name="project"/>'s folder no build of it compiles are not bound, as it said; null where it said none.</summary>
         public string? UncompiledOf(string project) => _uncompiled.GetValueOrDefault(CodeGraphIds.DirectoryOf(project))?.GetValueOrDefault(project);
@@ -5241,28 +5265,70 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// Why no compilation binds <paramref name="path"/>: what was said of the project nearest above it a build of which does
     /// not compile (<see cref="UncompiledOf(CSharpProjectRecord, IReadOnlyDictionary{string, List{CSharpPlanned}})"/>), as <paramref name="state"/> answers it of a folder (<see cref="Held.UncompiledIn"/>) - each folder from
     /// its own up looked at once - else that no project's build compiles it. Where none of that project's builds compiles, what
-    /// it lacks to be bound at all (<see cref="ExtractLack"/>), for which every test of it runs where a change comes to it.
+    /// it lacks to be bound at all (<see cref="ExtractLack"/>), for which every test of it runs where a change comes to it; and
+    /// so of a Razor file whose project's generators failed or stopped before they wrote its C#,
+    /// though the project's C# is compiled: nothing says what its Razor files name.
     /// </summary>
     private static (string Why, ExtractLack? Lack) UnboundWhy(string path, Held state)
     {
+        var made = CSharpRazor.Is(path) ? state.UngeneratedAt(path) : null;
+        var lacking = made is { Why: { } failed } ? new ExtractLack(RazorExtractor.Name, $"{NoneWritten}: {failed}") { Project = made.Value.Project } : null;
+
         for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
         {
             Work.Step();
 
             if (state.UncompiledIn(folder) is var (project, why))
             {
-                return (why, why.StartsWith(NotCompiled(project), StringComparison.Ordinal) ? new ExtractLack(CSharpExtractor.Name, why) { Project = project } : null);
+                return why.StartsWith(NotCompiled(project), StringComparison.Ordinal) ? (why, new ExtractLack(CSharpExtractor.Name, why) { Project = project })
+                    : lacking is not null ? (lacking.Why, lacking) : (why, null);
             }
 
             if (folder.Length == 0)
             {
-                return (!CSharpRazor.Is(path) ? "no project's build compiles it" : state.UngeneratedAt(path) is { } said ? $"{NoRazor}: {said}" : NoRazor, null);
+                return lacking is not null ? (lacking.Why, lacking)
+                    : (!CSharpRazor.Is(path) ? "no project's build compiles it" : NoRazor, null);
             }
         }
     }
 
+    /// <summary>
+    /// Each Razor file of the tree a build of <paramref name="record"/>'s project gives its generators and no run of them wrote
+    /// C# of, by its path, with what kept them from it: a file one build's run wrote is that build's, whatever became of another's.
+    /// </summary>
+    /// <param name="record">The project's record, with what its generators wrote.</param>
+    /// <param name="lines">Its builds' command lines (<see cref="CSharpCompilations.CommandLines"/>).</param>
+    /// <param name="listing">The tree.</param>
+    /// <param name="added">Each Razor file its builds are given beside those the command lines name, by its full path.</param>
+    private static IReadOnlyDictionary<string, string?> UngeneratedOf(CSharpProjectRecord record, IReadOnlyList<CSharpCommandLineArguments> lines, Listing listing, IReadOnlyList<string> added)
+    {
+        var made = record.Made();
+        var written = made.SelectMany(run => run.Razor?.Values ?? []).ToHashSet(listing.Paths);
+        var files = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        foreach (var (at, line) in lines.Index())
+        {
+            var run = made.ElementAtOrDefault(at);
+
+            foreach (var file in line.AdditionalFiles.Select(file => Path.GetFullPath(file.Path)).Concat(added).Where(CSharpRazor.Is))
+            {
+                Work.Step();
+
+                if (!written.Contains(file) && listing.PathOf(file) is { } path && files.GetValueOrDefault(path) is null)
+                {
+                    files[path] = run?.Why;
+                }
+            }
+        }
+
+        return files;
+    }
+
     /// <summary>Why a Razor file of a project that compiles is bound by nothing: what its build's Razor generator writes is what is compiled of it.</summary>
     internal const string NoRazor = "no project's build compiles it: the SDK's Razor generator wrote no C# of it";
+
+    /// <summary>How the why of every Razor file of a project begins whose generators failed, or stopped, before the C# of each was written, whatever of it was: its Razor is bound to nothing whole (<see cref="ExtractLack"/>).</summary>
+    internal const string NoneWritten = "the C# of each of the project's Razor files was not written";
 
     /// <summary>What a source stands for in a key: its blob where the tree lists it, else its content's digest, else that it is not there.</summary>
     private string Content(Listing listing, string source, IReadOnlyDictionary<string, CodeGraphFileEntry> entries)

@@ -939,6 +939,9 @@ public static partial class CodeGraphLinker
         /// </summary>
         QualifiedIds,
 
+        /// <summary>The files whose functions name a variable of a file's top as a global, by its name (<see cref="FileExtract.Globals"/>).</summary>
+        TopVariable,
+
         /// <summary>The closed scopes at the top of a file, by its path, which everything it declares is written in: a finding goes through those of another file too, for what a member of it that extends a type extends.</summary>
         Tops,
     }
@@ -1728,6 +1731,9 @@ public static partial class CodeGraphLinker
         /// <summary>Its share of <see cref="LinkTables.Templates"/>.</summary>
         public Dictionary<string, List<Declaration>>? Templates;
 
+        /// <summary>Its share of <see cref="LinkTables.TopVariables"/>: its own path, under each global's name.</summary>
+        public Dictionary<string, List<string>>? TopVariables;
+
         /// <summary>Its share of <see cref="LinkTables.FileNamed"/>: its own path, under its name.</summary>
         public Dictionary<string, List<string>>? FileNamed;
 
@@ -2118,6 +2124,9 @@ public static partial class CodeGraphLinker
         /// <summary>The paths of the files, by their names.</summary>
         public required KeptLists<string, string> FileNamed { get; init; }
 
+        /// <summary>The paths of the files whose functions name a variable of a file's top as a global, by its name.</summary>
+        public required KeptLists<string, string> TopVariables { get; init; }
+
         /// <summary>
         /// The references that name a base, each by its file's path and its place among the file's references, by the id of
         /// the type each is made from: what a type's bases in a round are made of, in the order a whole link meets them.
@@ -2317,6 +2326,7 @@ public static partial class CodeGraphLinker
                 Extending = Kept(files, file => file.Extending, StringComparer.Ordinal),
                 Templates = Kept(files, file => file.Templates, StringComparer.Ordinal),
                 FileNamed = Kept(files, file => file.FileNamed, StringComparer.Ordinal),
+                TopVariables = Kept(files, file => file.TopVariables, StringComparer.Ordinal),
                 BaseSlots = Kept(files, file => file.BaseSlots),
                 Global = Kept(files, file => file.Global, StringComparer.Ordinal),
                 Generated = Kept(files, file => file.Generated, StringComparer.Ordinal),
@@ -2355,6 +2365,7 @@ public static partial class CodeGraphLinker
         {
             var (files, named, folded, ids, scopeNamed, inScope, containers, trailing) = (Files.ToBuilder(), Named.ToBuilder(), Folded.ToBuilder(), Ids.ToBuilder(), ScopeNamed.ToBuilder(), InScope.ToBuilder(), Containers.ToBuilder(), Trailing.ToBuilder());
             var (extensions, extending, templates, fileNamed, global, generated, ofDirectory) = (Extensions.ToBuilder(), Extending.ToBuilder(), Templates.ToBuilder(), FileNamed.ToBuilder(), Global.ToBuilder(), Generated.ToBuilder(), OfDirectory.ToBuilder());
+            var topVariables = TopVariables.ToBuilder();
             var (baseSlots, defined, said, parted, keys) = (BaseSlots.ToBuilder(), Defined.ToBuilder(), Said.ToBuilder(), Parted.ToBuilder(), Keys.ToBuilder());
             var (qualifiedNames, dottedNames) = (QualifiedNames, DottedNames);
             var (parents, units, unitsBelow, layoutRoots, byReceiver, suffixes, exports) = (Parents.ToBuilder(), Units.ToBuilder(), UnitsBelow.ToBuilder(), LayoutRoots.ToBuilder(), ByReceiver.ToBuilder(), Suffixes.ToBuilder(), Exports.ToBuilder());
@@ -2472,6 +2483,7 @@ public static partial class CodeGraphLinker
                 Replace(extending, path, was?.Extending, now?.Extending, DeclaredIn);
                 Replace(templates, path, was?.Templates, now?.Templates, DeclaredIn);
                 Replace(fileNamed, path, was?.FileNamed, now?.FileNamed, static held => held);
+                Replace(topVariables, path, was?.TopVariables, now?.TopVariables, static held => held);
                 Replace(baseSlots, path, was?.BaseSlots, now?.BaseSlots, static held => held.Path);
                 Replace(global, path, was?.Global, now?.Global, static held => held.File.Path);
                 Replace(generated, path, was?.Generated, now?.Generated, static held => held.Path);
@@ -2533,6 +2545,7 @@ public static partial class CodeGraphLinker
                 Extending = extending.ToImmutable(),
                 Templates = templates.ToImmutable(),
                 FileNamed = fileNamed.ToImmutable(),
+                TopVariables = topVariables.ToImmutable(),
                 BaseSlots = baseSlots.ToImmutable(),
                 Global = global.ToImmutable(),
                 Generated = generated.ToImmutable(),
@@ -2914,6 +2927,16 @@ public static partial class CodeGraphLinker
         /// </summary>
         private readonly MadeOnce<(string Path, ScopeKey? Scope, bool ByReceiver, string Written), (Finds Value, KeptReads Reads)> _containersFound = Store<(string Path, ScopeKey? Scope, bool ByReceiver, string Written), Finds>(Finds.None);
 
+        /// <summary>The types and scopes of each language each whole name written in another case is, by the language's fold: looked for once (<see cref="Whole"/>).</summary>
+        private readonly MadeOnce<(string Language, string Written), (IReadOnlyList<Declaration> Value, KeptReads Reads)> _foldedContainers = Store<(string Language, string Written), IReadOnlyList<Declaration>>([]);
+
+        /// <summary>The declarations of each language of the names one key of every fold holds, by their scope and their folded name: parted once (<see cref="ScopeFolded"/>).</summary>
+        private readonly MadeOnce<(string Language, string Key), (IReadOnlyDictionary<(ScopeKey? Scope, string Name), List<Declaration>> Value, KeptReads Reads)> _foldedInScope
+            = Store<(string Language, string Key), IReadOnlyDictionary<(ScopeKey? Scope, string Name), List<Declaration>>>(new Dictionary<(ScopeKey? Scope, string Name), List<Declaration>>());
+
+        /// <summary>Of each file, which of the conditions its values are said on do not hold, by their places: told once (<see cref="Broken"/>).</summary>
+        private readonly MadeOnce<string, (IReadOnlyList<bool> Value, KeptReads Reads)> _broken = Store<string, IReadOnlyList<bool>>([], StringComparer.Ordinal);
+
         /// <summary>The containers each written name ends, as the last way a qualifier is found: looked for once.</summary>
         private readonly MadeOnce<string, (IReadOnlyList<Declaration> Value, KeptReads Reads)> _endings = Store<string, IReadOnlyList<Declaration>>([], StringComparer.Ordinal);
 
@@ -3144,6 +3167,11 @@ public static partial class CodeGraphLinker
         {
             var tables = new FileTables(file, Linked(CodeGraphIds.FileId(file.Path)));
             FileTables.Share(ref tables.FileNamed, CodeGraphIds.FileName(file.Path), file.Path);
+
+            foreach (var global in file.Extract?.Globals ?? [])
+            {
+                FileTables.Share(ref tables.TopVariables, global, file.Path);
+            }
             (tables.Project, tables.ProjectsUntold) = CodeProjectsSeen.Of(file);
 
             if (file.Extract is not { } extract)
@@ -3413,6 +3441,14 @@ public static partial class CodeGraphLinker
                     continue;
                 }
 
+                _placed += now is null ? 0 : 1;
+
+                // Given anew and saying what it did, by the very extract, it alters no key: nothing is read of it again, nor any key of its numbered.
+                if (was == now)
+                {
+                    continue;
+                }
+
                 touched.Add((path, was, now));
 
                 if (now is null)
@@ -3422,7 +3458,6 @@ public static partial class CodeGraphLinker
                     continue;
                 }
 
-                _placed++;
                 files[path] = now;
 
                 if (was is null)
@@ -4345,7 +4380,7 @@ public static partial class CodeGraphLinker
 
             for (var at = 0; at < references.Count; at++)
             {
-                if (references[at].Qualifier is { Link: { } link } && link >= 0 && link < at)
+                if (references[at].Qualifier is { } qualifier && (qualifier.Link ?? qualifier.Or?.Link) is { } link && link >= 0 && link < at)
                 {
                     (qualified.TryGetValue(link, out var by) ? by : qualified[link] = []).Add(at);
                 }
@@ -4463,6 +4498,9 @@ public static partial class CodeGraphLinker
         private void Forget()
         {
             _containersFound.Clear();
+            _foldedContainers.Clear();
+            _foldedInScope.Clear();
+            _broken.Clear();
             _chainContainersFound.Clear();
             _extended.Clear();
             _constructs.Clear();
@@ -4733,7 +4771,7 @@ public static partial class CodeGraphLinker
 
                 if (found.Count == 0)
                 {
-                    return new Finding([], External: true, SignOf(from, reference, file, found, doubt, foundAll.Generated), _reads.Kept());
+                    return new Finding([], External: true, (foundAll.Untyped && !CodeEdgeKinds.Recall(reference.Kind)) || IsUndeclared(from, reference, new ReferenceAt(file, at)) ? CodeGraphLimit.Untyped : SignOf(from, reference, file, found, doubt, foundAll.Generated), _reads.Kept());
                 }
 
                 // Several found are candidates for one another, whichever was meant - save where every one of them is (<see cref="Finds.Every"/>);
@@ -4912,6 +4950,12 @@ public static partial class CodeGraphLinker
                 return _root.PathOf(reference.Name) is { } named ? Unqualified(from, named, Accepts, Imports) : Finds.None;
             }
 
+            // What the code proves of the value beside what it was, or says of it on a condition of what other files hold.
+            if (reference.Qualifier is { } said && (said.Or is not null || said.Unless is not null))
+            {
+                return Proved(from, reference, place).Found;
+            }
+
             // A value of a type the code does not say: through the type of the member it is - nothing the repository
             // declares where that type is not the repository's - else, where no value is so named and an import's prefix
             // is, through that import alone, as a file that shares another's imports writes that file's prefixes; else by
@@ -4930,6 +4974,12 @@ public static partial class CodeGraphLinker
 
                     // A value of a type none of the repository's files declares reaches nothing they declare but a member
                     // declared to extend such a type.
+                    // A value of the type a declaration says a call, or a member, gives.
+                    if (chain.Kind == ChainedKind.Types)
+                    {
+                        return Typed(from, from, new Finds(chain.Found, CodeConfidences.Exact, chain.Doubt), chain.Head, reference.Name, Accepts, withSelf: true, value: true);
+                    }
+
                     if (chain.Kind == ChainedKind.Outside)
                     {
                         return new Finds(Outside(from, reference.Name, Accepts, []), CodeConfidences.Unique);
@@ -4956,6 +5006,146 @@ public static partial class CodeGraphLinker
             }
 
             return Unqualified(from, reference.Name, Accepts, Imports);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="reference"/>, which found nothing, calls a member no declaration of its value's type says, though that
+        /// type is one of the tree's, of a file bound by its declarations (<see cref="FileExtract.ByDeclaration"/>) - a trait's, of the class that
+        /// takes it, a derived type's only an assertion proves, an anonymous type's own - while the tree declares a method of that name: what
+        /// runs may be that one, so nothing found is no answer, and is marked. None of a type no file of the tree declares, whose member is
+        /// the library's; none of a constructor, which a base outside the tree has.
+        /// </summary>
+        private bool IsUndeclared(Declaration from, ExtractReference reference, ReferenceAt place)
+        {
+            return reference.Kind == CodeEdgeKinds.Calls && !reference.Probe && ByDeclaration(from) && reference.Qualifier is { } qualifier && !IsOutside(qualifier)
+                && FoldedNamed(reference.Name).Any(member => member.File.Language == from.File.Language && member.Node is { SubKind: "method" });
+
+            bool IsOutside(ExtractQualifier of) => of.Kind switch
+            {
+                CodeQualifierKinds.This or CodeQualifierKinds.Base or CodeQualifierKinds.Anonymous => false,
+                CodeQualifierKinds.Type => Containers(from, of.Name!.Whole()).Found.All(container => container.Node.Kind != CodeNodeKinds.Type),
+                CodeQualifierKinds.Value => of.WritesNames && ValuesOf(from, of, place).Kind == ChainedKind.Outside,
+                _ => true,
+            };
+        }
+
+        /// <summary>
+        /// What <paramref name="reference"/>, whose qualifier says what a value is on a condition (<see cref="ExtractQualifier.Unless"/>) or
+        /// beside what a test proves it to be (<see cref="ExtractQualifier.Or"/>), names, and the reference as the one thing that found it
+        /// qualifies it: nothing said where the condition does not hold; else the member of the type proved and the one of what the value
+        /// was, the more derived of the two that declare one, a class's before an interface's, and either before what a type outside the
+        /// tree may be answered by.
+        /// </summary>
+        private (ExtractReference Reference, Finds Found) Proved(Declaration from, ExtractReference reference, ReferenceAt place)
+        {
+            var qualifier = reference.Qualifier!;
+
+            if (qualifier.Unless is { } unless && Broken(place.File)[unless])
+            {
+                return Of(new ExtractQualifier(CodeQualifierKinds.Value));
+            }
+
+            var proved = Of(qualifier with { Or = null, Unless = null });
+
+            if (qualifier.Or is not { } or)
+            {
+                return proved;
+            }
+
+            var given = or.Unless is null ? Of(or) : Proved(from, reference with { Qualifier = or }, place);
+
+            return Rank(given.Found) is var second && Rank(proved.Found) is var first && first != second ? (first > second ? proved : given)
+                : first > 0 && Derives(given.Found, proved.Found) ? given
+                : proved;
+
+            (ExtractReference Reference, Finds Found) Of(ExtractQualifier one)
+            {
+                var alone = reference with { Qualifier = one };
+                return (alone, Found(from, alone, place));
+            }
+
+            // Declared by a class of the tree, by an interface alone, one a value of a type outside may be, none.
+            static int Rank(Finds finds)
+                => finds.Found.Count == 0 || finds.Unbound ? 0
+                    : finds.Confidence == CodeConfidences.Unique ? 1
+                    : finds.Found.All(found => found.Node is { Prototype: true, Modifiers: var modifiers } && !modifiers.Contains("abstract", StringComparer.Ordinal)) ? 2
+                    : 3;
+
+            // Whether what one finds is of a type built on the other's.
+            bool Derives(Finds one, Finds other)
+                => one.Found.Count > 0 && one.Found.All(member => member.Node.Parent is { } type && InType(type, reference.Name, _ => true, withSelf: false, climbs: true).Any(up => other.Found.Any(found => found.Id == up.Id)));
+        }
+
+        /// <summary>
+        /// Which of the conditions <paramref name="file"/> says its values on (<see cref="FileExtract.Unless"/>) do not hold, each by its place:
+        /// the changes read once from the last, each knowing the first of its variable's from it on that is made, and the conditions
+        /// from the first, each after those it is made of. A step each change and each condition.
+        /// </summary>
+        private IReadOnlyList<bool> Broken(CodeGraphFile file) => Cached(_broken, file.Path, () =>
+        {
+            var changes = file.Extract?.Changes ?? [];
+            var unless = file.Extract?.Unless ?? [];
+            var made = new Dictionary<(string Kind, string Name, int? Argument, bool Closure), bool>();
+            var first = new int[changes.Count];
+            var broken = new bool[unless.Count];
+
+            for (var at = changes.Count - 1; at >= 0; at--)
+            {
+                Work.Step();
+                var change = changes[at];
+                var key = (change.Kind, change.Name, change.Argument, change.Closure);
+
+                if (!made.TryGetValue(key, out var may))
+                {
+                    made[key] = may = MayChange(file, change);
+                }
+
+                first[at] = may ? at : change.Next is { } next ? first[next] : int.MaxValue;
+            }
+
+            for (var at = 0; at < unless.Count; at++)
+            {
+                Work.Step();
+                var one = unless[at];
+                broken[at] = (one.From < one.To && first[one.From] < one.To) || (one.Before is { } before && broken[before]) || (one.Also is { } also && broken[also]);
+            }
+
+            return (IReadOnlyList<bool>)broken;
+        });
+
+        /// <summary>
+        /// Whether <paramref name="change"/> may change the variable of <paramref name="file"/> it is of: a function of the repository's names the
+        /// variable as a global; or one of the name called takes by reference the argument it is given as - of a method, any type's,
+        /// since a name can only take away what is said of the variable, and links nothing.
+        /// </summary>
+        private bool MayChange(CodeGraphFile file, ExtractChange change)
+        {
+            if (change.Kind == CodeChangeKinds.Global)
+            {
+                Touch(Read.TopVariable, change.Name);
+                Touch(Read.TopVariable, "*");
+                return _tables.TopVariables[change.Name].Count > 0 || _tables.TopVariables["*"].Count > 0;
+            }
+
+            var name = SimpleName(change.Name);
+            var named = FoldedNamed(name).Where(declared => declared.File.Language == file.Language);
+
+            // A function by its whole name, or the global one of its own name, which PHP falls back on; the constructor the class
+            // named has, its own or a base's.
+            return change.Kind switch
+            {
+                CodeChangeKinds.Function => named.Any(function => function.Node.SubKind == "function" && (Same(function, change.Name) || Same(function, name)) && Takes(function)),
+                CodeChangeKinds.Constructor => named.Any(type => type.Node.Kind == CodeNodeKinds.Type && Same(type, change.Name)
+                    && InType(type.Id, "__construct", _ => true, withSelf: true, climbs: true).Any(Takes)),
+                _ => named.Any(method => method.Node.SubKind is "method" or CodeSubKinds.Constructor && Takes(method)),
+            };
+
+            bool Same(Declaration declared, string whole) => Folding(file)!.Same(declared.Node.Qualified.Whole(), whole);
+
+            bool Takes(Declaration declared) => change.Closure ? declared.Node.Rebinds is { } rebinds && (change.Argument is not { } given || rebinds.Contains(given))
+                : change.Argument is { } argument
+                ? declared.Node.ByReference?.Contains(argument) == true || declared.Node.ByReferenceFrom <= argument
+                : declared.Node.ByReference is not null || declared.Node.ByReferenceFrom is not null;
         }
 
         /// <summary>
@@ -5353,19 +5543,19 @@ public static partial class CodeGraphLinker
                     if (qualifier.Link is { } typeLink)
                     {
                         var typeChain = ChainNameOf(place.File, typeLink);
-                        return InChain(from, Containers(from, typeChain), () => Containers(from, Names(typeChain, name)), typeChain.Name, name, accepts, BindsByValue(from));
+                        return InChain(from, Containers(from, typeChain), () => Containers(from, Names(typeChain, name)), typeChain.Name, name, accepts, qualifier.OfValue || BindsByValue(from));
                     }
 
-                    return InChain(from, Containers(from, qualifier.Name!.Whole()), () => Containers(from, $"{qualifier.Name!.Whole()}.{name}"), qualifier.Name!.Whole(), name, accepts, BindsByValue(from));
+                    return InChain(from, Containers(from, qualifier.Name!.Whole()), () => Containers(from, $"{qualifier.Name!.Whole()}.{name}"), qualifier.Name!.Whole(), name, accepts, qualifier.OfValue || BindsByValue(from));
 
                 case CodeQualifierKinds.Scope:
                     // The scope the code names, else what no scope holds: a PHP function's or constant's namespace, then the global one -
                     // its language's, as another language's top is no namespace of its own.
                     bool Own(Declaration target) => target.File.Language == from.File.Language && accepts(target);
 
-                    return qualifier.Name is { } scope && InScope(OpenKey(scope), name, Own, withBases: false) is { Count: > 0 } held
+                    return qualifier.Name is { } scope && Distinct([.. InScope(OpenKey(scope), name, Own, withBases: false), .. ScopeFolded(from.File, OpenKey(scope), name).Where(Own)]) is { Count: > 0 } held
                         ? new Finds(held, CodeConfidences.Exact)
-                        : new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => target.Node.Scope is null && Own(target))), CodeConfidences.Exact);
+                        : new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => target.Node.Scope is null && Own(target)).Concat(ScopeFolded(from.File, null, name).Where(Own))), CodeConfidences.Exact);
 
                 case CodeQualifierKinds.Selector or CodeQualifierKinds.StyleVariable or CodeQualifierKinds.StyleMixin or CodeQualifierKinds.StyleFunction
                     or CodeQualifierKinds.Keyframes or CodeQualifierKinds.FontFace:
@@ -5451,7 +5641,7 @@ public static partial class CodeGraphLinker
         /// What <paramref name="name"/>, written after a chain of names that names <paramref name="containers"/> - <paramref name="written"/>
         /// where a name does - is: a member of each type, or a declaration of each scope, as <see cref="Typed"/> finds it, of a value of
         /// the type where <paramref name="value"/> - a variable's declared type, a type made or cast, in a file that binds a value's
-        /// members as C# does; and, where the
+        /// members as C# does, or one its qualifier says (<see cref="ExtractQualifier.OfValue"/>); and, where the
         /// chain names none, the type or the scope the chain and the name name together (<paramref name="whole"/>, as
         /// <see cref="Containers(Declaration, string)"/> finds it, as sure and as doubted as it is found) - one declared under the
         /// qualified names of a scope no node stands for, which is no container: a constructor function a chain is assigned,
@@ -5536,7 +5726,8 @@ public static partial class CodeGraphLinker
 
             if (found.Count > 0)
             {
-                return Doubted(new Finds(Distinct([.. found, .. RootedNamed(from, name, accepts)]), CodeConfidences.Exact), containers.Doubt);
+                var sure = ByDeclaration(from) && found.Any(member => MayBeAnothers(from, member, name, accepts)) ? CodeConfidences.Candidates : CodeConfidences.Exact;
+                return Doubted(new Finds(Distinct([.. found, .. RootedNamed(from, name, accepts)]), sure), containers.Doubt);
             }
 
             var extensions = Extensions(from, writer, containers.Found, written, name, accepts, withSelf);
@@ -5545,6 +5736,31 @@ public static partial class CodeGraphLinker
                 || (value && containers.Found.Count == 0 && written is not null && MayBeGenerated(from, written));
 
             return Doubted(new Finds(Distinct([.. extensions, .. dispatched]), CodeConfidences.Unique) { Generated = generated }, containers.Doubt);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="member"/>, found by <paramref name="name"/> in a type from <paramref name="from"/>, is of one of two
+        /// types or more of one whole name - in two files, or one written where a condition holds and one where it does not - of which
+        /// another declares none of the name: only one of them is loaded, and no file says which, so the name may be nothing of this
+        /// one's. Never of the type <paramref name="from"/> is itself written in, which is the one running.
+        /// </summary>
+        private bool MayBeAnothers(Declaration from, Declaration member, string name, Func<Declaration, bool> accepts)
+        {
+            if (member.Node.Parent is not { } parent || (from.File.Path == member.File.Path && (from.Node.Parent == parent || from.Node.Id == parent)) || member.Node.Scope is not { } of)
+            {
+                return false;
+            }
+
+            var key = KeyOf(member.File, of);
+            var alike = ContainersOf(key.Name).Where(type => type.Node is { Kind: CodeNodeKinds.Type, Part: false } && KeyOf(type.File, type.Node.Qualified) == key).ToList();
+
+            if (alike.Count < 2)
+            {
+                return false;
+            }
+
+            var holding = ScopeNamed(key, name).Concat(ScopeFolded(member.File, key, name)).Where(accepts).Select(each => (each.File.Path, each.Node.Parent)).ToHashSet();
+            return alike.Exists(type => !holding.Contains((type.File.Path, type.Node.Id)));
         }
 
         /// <summary>
@@ -5579,7 +5795,7 @@ public static partial class CodeGraphLinker
         /// (<see cref="CodeModifiers.Static"/>, <see cref="CodeModifiers.Constant"/>), one private to it, nor a constructor. Of a
         /// value of the language's root type (<see cref="ICodeGraphExtractor.RootTypes"/>), what every type is built on, a member
         /// its own code says overrides one (<see cref="CodeModifiers.Override"/>); of one of any other type, one of a type built,
-        /// at any depth along the bases found, on a type written by that name (<see cref="Unshown"/>) - what derives from it,
+        /// at any depth along the bases found, on a type written by that name - by that whole name, from a file that writes its names whole (<see cref="Unshown"/>) - what derives from it,
         /// and never a type built on another outside the tree, which nothing says the value's is. Of a value of an array's type,
         /// none; of one whose type the code does not write, none - what is told of it is a doubt's.
         /// </summary>
@@ -5591,7 +5807,11 @@ public static partial class CodeGraphLinker
             }
 
             var rooted = false;
-            var named = new HashSet<string>(StringComparer.Ordinal);
+
+            // A file that writes its names whole writes a type outside the tree so too: that one, and none of its last name alone.
+            var whole = WrittenWhole(from);
+            string Written(string type) => whole ? type : WrittenName(type);
+            var named = new HashSet<string>(whole && Folding(from.File) is { } names ? names.Comparer : StringComparer.Ordinal);
 
             foreach (var written in types)
             {
@@ -5608,7 +5828,7 @@ public static partial class CodeGraphLinker
                 }
                 else
                 {
-                    named.Add(WrittenName(type));
+                    named.Add(Written(type));
                 }
             }
 
@@ -5619,7 +5839,7 @@ public static partial class CodeGraphLinker
                 && accepts(target)
                 && ((rooted && target.Node.Modifiers.Contains(CodeModifiers.Override, StringComparer.Ordinal))
                     || (target.Node.Parent is { } holder && Unshown(holder).Outside is { Count: > 0 } outside
-                        && outside.Any(basis => named.Contains(WrittenName(basis)))))));
+                        && outside.Any(basis => named.Contains(Written(basis)))))));
         }
 
         /// <summary>The last name of <paramref name="written"/>, a type as code writes it: past its scopes, less its type arguments.</summary>
@@ -5720,7 +5940,7 @@ public static partial class CodeGraphLinker
         private IReadOnlyList<Declaration> Inside(IReadOnlyList<Declaration> containers, string name, Func<Declaration, bool> accepts, bool withSelf, bool climbs = true)
             => Distinct(containers.SelectMany(container => container.Node.Kind == CodeNodeKinds.Type
                 ? InTypes([container], name, accepts, withSelf, climbs)
-                : InScope(KeyOf(container.File, container.Node.Qualified), name, accepts, withBases: false)));
+                : InScope(KeyOf(container.File, container.Node.Qualified), name, accepts, withBases: false).Concat(ScopeFolded(container.File, KeyOf(container.File, container.Node.Qualified), name).Where(accepts))));
 
         /// <summary>
         /// The members named <paramref name="name"/> declared to extend a type, that <paramref name="from"/> reaches - or that are
@@ -6004,10 +6224,16 @@ public static partial class CodeGraphLinker
         /// A member of a value whose type nothing says, by its name in the repository alone - unbound (<see cref="Finds.Unbound"/>),
         /// a doubt at the site and no link: never a type, which no call on a value makes; and, where it is reached through a value
         /// (<paramref name="onValue"/>) - never a name that may be a scope's or a type's - and <paramref name="from"/>'s code binds
-        /// a value's members as C# does (<see cref="BindsByValue"/>), what a value reaches alone (<see cref="ByValue"/>).
+        /// a value's members as C# does (<see cref="BindsByValue"/>), what a value reaches alone (<see cref="ByValue"/>). Of code bound by
+        /// its declarations alone (<see cref="ByDeclaration"/>), none: the reference is bound to nothing, and signed so.
         /// </summary>
         private Finds ByName(Declaration from, string name, Func<Declaration, bool> accepts, bool onValue)
         {
+            if (ByDeclaration(from))
+            {
+                return Finds.None with { Untyped = true };
+            }
+
             var instances = onValue && BindsByValue(from);
 
             return new(Repository(from, name, target => accepts(target) && target.Node.Kind != CodeNodeKinds.Type && (!instances || ByValue(from, target))), CodeConfidences.Unique) { Unbound = true };
@@ -6233,11 +6459,17 @@ public static partial class CodeGraphLinker
         /// same names on the same first name - are one chain, however many statements write it, each link read once.
         /// </summary>
         private Memo<ChainKey, ChainAnswer> NewChains() => new(
-            key => key.Place.File.Extract!.References[key.Place.At].Qualifier is { Link: { } link } ? [key with { Place = key.Place with { At = link } }] : [],
+            key => key.Place.File.Extract!.References[key.Place.At].Qualifier is { } qualifier && (qualifier.Link ?? qualifier.Or?.Link) is { } link ? [key with { Place = key.Place with { At = link } }] : [],
             (key, before) =>
             {
                 var reference = key.Place.File.Extract!.References[key.Place.At];
                 var prefix = before.Count > 0 ? before[0] : null;
+
+                if (ByDeclaration(key.From))
+                {
+                    return DeclaredAt(key.From, reference, key.Place);
+                }
+
                 var link = new ChainLink(key.From, prefix, prefix is null ? reference.Qualifier?.Name?.Whole() : null, prefix is null && reference.Qualifier?.Kind is CodeQualifierKinds.Type or CodeQualifierKinds.This or CodeQualifierKinds.Named ? reference.Qualifier.Kind : null, reference.Name, reference.Kind == CodeEdgeKinds.Calls);
 
                 return _chainSteps.Of(_makings, link, () =>
@@ -6274,6 +6506,45 @@ public static partial class CodeGraphLinker
             ChainKey.Comparer,
             _makings,
             (_, made, cycle) => NothingKnown(made, cycle));
+
+        /// <summary>
+        /// What the reference at <paramref name="place"/>, of code bound by its declarations alone (<see cref="ByDeclaration"/>), gives
+        /// - a call what its callee returns, any other the value it names: a value of the type each declaration it is bound to says it
+        /// is of (<see cref="ExtractNode.Returns"/>, <see cref="ExtractNode.ValueType"/>), one that returns its own a value of what it is
+        /// called on; nothing known where it is bound to none, or they do not all say one.
+        /// </summary>
+        private ChainAnswer DeclaredAt(Declaration from, ExtractReference reference, ReferenceAt place)
+        {
+            var outer = _reads;
+            var reads = _reads = new Reading();
+
+            try
+            {
+                _chainLinks++;
+                var (alone, found) = reference.Qualifier is { } said && (said.Or is not null || said.Unless is not null)
+                    ? Proved(LookedFrom(from, reference), reference, place)
+                    : (reference, Found(LookedFrom(from, reference), reference, place));
+                var types = found.Unbound ? [] : found.Found.Select(target => IsFunction(target) ? target.Node.Returns : target.Node.ValueType).Distinct(StringComparer.Ordinal).ToList();
+                var state = types is not [{ } type] ? Chained.None
+                    : type == ExtractNode.ReturnsItsOwn ? CalledOn(from, alone, place)
+                    : Typing(Containers(found.Found[0], type) with { Doubt = found.Doubt }, type);
+
+                return new ChainAnswer(state, reads.Kept());
+            }
+            finally
+            {
+                _reads = outer;
+            }
+        }
+
+        /// <summary>The type the member <paramref name="reference"/> names is called on, as its qualifier says it: this, a type, or what a value linked to is.</summary>
+        private Chained CalledOn(Declaration from, ExtractReference reference, ReferenceAt place) => reference.Qualifier switch
+        {
+            { Kind: CodeQualifierKinds.This, Name: null } or { OfThis: true } => new Chained(ChainedKind.Types, Selves(from), null),
+            { Kind: CodeQualifierKinds.Type, Name: { } name } => Typing(Containers(from, name.Whole()), name.Whole()),
+            { Kind: CodeQualifierKinds.Value, Link: { } link } => ChainTo(from, place with { At = link }),
+            _ => Chained.None,
+        };
 
         /// <summary>
         /// What the chain of names <paramref name="written"/> comes to from where <paramref name="from"/> stands, a name at a time:
@@ -6439,6 +6710,12 @@ public static partial class CodeGraphLinker
         private bool WrittenWhole(Declaration from) => Said(from) is { WrittenWhole: true };
 
         /// <summary>
+        /// Whether the code of <paramref name="from"/>'s file is bound by its declarations alone (<see cref="FileExtract.ByDeclaration"/>).
+        /// The one place that rule is read.
+        /// </summary>
+        private bool ByDeclaration(Declaration from) => Said(from) is { ByDeclaration: true };
+
+        /// <summary>
         /// The types and scopes <paramref name="written"/> names from where <paramref name="from"/> stands: where <paramref name="from"/>'s
         /// file writes its names whole (<see cref="WrittenWhole"/>), those whose whole qualified name it is, alone and <c>exact</c> - never
         /// one looked for from where the code stands; else those <see cref="NamedContainers(Declaration, string)"/> finds, else every one
@@ -6446,8 +6723,27 @@ public static partial class CodeGraphLinker
         /// where a name is no ending's.
         /// </summary>
         private Finds Containers(Declaration from, string written)
-            => WrittenWhole(from) ? new Finds(Distinct(ContainersOf(written).Where(container => IsContainer(container) && Sees(from, container))), CodeConfidences.Exact)
+            => WrittenWhole(from) ? new Finds(Whole(from, written), CodeConfidences.Exact)
                 : NamedContainers(from, written) is { Found.Count: > 0 } named ? named : new Finds(BoundWithin(from) ? [] : Ending(from, written), CodeConfidences.Unique);
+
+        /// <summary>
+        /// The types and scopes of the whole qualified name <paramref name="written"/> that <paramref name="from"/> sees; where none is
+        /// and <paramref name="from"/>'s language compares such names by a fold, those of a name it takes for it, found once for each
+        /// spelling. A type and a scope of one name, as PHP lets a class and a namespace be, are one id, and the type stands for it:
+        /// it is what a value is of, and holds what the scope does.
+        /// </summary>
+        private IReadOnlyList<Declaration> Whole(Declaration from, string written)
+        {
+            bool Seen(Declaration container) => IsContainer(container) && Sees(from, container);
+
+            return Distinct(TypesFirst(ContainersOf(written).Where(Seen))) is { Count: > 0 } exact ? exact
+                : Folding(from.File) is not { } names ? []
+                : Distinct(Cached(_foldedContainers, (from.File.Language!, written), () => (IReadOnlyList<Declaration>)
+                    [.. FoldedNamed(SimpleName(written)).Where(container => container.File.Language == from.File.Language && names.Same(container.Node.Qualified.Whole(), written))]).Where(Seen) is var folded ? TypesFirst(folded) : []);
+
+            static IEnumerable<Declaration> TypesFirst(IEnumerable<Declaration> containers)
+                => containers.ToLookup(container => container.Node.Kind == CodeNodeKinds.Type) is var parted ? [.. parted[true], .. parted[false]] : [];
+        }
 
         /// <summary>The types among <paramref name="containers"/>, a chain's first types (<see cref="ChainedKind.Types"/>), which <paramref name="written"/> names, as doubted as they are.</summary>
         private static Chained Typing(Finds containers, string? written)
@@ -7019,6 +7315,8 @@ public static partial class CodeGraphLinker
         /// What the type <paramref name="id"/> declares named <paramref name="name"/> - itself where <paramref name="withSelf"/>,
         /// then its bases a level at a time, each level a rank at a time as <see cref="LevelUp"/> ranks it: the first rank
         /// that holds one decides, all it holds answering. The first level looked in is the last where not <paramref name="climbs"/>.
+        /// In a language bound by its declarations (<see cref="FileExtract.ByDeclaration"/>) an interface says only that there is one,
+        /// and runs none, as a mixin's member with no body does: what a class or a mixin gives a body answers before it, however far up, and it where none does.
         /// </summary>
         private IReadOnlyList<Declaration> InType(QualifiedName id, string name, Func<Declaration, bool> accepts, bool withSelf, bool climbs)
         {
@@ -7026,26 +7324,34 @@ public static partial class CodeGraphLinker
 
             List<BaseRank> level = [new BaseRank([id], Mixin: false)];
             level = withSelf ? level : LevelUp(level);
+            IReadOnlyList<Declaration> said = [];
 
             while (level.Count > 0)
             {
                 foreach (var rank in level)
                 {
-                    var found = Distinct(rank.Ids.Where(seen.Add)
-                        .SelectMany(PartsOf)
-                        .SelectMany(type => ScopeNamed(KeyOf(type.File, type.Node.Qualified), name))
-                        .Where(accepts));
+                    var types = rank.Ids.Where(seen.Add).SelectMany(PartsOf).ToLookup(type => type is { File.Extract.ByDeclaration: true, Node.SubKind: "interface" });
+                    var found = Declared(types[false]);
 
-                    if (found.Count > 0)
+                    // A mixin's with no body is one its class has to have, by itself or a base: it hides none that does.
+                    var none = rank.Mixin && found.Count > 0 && found.All(member => member is { File.Extract.ByDeclaration: true, Node.Prototype: true });
+
+                    if (found.Count > 0 && !none)
                     {
                         return found;
                     }
+
+                    said = said.Count > 0 ? said : none ? found : Declared(types[true]);
                 }
 
                 level = climbs ? [.. LevelUp(level).Select(rank => rank with { Ids = [.. rank.Ids.Where(next => !seen.Contains(next))] }).Where(rank => rank.Ids.Length > 0)] : [];
             }
 
-            return [];
+            return said;
+
+            IReadOnlyList<Declaration> Declared(IEnumerable<Declaration> types)
+                => Distinct(types.SelectMany(type => ScopeNamed(KeyOf(type.File, type.Node.Qualified), name).Concat(ScopeFolded(type.File, KeyOf(type.File, type.Node.Qualified), name)))
+                    .Where(accepts));
         }
 
         /// <summary>
@@ -7294,6 +7600,9 @@ public static partial class CodeGraphLinker
             /// </summary>
             public bool Unbound { get; init; }
 
+            /// <summary>Whether nothing was looked for, since no declaration says the type of the value it is a member of (<see cref="CodeGraphLimit.Untyped"/>).</summary>
+            public bool Untyped { get; init; }
+
             /// <summary>Nothing found: what is known of a finding while it is being made, and of one of a cycle kept (<see cref="Cached"/>).</summary>
             public static Finds None { get; } = new([], CodeConfidences.Exact);
         }
@@ -7363,7 +7672,7 @@ public static partial class CodeGraphLinker
                         continue;
                     }
 
-                    ranks.AddRange(bases.Take(bases.Count - 2).Select(mixin => new BaseRank([.. mixin.Select(QualifiedName.Of)], Mixin: true)));
+                    ranks.AddRange(bases.Take(bases.Count - 2).SelectMany(mixin => WithMixins(new BaseRank([.. mixin.Select(QualifiedName.Of)], Mixin: true))));
                     inherited.AddRange(bases[^2].Select(QualifiedName.Of));
 
                     if (!rank.Mixin)
@@ -7415,6 +7724,33 @@ public static partial class CodeGraphLinker
 
             return false;
         }
+
+        /// <summary>
+        /// The mixins <paramref name="mixin"/>, then, in a language bound by its declarations, those each of them mixes in, and so on: their
+        /// members are its own there, and stand before what the type that takes it inherits.
+        /// </summary>
+        private IEnumerable<BaseRank> WithMixins(BaseRank mixin)
+        {
+            var seen = new HashSet<QualifiedName>(mixin.Ids);
+            var pending = new Queue<BaseRank>([mixin]);
+
+            while (pending.TryDequeue(out var rank))
+            {
+                Work.Step();
+                yield return rank;
+
+                foreach (var next in rank.Ids.Where(IsByDeclaration).Select(BaseRanksOf).Where(bases => bases.Count > 2).SelectMany(bases => bases.Take(bases.Count - 2)))
+                {
+                    if (next.Select(QualifiedName.Of).Where(seen.Add).ToArray() is { Length: > 0 } ids)
+                    {
+                        pending.Enqueue(new BaseRank(ids, Mixin: true));
+                    }
+                }
+            }
+        }
+
+        /// <summary>Whether a file bound by its declarations (<see cref="FileExtract.ByDeclaration"/>) declares the type <paramref name="id"/>.</summary>
+        private bool IsByDeclaration(QualifiedName id) => PartsOf(id).Any(part => FileOf(part).Extract?.ByDeclaration == true);
 
         /// <summary>The bases of the type <paramref name="id"/>, by id, nearest first (<see cref="BaseRanksOf"/>).</summary>
         private IEnumerable<QualifiedName> BasesOf(QualifiedName id) => BaseRanksOf(id).SelectMany(rank => rank.Select(QualifiedName.Of));
@@ -8284,11 +8620,72 @@ public static partial class CodeGraphLinker
 
                 foreach (var member in MembersOf(owner))
                 {
-                    var found = AnswersOf(new AnswerKey(type, Mixin: false, member.Node.Name, member.Node.MinArity is null, member.Node.MaxArity)).Found;
+                    Answered(member, way, AnswersOf(new AnswerKey(type, Mixin: false, member.Node.Name, member.Node.MinArity is null, member.Node.MaxArity)).Found);
+                }
+            }
 
-                    foreach (var (answer, sure) in found.Count == 1 ? found : [.. found.Select(answer => (answer.Answer, CodeConfidences.Candidates))])
+            MixedIn(type);
+        }
+
+        /// <summary>Makes a <c>dispatches</c> edge from <paramref name="member"/>, reached as sure as <paramref name="way"/>, to each of <paramref name="found"/>, what answers it.</summary>
+        private void Answered(Declaration member, string way, IReadOnlyList<(Declaration Answer, string Sure)> found)
+        {
+            foreach (var (answer, sure) in found.Count == 1 ? found : [.. found.Select(answer => (answer.Answer, CodeConfidences.Candidates))])
+            {
+                if (answer.Id != member.Id)
+                {
+                    _making!.Edge(new CodeEdge(member.Text, answer.Text, CodeEdgeKinds.Dispatches, StartOf(answer), CodeConfidences.Weaker(way, sure)));
+                }
+            }
+        }
+
+        /// <summary>
+        /// The <c>dispatches</c> edges the mixins of <paramref name="type"/> make, in a language bound by its declarations
+        /// (<see cref="FileExtract.ByDeclaration"/>), whose mixins' members are the type's own: from each mixin's member, with a body or none, to the one
+        /// that answers its name for the type where that is another - the type's own, a rule's, a base's, another mixin's -, since what the
+        /// mixin's own code calls is that one; and from the member a base declares of a mixin's name, with a body or none, to the one that
+        /// stands in its place for the type, where the type itself or a mixin holds that - no <c>overrides</c> edge of either
+        /// says it, since the mixin knows no such base. Of a member the base keeps to itself, none.
+        /// </summary>
+        private void MixedIn(string type)
+        {
+            var mixes = BasesLeaving(type).Where(edge => edge.Kind == CodeEdgeKinds.MixesIn).ToList();
+            var id = QualifiedName.Of(type);
+
+            // A mixin runs as a part of the type that takes it, never as itself.
+            if (mixes.Count == 0 || !IsByDeclaration(id) || PartsOf(id).Any(part => part.Node.SubKind == "trait"))
+            {
+                return;
+            }
+
+            var bases = BasesLeaving(type).Where(edge => edge.Kind == CodeEdgeKinds.Inherits).ToList();
+            var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<QualifiedName>();
+
+            foreach (var mix in mixes)
+            {
+                foreach (var mixin in WithMixins(new BaseRank([QualifiedName.Of(mix.To)], Mixin: true)).SelectMany(rank => rank.Ids).Where(seen.Add))
+                {
+                    foreach (var member in MembersOf(mixin).Where(member => member.Node.MinArity is not null))
                     {
-                        _making!.Edge(new CodeEdge(member.Text, answer.Text, CodeEdgeKinds.Dispatches, StartOf(answer), CodeConfidences.Weaker(way, sure)));
+                        Work.Step();
+                        var answers = AnswersOf(new AnswerKey(type, Mixin: false, member.Node.Name, Uncalled: false, member.Node.MaxArity));
+
+                        Answered(member, mix.Confidence, answers.Found);
+
+                        if (answers is not ({ Depth: 0 } or { Inherited: 0 }) || !asked.Add(member.Node.Name))
+                        {
+                            continue;
+                        }
+
+                        foreach (var basis in bases)
+                        {
+                            foreach (var (hidden, sure) in AnswersOf(new AnswerKey(basis.To, Mixin: false, member.Node.Name, Uncalled: false, member.Node.MaxArity) { Bodiless = true }).Found
+                                .Where(hidden => !hidden.Answer.Node.Modifiers.Contains("private", StringComparer.Ordinal)))
+                            {
+                                Answered(hidden, CodeConfidences.Weaker(basis.Confidence, sure), answers.Found);
+                            }
+                        }
                     }
                 }
             }
@@ -8505,7 +8902,10 @@ public static partial class CodeGraphLinker
                     var (basis, answers) = (bases[at], gathered[at]);
                     reads.Through.Add(answers.Reads);
 
-                    if (answers.Depth < 0 || answers.Depth + 1 > depth)
+                    // Where a mixin's members are its type's own, those of the mixins it takes stand as near as its.
+                    var up = basis.Mixin && answers.Depth > 0 && IsByDeclaration(QualifiedName.Of(basis.Id)) ? 1 : answers.Depth + 1;
+
+                    if (answers.Depth < 0 || up > depth)
                     {
                         continue;
                     }
@@ -8516,9 +8916,9 @@ public static partial class CodeGraphLinker
                     var alone = !basis.Mixin && (answers.Depth == 0 || answers.Inherited is null);
                     var stands = alone ? (int.MaxValue, int.MaxValue, int.MaxValue) : (basis.Mixin ? 0 : answers.Inherited!.Value + 1, basis.Rank, answers.Depth == 0 ? 0 : basis.At);
 
-                    if (answers.Depth + 1 < depth || stands.CompareTo(rank) < 0)
+                    if (up < depth || stands.CompareTo(rank) < 0)
                     {
-                        (depth, rank, inherited) = (answers.Depth + 1, stands, alone ? null : stands.Item1);
+                        (depth, rank, inherited) = (up, stands, alone ? null : stands.Item1);
                         found.Clear();
                     }
                     else if (stands.CompareTo(rank) > 0)
@@ -8538,15 +8938,15 @@ public static partial class CodeGraphLinker
 
         /// <summary>
         /// The members with a body the type <paramref name="key"/> names declares of its name, taking alike (<see cref="TakeAlike"/>),
-        /// each once, <c>exact</c>.
+        /// each once, <c>exact</c>: in a language bound by its declarations of the name in any case it takes for one, whatever it takes, since a type has one of a name there.
         /// </summary>
         private List<(Declaration Answer, string Sure)> Own(AnswerKey key)
             => [.. PartsOf(QualifiedName.Of(key.Type))
-                .SelectMany(part => MembersNamed(KeyOf(part.File, part.Node.Qualified), key.Name))
+                .SelectMany(part => MembersNamed(KeyOf(part.File, part.Node.Qualified), key.Name).Concat(ScopeFolded(part.File, KeyOf(part.File, part.Node.Qualified), key.Name)))
                 .Where(candidate => candidate.Node.Kind == CodeNodeKinds.Member
-                    && !candidate.Node.Prototype
+                    && (key.Bodiless || !candidate.Node.Prototype)
                     && (candidate.Node.MinArity is null) == key.Uncalled
-                    && candidate.Node.MaxArity == key.Most)
+                    && (candidate.Node.MaxArity == key.Most || FileOf(candidate).Extract?.ByDeclaration == true))
                 .DistinctBy(answer => answer.Id)
                 .Select(answer => (answer, CodeConfidences.Exact))];
 
@@ -8605,10 +9005,13 @@ public static partial class CodeGraphLinker
         /// <param name="Most">The most arguments a call of it takes.</param>
         private readonly record struct AnswerKey(string Type, bool Mixin, string Name, bool Uncalled, int? Most)
         {
+            /// <summary>Whether one with no body answers too: what the type declares, whatever runs.</summary>
+            public bool Bodiless { get; init; }
+
             /// <summary>Two keys are one where their type and name are ordinally one and the rest equal.</summary>
             public static IEqualityComparer<AnswerKey> Comparer { get; } = EqualityComparer<AnswerKey>.Create(
                 (one, other) => string.Equals(one.Type, other.Type, StringComparison.Ordinal) && string.Equals(one.Name, other.Name, StringComparison.Ordinal)
-                    && one.Mixin == other.Mixin && one.Uncalled == other.Uncalled && one.Most == other.Most,
+                    && one.Mixin == other.Mixin && one.Uncalled == other.Uncalled && one.Most == other.Most && one.Bodiless == other.Bodiless,
                 key => HashCode.Combine(StringComparer.Ordinal.GetHashCode(key.Type), StringComparer.Ordinal.GetHashCode(key.Name), key.Mixin, key.Uncalled, key.Most));
         }
 
@@ -9414,10 +9817,14 @@ public static partial class CodeGraphLinker
         /// </summary>
         private IEnumerable<Declaration> FoldedNamed(string name)
         {
-            var key = NameCase.Key(name);
-            Touch(Read.Folded, key);
+            return FoldedKeyed(NameCase.Key(name)).Where(declaration => Folding(declaration.File)?.Same(declaration.Node.Name, name) == true);
+        }
 
-            return _tables.Folded[key].Where(declaration => Folding(declaration.File)?.Same(declaration.Node.Name, name) == true);
+        /// <summary>The declarations any file sees of the names every fold makes <paramref name="key"/> of: the one place that index is looked in, under the key read.</summary>
+        private IReadOnlyList<Declaration> FoldedKeyed(string key)
+        {
+            Touch(Read.Folded, key);
+            return _tables.Folded[key];
         }
 
         /// <summary>The members named <paramref name="name"/> declared to extend a type.</summary>
@@ -9432,6 +9839,41 @@ public static partial class CodeGraphLinker
         {
             Touch(Read.Name, name);
             return _tables.ScopeNamed[(key, name)];
+        }
+
+        /// <summary>
+        /// What the scope <paramref name="key"/> - none, the top of no scope - declares of a name <paramref name="file"/>'s language takes
+        /// for <paramref name="name"/> by a fold, where its code is bound by its declarations (<see cref="FileExtract.ByDeclaration"/>):
+        /// the declarations of each such name parted by their scopes once, whatever asks.
+        /// </summary>
+        private IEnumerable<Declaration> ScopeFolded(CodeGraphFile file, ScopeKey? key, string name)
+        {
+            if (file.Extract is not { ByDeclaration: true } || Folding(file) is not { } names)
+            {
+                return [];
+            }
+
+            var spelled = Cached(_foldedInScope, (file.Language!, NameCase.Key(name)), () =>
+            {
+                var parted = new Dictionary<(ScopeKey? Scope, string Name), List<Declaration>>();
+
+                foreach (var declaration in FoldedKeyed(NameCase.Key(name)).Where(declaration => declaration.File.Language == file.Language))
+                {
+                    Work.Step();
+                    var at = (declaration.ScopeKey, names.Fold(declaration.Node.Name));
+
+                    if (!parted.TryGetValue(at, out var held))
+                    {
+                        parted[at] = held = [];
+                    }
+
+                    held.Add(declaration);
+                }
+
+                return (IReadOnlyDictionary<(ScopeKey? Scope, string Name), List<Declaration>>)parted;
+            });
+
+            return spelled.TryGetValue((key, names.Fold(name)), out var found) ? found.Where(declaration => declaration.Node.Name != name) : [];
         }
 
         /// <summary>The declarations at the top of the file at <paramref name="path"/> - in no node and no scope - named <paramref name="name"/>.</summary>
@@ -10383,6 +10825,12 @@ public static partial class CodeGraphLinker
             // the value it declares (BoundWithin, WrittenWhole), so under the file's own key, as each is touched where it is read.
             Named(Read.Opens, file.Path, extract.BoundWithin ? "bound-within" : None);
             Named(Read.Opens, file.Path, extract.WrittenWhole ? "written-whole" : None);
+            Named(Read.Opens, file.Path, extract.ByDeclaration ? "by-declaration" : None);
+
+            foreach (var global in extract.Globals ?? [])
+            {
+                Named(Read.TopVariable, global, file.Path);
+            }
 
             // The roots a test runner's configuration gives, each with where it is from, which a configuration that merges it in
             // names its loads from (RootedBy): under the file's own key, as they are touched where they are read.
@@ -10516,6 +10964,10 @@ public static partial class CodeGraphLinker
                     node.MinArity,
                     node.MaxArity,
                     node.ValueType,
+                    node.Returns,
+                    string.Join(PartEnd, node.ByReference ?? []),
+                    node.ByReferenceFrom,
+                    string.Join(PartEnd, node.Rebinds ?? []),
                     node.Extends,
                     string.Join(PartEnd, node.Modifiers),
                     seenKey,
@@ -10675,6 +11127,10 @@ public static partial class CodeGraphLinker
             int? MinArity,
             int? MaxArity,
             string? ValueType,
+            string? Returns,
+            string ByReference,
+            int? ByReferenceFrom,
+            string Rebinds,
             string? Extends,
             string Modifiers,
             ScopeKey? SeenIn,
@@ -11014,7 +11470,8 @@ public static partial class CodeGraphLinker
         // and a type's place name - nor a member of the other kind (FileExtract.KindsApart).
         if (from.File.Extract is { KindsApart: true } && reference.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses)
         {
-            return reference.Kind == CodeEdgeKinds.Calls ? IsFunction(target) && target.Node.TakesArity(reference.Arity) : IsValue(target);
+            // PHP gives a type one method of a name, which a call reaches whatever it is given (FileExtract.ByDeclaration).
+            return reference.Kind == CodeEdgeKinds.Calls ? IsFunction(target) && (from.File.Extract.ByDeclaration || target.Node.TakesArity(reference.Arity)) : IsValue(target);
         }
 
         return reference.Kind switch
@@ -11022,7 +11479,9 @@ public static partial class CodeGraphLinker
             CodeEdgeKinds.Calls => (target.Node.Kind == CodeNodeKinds.Member && target.Node.TakesArity(reference.Arity)) || target.Node.Kind == CodeNodeKinds.Type,
             CodeEdgeKinds.Uses when reference.Probe => IsValue(target),
             CodeEdgeKinds.Uses => target.Node.Kind is CodeNodeKinds.Member or CodeNodeKinds.Type,
-            CodeEdgeKinds.Overrides => target.Node is { Kind: CodeNodeKinds.Member, Extends: null } && target.Node.TakesArity(reference.Arity),
+            // A private method is its class's alone, which none of its name overrides.
+            CodeEdgeKinds.Overrides => target.Node is { Kind: CodeNodeKinds.Member, Extends: null } && target.Node.TakesArity(reference.Arity)
+                && !(from.File.Extract is { ByDeclaration: true } && target.Node.Modifiers.Contains(CodeModifiers.Private, StringComparer.Ordinal)),
             CodeEdgeKinds.ProjectReference => target.Node.Kind == CodeNodeKinds.Project,
             _ => target.Node.Kind == CodeNodeKinds.Type && !(IsBase(reference.Kind) && target.Id == from.Id),
         };

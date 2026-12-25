@@ -82,7 +82,7 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
             var configuration = Path.Combine(run, "version.editorconfig");
             var said = SaidOf(line);
             Write(configuration, "is_global = true\n" + string.Concat(copied.Select(path =>
-                $"\n[{PathContainment.Forward(_copies[path])}]\n{TargetPath} = {said.GetValueOrDefault(path) ?? Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(directory, path)))}\n")));
+                $"\n[{Section(PathContainment.Forward(_copies[path]))}]\n{TargetPath} = {said.GetValueOrDefault(path) ?? Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(directory, path)))}\n")));
             arguments.Add($"/analyzerconfig:\"{configuration}\"");
         }
 
@@ -98,7 +98,12 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
             }
         }
 
-        return made with { Razor = CSharpRazor.SourcesOf(made.Files, file => CSharpCompilations.TextOf(files, file)) };
+        return made with
+        {
+            Why = made.Why is { } why ? Placed(why) : null,
+            Stopped = made.Stopped is { } stopped ? Placed(stopped) : null,
+            Razor = CSharpRazor.SourcesOf(made.Files, file => CSharpCompilations.TextOf(files, file)),
+        };
 
         void Give(string path, bool additional)
         {
@@ -149,7 +154,8 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
 
                 if (row is ['[', .., ']'])
                 {
-                    section = Path.IsPathRooted(row[1..^1]) ? Path.GetFullPath(row[1..^1]) : null;
+                    var named = Unsectioned(row[1..^1]);
+                    section = Path.IsPathRooted(named) ? Path.GetFullPath(named) : null;
                 }
                 else if (section is not null && row.StartsWith(TargetPath, StringComparison.OrdinalIgnoreCase) && row.IndexOf('=', StringComparison.Ordinal) is var at and > 0)
                 {
@@ -160,6 +166,39 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
 
         return said;
     }
+
+    /// <summary>
+    /// <paramref name="path"/>, with <c>/</c> between, as an analyzer configuration's section names that one file: each
+    /// character a section reads as a pattern's written after a <c>\</c>, as the SDK writes it.
+    /// </summary>
+    internal static string Section(string path)
+    {
+        var section = new StringBuilder(path.Length);
+
+        foreach (var letter in path)
+        {
+            section.Append(Patterned.Contains(letter) ? "\\" : string.Empty).Append(letter);
+        }
+
+        return section.ToString();
+    }
+
+    /// <summary>The path the section <paramref name="section"/> names (<see cref="Section"/>): each character after a <c>\</c> a pattern is written with as it is.</summary>
+    internal static string Unsectioned(string section)
+    {
+        var path = new StringBuilder(section.Length);
+
+        for (var at = 0; at < section.Length; at++)
+        {
+            at += section[at] == '\\' && at + 1 < section.Length && Patterned.Contains(section[at + 1]) ? 1 : 0;
+            path.Append(section[at]);
+        }
+
+        return path.ToString();
+    }
+
+    /// <summary>The characters a section reads as a pattern's, not as a path's.</summary>
+    private const string Patterned = "\\*?{}[],!#;";
 
     /// <summary><paramref name="text"/>, what a run wrote, each copy it names named as the file it is of: one pass of it.</summary>
     private string Placed(string text)

@@ -1036,6 +1036,10 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     {
         AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
         AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
+        AgentTools.WebDownload when input["url"] is null == input["path"] is null
+            => "give either url, the file to download, or path, a file web_download kept already",
+        AgentTools.WebDownload when input["path"] is not null && (input["unpack"] is null || input["unpack"] is JsonValue unpack && unpack.TryGetValue<bool>(out var asked) && !asked)
+            => "path is a file kept already, so it is taken with unpack: true",
         AgentMeasureSupport.ToolName => AgentMeasureSupport.RetiredRefusal(input),
         AgentTools.ReadResult when input["item"] is JsonValue item && item.TryGetValue<string>(out var id) && Results.ResultDigest.ItemIds.Read(id) is null
             => $"item '{ReportText.Printable(id)}' is no item's id: d, f or u and a whole number from 1, as a root's row gives it",

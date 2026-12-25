@@ -18,14 +18,15 @@ internal sealed record AgentRepositoryMade(string? BaseCommit, CommandOutcome? F
 /// <param name="Mark">Its mark, whose main checkout lends it its objects.</param>
 /// <param name="Location">Where git places it.</param>
 /// <param name="Stamp">What its own files held before git was asked (<see cref="SessionTrees.StampOf"/>).</param>
-internal sealed record AgentRepositoryProof(AgentRepositoryMark Mark, GitLocation Location, string Stamp);
+internal sealed record AgentRepositoryProof(AgentRepositoryMark Mark, GitLocation Location, TreeStamp Stamp);
 
 /// <summary>What an agent's repository is made from, as one git told it of the main checkout.</summary>
 /// <param name="Head">The commit its HEAD names.</param>
 /// <param name="CommonDirectory">Its common directory, as git printed it.</param>
 /// <param name="ObjectFormat">The format of its objects' ids.</param>
 /// <param name="Shallow">Whether its history is cut short.</param>
-internal sealed record AgentRepositorySource(string Head, string CommonDirectory, string ObjectFormat, bool Shallow);
+/// <param name="Stamp">What the main checkout's own files held before git was asked (<see cref="SessionTrees.StampOf"/>); null where nothing may be kept of it.</param>
+internal sealed record AgentRepositorySource(string Head, string CommonDirectory, string ObjectFormat, bool Shallow, TreeStamp? Stamp);
 
 /// <summary>An agent's repository found below the worktrees root.</summary>
 /// <param name="Address">The agent's address, <c>orchestrator/agent</c>: where it sits under the root, and what its mark names.</param>
@@ -198,7 +199,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return false;
         }
 
-        known?.KeepLentMark(path, mark, stamp);
+        known?.KeepLentMark(path, mark, borrowed, stamp);
         return true;
     }
 
@@ -241,10 +242,11 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <param name="cancellationToken">Stops git.</param>
     public async Task<AgentRepositorySource?> SourceAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
     {
+        var stamp = SessionTrees.StampOf(mainCheckoutRoot, _fileSystem);
         var asked = await _gitClient.RunAsync(mainCheckoutRoot, [.. StoreAsked, "HEAD^{commit}"], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return asked.Succeeded && asked.OutputLines is [var common, var format, var shallow, var head] && GitObjectId.IsWhole(head)
-            ? new AgentRepositorySource(head, common, format, shallow == "true")
+            ? new AgentRepositorySource(head, common, format, shallow == "true", stamp)
             : null;
     }
 
@@ -280,6 +282,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                     + "main checkout's HEAD; commit something there first. Nothing was created.");
             }
 
+            var stamp = SessionTrees.StampOf(mainCheckoutRoot, _fileSystem);
             var asked = await _gitClient.RunAsync(mainCheckoutRoot, StoreAsked, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (!asked.Succeeded || asked.OutputLines is not [var directory, var ids, var cut])
@@ -287,10 +290,10 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 return Failed(address, path, $"where the main checkout keeps its objects, and in what format, could not be read: {asked.FailureSentence} Nothing was created.");
             }
 
-            source = new AgentRepositorySource(alone, directory, ids, cut == "true");
+            source = new AgentRepositorySource(alone, directory, ids, cut == "true", stamp);
         }
 
-        var (head, spelled, format, shallow) = source;
+        var (head, spelled, format, shallow, _) = source;
 
         // Its common directory as git printed it, never trimmed, made whole by the one reading of a place git prints: one no
         // reader can tell is refused, never trimmed into another place.
@@ -306,7 +309,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
 
         // Where the main checkout keeps its objects is what an engine's session asks once of it (AgentRepositoryMark.ObjectsOfAsync).
-        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, Path.Join(common, "objects"));
+        SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, Path.Join(common, "objects"), source.Stamp);
 
         var settings = await _gitClient
             .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.(worktree|sparsecheckout|sparsecheckoutcone)|lfs\.storage)$"], cancellationToken: cancellationToken)
@@ -497,7 +500,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             return ($"git does not read the main checkout's objects, '{ReportText.Printable(objects)}', from it", null);
         }
 
-        return (null, stamp is not null && location is { Prefix.Length: 0 } ? new AgentRepositoryProof(new AgentRepositoryMark(mainCheckoutRoot, address.Name), location, stamp) : null);
+        return (null, stamp is not null && stamp.Borrows(objects) && location is { Prefix.Length: 0 } ? new AgentRepositoryProof(new AgentRepositoryMark(mainCheckoutRoot, address.Name), location, stamp) : null);
     }
 
     /// <summary>
@@ -517,8 +520,15 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             .Append(GitConfigText.Section("include", [("path", Path.Join(common, "config"))]))
             .Append(probed.EndsWith('\n') ? probed : probed + "\n");
 
+        // The logs of its refs, whatever the main checkout's configuration says: its HEAD stands on no branch, so a commit HEAD
+        // was moved off is named by its log alone, where a deletion finds it (LeftCommits).
+        List<(string, string)> core = [("logAllRefUpdates", "true")];
+
         // The main checkout's work tree, where its configuration names one, is not this repository's.
-        List<(string, string)> core = configured.ContainsKey("core.worktree") ? [("worktree", path)] : [];
+        if (configured.ContainsKey("core.worktree"))
+        {
+            core.Add(("worktree", path));
+        }
 
         // Whether the main checkout is sparse, git keeps in a file of that work tree's own (config.worktree), which no include reads: said
         // here, or the whole repository would be written out for each agent.
@@ -531,10 +541,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             core.Add(("repositoryformatversion", "1"));
         }
 
-        if (core.Count > 0)
-        {
-            text.Append(GitConfigText.Section("core", core));
-        }
+        text.Append(GitConfigText.Section("core", core));
 
         // No housekeeping of git's own starts here: an automatic gc or maintenance runs in the background, in a tree a deletion
         // removes, and writes files over commits the main checkout's store holds.

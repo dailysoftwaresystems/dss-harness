@@ -470,6 +470,15 @@ public sealed class HeldDirectory : IDisposable
         => new FileStream(_native.OpenFile(_handle, name, Child(name)), FileAccess.Read, 4096);
 
     /// <summary>
+    /// Makes the file <paramref name="name"/> in this directory, new, and opens it to write, with the mode the system gives a
+    /// new file: written where it lies, for a caller that takes away the whole of what it was making where it ends early.
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <exception cref="IOException">Something is there (<see cref="FileHolds.MadeAlready"/>), or it could not be made.</exception>
+    internal FileStream CreateNew(string name)
+        => new(_native.CreateFile(_handle, Checked(name), Child(name), ownersAlone: false), FileAccess.Write, 1);
+
+    /// <summary>
     /// Opens the regular file <paramref name="name"/> of this directory as itself to hold a lock on, made where nothing is
     /// there (<see cref="IHeldNative.OpenLock"/>): what a mirror's lock is held by (<see cref="MirrorLock"/>).
     /// </summary>

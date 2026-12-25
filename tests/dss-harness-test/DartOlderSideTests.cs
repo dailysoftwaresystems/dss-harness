@@ -48,3 +48,27 @@ internal sealed class DartOlderSide : OlderSide
 
     private static string Shop(string price) => $"{price}int kept() => 1;\n";
 }
+
+/// <summary>What a change of a Dart package's own files asks for, whose older side is bound with the packages as they are resolved now.</summary>
+public sealed class DartOlderSideTests
+{
+    /// <summary>
+    /// A package's <c>pubspec.yaml</c> changed asks for every test of the package, whatever its code names, so nothing is lost by the older side read with
+    /// the packages of now; its <c>analysis_options.yaml</c>, which Dart reads as it runs a test nowhere, asks for none.
+    /// </summary>
+    [Theory]
+    [InlineData("pubspec.yaml", "name: shop\nversion: 2.0.0\nenvironment: {sdk: ^3.5.0}\n", "test/shop_test.dart.main test/shop_test.dart.main.'keeps' test/shop_test.dart.main.'prices'")]
+    [InlineData("analysis_options.yaml", "analyzer:\n  enable-experiment: [macros]\n", "")]
+    public async Task APackagesOwnFileChanged_AsksForItsTests_WhereItSaysHowTheyRun(string path, string text, string tests)
+    {
+        var side = new DartOlderSide();
+        Assert.SkipUnless(side.Missing is null, side.Missing ?? string.Empty);
+        using var tree = await side.TreeAsync([.. side.Files, ("analysis_options.yaml", "analyzer:\n")]);
+        tree.Write(path, text);
+
+        var answer = (await OlderSideTests.AskAsync(tree, path)).Answer;
+
+        Assert.Empty(answer.Lacking);
+        Assert.Equal(tests, string.Join(' ', answer.Tests.Select(reached => reached.Test.Qualified).Order(StringComparer.Ordinal)));
+    }
+}

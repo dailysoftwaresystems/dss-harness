@@ -158,7 +158,10 @@ public static partial class HelpTopics
             builder,
             "An agent's repository of its own is weighed the same way, but for its commits: those made in it that no ref of "
             + "the main checkout's reaches refuse its deletion, since its own store, deleted with it, is the only place they "
-            + "are, and the refusal names fold-agent for its changes and a fetch into the main checkout for its commits - a "
+            + "are - whatever its HEAD is: a commit HEAD went away from, by a checkout or a branch begun with no commit, is found "
+            + "by the log of HEAD and counted too, unless a ref of the main checkout's reaches it, or the same change was committed there since they parted or stands in its work tree, and "
+            + "told apart with how to see and keep it; one an amend, a reset or a rebase replaced is not - and the refusal "
+            + "names fold-agent for its changes and a fetch into the main checkout for its commits - a "
             + "branch or a stash made in it would go with it. It has no lock and no record of git's. Once its checks pass, git "
             + "is asked once more what changed in it and what was committed in it, and a file changed or added since, beyond "
             + $"the changes being discarded, or a commit made since, refuses it ({HarnessExit.Refused}) with nothing removed; "

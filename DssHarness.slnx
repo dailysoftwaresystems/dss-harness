@@ -14,6 +14,7 @@
     <File Path="THIRD-PARTY-NOTICES" />
   </Folder>
   <Folder Name="/Solution Items/Files/">
+    <File Path=".github/actions/take-artifact/action.yml" />
     <File Path=".github/actions/take-test-build/action.yml" />
     <File Path=".github/actions/verify-tool-package/action.yml" />
     <File Path=".github/scripts/unicode-names.cs" />

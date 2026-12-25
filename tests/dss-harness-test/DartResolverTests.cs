@@ -1,8 +1,12 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using DssHarness.Core;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Codebase.ToolServers;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Processes;
 
 namespace DssHarness.Tests;
@@ -384,7 +388,7 @@ public sealed class DartResolverTests
 
         await tree.BindAsync();
 
-        Assert.Equal([("main", true), ("'none'", false)], tree["test/own_test.dart"].Nodes.Select(node => (node.Name, node.Test)));
+        Assert.Equal([("main", true, null), ("'none'", false, null)], tree["test/own_test.dart"].Nodes.Select(node => (node.Name, node.Test, node.MadeBy)));
         Assert.Equal(["main", "'one'"], tree["test/real_test.dart"].Nodes.Where(node => node.Listed is not null).Select(node => node.Name));
     }
 
@@ -407,6 +411,355 @@ public sealed class DartResolverTests
         Assert.Equal(
             ["dart:test/memory_store_test.dart.main", "dart:test/store_checks.dart.checksStore.'adds'"],
             AffectedTree.Named(tree.Affecting().Affected("lib/store.dart", "dart:lib/store.dart.Store.add").Tests));
+    }
+
+    /// <summary>
+    /// A call by a framework's name of a function of the project's own declares the test that function makes of the framework's, itself or by another: chosen
+    /// alone, by its own title where the function hands that on, by none that is told where it changes it - and never each other test the function makes. A
+    /// change of the function takes each. Of one that makes none, the call is the code of what it is written in: the whole file's.
+    /// </summary>
+    [Fact]
+    public async Task ACallOfAFunctionThatMakesATest_IsThatTest_AndOfOneThatMakesNone_TheCodeAroundIt()
+    {
+        const string Helpers = "test/helpers.dart";
+        const string Cart = "lib/cart.dart";
+        using var tree = new DartTree(
+            null,
+            (Cart, "class Cart {\n  void add() {}\n  void keep() {}\n  void drop() {}\n  void lose() {}\n}\n"),
+            (Helpers, """
+                import 'package:test/test.dart' as t;
+                void test(String name, void Function() body) => t.test(name, () { body(); });
+                void testWidgets(String name, void Function() body) { test(name, body); }
+                void group(String name, void Function() body) { t.group('$name in the shop', body); }
+                """),
+            ("test/none.dart", "void test(String name, void Function() body) => body();\n"),
+            ("test/cart_test.dart", """
+                import 'package:shop/cart.dart';
+                import 'helpers.dart';
+                void main() {
+                  test('adds', () { Cart().add(); });
+                  testWidgets('keeps', () { Cart().keep(); });
+                  group('all', () { test('drops', () { Cart().drop(); }); });
+                }
+                """),
+            ("test/plain_test.dart", "import 'package:shop/cart.dart';\nimport 'none.dart';\nvoid main() {\n  test('loses', () { Cart().lose(); });\n}\n"),
+            ("test/other_test.dart", "import 'helpers.dart';\nvoid main() {\n  test('other', () {});\n}\n"));
+
+        await tree.BindAsync();
+        var affecting = tree.Affecting();
+        const string Main = "dart:test/cart_test.dart.main";
+
+        Assert.Equal([$"{Main}.'adds'"], Of("add"));
+        Assert.Equal([$"{Main}.'keeps'"], Of("keep"));
+        Assert.Equal([$"{Main}.'all'.'drops'"], Of("drop"));
+        Assert.Equal(["dart:test/plain_test.dart.main"], Of("lose"));
+        Assert.Equal(
+            [("main", null), ("'adds'", "adds"), ("'keeps'", "keeps"), ("'drops'", "drops")],
+            tree["test/cart_test.dart"].Nodes.Where(node => node.Listed is not null).Select(node => (node.Name, node.Listed!.Name)));
+        Assert.Equal([null], tree["test/cart_test.dart"].Nodes.Single(node => node.Name == "'drops'").Listed!.Groups!);
+        Assert.Superset(
+            new HashSet<string>([$"{Main}.'adds'", $"{Main}.'keeps'", $"{Main}.'all'.'drops'", "dart:test/other_test.dart.main.'other'"]),
+            AffectedTree.Named(affecting.Affected(Helpers, "dart:test/helpers.dart.test").Tests).ToHashSet());
+
+        // What a function makes is read of its body, which no file that calls it is bound again for but for this.
+        tree.Write((Helpers, "void test(String name, void Function() body) => body();\nvoid testWidgets(String name, void Function() body) {}\nvoid group(String name, void Function() body) {}\n"));
+        Assert.Contains("test/cart_test.dart", await tree.BindAsync());
+        Assert.Equal([Main], AffectedTree.Named(tree.Affecting().Affected(Cart, $"dart:{Cart}.Cart.add").Tests));
+
+        IReadOnlyList<string> Of(string member) => AffectedTree.Named(affecting.Affected(Cart, $"dart:{Cart}.Cart.{member}").Tests);
+    }
+
+    /// <summary>
+    /// What a function makes is told alike where its own file is asked and where only its caller's is: a title changed two functions away is told in neither, so
+    /// an edit of a test's body lists it no other way. Red where a function in a file not asked now is taken for one that hands its title on as it read.
+    /// </summary>
+    [Fact]
+    public async Task ATestMadeThroughTwoFunctions_IsListedAlikeAfterAnEditOfItsBody()
+    {
+        const string Tests = "test/a_test.dart";
+        using var tree = new DartTree(
+            null,
+            ("test/first.dart", "import 'package:test/test.dart' as t;\nvoid test(String name, void Function() body) => t.test(name.toUpperCase(), body);\nvoid group(String name, void Function() body) => t.group(name.toUpperCase(), body);\n"),
+            ("test/second.dart", "import 'first.dart';\nvoid testWidgets(String name, void Function() body) => test(name, body);\n"),
+            (Tests, "import 'first.dart' show group;\nimport 'second.dart';\nvoid main() {\n  testWidgets('adds', () { 1; });\n  group('all', () { testWidgets('keeps', () {}); });\n}\n"));
+
+        await tree.BindAsync();
+        var whole = Listed();
+        Assert.Equal(2, whole.Count);
+        Assert.All(whole, test => Assert.Null(test.Name));
+        Assert.Equal("?", whole[1].Groups);
+
+        tree.Write((Tests, tree.TextOf(Tests).Replace("1;", "2;", StringComparison.Ordinal)));
+        Assert.Equal([Tests], await tree.BindAsync());
+        Assert.Equal(whole, Listed());
+
+        IReadOnlyList<(string? Name, string? Groups)> Listed()
+            => [.. tree[Tests].Nodes.Where(node => node.Listed is not null && node.SubKind == "test").Select(node => (node.Listed!.Name, node.Listed.Groups is { } groups ? string.Join('/', groups.Select(group => group ?? "?")) : null))];
+    }
+
+    /// <summary>What a project's own function makes is told in work linear in the calls of it: twice the tests is twice the nodes gone through.</summary>
+    [Fact]
+    public void TheTestsAFunctionMakes_AreToldInLinearWork()
+    {
+        var (few, many) = (Steps(200), Steps(400));
+        Assert.True(many <= (2 * few) + 20, string.Create(CultureInfo.InvariantCulture, $"{few} nodes for 200 tests, {many} for 400"));
+
+        static long Steps(int count)
+        {
+            const string Made = "test/helpers.dart";
+            const string Calls = "test/many_test.dart";
+            var files = new Dictionary<string, FileExtract>(StringComparer.Ordinal)
+            {
+                [Made] = Read(Made, "import 'package:test/test.dart' as t;\nvoid test(String name, void Function() body) => t.test(name, body);\n"),
+                [Calls] = Read(Calls, $"import 'helpers.dart';\nvoid main() {{\n{string.Concat(Enumerable.Range(0, count).Select(at => $"  test('t{at}', () {{}});\n"))}}}\n"),
+            };
+            var calls = files[Calls].Nodes.Where(node => node.Test && node.SubKind == "test").Select(node => new DartWrapped(Calls, node.Id, node.SubKind!, Made, $"dart:{Made}.test")).ToList();
+            Assert.Equal(count, calls.Count);
+            var gone = new Gone();
+            var settled = DartWrappers.Settled(calls, path => files[path] with { Nodes = new GoneThrough(files[path].Nodes, gone) });
+            Assert.Equal("t0", settled[Calls].Nodes.First(node => node.MadeBy is not null).Listed!.Name);
+            return gone.Count;
+        }
+
+        static FileExtract Read(string path, string text) => new DartExtractor().Extract(new CodeFileInput(path, text));
+    }
+
+    private sealed class Gone
+    {
+        public long Count { get; set; }
+    }
+
+    /// <summary>Nodes that count each one gone through.</summary>
+    private sealed class GoneThrough(IReadOnlyList<ExtractNode> nodes, Gone gone) : IReadOnlyList<ExtractNode>
+    {
+        public int Count => nodes.Count;
+
+        public ExtractNode this[int index] => nodes[index];
+
+        public IEnumerator<ExtractNode> GetEnumerator()
+        {
+            foreach (var node in nodes)
+            {
+                gone.Count++;
+                yield return node;
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>
+    /// In a worktree, a package of the repository that pub resolved to the main checkout's copy, as it writes a dependency given by its whole path, is the
+    /// worktree's own: what uses it is linked to the file here, by the places of the text here, and bound again as that shows another. A package of a cache kept
+    /// in the main checkout, which the tree holds none of, stays outside. Red where either is taken by where it stands alone.
+    /// </summary>
+    [Fact]
+    public async Task APackageResolvedToTheMainCheckoutsCopy_IsTheWorktreesOwn_AndACachesStaysOutside()
+    {
+        const string Core = "packages/core/lib/core.dart";
+        const string CoreConfig = "name: core\nenvironment: {sdk: ^3.5.0}\n";
+        using var tree = new DartTree(
+            null,
+            ("packages/core/pubspec.yaml", CoreConfig),
+            (Core, "// Changed here alone.\nint added() => 2;\nint price() => 1;\n"),
+            (Use, "import 'package:core/core.dart';\nimport 'package:kept/kept.dart';\nint use() => price() + added() + kept();\n"));
+        var main = Path.Combine(tree.Beside, "main");
+        var record = Directory.CreateDirectory(Path.Combine(main, ".git", "worktrees", "a")).FullName;
+        File.WriteAllText(Path.Combine(tree.Root, ".git"), $"gitdir: {record.Replace('\\', '/')}\n");
+        Written(Path.Combine(main, "packages", "core"), CoreConfig, "core.dart", "int price() => 1;\n");
+        Written(Path.Combine(main, ".pub-cache", "hosted", "kept"), "name: kept\n", "kept.dart", "int kept() => 3;\n");
+        tree.Resolved("packages/core", "core");
+        tree.Resolved(string.Empty, DartTree.Name, ("core", Path.Combine(main, "packages", "core")), ("kept", Path.Combine(main, ".pub-cache", "hosted", "kept")));
+
+        await tree.BindAsync();
+
+        Assert.Empty(DartTree.Marks(tree[Use]));
+        Assert.Equal([$"calls dart:{Core}.price", $"calls dart:{Core}.added", "calls outside:package:kept:kept"], DartTree.Links(tree[Use], $"dart:{Use}.use").Where(link => !link.Contains("outside:dart:", StringComparison.Ordinal)));
+
+        tree.Write((Core, "int price([int? off]) => 1;\n"));
+        Assert.Equal([Use, Core], await tree.BindAsync());
+        Assert.Equal(["3 compile-error: undefined_function: The function 'added' isn't defined."], DartTree.Marks(tree[Use]));
+
+        static void Written(string folder, string pubspec, string library, string text)
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "lib"));
+            File.WriteAllText(Path.Combine(folder, "pubspec.yaml"), pubspec);
+            File.WriteAllText(Path.Combine(folder, "lib", library), text);
+        }
+    }
+
+    /// <summary>A file a generator wrote is read once while it stands as it did: an edit of another reads it no more, and one written again is read again.</summary>
+    [Fact]
+    public async Task AGeneratedFileThatStandsAsItDid_IsReadNoMore()
+    {
+        var files = new Opened(DartTree.Files, "model.g.dart");
+        using var tree = new DartTree(null, files, ("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() => _made();\n"));
+        tree.Ignored("lib/model.g.dart", "part of 'model.dart';\nModel _made() => Model();\n");
+        await tree.BindAsync();
+        Assert.Equal(1, files.Times);
+
+        tree.Write(("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() { return _made(); }\n"));
+        await tree.BindAsync();
+        Assert.Equal(1, files.Times);
+
+        tree.Ignored("lib/model.g.dart", "part of 'model.dart';\nModel _made([int? again]) => Model();\n");
+        await tree.BindAsync();
+        Assert.Equal(2, files.Times);
+    }
+
+    /// <summary>Counts each opening of the files of one name.</summary>
+    private sealed class Opened(IFileSystem inner, string name) : PassThroughFileSystem(inner)
+    {
+        public int Times { get; private set; }
+
+        public override Stream OpenRead(string path)
+        {
+            Times += Path.GetFileName(path) == name ? 1 : 0;
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>A repository that holds the test framework itself declares its tests by it, as any other does.</summary>
+    [Fact]
+    public async Task AFrameworkInTheTree_IsAFramework()
+    {
+        using var tree = new DartTree(
+            null,
+            ("packages/flutter_test/pubspec.yaml", "name: flutter_test\nenvironment: {sdk: ^3.5.0}\n"),
+            ("packages/flutter_test/lib/flutter_test.dart", "void testWidgets(String description, void Function() callback) {}\n"),
+            ("test/cart_test.dart", "import 'package:flutter_test/flutter_test.dart';\nvoid main() {\n  testWidgets('adds', () {});\n}\n"));
+        tree.Resolved(string.Empty, DartTree.Name, ("flutter_test", Path.Combine(tree.Root, "packages", "flutter_test")));
+        tree.Resolved("packages/flutter_test", "flutter_test");
+
+        await tree.BindAsync();
+
+        var test = tree["test/cart_test.dart"].Nodes.Single(node => node.Name == "'adds'");
+        Assert.True(test.Test);
+        Assert.Null(test.MadeBy);
+        Assert.Equal("adds", test.Listed!.Name);
+    }
+
+    /// <summary>
+    /// An index is asked of whatever stands before it - this, super, a cascade - and what is changed in place is read as well: by the half its own type
+    /// declares, by the one it takes from a type it is built on where it declares the writing half alone, and, where none of the tree's declares it, said.
+    /// </summary>
+    [Fact]
+    public async Task AnIndex_AndAChangeInPlace_AreLinkedToEachHalfTheyRun()
+    {
+        using var tree = new DartTree(null, (Lib, """
+            class Base {
+              int get v => 1;
+              int operator [](int at) => at;
+            }
+            class Grid extends Base {
+              set v(int value) {}
+              void operator []=(int at, int value) {}
+              int own() => this[0];
+              int based() => super[0];
+            }
+            class Alone { set v(int value) {} }
+            void all(Grid grid) { grid..[0] = 1; }
+            void more(Grid grid) { grid[0] += 1; }
+            void before(Grid grid) { ++grid[0]; }
+            void changed(Grid grid) { grid.v += 1; }
+            void raised(Grid grid) { ++grid.v; }
+            """));
+
+        await tree.BindAsync();
+        const string Read = "dart:lib/shapes.dart.Base.operator[]";
+        const string Written = "dart:lib/shapes.dart.Grid.operator[]=";
+
+        Assert.Contains($"calls {Read}", Of("Grid.own"));
+        Assert.Contains($"calls {Read}", Of("Grid.based"));
+        Assert.Contains($"calls {Written}", Of("all"));
+        Assert.DoesNotContain($"uses {Read}", Of("all"));
+
+        foreach (var function in new[] { "more", "before" })
+        {
+            Assert.Contains($"calls {Written}", Of(function));
+            Assert.Contains($"uses {Read}", Of(function));
+        }
+
+        foreach (var function in new[] { "changed", "raised" })
+        {
+            Assert.Contains("uses dart:lib/shapes.dart.Grid.v=", Of(function));
+            Assert.Contains("uses dart:lib/shapes.dart.Base.v", Of(function));
+        }
+
+        IReadOnlyList<string> Of(string name) => DartTree.Links(tree[Lib], $"dart:lib/shapes.dart.{name}");
+    }
+
+    /// <summary>
+    /// A file the analyzer fails on alone - here one it tells no overrides of - leaves the rest bound: what it imports is still told, so a change of it, or of
+    /// a file it imports at any remove, takes every test of each file that imports it, said with the analyzer's failure, and no other.
+    /// </summary>
+    [Fact]
+    public async Task AFileTheAnalyzerFailsOn_TakesTheTestsOfWhatImportsIt_WhereAChangeIsInWhatItImports_AndSaysWhy()
+    {
+        var machine = new HarnessFactory().ProcessRunner;
+        DartTree.Need(machine);
+        using var tree = new DartTree(
+            new Untold(machine, "view.dart"),
+            ("lib/low.dart", "int low() => 1;\n"),
+            ("lib/mid.dart", "import 'low.dart';\nint mid() => low();\n"),
+            ("lib/view.dart", "import 'mid.dart';\nint view() => mid();\n"),
+            ("lib/apart.dart", "int apart() => 1;\n"),
+            ("test/view_test.dart", "import '../lib/view.dart';\nimport 'package:test/test.dart';\nvoid main() {\n  test('views', () { view(); });\n}\n"),
+            ("test/apart_test.dart", "import '../lib/apart.dart';\nimport '../lib/low.dart';\nimport 'package:test/test.dart';\nvoid main() {\n  test('aparts', () { apart(); });\n}\n"));
+
+        await tree.BindAsync();
+        var affecting = tree.Affecting();
+        const string Views = "dart:test/view_test.dart.main.'views'";
+
+        var low = affecting.Affected("lib/low.dart", "dart:lib/low.dart.low");
+        Assert.Contains(Views, AffectedTree.Named(low.Tests));
+        Assert.DoesNotContain(AffectedTree.Named(low.Tests), test => test.Contains("apart_test", StringComparison.Ordinal));
+        Assert.Contains(Views, AffectedTree.Named(affecting.Affected("lib/view.dart", "dart:lib/view.dart.view").Tests));
+        Assert.Equal(["dart:test/apart_test.dart.main.'aparts'"], AffectedTree.Named(affecting.Affected("lib/apart.dart", "dart:lib/apart.dart.apart").Tests));
+        Assert.Null(tree["lib/view.dart"].Lack);
+        var doubt = Assert.Single(low.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Unbound);
+        Assert.Equal("lib/view.dart", doubt.Path);
+        Assert.Contains("failed on it: it told nothing of what its members override - so where a change is in it, or in a file it imports at any remove, every test of each file that imports it runs", doubt.Why, StringComparison.Ordinal);
+    }
+
+    /// <summary>A machine whose analyzer tells no overrides of the files that end as told: each line it writes that does is left out.</summary>
+    private sealed class Untold(IProcessRunner machine, string file) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+            => machine.RunAsync(request.StandardOutputTo is { } to ? request with { StandardOutputTo = new Lines(to, file) } : request, cancellationToken);
+
+        public ProgramLocation Locate(string command) => machine.Locate(command);
+
+        public ProgramLocation Locate(string command, string startsIn) => machine.Locate(command, startsIn);
+
+        public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => machine.Sees(environment);
+
+        private sealed class Lines(Stream to, string file) : MemoryStream
+        {
+            private readonly List<byte> _line = [];
+
+            public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+            public override void Write(ReadOnlySpan<byte> buffer)
+            {
+                foreach (var one in buffer)
+                {
+                    _line.Add(one);
+
+                    if (one == (byte)'\n')
+                    {
+                        var line = System.Text.Encoding.UTF8.GetString([.. _line]);
+
+                        if (!line.Contains("\"analysis.overrides\"", StringComparison.Ordinal) || !line.Contains($"{file}\"", StringComparison.Ordinal))
+                        {
+                            to.Write([.. _line]);
+                        }
+
+                        _line.Clear();
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -593,6 +946,48 @@ public sealed class DartResolverTests
     }
 
     /// <summary>
+    /// A file a version does not hold is absent to the analyzer, never empty: what names it is bound, and marked, as in a tree it never stood in.
+    /// </summary>
+    [Fact]
+    public async Task AFileAVersionDoesNotHold_IsAbsentToTheAnalyzer_AsInATreeItNeverStoodIn()
+    {
+        const string Gone = "lib/gone.dart";
+        const string Naming = "import 'gone.dart';\nimport 'gone.dart' as held;\nimport 'gone.dart' show named;\nimport 'shapes.dart';\nexport 'gone.dart';\n\nint use() => area() + gone() + held.gone() + named();\nGone made() => Gone();\n";
+        using var stood = new DartTree(null, (Lib, "int area() => 1;\n"), (Gone, "int gone() => 1;\nint named() => 2;\nclass Gone {}\n"), (Use, Naming));
+        using var never = new DartTree(null, (Lib, "int area() => 1;\n"), (Use, Naming));
+        await stood.BindAsync();
+        await never.BindAsync();
+        var side = stood.Entries.Where(file => file.Key != Gone).ToDictionary(file => file.Key, file => file.Value, StringComparer.Ordinal);
+
+        var bound = await stood.Resolver.BindVersionAsync(
+            new CodeGraphVersion(stood.Tree(), new CodeGraphTree(stood.Root, stood.Tree().Place, side), new Dictionary<string, CodeGraphSideText> { [Gone] = CodeGraphSideText.Nothing }, path => path == Gone ? null : stood[path]) { Was = path => stood[path] },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal([Use], bound.Keys);
+        Assert.Equal(DartTree.Marks(never[Use]), DartTree.Marks(bound[Use]));
+        Assert.Equal(DartTree.Links(never[Use], "dart:lib/use.dart.use"), DartTree.Links(bound[Use], "dart:lib/use.dart.use"));
+        Assert.Equal(DartTree.Links(never[Use], "dart:lib/use.dart.made"), DartTree.Links(bound[Use], "dart:lib/use.dart.made"));
+    }
+
+    /// <summary>An analyzer that fails on a version's files leaves the version unbound with what it said, never bound to nothing in silence.</summary>
+    [Fact]
+    public async Task AnAnalyzerThatFailsOnAVersion_LeavesItUnbound_WithWhatItSaid()
+    {
+        using var machine = new TempDirectory();
+        var sdk = machine.Combine("sdk");
+        using var tree = new DartTree(new DartMachine(new Dictionary<string, string> { ["dart"] = DartMachine.Sdk(sdk, "3.9.0") }, answer: _ => new ProcessResult(3, string.Empty, "no such snapshot", TimeSpan.Zero, false)), (Lib, "int area() => 1;\n"));
+        const string Was = "int size() => 1;\n";
+        var held = new DartExtractor().Extract(new CodeFileInput(Lib, Was));
+        var side = new Dictionary<string, CodeGraphFileEntry>(tree.Entries, StringComparer.Ordinal) { [Lib] = tree.Entries[Lib] with { Blob = "was" } };
+
+        var lacking = await Assert.ThrowsAsync<CodeGraphLackingException>(() => tree.Resolver.BindVersionAsync(
+            new CodeGraphVersion(tree.Tree(), new CodeGraphTree(tree.Root, tree.Tree().Place, side), new Dictionary<string, CodeGraphSideText> { [Lib] = new CodeGraphSideText.Whole(Was) }, _ => held) { Was = path => tree[path] },
+            TestContext.Current.CancellationToken));
+
+        Assert.StartsWith($"the analyzer of the Dart 3.9.0 in '{sdk}' failed: ", lacking.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// What a package's <c>analysis_options.yaml</c> says is never handed to the analyzer but the experiments it turns on: a plugin it
     /// names, which would be code of the project's choosing run beside it, is not started, and nothing is written in the project.
     /// </summary>
@@ -719,7 +1114,46 @@ public sealed class DartResolverTests
         Assert.Equal(path, sdks.ProgramOf(sdks.Of(tree.Path, "tool", null).Sdk!));
         Assert.Equal($"the Flutter in '{machine.Combine("new")}' holds no Dart SDK yet: run its 'flutter --version' once, which fetches it", sdks.Of(tree.Path, "tool", Resolved("new")).Lacks);
 
-        DartPackageConfig Resolved(string flutter) => new("config", "digest", new Dictionary<string, DartListedPackage>(), machine.Combine(flutter), null);
+        DartPackageConfig Resolved(string flutter) => new("config", "digest", new Dictionary<string, DartListedPackage>(), machine.Combine(flutter), null, null);
+    }
+
+    /// <summary>A version FVM pins is a name it keeps one by, a fork's among them; any other makes no path, and starts nothing: it is said, with the file that pins it.</summary>
+    /// <param name="version">What the file pins.</param>
+    /// <param name="plain">Whether it is a version's name.</param>
+    [Theory]
+    [InlineData("acme/3.35.1", true)]
+    [InlineData("3.35.1@beta", true)]
+    [InlineData("..", false)]
+    [InlineData("../../tools", false)]
+    [InlineData("acme/../3.35.1", false)]
+    [InlineData("/opt/flutter", false)]
+    [InlineData("C:/flutter", false)]
+    [InlineData("acme\\3.35.1", false)]
+    public void APinnedVersion_IsANameFvmKeepsOneBy_OrIsRefused(string version, bool plain)
+    {
+        using var machine = new TempDirectory();
+        using var tree = new TempDirectory();
+        tree.WriteFile(".fvmrc", new JsonObject { ["flutter"] = version }.ToText());
+        DartMachine.Sdk(Path.Combine(machine.Combine("fvm", "versions"), plain ? version : "none", "bin", "cache", "dart-sdk"), "3.2.0");
+        var found = new DartSdks(new DartMachine(new Dictionary<string, string>(), new Dictionary<string, string?> { ["FVM_CACHE_PATH"] = machine.Combine("fvm") }), DartTree.Files, TestHost.System).Of(tree.Path, string.Empty, null);
+
+        Assert.Equal(plain ? "3.2.0" : null, found.Sdk?.Version);
+        Assert.Equal(plain ? null : $"'{Path.Combine(tree.Path, ".fvmrc")}' pins the Flutter '{version}', which is no version's name FVM keeps one by: run 'fvm use' with the version the project is built with", found.Lacks);
+    }
+
+    /// <summary>A package with no configuration of the analyzer's own is bound by the experiments of the nearest above it, as the analyzer finds it.</summary>
+    [Fact]
+    public async Task APackageWithNoConfiguration_TakesTheExperimentsOfTheNearestAboveIt()
+    {
+        using var machine = new TempDirectory();
+        var runner = new DartMachine(new Dictionary<string, string> { ["dart"] = DartMachine.Sdk(machine.Combine("sdk"), "3.9.0") });
+        using var tree = new DartTree(runner, ("analysis_options.yaml", "analyzer: {enable-experiment: [macros]}\n"), ("packages/core/pubspec.yaml", "name: core\n"), ("packages/core/lib/core.dart", "int a = 1;\n"));
+        tree.Resolved("packages/core", "core");
+
+        var package = (await tree.PackagesAsync(runner)).Of("packages/core/lib/core.dart");
+
+        Assert.Null(package.Lack);
+        Assert.Equal([("packages/core/analysis_options.yaml", "macros")], package.Experiments.Select(each => (each.Key, string.Join(' ', each.Value))));
     }
 
     /// <summary>
@@ -727,7 +1161,7 @@ public sealed class DartResolverTests
     /// package's, each once; what else it says is not read.
     /// </summary>
     [Fact]
-    public void TheExperimentsOfAConfiguration_AreItsOwnAndThoseItIncludes()
+    public async Task TheExperimentsOfAConfiguration_AreItsOwnAndThoseItIncludes()
     {
         using var machine = new TempDirectory();
         using var tree = new DartTree(new DartMachine(new Dictionary<string, string> { ["dart"] = DartMachine.Sdk(machine.Combine("sdk"), "3.9.0") }), ("analysis_options.yaml", """
@@ -740,7 +1174,7 @@ public sealed class DartResolverTests
         File.WriteAllText(Path.Combine(tree.Beside, "rules", "lib", "all.yaml"), "analyzer: {enable-experiment: [macros, records]}\n");
         tree.Resolved(string.Empty, DartTree.Name, ("rules", Path.Combine(tree.Beside, "rules")));
 
-        var package = new DartPackages(tree.Tree(), new DartMachine(new Dictionary<string, string> { ["dart"] = machine.Combine("sdk", "bin", "dart") }), DartTree.Files, TestHost.System).Of(Lib);
+        var package = (await tree.PackagesAsync(new DartMachine(new Dictionary<string, string> { ["dart"] = machine.Combine("sdk", "bin", "dart") }))).Of(Lib);
 
         Assert.Null(package.Lack);
         Assert.Equal(["dot-shorthands", "macros", "records"], Assert.Single(package.Experiments).Value);
@@ -748,7 +1182,7 @@ public sealed class DartResolverTests
 
     /// <summary>A package one of whose files cannot be read is bound to nothing with what kept it, never said to have none, and another package of the tree is told as it is.</summary>
     [Fact]
-    public void APackageThatCannotBeRead_IsSaidWithWhatKeptIt_NeverNotToBeThere()
+    public async Task APackageThatCannotBeRead_IsSaidWithWhatKeptIt_NeverNotToBeThere()
     {
         using var machine = new TempDirectory();
         var runner = new DartMachine(new Dictionary<string, string> { ["dart"] = DartMachine.Sdk(machine.Combine("sdk"), "3.9.0") });
@@ -758,7 +1192,7 @@ public sealed class DartResolverTests
 
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a read of a file another holds open.");
 
-        var packages = new DartPackages(tree.Tree(), runner, DartTree.Files, TestHost.System);
+        var packages = await tree.PackagesAsync(runner);
 
         Assert.StartsWith($"its package in '{tree.Root}' could not be read: ", packages.Of(Lib).Lack!.Why, StringComparison.Ordinal);
         Assert.Null(packages.Of("tool/lib/a.dart").Lack);

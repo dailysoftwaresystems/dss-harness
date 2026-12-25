@@ -375,6 +375,124 @@ public sealed class SessionTreesTests
     }
 
     /// <summary>
+    /// Every file git finds an agent's repository by is one of those a kept answer is held to: a <c>commondir</c>, read first,
+    /// that leads to another repository, a <c>config.worktree</c>, a <c>HEAD</c> that makes it none - each asks git anew, and
+    /// a commondir naming the directory itself, as an isolated launch leaves one, keeps what is found as none does.
+    /// </summary>
+    [Fact]
+    public async Task EveryFileGitFindsAnAgentsRepositoryBy_ChangedInASession_HasItAskedOfAnew()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
+        var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
+
+        using var session = EngineSession.Begin();
+        _ = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var told = false;
+        string Own(params string[] file) => Path.Combine([tree, ".git", .. file]);
+        Task<IReadOnlyList<string>> AskedAsync() => GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token));
+
+        // Another repository's refs and objects: it borrows nothing there, and nothing is kept of it while it leads there.
+        File.WriteAllText(Own("commondir"), Path.Combine(elsewhere.Path, ".git") + "\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.False(told);
+
+        File.Delete(Own("commondir"));
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+
+        // The directory itself: git reads the same files as with none.
+        File.WriteAllText(Own("commondir"), ".\n");
+        Assert.Empty(await AskedAsync());
+        Assert.True(told);
+
+        File.WriteAllText(Own("config.worktree"), "[core]\n\tbare = false\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Empty(await AskedAsync());
+
+        // Its objects borrowed through another repository's file, which may change with nothing of the tree's: never kept.
+        var alternates = Own("objects", "info", "alternates");
+        var borrowed = File.ReadAllText(alternates);
+        File.WriteAllText(Path.Combine(elsewhere.Path, ".git", "objects", "info", "alternates"), borrowed);
+        File.WriteAllText(alternates, Path.Combine(elsewhere.Path, ".git", "objects") + "\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        File.WriteAllText(alternates, borrowed);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+
+        // A HEAD that names nothing: the directory is no repository, and what was kept of it answers for it no more.
+        var head = File.ReadAllText(Own("HEAD"));
+        File.WriteAllText(Own("HEAD"), "nothing\n");
+        _ = await Assert.ThrowsAsync<HarnessException>(AskedAsync);
+        File.WriteAllText(Own("HEAD"), head);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+    }
+
+    /// <summary>
+    /// Where a tree is, asked before it was told as an agent's, is held to its files as they stood before that asking: a work
+    /// tree named between the two is never answered by what was found before it.
+    /// </summary>
+    [Fact]
+    public async Task WhereATreeIs_KeptBeforeItWasToldAsAnAgents_IsHeldToItsFilesAsTheyStoodThen()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await git.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var asked = 0;
+        Task<GitLocation?> WhereAsync() => SessionTrees.LocationAsync(tree, kit.Harness.FileSystem, () => { asked++; return git.GetLocationAsync(tree, Token); });
+
+        using var session = EngineSession.Begin();
+        Assert.Equal(string.Empty, (await WhereAsync())!.Prefix);
+        _ = await WhereAsync();
+        Assert.Equal(1, asked);
+
+        Directory.CreateDirectory(Path.Combine(tree, "elsewhere"));
+        await kit.GitAsync(tree, "config", "core.worktree", Path.Combine(tree, "elsewhere"));
+        Assert.True(await new AgentRepositories(git, kit.Harness.FileSystem).IsAtAsync(main, WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag"), tree, Token));
+
+        Assert.Equal(await git.GetLocationAsync(tree, Token), await WhereAsync());
+        Assert.Equal(2, asked);
+    }
+
+    /// <summary>
+    /// A file the configuration includes says nothing of where a repository is: a work tree it names moves nothing git
+    /// answers, so what is kept is held to none of them.
+    /// </summary>
+    [Fact]
+    public async Task AWorkTreeNamedByAnIncludedFile_MovesNothingGitAnswersOfWhereATreeIs()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var included = Path.Combine(tree, ".git", "included");
+        File.WriteAllText(included, string.Empty);
+        File.AppendAllText(Path.Combine(tree, ".git", "config"), "[include]\n\tpath = included\n");
+        var before = await git.GetLocationAsync(tree, Token);
+        var root = await git.GetRepositoryRootAsync(tree, Token);
+
+        Directory.CreateDirectory(Path.Combine(tree, "elsewhere"));
+        File.WriteAllText(included, "[core]\n\tworktree = ../elsewhere\n");
+
+        Assert.Equal("../elsewhere", (await kit.Harness.RunGitAsync(tree, ["config", "core.worktree"], Token)).StandardOutput.Trim());
+        Assert.Equal(before, await git.GetLocationAsync(tree, Token));
+        Assert.Equal(root, await git.GetRepositoryRootAsync(tree, Token));
+    }
+
+    /// <summary>
     /// Nothing a session keeps answers for what an agent's tree holds: a commit made in it once it was made, by a git that is
     /// not the tool's, is counted by the next look, and keeps the tree from a deletion that discards nothing it was not asked to.
     /// </summary>
@@ -400,7 +518,7 @@ public sealed class SessionTreesTests
         await kit.GitAsync(tree, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--allow-empty", "-m", "made inside");
         File.WriteAllText(Path.Combine(tree, "new.txt"), "new\n");
         var at = await kit.Harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token);
-        var again = await inspector.LookAgainAsync(tree, identity, [], Token);
+        var again = await inspector.LookAgainAsync(main, tree, identity, [], Token);
         var whole = await inspector.FindAsync(main, tree, identity, [], Token);
 
         Assert.NotEqual(based, at);

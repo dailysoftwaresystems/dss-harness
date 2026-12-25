@@ -392,6 +392,13 @@ public sealed record CodeGraphLimit(string Name, string Says)
     public const string Unbound = "unbound";
 
     /// <summary>
+    /// The sign of a file a reference of which is to a member of a value whose type no declaration says, where its code is bound by
+    /// its declarations alone (<see cref="FileExtract.ByDeclaration"/>): bound to nothing, counted external
+    /// (<see cref="CodeGraphLinked.Signs"/>).
+    /// </summary>
+    public const string Untyped = "untyped";
+
+    /// <summary>
     /// The sign of a file a fixture a test is given by its parameter's name (<see cref="CodeQualifierKinds.Fixture"/>) in which no
     /// scope of the test declares and no import serving fixtures holds: bound to nothing, counted external
     /// (<see cref="CodeGraphLinked.Signs"/>).
@@ -408,7 +415,7 @@ public sealed record CodeGraphLimit(string Name, string Says)
 
     /// <summary>
     /// The signs a file gives that the limit applies to it: what the linker found of its references - <see cref="Candidates"/>,
-    /// <see cref="CandidateImports"/>, <see cref="OutsideImport"/>, <see cref="Unbound"/>, <see cref="UnprovidedFixture"/>, <see cref="Generator"/>, each
+    /// <see cref="CandidateImports"/>, <see cref="OutsideImport"/>, <see cref="Unbound"/>, <see cref="Untyped"/>, <see cref="UnprovidedFixture"/>, <see cref="Generator"/>, each
     /// one thing it knows, no language named - or the kind of a dynamic mark its reading made (<see cref="ExtractDynamic.Kind"/>),
     /// which every mark has. A sign names one limit as another may name it, where both tell of that one thing; a limit that says
     /// what a reader marks names the kind of the mark. None where no sign of it is named: the limit is said of every file of its

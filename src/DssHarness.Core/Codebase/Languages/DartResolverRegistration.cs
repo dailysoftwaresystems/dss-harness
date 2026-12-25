@@ -21,7 +21,9 @@ public sealed class DartResolverRegistration : ICodeGraphResolverRegistration
             + "flutter on the PATH. Nothing is fetched and nothing of the project is run - no pub get, no build_runner, no analyzer "
             + "plugin -, and no telemetry is sent. A package with no .dart_tool/package_config.json that lists it, or whose packages are not "
             + "where that says, is not prepared: its files are bound to nothing, with the dart pub get or flutter pub get that prepares it, "
-            + "and so are those of a package whose SDK is not on the machine, with what installs it; the rest of the graph goes on. "
+            + "and so are those of a package whose SDK is not on the machine, with what installs it, or whose .fvmrc pins what is no version's name; the rest of the graph goes on. "
+            + "In a worktree, a package of the repository that was resolved to the main checkout's copy is the worktree's own. "
+            + "A file the analyzer fails on alone is bound to nothing, and where a change is in it, or in a file it imports at any remove, every test of each file that imports it runs, said with the analyzer's words. "
             + "A call on a value of the type dynamic is bound to nothing and said, and so is where a function's value goes, a call of a "
             + "value whose type declares call, and what dart:mirrors finds. An operator that compares by order (<, >, <=, >=) on a "
             + "dynamic value, and a relational pattern's (case > limit), are bound to nothing and not said. A member an interface, a base or a mixin declares leads to each that answers it.";

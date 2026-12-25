@@ -306,6 +306,40 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
+    /// A project bound to nothing as it was before a change, and bound with it, is taken whole for the change with what is built on it: what the
+    /// change came to as the project was, nothing says. So too where it was bound to nothing with the change alike, and is bound by a later view, and
+    /// where no project the graph reads holds its files. It is said as of a side of the change, and nothing else is taken; a change of a project beside it is none of it.
+    /// </summary>
+    [Fact]
+    public void AProjectBoundToNothingBeforeTheChange_IsTakenWhole_SaidAsItWas()
+    {
+        var lack = new ExtractLack("csharp", Sdkless) { Project = "src/Shop/Shop.csproj" };
+        var tree = AffectedTree.Of([.. Projects, (Cart, "public class Cart { public void Add() { } }\n")]);
+        var before = tree.Lacking(Cart, lack);
+
+        var affected = tree.AffectedSince(before, new GraphAffecting(Cart) { Id = "csharp:Cart.Add()" });
+
+        Assert.Equal(["ShopTests.Shops"], Tests(affected));
+        var reached = Assert.Single(affected.Lacking);
+        Assert.Equal((lack with { OfASide = true }, "src/Shop/Shop.csproj,tests/Shop/Shop.Tests.csproj"), (reached.Lack, string.Join(',', reached.Projects)));
+        Assert.Equal([$"lacking src/Shop/Shop.csproj: csharp in 'src/Shop/Shop.csproj' on a side of the change is bound to nothing here, so nothing says which tests the changes reach through it, and every test of 'src/Shop/Shop.csproj' and 'tests/Shop/Shop.Tests.csproj' runs: {Sdkless}"], Doubts(affected));
+
+        // Bound to nothing on both sides: its lack is said once while it stands, and the record keeps it for the view that binds it.
+        Assert.Equal(lack, Assert.Single(before.AffectedSince(before, new GraphAffecting(Cart)).Lacking).Lack);
+        var kept = before.Before(before, new GraphAffecting(Cart));
+        Assert.Equal(["ShopTests.Shops"], Tests(CodebaseAffected.Of(tree.Queries, [new GraphAffecting(Cart)], [kept])));
+
+        // In no project the graph reads: said as nothing says what is built on it, once a later view binds it too.
+        var alone = AffectedTree.Of((Cart, "public class Cart { public void Add() { } }\n"));
+        var unread = alone.Lacking(Cart, new ExtractLack("csharp", Sdkless));
+        var unstated = Assert.Single(CodebaseAffected.Of(alone.Queries, [new GraphAffecting(Cart)], [unread.Before(unread, new GraphAffecting(Cart))]).Unstated);
+        Assert.Equal((Cart, true), (Assert.Single(unstated.Files), unstated.Lack.OfASide));
+
+        Assert.Empty(tree.AffectedSince(before, new GraphAffecting("tests/Other/OtherTests.cs")).Lacking);
+        Assert.Null(tree.Before(tree, new GraphAffecting(Cart)).Lacking);
+    }
+
+    /// <summary>
     /// A test project bound to nothing whole is taken whole where a project it is built on changed, a document of it not among
     /// what may be; and a library bound to nothing that no project is built on, and that has no test, is said, its change to reach no test.
     /// </summary>

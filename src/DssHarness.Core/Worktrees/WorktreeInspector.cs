@@ -112,6 +112,9 @@ internal sealed record WorktreeFindings(
     /// </summary>
     public bool OwnRepository { get; init; }
 
+    /// <summary>How many of an agent's repository's <see cref="Commits"/> its <see cref="Head"/> does not reach: on a branch or a tag of its own, or left by it (<see cref="LeftCommits"/>).</summary>
+    public int OffHead { get; init; }
+
     /// <summary>Whether anything was found that deleting without --force must not override.</summary>
     public bool StopsDeletion
         => Changes.Count > 0 || Commits > 0 || Submodules.Count > 0 || LockReason is not null || MovedFrom is not null;
@@ -270,9 +273,9 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         changes.AddRange((await FindHiddenEditsAsync(path, index, cancellationToken).ConfigureAwait(false)).Select(WorktreeChange.At));
 
         var head = ownRepository ? atStatus : await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false);
-        var commits = head is null ? 0
-            : ownRepository ? await CountOwnCommitsAsync(path, cancellationToken).ConfigureAwait(false)
-            : await CountUnreferencedCommitsAsync(path, mainCheckoutRoot, head, administrativeDirectory, cancellationToken).ConfigureAwait(false);
+        var (commits, offHead) = ownRepository ? await CountOwnCommitsAsync(mainCheckoutRoot, path, head, cancellationToken).ConfigureAwait(false)
+            : head is null ? (0, 0)
+            : (await CountUnreferencedCommitsAsync(path, mainCheckoutRoot, head, administrativeDirectory, cancellationToken).ConfigureAwait(false), 0);
 
         var found = new SubmoduleFind(_platform.PathComparison);
         var populated = await CollectCheckedOutSubmodulesAsync(mainCheckoutRoot, path, administrativeDirectory, index, found, changes, cancellationToken)
@@ -300,6 +303,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
             movedFrom)
         {
             OwnRepository = ownRepository,
+            OffHead = offHead,
         };
     }
 
@@ -310,13 +314,14 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// its record, takes here instead - or, for an agent's repository of its own, which has no lock, the commits made in it
     /// that no ref of the main checkout's reaches, which its own store takes with it.
     /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="path">The worktree: one of git's linked worktrees of this repository, or an agent's repository.</param>
     /// <param name="identity">What git made of it: a linked worktree's git directory holds its lock.</param>
     /// <param name="hostCopies">The copies hosts keep in it, as the walk of its removal found them, left out as <see cref="FindAsync"/> leaves them.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <returns>Its changes, and its lock or its commits, spelt as <see cref="FindAsync"/> spells them; nothing else is asked again.</returns>
     /// <exception cref="HarnessException">git could not answer (<see cref="GitFailure.Exit"/>).</exception>
-    public async Task<WorktreeFindings> LookAgainAsync(string path, WorktreeIdentity identity, IReadOnlyList<string> hostCopies, CancellationToken cancellationToken)
+    public async Task<WorktreeFindings> LookAgainAsync(string mainCheckoutRoot, string path, WorktreeIdentity identity, IReadOnlyList<string> hostCopies, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
 
@@ -328,19 +333,33 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         }
 
         var (status, head) = await _gitClient.GetStatusAtHeadAsync(path, hostCopies, cancellationToken).ConfigureAwait(false);
-        var commits = head is null ? 0 : await CountOwnCommitsAsync(path, cancellationToken).ConfigureAwait(false);
+        var (commits, offHead) = await CountOwnCommitsAsync(mainCheckoutRoot, path, head, cancellationToken).ConfigureAwait(false);
 
-        return new WorktreeFindings(Changes(status), commits, head, [], LockReason: null, HoldsSubmodules: false) { OwnRepository = true };
+        return new WorktreeFindings(Changes(status), commits, head, [], LockReason: null, HoldsSubmodules: false) { OwnRepository = true, OffHead = offHead };
 
         static List<WorktreeChange> Changes(IReadOnlyList<GitStatusEntry> entries) => [.. entries.Select(entry => WorktreeChange.At(entry.Path.Quoted))];
     }
 
     /// <summary>
     /// The commits made in an agent's repository of its own that no ref of the main checkout's reaches, which deleting it
-    /// deletes with its own store: those its HEAD and its refs reach and none of its alternates' refs does.
+    /// deletes with its own store: those its HEAD and its refs reach and none of its alternates' refs does, whatever HEAD is -
+    /// on a branch with no commit yet among them - and those HEAD was moved off and left standing nowhere else
+    /// (<see cref="LeftCommits"/>). Told with how many of them HEAD does not reach, asked only where there are any.
     /// </summary>
-    private Task<int> CountOwnCommitsAsync(string path, CancellationToken cancellationToken)
-        => _gitClient.CountCommitsAsync(path, ["HEAD", "--all", "--not", "--alternate-refs"], cancellationToken);
+    private async Task<(int Commits, int OffHead)> CountOwnCommitsAsync(string mainCheckoutRoot, string path, string? head, CancellationToken cancellationToken)
+    {
+        // Those left are looked for first: one made since is reached by HEAD, and is among those counted after. The other way
+        // round it could be in neither.
+        var left = (await new LeftCommits(_gitClient, _fileSystem).FindAsync(mainCheckoutRoot, path, head, cancellationToken).ConfigureAwait(false)).Count;
+        var reached = await _gitClient.CountCommitsAsync(path, ["--all", "--not", "--alternate-refs"], cancellationToken).ConfigureAwait(false);
+
+        // One made since the status told HEAD is not reached by the commit it told, and is counted as off it.
+        var offHead = reached == 0 || head is null
+            ? reached
+            : Math.Max(0, reached - await _gitClient.CountCommitsAsync(path, [head, "--not", "--alternate-refs"], cancellationToken).ConfigureAwait(false));
+
+        return (reached + left, offHead + left);
+    }
 
     /// <summary>
     /// The entry of git's own list for the worktree at <paramref name="path"/> - the commit and the branch it stands on among

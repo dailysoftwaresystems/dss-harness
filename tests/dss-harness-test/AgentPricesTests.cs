@@ -571,6 +571,13 @@ public sealed class AgentRunSpendTests
         Assert.Equal(["largePrompt.priceInputMiss", "largePrompt.priceOutput"], Assert.Single(spend.Turns).Keys!);
     }
 
+    /// <summary>A double becomes the decimal of its fifteen digits, whatever the runtime's own conversion writes out. Red where that one is asked.</summary>
+    [Fact]
+    public void ADoubleBecomesTheDecimalItsDigitsSay()
+        => Assert.Equal(
+            ["0.005", "0.01775", "0.3", "2.1", "0", "12", "-1.5", "79000000000000000000000000000"],
+            new[] { 0.005, 0.01775, 0.1 + 0.2, 2.1, 0, 12, -1.5, 7.9e28 }.Select(amount => AgentPrices.Decimal(amount).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
     /// <summary>
     /// An amount in dollars given that is no finite number - a share the engine works out, a budget built in code - is said
     /// to be no finite number, never past the largest number a cost is counted in, which it may not be; one at or below zero

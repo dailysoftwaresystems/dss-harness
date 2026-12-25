@@ -152,7 +152,7 @@ internal sealed class CSharpRazorTrees
 internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
 {
     private readonly ConcurrentDictionary<int, int> _keys = new();
-    private readonly Lazy<(IReadOnlyList<int> At, IReadOnlyList<int> Lines)> _stretches = new(() => Stretches(tree, source));
+    private readonly Lazy<(IReadOnlyList<int> At, IReadOnlyList<int> Lines, IReadOnlyList<int> Own)> _stretches = new(() => Stretches(tree, source));
 
     /// <summary>The tree.</summary>
     public SyntaxTree Tree => tree;
@@ -179,6 +179,12 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
             return null;
         }
 
+        // What stands on a stretch's first line before the file's code, as its #line says, the generator writes.
+        if (StretchAt(position) is var stretch && stretch >= 0 && position < _stretches.Value.Own[stretch])
+        {
+            return null;
+        }
+
         var (lines, line) = (Source.Text.LineIndex, mapped.StartLinePosition.Line + 1);
         return line > lines.Count ? null : (int)Math.Min(lines.StartOf(line) + mapped.StartLinePosition.Character, Source.Text.Length);
     }
@@ -196,7 +202,10 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
 
         var text = tree.GetText();
 
-        for (var at = lines[line - 1].Start; at < lines[line - 1].End; at++)
+        // From where the file's code begins on it, where the generator writes something before that.
+        var begins = StretchAt(lines[line - 1].Start) is var stretch && stretch >= 0 ? Math.Max(lines[line - 1].Start, _stretches.Value.Own[stretch]) : lines[line - 1].Start;
+
+        for (var at = begins; at < lines[line - 1].End; at++)
         {
             if (!char.IsWhiteSpace(text[at]))
             {
@@ -209,9 +218,12 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
 
     /// <summary>The line of the file the last code of it before <paramref name="position"/> of the tree stands on - what the generator writes there is of what stands there or after it; 1 where none is before it.</summary>
     /// <param name="position">A place in the tree.</param>
-    public int LineBefore(int position)
+    public int LineBefore(int position) => StretchAt(position) is var stretch && stretch < 0 ? 1 : _stretches.Value.Lines[stretch];
+
+    /// <summary>The last stretch of the file's own code that begins at <paramref name="position"/> of the tree or before it, by its place among them; -1 where none does.</summary>
+    private int StretchAt(int position)
     {
-        var (at, lines) = _stretches.Value;
+        var at = _stretches.Value.At;
         var (low, high) = (0, at.Count);
 
         while (low < high)
@@ -220,7 +232,7 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
             (low, high) = at[middle] <= position ? (middle + 1, high) : (low, middle);
         }
 
-        return low == 0 ? 1 : lines[low - 1];
+        return low - 1;
     }
 
     /// <summary>Whether the file writes <paramref name="name"/> at the place in it <paramref name="at"/>.</summary>
@@ -267,10 +279,10 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
         => path.Length == source.File.Length ? string.Equals(path, source.File, StringComparison.OrdinalIgnoreCase)
             : path.Length > 0 && string.Equals(Path.GetFullPath(path), source.File, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Where each stretch of the file's own code begins in the tree, in order, with the line of the file it stands on.</summary>
-    private static (IReadOnlyList<int> At, IReadOnlyList<int> Lines) Stretches(SyntaxTree tree, CSharpRazorSource source)
+    /// <summary>Where the line each stretch of the file's own code begins on begins in the tree, in order, with the line of the file it stands on, and where on it the file's code begins.</summary>
+    private static (IReadOnlyList<int> At, IReadOnlyList<int> Lines, IReadOnlyList<int> Own) Stretches(SyntaxTree tree, CSharpRazorSource source)
     {
-        var (at, lines) = (new List<int>(), new List<int>());
+        var (at, lines, own) = (new List<int>(), new List<int>(), new List<int>());
 
         foreach (var mapping in tree.GetLineMappings())
         {
@@ -280,10 +292,11 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
             {
                 at.Add(tree.GetText().Lines[mapping.Span.Start.Line].Start);
                 lines.Add(mapped.StartLinePosition.Line + 1);
+                own.Add(at[^1] + (mapping.CharacterOffset ?? 0));
             }
         }
 
-        return (at, lines);
+        return (at, lines, own);
     }
 }
 
@@ -428,9 +441,10 @@ internal sealed class CSharpRazorFile
         var places = new List<int?>();
         var placeOf = new int?[bound.References.Count];
         var at = sites.Select(site => site is { } stands ? tree.At(stands) : null).ToList();
-        var said = new HashSet<string>(StringComparer.Ordinal);
+        var said = new HashSet<(QualifiedName From, string Target)>();
 
-        // What the file writes, and each tag it makes; then what else the generator writes of the repository's that the file
+        // What the file writes - what its code uses by no name of it too, an operator or what a foreach calls, as C#'s own does -
+        // and each tag it makes; then what else the generator writes of the repository's that the declaration it writes it in
         // names by none of those, on the line of the code before it: never what it writes to run Razor itself - code outside,
         // the class it is writing - nor a type named again on the way to what the file does write of it.
         for (var pass = 0; pass < 2; pass++)
@@ -440,7 +454,7 @@ internal sealed class CSharpRazorFile
                 Work.Step();
                 var reference = bound.References[index];
                 var tag = sites[index] is { } begins && tags.TryGetValue(begins, out var line) ? line : (int?)null;
-                var written = tag is not null || (at[index] is { } place && tree.Writes(place, reference.Name));
+                var written = tag is not null || (at[index] is { } place && (reference.Kind != CodeEdgeKinds.Spells || tree.Writes(place, reference.Name)));
 
                 if (written != (pass == 0))
                 {
@@ -450,12 +464,12 @@ internal sealed class CSharpRazorFile
                 var from = Into(reference.From);
                 var targets = (reference.Targets ?? []).Select(Id).Distinct(StringComparer.Ordinal).ToList();
 
-                if (!written && (reference.Kind == CodeEdgeKinds.Spells || targets.All(target => CodeGraphOutside.Is(target) || target == from.Whole() || said.Contains(target))))
+                if (!written && (reference.Kind == CodeEdgeKinds.Spells || targets.All(target => CodeGraphOutside.Is(target) || target == from.Whole() || said.Contains((from, target)))))
                 {
                     continue;
                 }
 
-                said.UnionWith(targets);
+                said.UnionWith(targets.Select(target => (from, target)));
                 placeOf[index] = references.Count;
                 places.Add(at[index]);
                 references.Add(reference with

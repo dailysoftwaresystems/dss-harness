@@ -926,6 +926,33 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
+    /// The compiler of every SDK on this machine loads into this process, whichever .NET it is made for: one of the SDK this
+    /// tool is built with or of the one before it binds, and an older one binds or is said to lack what the binding calls.
+    /// </summary>
+    [Fact]
+    public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHere_AndBinds_OrIsSaidToLackWhatTheBindingCalls()
+    {
+        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
+
+        var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
+        var compilers = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System);
+        var sdks = HostProbes.ReadSdks(listed.StandardOutput);
+
+        Assert.NotEmpty(sdks);
+
+        foreach (var sdk in sdks)
+        {
+            var compiler = compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version)));
+
+            TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
+            Assert.True(
+                compiler.Unbound is null || (sdk.Major < 10 && compiler.Unbound.Contains(" lacks what the binding calls of it: ", StringComparison.Ordinal)),
+                $"{sdk.Version}: {compiler.Unbound}");
+        }
+    }
+
+    /// <summary>
     /// A tuple's element read by the name the code gives it is the tuple's own field, a field of <c>System.ValueTuple</c>'s -
     /// code outside the repository, no doubt of a declaration the graph holds no node of - bound by the compiler the tool ships
     /// with and by the compiler of each SDK on the machine that holds one, however a compiler places the name the code writes.

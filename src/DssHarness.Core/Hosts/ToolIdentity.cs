@@ -32,7 +32,7 @@ public static class ToolPackage
     public const string ProjectUrl = "https://github.com/dailysoftwaresystems/dss-harness";
 
     /// <summary>The oldest .NET SDK major version that can install and run the tool.</summary>
-    public const int MinimumSdkMajor = 10;
+    public const int MinimumSdkMajor = 11;
 
     /// <summary>
     /// The one feed a host installs the tool from. Named on the command line, it replaces every feed the
@@ -56,6 +56,22 @@ public static class ToolPackage
     /// <param name="toolPath">The directory the tool is kept in, or <see langword="null"/> for this user's global tools.</param>
     public static IReadOnlyList<string> ChangeArguments(string verb, string version, string? toolPath = null)
         => ["tool", verb, .. Kept(toolPath), Id, "--version", version, "--source", Source];
+
+    /// <summary>
+    /// What <c>dotnet</c> is given to put exactly <paramref name="version"/> in a directory of its own, to be started there
+    /// before it replaces the one installed: an update, which installs where there is none and leaves one already there.
+    /// </summary>
+    /// <param name="version">The release.</param>
+    /// <param name="directory">The directory, from <see cref="TrialFromHome"/>.</param>
+    public static IReadOnlyList<string> TrialArguments(string version, string directory) => ChangeArguments("update", version, directory);
+
+    /// <summary>What <c>dotnet</c> is given to take away what <see cref="TrialArguments"/> put.</summary>
+    /// <param name="directory">The directory it was put in.</param>
+    public static IReadOnlyList<string> TrialOverArguments(string directory) => ["tool", "uninstall", .. Kept(directory), Id];
+
+    /// <summary>The directory a release is put on trial in, below the home directory, a directory at a time.</summary>
+    /// <param name="version">The release.</param>
+    public static IReadOnlyList<string> TrialFromHome(string version) => [".dotnet", Command + "-trial", version];
 
     /// <summary>Where dotnet keeps a user's global tools, below that user's home directory, a directory at a time.</summary>
     private static readonly string[] GlobalTools = [".dotnet", "tools"];
@@ -127,7 +143,8 @@ public static class ToolPackage
     public static string ShownFromHome(bool windowsHost) => "~/" + string.Join('/', [.. GlobalTools, ProgramOn(windowsHost)]);
 
     /// <summary>The file of the tool's command on a host, with the extension the host's operating system needs.</summary>
-    private static string ProgramOn(bool windowsHost) => windowsHost ? Command + ".exe" : Command;
+    /// <param name="windowsHost">Whether the host runs Windows.</param>
+    internal static string ProgramOn(bool windowsHost) => windowsHost ? Command + ".exe" : Command;
 }
 
 /// <summary>Which build of DssHarness a process is.</summary>

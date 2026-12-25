@@ -7411,7 +7411,7 @@ public sealed class CodebaseGraphServiceTests
     /// <summary>
     /// A resolver of a language no implementation of the graph reads is wiring that could bind no file: the service refuses
     /// it, naming its language, where it is made - never passing over it in silence at each sync - and takes each of this
-    /// build's with this build's implementations.
+    /// build's with this build's implementations, and one that binds several languages with an implementation of one of them.
     /// </summary>
     [Fact]
     public void AResolverOfALanguageNoImplementationReads_IsRefused_NamingItsLanguage()
@@ -7423,6 +7423,9 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.StartsWith($"the resolver of the language '{CodeGraphResolvers.LanguagesOfThisBuild[0]}' binds files no implementation of the graph reads", refused.Message, StringComparison.Ordinal);
         Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers, harness.GraphToolchains(harness.FileSystem)));
+
+        var several = new CodeGraphResolvers([resolvers.All.First(resolver => resolver.Languages.Count > 1)], harness.ProcessRunner);
+        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new CSharpExtractor(), new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, several, harness.GraphToolchains(harness.FileSystem)));
     }
 
     /// <summary>

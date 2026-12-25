@@ -5583,11 +5583,11 @@ public sealed class CodeGraphLinkerTests
         }
 
         // Now and then a file of a language that binds its names within it, one that keeps its names' kinds apart, one that writes its type names
-        // whole, one that binds a value's members as C# does, one that says its directory is a unit of its layout or declares a root of it, and
+        // whole, one that binds by its declarations alone, one that binds a value's members as C# does, one that says its directory is a unit of its layout or declares a root of it, and
         // one that publishes names - and what its own imports that take published names take.
         IReadOnlyList<string>? published = Chance(random, 3) ? [.. RandomNames.Where(_ => Chance(random, 4))] : null;
 
-        return Marked(random, new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
+        return Conditioned(random, Marked(random, new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
         {
             References = references,
             Scopes = declared,
@@ -5599,6 +5599,7 @@ public sealed class CodeGraphLinkerTests
             BoundWithin = Chance(random, 4),
             KindsApart = Chance(random, 4),
             WrittenWhole = Chance(random, 4),
+            ByDeclaration = Chance(random, 4),
             InstancesByValue = Chance(random, 4),
             FolderUnit = Chance(random, 4),
             LayoutRoots = Chance(random, 6) ? [Pick(random, RandomLayoutRoots)] : null,
@@ -5607,7 +5608,63 @@ public sealed class CodeGraphLinkerTests
             LoadRoots = Chance(random, 4) ? RandomLoadRoots(random) : null,
             DirectoryFiles = Chance(random, 2) ? RandomDirectoryFiles(random) : null,
             OwnNames = Chance(random, 4) ? RandomOwnNames(random) : null,
-        }));
+        })));
+    }
+
+    /// <summary>
+    /// <paramref name="file"/>, where it is bound by its declarations, with what may change its variables made at random: arguments its members take
+    /// by reference, globals its functions name, calls its variables are given to, conditions made of those, and types said on one, or beside another.
+    /// </summary>
+    private static CodeGraphFile Conditioned(Random random, CodeGraphFile file)
+    {
+        if (file.Extract is not { ByDeclaration: true } extract)
+        {
+            return file;
+        }
+
+        string[] globals = ["$a", "$b", "*"];
+        var changes = Enumerable.Range(0, random.Next(1, 6)).Select(_ => Pick(random, CodeChangeKinds.All) is var kind && kind == CodeChangeKinds.Global
+            ? new ExtractChange(kind, Pick(random, globals[..2]))
+            : new ExtractChange(kind, kind == CodeChangeKinds.Method ? Pick(random, RandomNames) : Dotted(random)) { Argument = Chance(random, 3) ? null : random.Next(0, 2), Closure = Chance(random, 4) }).ToList();
+
+        for (var at = 0; at < changes.Count - 1; at++)
+        {
+            changes[at] = changes[at] with { Next = Chance(random, 2) ? random.Next(at + 1, changes.Count) : null };
+        }
+
+        var unless = Enumerable.Range(0, random.Next(1, 5)).Select(at => random.Next(0, changes.Count) is var from
+            ? new ExtractUnless(from, random.Next(from, changes.Count + 1)) { Before = at > 0 && Chance(random, 3) ? random.Next(0, at) : null, Also = at > 0 && Chance(random, 4) ? random.Next(0, at) : null }
+            : null!).ToList();
+
+        ExtractQualifier On(ExtractQualifier qualifier) => qualifier with { Unless = Chance(random, 2) ? random.Next(0, unless.Count) : null };
+
+        ExtractQualifier Beside(int at) => On(Chance(random, 2) && at > 0
+            ? new ExtractQualifier(CodeQualifierKinds.Value) { Link = random.Next(0, at) }
+            : new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)) { OfValue = true });
+
+        return file with
+        {
+            Extract = extract with
+            {
+                Nodes = [.. extract.Nodes.Select(node => node.Kind == CodeNodeKinds.Member && node.MinArity is not null && Chance(random, 2)
+                    ? node with
+                    {
+                        SubKind = Pick(random, ["method", "function"]),
+                        Returns = Chance(random, 2) ? Chance(random, 3) ? ExtractNode.ReturnsItsOwn : Dotted(random) : null,
+                        ByReference = Chance(random, 2) ? [random.Next(0, 2)] : null,
+                        ByReferenceFrom = Chance(random, 4) ? random.Next(0, 2) : null,
+                        Rebinds = Chance(random, 4) ? [random.Next(0, 2)] : null,
+                        Prototype = node.Prototype || Chance(random, 5),
+                    }
+                    : node)],
+                References = [.. extract.References.Select((reference, at) => !extract.Bound && reference.Qualifier is { Kind: CodeQualifierKinds.Type } type && Chance(random, 2)
+                    ? reference with { Qualifier = On(type with { OfValue = true, Or = Chance(random, 2) ? Beside(at) : null }) }
+                    : reference)],
+                Changes = changes,
+                Unless = unless,
+                Globals = Chance(random, 3) ? [Pick(random, globals)] : null,
+            },
+        };
     }
 
     /// <summary>
@@ -5754,6 +5811,7 @@ public sealed class CodeGraphLinkerTests
             MinArity = value ? null : arity,
             MaxArity = value ? null : arity,
             ValueType = value && !Chance(random, 3) ? Dotted(random) : null,
+            Returns = value ? null : RandomReturned(random),
             Extends = !value && Chance(random, 3) ? Dotted(random) : null,
             Modifiers = Chance(random, 3) ? [Pick(random, RandomModifiers)] : [],
             Prototype = !value && Chance(random, 8),
@@ -5762,6 +5820,10 @@ public sealed class CodeGraphLinkerTests
             Exports = Chance(random, 8) ? [Pick(random, RandomNames)] : null,
         });
     }
+
+    /// <summary>What a member called is declared to return: a type, its own, or nothing said.</summary>
+    private static string? RandomReturned(Random random)
+        => random.Next(4) switch { 0 => null, 1 => ExtractNode.ReturnsItsOwn, _ => Dotted(random) };
 
     private static ExtractReference RandomBase(Random random, string type)
         => new(type, Pick(random, [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn]), Pick(random, RandomNames), 1)
@@ -5789,7 +5851,7 @@ public sealed class CodeGraphLinkerTests
                 16 => new ExtractQualifier(CodeQualifierKinds.Fixture),
                 0 or 1 => null,
                 2 => new ExtractQualifier(CodeQualifierKinds.Named, Dotted(random)),
-                3 => new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)),
+                3 => new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)) { OfValue = Chance(random, 2) },
                 4 => new ExtractQualifier(CodeQualifierKinds.Value, Dotted(random)),
                 5 => new ExtractQualifier(CodeQualifierKinds.Value),
                 6 => new ExtractQualifier(CodeQualifierKinds.This, null),
@@ -5944,6 +6006,7 @@ public sealed class CodeGraphLinkerTests
         {
             case 0:
                 Each(node => node.Kind == CodeNodeKinds.Member && node.MinArity is null && Chance(random, 2), node => node with { ValueType = Chance(random, 4) ? null : Dotted(random) });
+                Each(node => node.Kind == CodeNodeKinds.Member && node.MinArity is not null && Chance(random, 2), node => node with { Returns = RandomReturned(random) });
                 Each(node => Chance(random, 3), node => node with { SeenIn = node.SeenIn is null ? QualifiedName.Of(Pick(random, RandomScopes)) : null });
                 Each(node => Chance(random, 4), node => node with { Exports = node.Exports is null ? [Pick(random, RandomNames)] : null });
                 break;
@@ -6098,13 +6161,14 @@ public sealed class CodeGraphLinkerTests
 
             case 20:
                 // What a file says of itself that another file's finding reads: whether its names are bound within it, whether it keeps its
-                // names' kinds apart, whether it writes its type names whole, whether it binds a value's members as C# does, whether its
+                // names' kinds apart, whether it writes its type names whole, whether it binds by its declarations alone, whether it binds a value's members as C# does, whether its
                 // directory is a unit of its layout, the roots it
                 // declares, the names it publishes and whether what its imports take is among them, the roots it gives as a runner's
                 // configuration another merges in, its path mappings, what it says its directory is loaded as, and what it gives the
                 // names of its package's own.
-                extract = random.Next(12) switch
+                extract = random.Next(13) switch
                 {
+                    12 => extract with { ByDeclaration = !extract.ByDeclaration },
                     11 => extract with { OwnNames = extract.OwnNames is null || Chance(random, 2) ? RandomOwnNames(random) : null },
                     10 => extract with { DirectoryFiles = extract.DirectoryFiles is null || Chance(random, 2) ? RandomDirectoryFiles(random) : null },
                     9 => extract with { PathMappings = extract.PathMappings is null || Chance(random, 2) ? RandomMappings(random) : null },

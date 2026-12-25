@@ -142,11 +142,15 @@ internal sealed class DartAnalyzer : IAsyncDisposable
 
         return answers.ToDictionary(
             answer => answer.Key,
-            answer => new DartAnswer(
-                answer.Value.Links,
-                _overrides.TryRemove(answer.Key, out var overrides) ? OverridesOf(overrides) : [],
-                _faults.TryRemove(answer.Key, out var faults) ? FaultsOf(faults) : [],
-                answer.Value.Refused),
+            answer =>
+            {
+                var told = _overrides.TryRemove(answer.Key, out var overrides);
+                return new DartAnswer(
+                    answer.Value.Links,
+                    told ? OverridesOf(overrides) : [],
+                    _faults.TryRemove(answer.Key, out var faults) ? FaultsOf(faults) : [],
+                    answer.Value.Refused ?? (told ? null : "it told nothing of what its members override"));
+            },
             StringComparer.Ordinal);
     }
 
