@@ -111,6 +111,37 @@ public sealed class BuildToolsTests
                 aRunnerInstalls));
 
     /// <summary>
+    /// A test whose restore failed is skipped where the restore could take only what the machine keeps, and fails where the
+    /// machine says, by either variable, that it may fetch: a package source that failed there is no package the machine lacks,
+    /// and a skip would be green.
+    /// </summary>
+    /// <param name="buildTools">What says the machine is meant to hold every build tool.</param>
+    /// <param name="runners">What says it is meant to hold every test runner.</param>
+    /// <param name="saying">The variable the failure names; null where the test is skipped.</param>
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("", "", null)]
+    [InlineData("1", null, "DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS")]
+    [InlineData(null, "1", "DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS")]
+    [InlineData("1", "1", "DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS")]
+    public void AFailedRestore_FailsTheTest_WhereItMayFetch_AndSkipsItElsewhere(string? buildTools, string? runners, string? saying)
+    {
+        const string Lacked = "This machine could not restore xunit 2.9.3.";
+
+        var raised = Raised(() => BuildTools.LacksPackages(
+            name => name == BuildTools.RequiredVariable ? buildTools : name == BuildTools.RunnersVariable ? runners : null,
+            Lacked));
+
+        if (saying is null)
+        {
+            Assert.EndsWith(Lacked, Skip(raised).Message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal($"{Lacked} {saying} is set, which says a test's restore may fetch packages on this machine.", Failure(raised).Message);
+    }
+
+    /// <summary>
     /// The suite runs, on one runner at least, where every test runner whose tests the harness splits is meant to be held,
     /// by the very variable the suite reads: the runner they are installed on, and no other.
     /// </summary>

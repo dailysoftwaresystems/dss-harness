@@ -464,7 +464,8 @@ public sealed partial class HelpTests
             (architecture, "A row that restores or installs a project's packages (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a "
                 + "package is taken from what the machine keeps, and a row that cannot skips, naming what it lacks. Only where the machine has "
                 + "declared that tools must be there - by the one variable on every continuous integration runner, or by the other on the one "
-                + "that installs the runners, which alone fetches for a runner's project - does its restore fetch (`BuildTools.MayFetch`)."),
+                + "that installs the runners, which alone fetches for a runner's project - does its restore fetch (`BuildTools.MayFetch`). "
+                + "Where a .NET project's may, one that fails fails the row (`BuildTools.LacksPackages`)"),
         ])
         {
             Assert.Contains(said, text, StringComparison.Ordinal);

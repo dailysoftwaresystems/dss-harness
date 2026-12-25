@@ -51,7 +51,7 @@ public sealed partial class HelpTests
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
                 + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_search; where the run gives them, by their capability, run: mcp__dssharness__measure, mcp__dssharness__list_tests, "
-                + "mcp__dssharness__build_leg, mcp__dssharness__run_runner; write: mcp__dssharness__file_issue, mcp__dssharness__amend_issue, mcp__dssharness__close_issue; the run's mcp__dssharness__graph and mcp__dssharness__search_issues wherever the run "
+                + "mcp__dssharness__build_leg, mcp__dssharness__run_runner; read: mcp__dssharness__list_slices; write: mcp__dssharness__file_issue, mcp__dssharness__amend_issue, mcp__dssharness__close_issue; the run's mcp__dssharness__graph and mcp__dssharness__search_issues wherever the run "
                 + "gives them, whatever the step's capabilities; and mcp__dssharness__read_result to every step, whatever its capabilities and whether it takes "
                 + "any other tool, which reads the step's own conversation's records alone, each by its id "
                 + "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode.",
@@ -210,7 +210,7 @@ public sealed partial class HelpTests
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
                 + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`: `mcp__dssharness__web_fetch`, "
                 + "`mcp__dssharness__web_search`; where the run gives them, by their capability, `run`: `mcp__dssharness__measure`, `mcp__dssharness__list_tests`, "
-                + "`mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`; `write`: `mcp__dssharness__file_issue`, `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph` and `mcp__dssharness__search_issues` wherever the run "
+                + "`mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`; `read`: `mcp__dssharness__list_slices`; `write`: `mcp__dssharness__file_issue`, `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph` and `mcp__dssharness__search_issues` wherever the run "
                 + "gives them, whatever the step's capabilities; and `mcp__dssharness__read_result` to every step, whatever its capabilities and whether it takes "
                 + "any other tool, which reads the step's own conversation's records alone, each by its id), never one that starts agents, loads skills, asks a person or plans.",
             readme,

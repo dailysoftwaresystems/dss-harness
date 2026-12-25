@@ -11,6 +11,9 @@ name: Test
 # than under emulation: .NET is not supported under QEMU, so an emulated leg could fail,
 # or pass, for reasons that have nothing to do with the code.
 #
+# The solution is built once a runner, by the build job, and every shard of that runner runs what was
+# built: a build took a shard 4 minutes on Linux and 11 on an Intel Mac, over and over the same.
+#
 # The suite is split into shards: a shard is a set of test classes, and of methods of the classes
 # too heavy for one. The deal job deals every runner's shards once for the run, before any shard
 # starts, by the seconds each class and method took when that runner last ran it, and every shard
@@ -28,12 +31,78 @@ permissions:
   contents: read
 
 jobs:
+  build:
+    # The one build of each runner, which its shards - and, of the Linux x86_64 one, the deal - take in place of
+    # building. "Re-run failed jobs" builds again only on a runner whose build failed: the build of one that
+    # succeeded stands for every attempt after, for as long as the repository keeps its artifacts.
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      # Every platform's result is wanted, as of the shards below.
+      fail-fast: false
+      matrix:
+        # The runners the suite is dealt to: those of the Deal step's RUNNERS, which TestMatrixTests holds to these.
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - windows-latest
+          - windows-11-vs2026-arm
+          - macos-15-intel
+          - macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: dotnet restore DssHarness.slnx
+
+      - name: Build
+        # Warnings are errors and NuGet auditing is on, so a newly disclosed advisory
+        # against a pinned dependency fails here rather than shipping.
+        run: dotnet build DssHarness.slnx --configuration Release --no-restore
+
+      - name: Pack the build
+        # The suite and the CLI it runs, which the suite names by where it lies from the suite itself, so both run
+        # wherever a checkout stands. In a tar, for an artifact keeps no file's mode, and on Linux and macOS neither
+        # program would start without its own; and none of the attributes macOS would add as files beside them.
+        shell: bash
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/test-build"
+          tar -czf - -C build bin/dss-harness-test/release bin/DssHarness.Cli/release > "$RUNNER_TEMP/test-build/build.tar.gz"
+          ls -l "$RUNNER_TEMP/test-build"
+
+      - name: Hand on the build
+        # Packed already, so it is compressed no further. Overwrite, so "Re-run all jobs" replaces the build an earlier
+        # attempt of this run uploaded.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-build-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-build/build.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
   deal:
     # The run's one deal: every runner's shards, from one file of times a runner, before any shard
     # starts. A shard that dealt itself would read whichever times another shard of the same run
     # had just saved, and two shards of one runner could each be dealt a class, or neither. "Re-run failed jobs" runs a failed shard on the classes it failed on: a job
     # that succeeded is not run again, and its outputs and artifacts stand for every attempt after.
+    # After every build, so where one runner's fails nothing is dealt and no shard runs.
     name: deal
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -51,9 +120,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Build
-        # The suite is built here only to be listed: the deal runs none of it.
-        run: dotnet build DssHarness.slnx --configuration Release
+      - name: The build
+        # Taken here only to be listed: the deal runs none of the suite.
+        uses: ./.github/actions/take-test-build
+        with:
+          os: ubuntu-latest
 
       - name: Restore test times
         # What each test class took when each runner last ran it, a file a runner, as the times job of
@@ -94,7 +165,7 @@ jobs:
         shell: bash
         env:
           # Shards per runner, from what the last whole run took there: some 35 minutes a shard are
-          # aimed at, setup and build among them, and 45 at most anywhere, for a runner's machines are not alike: in one
+          # aimed at, setup among them, and 45 at most anywhere, for a runner's machines are not alike: in one
           # run some took a third longer than the middle one over everything they ran, and some stood still for minutes. GitHub runs only so many of the organisation's jobs
           # at once, and far fewer on macOS - 50 on the Enterprise plan, 5 on the plans below it - and
           # queues the rest: at most 44 are asked for here, both macOS runners together, which leaves the organisation's other
@@ -102,7 +173,8 @@ jobs:
           #
           # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
           # the Test step's limit, the answer is more shards here, or that method made several - never
-          # a longer limit.
+          # a longer limit. macOS on arm64 has the shorter shards of the two macOS runners, for its machines
+          # wander the most: in four of six runs one shard of its fourteen took about twice as long as the middle one.
           #
           # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
           # runs on arm64. GitHub removes macos-15-intel in November 2027: see docs/releasing.md.
@@ -111,8 +183,8 @@ jobs:
             ubuntu-24.04-arm 5        # Linux arm64
             windows-latest 5          # Windows x86_64
             windows-11-vs2026-arm 9   # Windows arm64
-            macos-15-intel 30         # macOS x86_64
-            macos-latest 14           # macOS arm64
+            macos-15-intel 27         # macOS x86_64
+            macos-latest 17           # macOS arm64
         run: |
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test
@@ -298,13 +370,12 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Restore
-        run: dotnet restore DssHarness.slnx
-
-      - name: Build
-        # Warnings are errors and NuGet auditing is on, so a newly disclosed advisory
-        # against a pinned dependency fails here rather than shipping.
-        run: dotnet build DssHarness.slnx --configuration Release --no-restore
+      - name: The build
+        # What the build job built on this runner. Nothing is restored here either: a test that builds a project of
+        # packages restores them itself, from nuget.org where the variable the Test step sets says it may.
+        uses: ./.github/actions/take-test-build
+        with:
+          os: ${{ matrix.os }}
 
       - name: Build tools
         # The end-to-end tests build a real CMake project with ninja and the runner's own C and C++ compilers - on

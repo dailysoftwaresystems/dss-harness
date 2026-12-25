@@ -223,6 +223,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             new FlowLegTools(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.ChildSessions, isolation ?? new TestIsolation(), tests ?? new MeasuredTests(), NoLegs.One, NoLegs.One, new ActionFileParser(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.Platform), new ActionValuesReader(kit.Harness.FileSystem, kit.Harness.Output), kit.Harness.GitClient, kit.Harness.FilePermissions),
             git ?? kit.Harness.GitClient,
             kit.Harness.Local(fileSystem ?? kit.Harness.FileSystem),
+            FlowSlicesTests.Look(kit.Harness, TimeProvider.System),
             updates,
             graphService,
             graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),
@@ -1053,6 +1054,24 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Equal([false, true, false], agents.Asked.Select(asked => asked.KeptIssues is not null));
         Assert.Equal(["pe-1: listed - a hole (src/a.cs)", "D-OLD-THING-ONE: kept for later, open - An old thing"], await agents.Asked[1].Issues!(null, Token));
         Assert.Same(run.Issues, agents.Asked[2].Issues);
+    }
+
+    /// <summary>
+    /// A step that stands in a work item is given the look at the other slices, and one that stands in none is not. Red where
+    /// the runner gives it whatever the step stands in (ReasonStepRunner).
+    /// </summary>
+    [Fact]
+    public async Task AStepOfAWorkItem_IsGivenTheLookAtTheOtherSlices_AndNoOtherIs()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var run = Run(kit, agent: "reader");
+
+        _ = await Runner(kit, agents).RunAsync(run with { Instance = $"{ItemSteps.One}.implement" }, Token);
+        _ = await Runner(kit, agents).RunAsync(run with { Instance = "plan" }, Token);
+
+        Assert.Equal([true, false], agents.Asked.Select(asked => asked.Slices is not null));
     }
 
     /// <summary>

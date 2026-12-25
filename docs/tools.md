@@ -17,9 +17,9 @@ and every member of its input.
   conversation's records alone; `graph`, offered wherever the run gives it, its operations chosen by the capabilities
   already; and `search_issues`, offered wherever the run gives the step a look at its issues. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
   or `harness_read`, which read past them.
-- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `search_issues`,
+- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `search_issues`, `list_slices`,
   and `file_issue`, `amend_issue` and `close_issue` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
-  and for `run_runner` runners; a reason step that reports issues, and a triage, for `search_issues`; a reason step that says `filesIssues`, where the
+  and for `run_runner` runners; a reason step that reports issues, and a triage, for `search_issues`; a reason step that stands in a work item, for `list_slices`; a reason step that says `filesIssues`, where the
   repository keeps issues for later, for the last three and `search_issues` - and never by a
   capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
@@ -181,11 +181,11 @@ and every member of its input.
   - `read-orchestrator-state`: `orchestrator` (required), a run's name; `steps`, a list of step instances by their
     spellings, ended ones among them; `all` (a flag); `raw`, one of OrchestratorStateService.RawNames, a record as
     written in place of the state; `from`, with raw of a log, the next an earlier reading of it answered (LogCursor);
-    `lines`, with raw of a log, 1 or more;
+    `lines`, with raw of a log, 1 or more; `json` (a flag);
   - `read-run-state`: `run` (required), a build's, test's, run's or sweep's id as its first line names it (RunId);
     `legs`, each one leg's name; `raw`, one of run, log, affected (RunStateService.RawChoices), in place of the
     state a record as written, or with affected the tests each leg chose for its changes; `phase`, with raw log, as leg/phase; `from`, with raw, the next an earlier reading of the same file
-    answered (LogCursor); `lines`, with raw, 1 or more;
+    answered (LogCursor); `lines`, with raw, 1 or more; `json` (a flag);
   - `read-anchor`: `ids` (required), anchor ids as read-anchors lists them; `pending`, `done`;
   - `read-anchors`: `pending`, `done`, `band` (each one of P0 to P5, AnchorPriority.Bands), `open`, `closed`, `lint`;
   - `check-anchor-balance`: `base`, a commit named as the git_history tool names one (AgentCommit), never a text; the
@@ -198,13 +198,16 @@ and every member of its input.
   - `validate-workflow`: `workflow`, a workflow's name (WorkflowName);
   - `check-root-litter`: nothing more;
   - `list-worktree`: nothing more;
-  - `list-orchestrator`: `orchestrator`, a run's name; `steps` (a flag), `questions`;
+  - `list-orchestrator`: `orchestrator`, a run's name; `steps` (a flag), `questions`, `json`;
   - `list-side-tasks`: nothing more;
   - `verify-git`: nothing more;
   - `help`: `topic`, one of the help topics' names.
 - **Answers:** what the verb answers: its JSON document, the one its `--json` gives on every exit, or what it writes on
-  its standard output; these answer in text, on both their streams: `check-root-litter`, `verify-git`, `help`. A page at
-  a time. A verb that exits other than 0 is a failed call, its exit said before its document.
+  its standard output; these answer in text, on both their streams: `check-root-litter`, `verify-git`, `help`; and
+  these in text, as small as it is, and in their document where `json` asks it: `read-orchestrator-state`, `read-run-state`,
+  `list-orchestrator`. Their text leaves out what `json` says the document holds beyond it: the plan step by step, paths and times of
+  records, a plan update's own words. A control character in a text answer is said as its escape;
+  a log read raw says where to read on, which `from` takes. A page at a time. A verb that exits other than 0 is a failed call, its exit said before its document.
 - **How:** run as a child of this tool, started as the tool starts itself, in the agent's working directory, as a phase
   is: contained and ended whole, stopped where it prints nothing for as long as the step's stall bound, where the step
   sets one. Its environment loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back, and
@@ -596,6 +599,24 @@ and every member of its input.
   (<where>)`; with `text`, each that holds it anywhere, not in its line alone.
 - **How:** the engine's one reader of the issues taken before a triage's own answers it - the same that refuses a
   triage's answer naming an issue it may not - so the step is never offered an id its answer would be refused for.
+
+### `list_slices`
+
+- **Names:** `list_slices`; Claude Code: `mcp__dssharness__list_slices`. **Capability:** read. The run's: offered to a
+  reason step that stands in a work item.
+- **For:** learning what the agents beside it are building where its work meets theirs - before it changes a file it does
+  not own or a declaration others use, or where something it builds on is not as its task says.
+- **Input:** none.
+- **Answers:** each other work item at work or paused, in the order the run made them, never its own, one planned and not
+  begun, or one that ended: `<name> (<at work or paused>): <what it is to deliver>`, then each of its steps that runs or
+  waits, with for how long or for what, and the first line of what its agent said last there -
+  `the run last recorded` before the run's own words of a step no agent talks in -, with how many lines more
+  `harness_read`'s `read-orchestrator-state` gives; the paths its plan lets it write; and each file it changed so far,
+  folded or not, `added`, `changed` or `removed`. What of its changes could not be told is said, with why. `no other slice
+  is at work` where none is. An answer longer than a page is given a page at a time: `read_result` with the call's id
+  gives the rest.
+- **Touches:** nothing: the run's records and a weighing of each item's worktree, as a dry fold weighs it.
+- **Refuses:** a run whose records do not read, or that is gone, as a failed call that says why.
 
 ### `file_issue`
 

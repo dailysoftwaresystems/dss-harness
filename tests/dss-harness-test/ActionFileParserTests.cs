@@ -1805,12 +1805,12 @@ public sealed class ActionFileParserTests
     }
 
     /// <summary>
-    /// Deprecated, read until it goes: a step's run written as one plain line - one command, no quote, no shell character -
-    /// runs as its words split by white space, the phase handed exactly those, and every read of the file warns naming the
-    /// file and the step.
+    /// A step's run written as text is refused whatever it holds, one plain command of plain words included - the form
+    /// 0.7.3 still read, warning of it: the refusal names the file and shows the list of the words it was read as, no step
+    /// is read, and nothing is warned.
     /// </summary>
     [Fact]
-    public void APlainRunLine_RunsAsItsWords_AndEveryReadWarns()
+    public void AOneLineRun_IsRefused_NamingTheFileAndTheListToWrite_NothingWarned()
     {
         var errors = new StringWriter();
         var parser = new ActionFileParser(
@@ -1818,44 +1818,17 @@ public sealed class ActionFileParserTests
             new ConsoleHarnessOutput(new StringWriter(), errors, verbose: false),
             new HostPlatform());
         var path = Path.Combine("actions", "anchors", "anchors.yml");
-        const string Text = "steps:\n  - name: self-test\n    run: |\n      python3  ./anchors.py\t--self-test\n";
 
-        var step = Assert.Single(parser.Parse(path, Text).Steps);
-        parser.Parse(path, Text);
-
-        Assert.Equal(["python3", "./anchors.py", "--self-test"], Assert.Single(step.Commands).Arguments);
-        Assert.Equal(["python3", "./anchors.py", "--self-test"], Assert.Single(step.ToPhases("anchors")).Command);
-        var warning = $"run: WARN - '{path}': step 'self-test' writes its 'run' as one plain line, read as "
-            + "[[\"python3\", \"./anchors.py\", \"--self-test\"]] with no shell between; plain lines are deprecated and go in a "
-            + "coming release - write it as that list, the official form.";
-        Assert.Equal([warning, warning], errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
-    }
-
-    /// <summary>
-    /// A run line holding a quote or any character a shell gives a meaning is no plain line: refused, naming the list form,
-    /// never split.
-    /// </summary>
-    /// <param name="run">The line.</param>
-    [Theory]
-    [InlineData("tool 'a b'")]
-    [InlineData("tool \\\"a b\\\"")]
-    [InlineData("a | b")]
-    [InlineData("a & b")]
-    [InlineData("a ; b")]
-    [InlineData("echo $HOME")]
-    [InlineData("a < in")]
-    [InlineData("a > out")]
-    [InlineData("echo `id`")]
-    [InlineData("echo (x)")]
-    [InlineData("a\\\\b")]
-    [InlineData("ls *.txt")]
-    [InlineData("ls a?")]
-    public void ARunLineWithAQuoteOrAShellCharacter_IsRefused_NamingTheListForm(string run)
-    {
-        var refusal = Refused($"steps:\n  - name: build\n    run: \"{run}\"\n");
+        var refusal = Assert.Throws<HarnessException>(
+            () => parser.Parse(path, "steps:\n  - name: self-test\n    run: |\n      python3  ./anchors.py\t--self-test\n"));
 
         Assert.Equal(HarnessExit.ConfigInvalid, refusal.ExitCode);
-        Assert.Contains("a step's 'run' is text, which is no longer read: a command is a list of words", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            $"'{path}' has 1 problem(s):{Environment.NewLine}  - line 3, column 10: a step's 'run' is text, which is no longer read: a command is a list of "
+                + "words, its program and then its arguments, handed to it with no shell between, and a step's 'run' is a list of such "
+                + "lists, run in turn - write it as [[\"python3\", \"./anchors.py\", \"--self-test\"]], the commands its lines were read as.",
+            refusal.Message);
+        Assert.Empty(errors.ToString());
     }
 
     private static ActionFileParser CreateParser() => ActionKit.Parser();

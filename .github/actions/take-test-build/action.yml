@@ -1,0 +1,27 @@
+name: Take the test build
+description: >
+  Puts the suite and the CLI that test.yml's build job built on one runner under build/ of
+  this checkout, as a build here would have left them.
+
+inputs:
+  os:
+    description: The runner, by its label, whose build is taken.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download the build
+      # An earlier attempt's, where this one runs a failed job again.
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: test-build-${{ inputs.os }}
+        path: ${{ runner.temp }}/test-build
+
+    - name: Unpack the build
+      # The archive is read from standard input: named, D:\a\_temp would be a machine called D to the tar of Windows' bash.
+      shell: bash
+      run: |
+        set -eo pipefail
+        mkdir -p build
+        tar -xzf - -C build < "$RUNNER_TEMP/test-build/build.tar.gz"

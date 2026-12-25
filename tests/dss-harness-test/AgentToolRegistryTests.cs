@@ -26,7 +26,7 @@ public sealed class AgentToolRegistryTests
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
                 (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true), (AgentTools.SearchIssues, true),
-                (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true),
+                (AgentTools.ListSlices, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
     }

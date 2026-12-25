@@ -187,12 +187,6 @@ public sealed record ActionStep
     }
 
     /// <summary>
-    /// Whether the step's <c>run</c> was written as one plain line rather than a list - deprecated, read as its words split
-    /// by white space, and warned of on every read of the file (<see cref="Processes.CommandLineText.Plain"/>).
-    /// </summary>
-    public bool PlainLine { get; init; }
-
-    /// <summary>
     /// The steps declared before this one that run first whenever it runs, from <c>needs</c>, as they
     /// were written. A run that names only this step runs these too, in the order they are declared.
     /// </summary>

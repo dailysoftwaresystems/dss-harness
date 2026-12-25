@@ -101,12 +101,6 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "Deprecated, and going in a coming release: a run written as one plain line - one command, no quote and none of "
-            + "| & ; $ < > ` ( ) \\ * ? - is read as its words split by white space, with no shell, and every read of the "
-            + "file warns naming the file and the step; any other text is refused, naming the list form.");
-        builder.AppendLine();
-        AppendWrapped(
-            builder,
             "Each word reaches its program as the file writes it, never through a shell: nothing splits, joins or trims "
             + "a word, or reads a quote, a variable or a wildcard in it. A run written as text - the form a step's lines "
             + "took until they became lists - is refused when the file is read, showing the list to write in its place: "

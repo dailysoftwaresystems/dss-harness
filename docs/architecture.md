@@ -6682,7 +6682,9 @@ own least (`HarnessReadMember.Least`, which only a whole number has, made by `Ha
 the lesser (`HarnessReadVerbs.Problem`) - the verbs left
 out and the options withheld, each with why), each run as a child of this tool started as it starts itself
 (`AgentToolHost.Self`, `DetachedProcessLauncher.Self`) through `PhaseRunner` as a contained phase, with `--json`
-where the verb answers in a document and the environment every child of an agent has - so its process, which launches
+where the verb answers in a document - a run's state and a listing of runs only where the call's `json` asks it, for their text says
+what an agent looks for in a small part of the room, and `json` names what the document holds beyond it (`HarnessReadForm.Either`); a control
+character in a text answer is said as its escape - and the environment every child of an agent has - so its process, which launches
 nothing, reads the pins of the live launch it works under from the records every process of the tool's shares
 (`GitWorkRecords.Pinned`, `GitDirectoryPins`) and meets that launch's trees over their mirrors as the launching
 process's gits do, and its gits run no filter (`GitClient`'s `filtersRun`, false under the agent's mark) - its answer
@@ -13304,10 +13306,18 @@ file is no place of it (10); a transcript's names its run by its name and when i
 names an item alike. An agent deleted with work not folded is said from its record (`ItemCode.Dropped`), never as a doubt of what the item
 changed, which the choice of tests and a proof read.
 
+Which work items are at work is `FlowSlices`' alone to say, for every tool by which one item's agent learns of another: one pass over the
+run's steps gives each item its standing - not begun, at work, paused, over - its steps that run or wait, the paths it owns and its agents.
+`list_slices` (`FlowSliceLook`, `AgentRun.Slices`) answers from it, from each step's one digest (`FlowStepStates`) and from
+`ItemChanges.PathsAsync`, which tells the files several items changed by their names alone: each agent weighed once and the ledger read once
+for all of them, no content read and no graph asked. It is read in the engine's process as the agent asks, from the run's records, so the
+coordinator's loop is asked nothing.
+
 What an agent said, or a file holds, never reaches a terminal with a control character in it: `ReportText.Visible` writes each but a tab and a
 line's end as its escape. The text channel passes every line of the tool's own through it (`TextRunEvents`) - an agent's question, a summary, why
 something failed, the facts and the report of a run, a side-task's chat - and what a command answers as data in text passes it where it holds
-others' words: the three views of a work item, `read-orchestrator-state`, its raw records and a side-task's answer. A `--json` document holds
+others' words: the three views of a work item, `read-orchestrator-state` and `read-run-state` with their raw records, a host's among them, and a
+side-task's answer. A `--json` document holds
 them as they were written. A program's line shown as it runs is as it printed it; one a ledger quotes has its colours taken off (`QuotedLine`), and
 passes the same rule, for others' words may begin as such a row does.
 
@@ -22572,7 +22582,11 @@ file does not tell so, to one of them at a time - one whose holder of this syste
 (`ProcessHolders.Stands`) - since an unlink cannot tell that claim from one made in its place a moment before. It is one mutex however a change spells the record
 (`RecordMutex.NamesOf`, for every file `MachineWideFile` changes): named by where the record's directory leads, every
 link, junction and short name on the way followed (`PathContainment.PlaceOrSpelling`), so a change of one spelling waits
-for a change of another, and one nested in it on its own thread goes on inside its hold. Where the path's spelling names
+for a change of another, and one nested in it on its own thread goes on inside its hold. The thread that makes a change
+holds its mutex itself where nobody else does (`RecordMutex.Within`), and only one another holds is waited for, and then
+held, by a thread of its own - as is every one of a change under a claim, which lets it go between two tries: a thread
+started and ended for each change of a run's records cost a busy machine more than the changes did. So what a change does
+is synchronous, and work that answers a task is refused before anything is taken. Where the path's spelling names
 another, that one is held beside it, taken second: it is the mutex every release before this one takes for that
 spelling, so such a release's change of the record by that spelling, or by its place, never runs beside this one's - but one
 by another spelling of it does, under a mutex no change here can know the name of. A directory whose way cannot be walked is named as it
@@ -24350,10 +24364,7 @@ runner alone out; a place the walk to it cannot see past is raised as itself, na
   where a list of commands is read may be one command's words or commands each written as text, so
   it is refused showing the list either reading writes (`CommandLineText.ReadAs`), neither guessed.
   So are a `run` holding no command, and a command that is no list, holds no word or names no
-  program. Deprecated, and going in a coming release: a `run` written as one plain line - one
-  command, no quote and no shell character - is read as its words split by white space alone, with
-  no shell (`CommandLineText.Plain`), and every read of the file warns naming the file and the step
-  (`ActionFileParser.PlainLineWarning`); any other text is refused as above.
+  program.
 - **A step runs at the leg's tree root unless it says otherwise.** That is measured behaviour and
   it did not change with the layout above, which reads as though a step ran beside its own file.
   `workingDirectoryRoot` names what `workingDirectory` starts from — `tree` (the leg's worktree or
@@ -24985,7 +24996,8 @@ so in its first sentence. A row that restores or installs a project's packages
 (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a package is taken from what the machine keeps, and a row
 that cannot skips, naming what it lacks. Only where the machine has declared that tools must be there - by the one variable
 on every continuous integration runner, or by the other on the one that installs the runners, which alone fetches for a
-runner's project - does its restore fetch (`BuildTools.MayFetch`).
+runner's project - does its restore fetch (`BuildTools.MayFetch`). Where a .NET project's may, one that fails fails the row
+(`BuildTools.LacksPackages`): a skip there would be green for a source that did not answer.
 
 - **ctest** (`CtestShards`) lists by `--show-only=json-v1`. From 3.29 it is given `--tests-from-file`, and an older one,
   which would pass over the option and run every test in every shard, an escaped `-R`, after its version is asked -

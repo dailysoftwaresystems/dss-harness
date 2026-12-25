@@ -3549,6 +3549,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Func<string, CancellationToken, Task<DssHarness.Core.Platform.MachineWideHold?>>? treeLock = null,
         Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? issues = null,
         IAgentIssues? keptIssues = null,
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? slices = null,
         IReadOnlyList<string>? slots = null,
         AgentStepStart? stepStart = null,
         string? working = null,
@@ -3588,7 +3589,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             // This test process is no such program as the tool: a verb harness_read runs is the build's own tool, as a host runs it.
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Calls = calls }, _events, native);
+        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Calls = calls }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);

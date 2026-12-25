@@ -50,6 +50,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// writes narrow it first starts (<see cref="AgentStepStart"/>).
 /// </param>
 /// <param name="local">Finds the copies hosts keep in an agent's worktree, which are none of the paths it changed.</param>
+/// <param name="slices">Tells a step that stands in a work item of the other slices at work.</param>
 /// <param name="updates">Makes the Claude Code a run needs ready, where the step's order holds the client that starts one.</param>
 /// <param name="graphService">
 /// The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is
@@ -79,6 +80,7 @@ public sealed class ReasonStepRunner(
     FlowLegTools legTools,
     Git.IGitClient gitClient,
     Sync.LocalSyncTransport local,
+    FlowSliceLook slices,
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
     TimeProvider? graphClock = null,
@@ -698,6 +700,9 @@ public sealed class ReasonStepRunner(
             // issues, and a triage - its agent's search_issues.
             Issues = SearchOf(run.Issues, kept),
             KeptIssues = kept,
+
+            // The other slices at work, for a step of one: its agent's list_slices, read as it asks.
+            Slices = ItemChanges.HasOwn(run.Items.Ids, run.Instance) ? token => slices.LinesAsync(place, context, run.Instance, token) : null,
             Calls = calls,
 
             // The leg tools, where the repository declares legs and the step's agent runs: measure, list_tests, build_leg and run_runner,

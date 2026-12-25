@@ -873,6 +873,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchIssues => await SearchIssuesAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.ListSlices => await ListSlicesAsync(call.Id, cancellationToken).ConfigureAwait(false),
             AgentTools.FileIssue => await FileIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.AmendIssue => await AmendIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.CloseIssue => await CloseIssueAsync(input, cancellationToken).ConfigureAwait(false),

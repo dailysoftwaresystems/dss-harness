@@ -167,6 +167,7 @@ public sealed class ImplementationFlowTests
             new FlowLegTools(fileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One, new ActionFileParser(fileSystem, harness.Output, harness.Platform), new ActionValuesReader(fileSystem, harness.Output), harness.GitClient, harness.FilePermissions),
             harness.GitClient,
             harness.Local(fileSystem),
+            FlowSlicesTests.Look(harness, TimeProvider.System),
             updates);
 
         var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"

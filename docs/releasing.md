@@ -177,12 +177,6 @@ promoted. A run a person starts publishes its release branch as it stands, with 
 against it there: start one for a commit Deploy promoted, as when finishing a publish that
 stopped.
 
-## Release notes
-
-- Deprecated: an action step's `run` written as one plain line (one command, no quote and no shell
-  character) is read as its words split by white space, and warns on every read; it goes in a coming
-  release. Write it as a list of commands, each a list of words - the official form.
-
 ## Refusals worth knowing
 
 The pipelines fail loudly rather than reporting a green run that shipped nothing, or a
@@ -253,7 +247,7 @@ Every release stands on this check: neither Deploy nor Package Pipeline runs a s
 | Workflow | Fires on | Does |
 |---|---|---|
 | `pipeline-pr.yml` | pull request, push to `main` | Runs `test.yml`; packs, installs and runs the tool; uploads the package, kept for the repository's artifact retention period; posts the `Pipeline / ci-check result` status |
-| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
+| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the solution built once a runner by its `build` job (*How the suite is built* below); the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
 | `deploy.yml` | manual | Checks, bumps the version, promotes with the deploy app's token, starts `pipeline-pkg.yml`; runs no suite |
 | `pipeline-pkg.yml` | dispatched by `deploy.yml`, or manual | Checks, builds, packs, verifies and tags; publishes stable to nuget.org; releases on GitHub, as a prerelease for beta; resumes a run that stopped part way |
 | `cleanup-cache.yml` | pull request closed | Evicts that pull request's caches |
@@ -264,6 +258,21 @@ in exactly the same way: installed from that package alone, the tool must report
 packed as, list the exit codes (`help exit-codes`) and list the C# language (`help graph-languages`),
 whose assembly (`DssHarness.CSharp`) sits beside the core's. Packages are written to `build/package`, inside the `build/`
 directory every build writes to and git ignores.
+
+### How the suite is built
+
+- **Once a runner.** The `build` job restores and builds the solution on each of the six runners - a warning or a known
+  advisory fails it there - and hands on the suite and the CLI it runs as the artifact `test-build-<runner>`, of some 110 MB.
+  The deal and every shard take it by one action, `.github/actions/take-test-build`, and build nothing.
+- **In a tar**, for an artifact keeps no file's mode, and on Linux and macOS a program starts by its own.
+- **It runs wherever a checkout stands.** The suite finds the repository from where it lies itself and the CLI from there too,
+  so a shard on another image of its runner than the build had, with another place for checkouts, runs it as well.
+- **A shard restores nothing either.** A test that really builds a .NET project of packages restores them itself, from
+  nuget.org: `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS`, which every shard sets, says it may. A restore that fails there fails the test.
+- **Where a build fails nothing is dealt and no shard runs**; the other runners' builds end first, so each says whether it
+  builds. *Re-run failed jobs* then builds on that runner alone and goes on to the deal and the shards. A failed shard run
+  again takes the build and the deal of the attempt before it, while the repository keeps the run's artifacts (see
+  *Artifact and log retention* in its settings); once they are gone, *Re-run all jobs* makes them again.
 
 ### How the suite is dealt
 
@@ -292,8 +301,8 @@ directory every build writes to and git ignores.
 - **The repository's own times** are a run's `test-times` artifact, committed:
   `gh run download <run> --name test-times --dir .github/test-times`. A deal reads them only where the cache is empty, as
   it is once no run read it for a week.
-- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for 45 minutes at most, its
-  build among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for some 35 minutes and 45
+  at most, its setup among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
 - **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
   contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
   against none of 975 on `macos-15-intel` (see
@@ -304,4 +313,6 @@ directory every build writes to and git ignores.
   the file of the runner it replaces, renamed; without one its first deal is by counts.
 - **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
-  given 44 shards at most between them, which leaves the organisation's other repositories theirs.
+  given 44 shards at most between them, which leaves the organisation's other repositories theirs. The one on arm64 has the
+  shorter shards of the two, for its machines wander the most: in four of six runs of December 2026 one shard of its fourteen
+  took about twice as long as the middle one.

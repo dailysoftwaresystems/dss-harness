@@ -142,7 +142,8 @@ public static partial class HelpTopics
             + "how long, and each running or failed phase with the last line it printed and its log. What nothing tells - a runner that prints no line "
             + "as a test starts, a leg a host ran - is said untold, with why, and never 0. '--legs' tells of those legs alone. '--raw run' answers the "
             + "run's own record as written, '--raw log --phase <leg>/<phase>' a phase's log, '--raw affected' the tests each leg chose for the changes it was given ('help affected'), each with where to read on from ('--from'), so a log is "
-            + "followed without reading a line twice. '--hosts' asks each host that ran a leg of its own run of it, and tells what it keeps there; "
+            + "followed without reading a line twice. A control character a log holds is shown as its escape, never handed to the terminal, wherever the "
+            + "output goes; '--json' holds it as it is. '--hosts' asks each host that ran a leg of its own run of it, and tells what it keeps there; "
             + $"one that does not answer leaves the rest told, exit {HarnessExit.HostUnavailable}, and one that answers why it tells nothing leaves it told in its own words and code. It changes nothing and exits 0 whatever the run came to; {HarnessExit.Refused} where there is no such run here.");
         builder.AppendLine();
         AppendWrapped(

@@ -42,7 +42,7 @@ public sealed partial class HelpTests
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
                 + "alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
-                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); search_issues (read); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
+                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); search_issues (read); list_slices (read); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
             prose,
             StringComparison.Ordinal);
 
@@ -116,7 +116,7 @@ public sealed partial class HelpTests
             "harness_read runs one of this tool's own verbs that read local state alone - queue, read-orchestrator-report, read-orchestrator-state, read-run-state, read-anchor, read-anchors, "
                 + "check-anchor-balance, check-anchor-arms, check-anchor-citations, validate-workflow, check-root-litter, list-worktree, list-orchestrator, "
                 + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
-                + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
+                + "child of an agent has, and answers with what the verb answers, its JSON document where it has one - but read-orchestrator-state, read-run-state and list-orchestrator answer in their text, many times shorter, and in the document where json asks it; each of the verb's options is a member "
                 + "of its own, given the verb as one word with its value (--opt=value) and its argument after --, so the verb reads no value as an option; "
                 + "a choice (read-orchestrator-report's by, read-orchestrator-state's and read-run-state's raw, read-anchors' band, help's topic) is one of those the schema lists, and a name (a run's, a step "
                 + "instance's, an anchor's, a leg's, a workflow's) is held to the rule of what it names, given as the verb that lists it gives it; "

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Processes;
 
@@ -53,11 +54,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void TheSuite_IsDealtToEverySystemOnBothProcessors_EachRunnerWithItsTimes()
     {
-        var runners = WorkflowFiles.StepNamed("test.yml", "Deal")
-            .SkipWhile(line => line != "RUNNERS: |")
-            .Skip(1)
-            .TakeWhile(line => line != "run: |")
-            .ToList();
+        var runners = Runners();
 
         Assert.Equal(
             [
@@ -73,6 +70,112 @@ public sealed class TestMatrixTests
             runners.Select(line => $"{line.Split(' ')[0]}.txt").Order(StringComparer.Ordinal),
             Directory.GetFiles(Path.Combine(Prose.RepositoryRoot(), ".github", "test-times")).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// The solution is built once a runner, by the build job, which builds on every runner the suite is dealt to and on no
+    /// other; the deal, which waits for every build, and each shard take what it built, each its own runner's. A shard that built
+    /// for itself would spend on every machine what one spends, and a runner dealt to and built on by none would have shards
+    /// with nothing to run.
+    /// </summary>
+    [Fact]
+    public void EachRunnersBuild_IsMadeOnce_AndTakenByItsShardsAndTheDeal()
+    {
+        const string Taken = "uses: ./.github/actions/take-test-build";
+        var build = WorkflowFiles.Job("test.yml", "build");
+        var deal = WorkflowFiles.Job("test.yml", "deal");
+        var test = WorkflowFiles.Job("test.yml", "test");
+
+        Assert.Equal(
+            Runners().Select(line => line.Split(' ')[0]),
+            build.SkipWhile(line => line != "os:").Skip(1).TakeWhile(line => line.StartsWith("- ", StringComparison.Ordinal)).Select(line => line[2..]));
+        Assert.Contains("runs-on: ${{ matrix.os }}", build);
+        Assert.Contains("needs: build", deal);
+
+        Assert.Equal("run: dotnet build DssHarness.slnx --configuration Release --no-restore", Assert.Single(WorkflowFiles.Lines("test.yml"), line => line.Contains("dotnet build", StringComparison.Ordinal)).Trim());
+        Assert.Contains("run: dotnet build DssHarness.slnx --configuration Release --no-restore", build);
+        Assert.DoesNotContain(test, line => line.Contains("dotnet restore", StringComparison.Ordinal));
+
+        Assert.Equal([Taken, "with:", "os: ubuntu-latest"], deal.SkipWhile(line => line != Taken).Take(3));
+        Assert.Equal([Taken, "with:", "os: ${{ matrix.os }}"], test.SkipWhile(line => line != Taken).Take(3));
+        Assert.Contains("name: test-build-${{ matrix.os }}", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
+        Assert.Contains("overwrite: true", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
+        Assert.Contains("name: test-build-${{ inputs.os }}", WorkflowFiles.StepNamed("take-test-build.yml", "Download the build"));
+    }
+
+    /// <summary>
+    /// What the build job packs is, where a job takes it, what was built: the suite and the CLI under <c>build/</c> of another
+    /// checkout, each file's contents and its mode, by which a program starts - and what lies beside the two is left behind.
+    /// </summary>
+    [Fact]
+    public async Task TheBuildPacked_IsTakenInAnotherCheckout_EachProgramStillOne()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("A file of Windows has no mode to keep, and a bash there may be another system's.");
+            return;
+        }
+
+        const UnixFileMode Program = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        const UnixFileMode Plain = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using var built = new TempDirectory();
+        using var taken = new TempDirectory();
+        (string Path, UnixFileMode Mode)[] files =
+        [
+            ("build/bin/DssHarness.Cli/release/DssHarness.Cli", Program),
+            ("build/bin/DssHarness.Cli/release/DssHarness.Cli.dll", Plain),
+            ("build/bin/dss-harness-test/release/dss-harness-test", Program),
+            ("build/bin/dss-harness-test/release/en/Some.resources.dll", Plain),
+        ];
+
+        foreach (var (path, mode) in files.Append(("build/obj/left.txt", Plain)))
+        {
+            File.SetUnixFileMode(built.WriteFile(path, "of " + path), mode);
+        }
+
+        var packed = await RunAsync(built, "Pack the build", shards: 1);
+        Assert.True(packed.ExitCode == 0, packed.StandardOutput + packed.StandardError);
+
+        Directory.CreateDirectory(taken.Combine("runner", "test-build"));
+        File.Copy(built.Combine("runner", "test-build", "build.tar.gz"), taken.Combine("runner", "test-build", "build.tar.gz"));
+        var unpacked = await RunAsync(taken, "Unpack the build", shards: 1, workflow: "take-test-build.yml");
+        Assert.True(unpacked.ExitCode == 0, unpacked.StandardOutput + unpacked.StandardError);
+
+        Assert.Equal(
+            files.Select(file => (file.Path, "of " + file.Path, file.Mode)),
+            Directory.GetFiles(taken.Combine("build"), "*", SearchOption.AllDirectories)
+                .Select(file => (Path.GetRelativePath(taken.Path, file), File.ReadAllText(file), ModeOf(file)))
+                .OrderBy(file => file.Item1, StringComparer.Ordinal));
+
+        static UnixFileMode ModeOf(string file) => OperatingSystem.IsWindows() ? UnixFileMode.None : File.GetUnixFileMode(file);
+    }
+
+    /// <summary>
+    /// The suite names the CLI it runs by where it lies from the suite itself, never by where the two were built: a
+    /// runner's shards run what its build job built, and a runner image may keep its checkouts elsewhere than the one before it.
+    /// </summary>
+    [Fact]
+    public void TheSuite_NamesTheCliByWhereItLiesFromItself()
+    {
+        var recorded = Assert.Single(typeof(TestMatrixTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>(), said => said.Key == "DssHarnessCliPath").Value!;
+
+        Assert.False(Path.IsPathRooted(recorded), recorded);
+        Assert.Equal(Path.GetFullPath(recorded, AppContext.BaseDirectory), CliRunner.CliAssemblyPath);
+    }
+
+    /// <summary>The two macOS runners ask for 44 shards at most between them: the organisation's other repositories have the rest of the machines GitHub runs at once.</summary>
+    [Fact]
+    public void TheMacOSRunners_AskForFortyFourShardsAtMost()
+        => Assert.InRange(
+            Runners().Where(line => line.StartsWith("macos-", StringComparison.Ordinal)).Sum(line => int.Parse(line.Split(' ')[1], CultureInfo.InvariantCulture)),
+            2,
+            44);
+
+    /// <summary>The lines of the Deal step's <c>RUNNERS</c>: a runner's label, its shards, and after a <c>#</c> what it is.</summary>
+    private static IReadOnlyList<string> Runners()
+        => [.. WorkflowFiles.StepNamed("test.yml", "Deal")
+            .SkipWhile(line => line != "RUNNERS: |")
+            .Skip(1)
+            .TakeWhile(line => line != "run: |")];
 
     /// <summary>
     /// The times a deal weighs are read once a run, by the deal alone, and kept once, by the job after every shard -
@@ -516,13 +619,13 @@ public sealed class TestMatrixTests
         }
     }
 
-    /// <summary>Runs the script of the workflow's step <paramref name="step"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
-    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards)
+    /// <summary>Runs the script of the step <paramref name="step"/> of <paramref name="workflow"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
+    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards, string workflow = "test.yml")
         => new HarnessFactory().ProcessRunner.RunAsync(
             new ProcessRequest
             {
                 FileName = "bash",
-                Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script("test.yml", step))],
+                Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script(workflow, step))],
                 WorkingDirectory = temp.Path,
                 Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
                 {

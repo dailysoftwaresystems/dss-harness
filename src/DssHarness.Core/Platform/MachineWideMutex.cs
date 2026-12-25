@@ -274,6 +274,31 @@ public static class MachineWideMutex
         return MachineWideHold.TakeAsync(name, () => Open(name, subject, opener, everyRunDecidesBy), timeout, cancellationToken);
     }
 
+    /// <summary>
+    /// Takes the mutex <paramref name="name"/> on the calling thread itself where nobody holds it, for synchronous work this
+    /// thread does while it holds it: the answer, which no await and no other thread can be handed, lets it go when it is
+    /// disposed, and says whether it holds anything (<see cref="MachineWideHereHold.Held"/>).
+    /// </summary>
+    /// <remarks>
+    /// The system hands a mutex to the thread that holds it as often as it asks, so a second take of it here would be let in
+    /// beside the first as though nobody held it: it is refused as the fault of the code that asks. A mutex whose holder
+    /// ended holding it is taken, as <see cref="Wait(Mutex, TimeSpan)"/> takes one.
+    /// </remarks>
+    /// <param name="name">The name, from <see cref="NameFor"/>.</param>
+    /// <param name="subject">What is being locked, named in a refusal to open it.</param>
+    /// <param name="opener">Opens the mutex, and times the waits between two tries of it.</param>
+    /// <param name="everyRunDecidesBy">Whether the mutex guards a file every run reads and writes to decide.</param>
+    /// <exception cref="InvalidOperationException">This thread holds the mutex already through this very call; nothing was taken.</exception>
+    /// <exception cref="HarnessException">The mutex could not be opened, as <see cref="Open(string, string)"/> says.</exception>
+    internal static MachineWideHereHold TryHoldHere(string name, string subject, MutexOpener opener, bool everyRunDecidesBy = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subject);
+        ArgumentNullException.ThrowIfNull(opener);
+
+        return MachineWideHereHold.Take(name, subject, () => Open(name, subject, opener, everyRunDecidesBy));
+    }
+
     /// <summary>Waits through <paramref name="waitFor"/>, for as long as <paramref name="timeout"/> allows by <paramref name="elapsed"/>.</summary>
     /// <param name="waitFor">Waits for the mutex for at most the time it is given, and says whether it was taken.</param>
     /// <param name="timeout">How long to wait.</param>
@@ -298,6 +323,70 @@ public static class MachineWideMutex
                 return false;
             }
         }
+    }
+}
+
+/// <summary>
+/// A machine-wide mutex held by the thread that took it, for synchronous work of that thread
+/// (<see cref="MachineWideMutex.TryHoldHere"/>), or the answer that another holds it. A type of the stack alone: it is kept in
+/// no field and across no await, so the thread that takes the mutex is the one that lets it go.
+/// </summary>
+internal readonly ref struct MachineWideHereHold
+{
+    /// <summary>The names of the mutexes this thread holds so.</summary>
+    [ThreadStatic]
+    private static HashSet<string>? taken;
+
+    private readonly Mutex? _mutex;
+    private readonly string _name;
+
+    private MachineWideHereHold(Mutex? mutex, string name) => (_mutex, _name) = (mutex, name);
+
+    /// <summary>Whether the mutex was taken; where another holds it, there is nothing to let go.</summary>
+    public bool Held => _mutex is not null;
+
+    /// <summary>Looks once at the mutex <paramref name="open"/> opens, taking it where nobody holds it.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="subject">What it locks, named in the refusal of a second take.</param>
+    /// <param name="open">Opens it.</param>
+    internal static MachineWideHereHold Take(string name, string subject, Func<Mutex> open)
+    {
+        var names = taken ??= new HashSet<string>(StringComparer.Ordinal);
+
+        if (names.Contains(name))
+        {
+            throw new InvalidOperationException($"The lock '{name}' on {subject} is asked for again by the thread that holds it, which the system would let in beside itself.");
+        }
+
+        var mutex = open();
+        var held = false;
+
+        try
+        {
+            held = MachineWideMutex.Wait(mutex, TimeSpan.Zero);
+        }
+        finally
+        {
+            if (!held)
+            {
+                mutex.Dispose();
+            }
+        }
+
+        return new MachineWideHereHold(held && names.Add(name) ? mutex : null, name);
+    }
+
+    /// <summary>Lets the mutex go, where it was taken.</summary>
+    public void Dispose()
+    {
+        if (_mutex is null)
+        {
+            return;
+        }
+
+        _ = taken!.Remove(_name);
+        _mutex.ReleaseMutex();
+        _mutex.Dispose();
     }
 }
 

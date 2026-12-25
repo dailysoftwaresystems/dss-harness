@@ -15,7 +15,8 @@ namespace DssHarness.Tests;
 /// for good, and nothing say so.
 /// <para>
 /// The same two variables say whether a test's restore may fetch packages (<see cref="MayFetch(bool)"/>): only on a machine
-/// that has so declared that tools must be there, so that no developer's machine downloads anything.
+/// that has so declared that tools must be there, so that no developer's machine downloads anything. Where it may, a restore
+/// that fails fails its test (<see cref="LacksPackages(string)"/>).
 /// </para>
 /// </remarks>
 internal static class BuildTools
@@ -110,6 +111,27 @@ internal static class BuildTools
     [DoesNotReturn]
     public static void LacksRunner(Func<string, string?> variable, string lacked)
         => Lacks(variable, RunnersVariable, "test runner", lacked, couldHold: true);
+
+    /// <summary>
+    /// Skips the test whose restore of a project the .NET SDK restores failed, for what <paramref name="lacked"/> says it could
+    /// not restore - or fails it, where the machine says that restore may fetch packages (<see cref="MayFetch(bool)"/>):
+    /// there none is lacked for not being kept, so what failed is the source, or what the test asks of it.
+    /// </summary>
+    /// <param name="lacked">What could not be restored, a sentence: the skip's reason, and how the failure begins.</param>
+    [DoesNotReturn]
+    public static void LacksPackages(string lacked) => LacksPackages(Environment.GetEnvironmentVariable, lacked);
+
+    /// <inheritdoc cref="LacksPackages(string)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="lacked">What could not be restored, a sentence.</param>
+    [DoesNotReturn]
+    public static void LacksPackages(Func<string, string?> variable, string lacked)
+    {
+        Assert.False(
+            MayFetch(variable),
+            $"{lacked} {(Says(variable, RunnersVariable) ? RunnersVariable : RequiredVariable)} is set, which says a test's restore may fetch packages on this machine.");
+        Assert.Skip(lacked);
+    }
 
     /// <summary>Skips the test, or fails it where the machine says by <paramref name="required"/> that it is meant to hold every <paramref name="held"/>.</summary>
     [DoesNotReturn]

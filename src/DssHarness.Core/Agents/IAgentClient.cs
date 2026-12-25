@@ -1076,6 +1076,12 @@ public sealed record AgentStepRequest(
     public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
 
     /// <summary>
+    /// Looks at the other slices of the run at work, as lines (<see cref="Runtime.AgentTools.ListSlices"/>): given a reason
+    /// step that stands in a work item, read as its agent asks and never pushed into its prompt. Null where none is given.
+    /// </summary>
+    public Func<CancellationToken, Task<IReadOnlyList<string>>>? Slices { get; init; }
+
+    /// <summary>
     /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,
     /// <c>amend_issue</c>, <c>close_issue</c>): given a reason step that says <c>filesIssues</c>, or goes on with one that
     /// does, where the repository keeps them. Null where none is given.
@@ -1394,6 +1400,12 @@ public sealed record AgentRun(
     /// handoff's alone, which says the issues once at the run's end, reads them. Null where none is given.
     /// </summary>
     public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
+
+    /// <summary>
+    /// Looks at the other slices of the run at work, as lines (<see cref="Runtime.AgentTools.ListSlices"/>): given a reason
+    /// step that stands in a work item, read as its agent asks and never pushed into its prompt. Null where none is given.
+    /// </summary>
+    public Func<CancellationToken, Task<IReadOnlyList<string>>>? Slices { get; init; }
 
     /// <summary>
     /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,

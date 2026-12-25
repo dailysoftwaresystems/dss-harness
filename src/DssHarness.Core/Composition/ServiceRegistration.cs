@@ -265,6 +265,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
         services.AddSingleton<ItemChanges>();
+        services.AddSingleton<FlowSliceLook>();
         services.AddSingleton<IItemAffected, ItemAffected>();
         services.AddSingleton<Testing.Affected.ICheckoutAffected, Testing.Affected.CheckoutAffected>();
         services.AddSingleton<OwnTakeOut>();
