@@ -26,6 +26,9 @@ internal static class RefusedEnd
     /// <summary>The privilege that passes over every process's own security: SeDebugPrivilege.</summary>
     public const string DebugPrivilege = "SeDebugPrivilege";
 
+    /// <summary>The privilege that passes over what an access list denies a reader, a look at a directory's entries among it: SeBackupPrivilege.</summary>
+    public const string BackupPrivilege = "SeBackupPrivilege";
+
     /// <summary>PROCESS_TERMINATE: the right a process's end takes.</summary>
     private const uint Terminate = 0x0001;
 
@@ -40,6 +43,12 @@ internal static class RefusedEnd
 
     /// <summary>TOKEN_ADJUST_PRIVILEGES and TOKEN_QUERY: the rights a token's privileges are removed and read with.</summary>
     private const uint AdjustAndQuery = 0x0020 | 0x0008;
+
+    /// <summary>SE_PRIVILEGE_ENABLED: a privilege a token holds, turned on; none of its attributes is one turned off.</summary>
+    private const uint PrivilegeEnabled = 0x2;
+
+    /// <summary>SecurityImpersonation: a token a thread does this system's work as another by.</summary>
+    private const int Impersonation = 2;
 
     /// <summary>SE_PRIVILEGE_REMOVED: a privilege taken out of a token, never to be enabled again.</summary>
     private const uint PrivilegeRemoved = 0x4;
@@ -163,6 +172,46 @@ internal static class RefusedEnd
         }
     }
 
+    /// <summary>
+    /// Does <paramref name="act"/> on this thread with <paramref name="privilege"/> turned on, or off, whatever turned it on or
+    /// off for this process, which keeps it as it was, and so do the tests beside this one. Turned on, only a user whose
+    /// token holds it can do so: false, nothing done, for any other.
+    /// </summary>
+    /// <param name="privilege">The privilege, by its name: <see cref="BackupPrivilege"/>.</param>
+    /// <param name="enabled">Whether it is on.</param>
+    /// <param name="act">What is done, by this thread alone.</param>
+    /// <exception cref="Win32Exception">The privilege could not be looked up, or the thread's token made or changed.</exception>
+    public static bool With(string privilege, bool enabled, Action act)
+    {
+        if (enabled && !Holds(privilege))
+        {
+            return false;
+        }
+
+        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Duplicate | TokenAccessLevels.Query);
+
+        if (!LookupPrivilegeValueW(null, privilege, out var luid)
+            || !DuplicateTokenEx(identity.AccessToken, (uint)(TokenAccessLevels.AdjustPrivileges | TokenAccessLevels.Query | TokenAccessLevels.Impersonate), IntPtr.Zero, Impersonation, Impersonation, out var token))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+
+        using (token)
+        {
+            var turned = new TokenPrivilege { Count = 1, Luid = luid, Attributes = enabled ? PrivilegeEnabled : 0 };
+
+            // Turned off where the token never held it, it answers that not all were assigned: it is off either way.
+            if (!AdjustTokenPrivileges(token, disableAll: false, ref turned, 0, IntPtr.Zero, IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            }
+
+            WindowsIdentity.RunImpersonated(token, act);
+        }
+
+        return true;
+    }
+
     /// <summary>The user this process runs as, by its SID.</summary>
     private static string User
     {
@@ -281,6 +330,12 @@ internal static class RefusedEnd
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out SafeAccessTokenHandle token);
+
+    /// <summary>TOKEN_TYPE's TokenImpersonation is 2, as SECURITY_IMPERSONATION_LEVEL's SecurityImpersonation is (<see cref="Impersonation"/>).</summary>
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateTokenEx(SafeAccessTokenHandle existing, uint access, IntPtr attributes, int level, int type, out SafeAccessTokenHandle made);
 
     [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

@@ -1845,7 +1845,8 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// What stands and is denied this user is denied as the system says it, never said to be gone: a file this user may not read, by
-    /// its own name, by a link to it or on its way and in a directory this user may do nothing with - its look there too -, and a directory. Red where a denial is
+    /// its own name, by a link to it or on its way and in a directory this user may do nothing with - its look there too -, and a directory. With the right
+    /// to back files up turned on, as Git's bash turns an administrator's on, a look passes what denies it: it finds the file, as it stands. Red where a denial is
     /// taken for a deletion without asking the name, or where the name is asked of a link on its way rather than of where that leads.
     /// </summary>
     [Fact]
@@ -1889,8 +1890,13 @@ public sealed class PhysicalFileSystemTests
 
                 using (Denied(new FileInfo(kept), FileSystemRights.FullControl))
                 {
-                    _ = Assert.Throws<UnauthorizedAccessException>(() => files.KindOf(kept));
-                    _ = Assert.Throws<UnauthorizedAccessException>(() => files.StandingOf(kept));
+                    // Whoever runs this, and however it was started: the one right that looks past a denial off, then on for whoever holds it.
+                    Assert.True(RefusedEnd.With(RefusedEnd.BackupPrivilege, enabled: false, () =>
+                    {
+                        _ = Assert.Throws<UnauthorizedAccessException>(() => files.KindOf(kept));
+                        _ = Assert.Throws<UnauthorizedAccessException>(() => files.StandingOf(kept));
+                    }));
+                    _ = RefusedEnd.With(RefusedEnd.BackupPrivilege, enabled: true, () => Assert.Equal((PathKind.File, 1L), (files.KindOf(kept), files.StandingOf(kept)?.Length)));
                 }
             }
         }
